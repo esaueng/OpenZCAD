@@ -28,6 +28,8 @@ import type {
   ZebraAnalysisRequest
 } from '@openzcad/shared';
 import type { AnalysisRunState } from '../lib/analysis/useSurfaceAnalysis';
+import { LiveNumberInput } from './forms/NumberInput';
+import { useTypedRefusal } from './typedRefusal';
 import {
   DRAFT_PULL_DIRECTIONS,
   ZEBRA_STRIPE_LIMITS,
@@ -173,24 +175,26 @@ function NumberField({
   step: number | 'any';
   accept(value: number): void;
 }) {
+  const refusal = useTypedRefusal();
   return (
     <div className="analysis-field">
       <label htmlFor={id}>{label}</label>
       <span className="analysis-number">
-        <input
+        <LiveNumberInput
           id={id}
           aria-label={`${label} (${unit})`}
-          type="number"
           min={min}
           max={max}
-          step={step}
+          step={step === 'any' ? 1 : step}
           value={value}
-          onChange={(event) => accept(Number(event.target.value))}
+          refusal={refusal}
+          onValue={accept}
         />
         <span className="analysis-unit" aria-hidden="true">
           {unit}
         </span>
       </span>
+      {refusal.note}
     </div>
   );
 }
@@ -660,7 +664,7 @@ export function AnalysisPanel({
   return (
     <section
       ref={panelRef}
-      className="analysis-panel"
+      className="analysis-panel oz-popover"
       role="region"
       aria-label={`${ANALYSIS_LABELS[request.kind]} analysis`}
       style={placement}

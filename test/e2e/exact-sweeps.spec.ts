@@ -1084,11 +1084,14 @@ test('a path picked through the profile sweeps both ways from the crossing (M04,
     })
     .toContain('Pick the path');
   await pickCurve(page, canvas, bar, [30, 0, 6], 'Path of 1');
-  // Five choices: the row is a list.
+  // The five choices stand side by side while they fit on one line.
   await bar.locator('summary[aria-label*=" options"]').click();
-  await bar.getByRole('combobox', { name: 'Profile at' }).selectOption({
-    label: 'Crossing'
-  });
+  const profileAt = bar.getByRole('radiogroup', { name: 'Profile at' });
+  await expect(profileAt.getByRole('radio')).toHaveCount(5);
+  await profileAt.getByRole('radio', { name: 'Crossing' }).click();
+  await expect(
+    profileAt.getByRole('radio', { name: 'Crossing' })
+  ).toBeChecked();
   await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
@@ -1143,9 +1146,12 @@ test('a picked arc that ends on the profile plane stands the profile at its cros
   // The top of the arc: sketch (30, −10) is world (30, 0, 10).
   await pickCurve(page, canvas, bar, [30, 0, 10], 'Path of 1');
   await bar.locator('summary[aria-label*=" options"]').click();
-  await bar.getByRole('combobox', { name: 'Profile at' }).selectOption({
-    label: 'Crossing'
-  });
+  const profileAt = bar.getByRole('radiogroup', { name: 'Profile at' });
+  await expect(profileAt.getByRole('radio')).toHaveCount(5);
+  await profileAt.getByRole('radio', { name: 'Crossing' }).click();
+  await expect(
+    profileAt.getByRole('radio', { name: 'Crossing' })
+  ).toBeChecked();
   await bar.locator('summary[aria-label*=" options"]').click();
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000

@@ -122,6 +122,16 @@
   gap: var(--sp-1);
 }
 
+/* What follows a project's row keeps the row's edges: a new link, a count or
+   a failure ran to the card's own. */
+.encryption-migration-item > :not(.setting-row, .settings-notice) {
+  margin-inline: var(--sp-4);
+}
+
+.encryption-migration-item > :last-child:not(.setting-row, .settings-notice) {
+  margin-bottom: var(--sp-3);
+}
+
 /* Slice 7-4: a shared project's members, and what replaces its links. */
 .encryption-migration-members,
 .encryption-migration-links {
@@ -160,6 +170,10 @@
   overflow-wrap: anywhere;
 }
 
+.encryption-migration-links button {
+  justify-self: start;
+}
+
 .encryption-migration-error {
   margin: 0;
   font-size: var(--fs-sm);
@@ -180,7 +194,8 @@
 
 .encryption-reverse-confirm label {
   display: flex;
-  align-items: center;
+  /* The box beside the first line of a sentence that wraps. */
+  align-items: flex-start;
   gap: var(--sp-2);
 }
 
@@ -196,16 +211,6 @@
    action (L11 plan §4.2, §4.5). They open over Settings. ── */
 .encryption-dialog {
   width: min(500px, 100%);
-  max-height: calc(100dvh - 12vh - 32px);
-  overflow-y: auto;
-  display: grid;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
 }
 
 .encryption-dialog.danger {
@@ -235,12 +240,6 @@
   gap: var(--sp-2);
 }
 
-.encryption-dialog-head h2 {
-  margin: 0;
-  font-size: var(--fs-lg);
-  overflow-wrap: anywhere;
-}
-
 .encryption-dialog-head > span {
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
@@ -253,11 +252,6 @@
   gap: var(--sp-3);
   font-size: var(--fs-sm);
   line-height: 1.5;
-}
-
-.encryption-dialog-body p {
-  margin: 0;
-  color: var(--color-text-muted);
 }
 
 .encryption-dialog-body strong {
@@ -283,16 +277,7 @@
   color: var(--color-error-text);
 }
 
-.encryption-dialog-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-}
-
 .encryption-passkey-button {
-  justify-content: center;
-  min-height: 36px;
   width: 100%;
 }
 

@@ -223,7 +223,7 @@ test(
     // which says so rather than naming an edge (M11 slice 1a).
     const bar = await splitOnEndFace(page);
     await expect(bar).toHaveClass(/\brefused\b/, { timeout: 30_000 });
-    await expect(bar).toContainText('Needs attention');
+    await expect(bar).toContainText('Not built');
     await expect(hint(bar)).toContainText(SPLIT_PLANE_ON_FACE);
     await expect(hint(bar)).not.toContainText(
       /split:|unsupported configuration|edge \d/
@@ -255,7 +255,7 @@ test(
     // x = 52 halves kept on screen as the last frame that built.
     await enterCommandValue(page, 'offset', '8');
     await expect(bar).toHaveClass(/\brefused\b/, { timeout: 30_000 });
-    await expect(bar).toContainText('Needs attention');
+    await expect(bar).toContainText('Not built');
     // A miss says it misses, never the generic kernel sentence.
     await expect(hint(bar)).toContainText(`Offset: ${SPLIT_PLANE_MISSES}`);
     await expect(done(bar)).toBeDisabled();

@@ -110,6 +110,11 @@ test(
       after.focus({ preventScroll: true });
     });
     await expect(last).toHaveAttribute('data-row-windowed', '');
+    // The color swatch ends the row, then Show, right to left.
+    await page.keyboard.press('Shift+Tab');
+    await expect(
+      last.getByRole('button', { name: 'Change color of Box 99 Body' })
+    ).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     await expect(
       last.getByRole('button', { name: 'Show body Box 99 Body', exact: true })

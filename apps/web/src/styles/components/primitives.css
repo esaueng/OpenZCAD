@@ -6,6 +6,178 @@
    the paint: track, item, hover, selection, focus and disabled.
    styles/primitivesContracts.test.ts fails when a host repaints one. */
 
+/* ── Fold ──────────────────────────────────────────────────
+   A group folded under one line opens from the chevron that ends the line,
+   in place of the browser's own triangle. The host sets the line's type and
+   size. */
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )
+  > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )
+  > summary::-webkit-details-marker {
+  display: none;
+}
+
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )
+  > summary::after {
+  content: '';
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: var(--sp-2);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+:is(
+    .shortcuts-more,
+    .settings-more,
+    .assistant-edit-catalog,
+    .error-page-details,
+    .failure-details,
+    .param-bindings,
+    .drawing-line-weights,
+    .convert-units-expressions,
+    .sketch-workflow-problems,
+    .assembly-tool-limits,
+    .data-download-omissions
+  )[open]
+  > summary::after {
+  transform: translateY(1px) rotate(-135deg);
+}
+
+/* ── Field box ─────────────────────────────────────────────
+   One box around a bare input or select and whatever stands beside it (a
+   glass, a unit, a menu). The box is what looks like a field, so the box
+   takes a field's focus: the Objects search drew none at all, and the
+   others each a different one. A button in the box rings itself. */
+:is(
+  .object-filter,
+  .history-find-field,
+  .settings-search,
+  .activity-log-search,
+  .keymap-filter,
+  .command-flyout-search,
+  .start-launch-field,
+  .sharing-invite,
+  .motion-number,
+  .analysis-number,
+  .rail-section-value
+):has(:is(input, select):focus) {
+  border-color: var(--color-accent);
+  box-shadow: var(--field-focus-ring);
+}
+
+:is(
+    .object-filter,
+    .history-find-field,
+    .settings-search,
+    .activity-log-search,
+    .keymap-filter,
+    .command-flyout-search,
+    .start-launch-field,
+    .sharing-invite,
+    .motion-number,
+    .analysis-number,
+    .rail-section-value
+  )
+  :is(input, select):is(:focus, :focus-visible) {
+  outline: none;
+  box-shadow: none;
+}
+
+/* ── A number that could not be read ───────────────────────
+   Kept as typed, marked, and explained (typedRefusal.tsx): under the field
+   at the field's own edge, or under the row where its fields share one. The
+   line may be wider than the field it stands under. */
+input[role='spinbutton'][aria-invalid='true'],
+:is(.assembly-number, .motion-number) input[aria-invalid='true'],
+:is(.rail-section-value, .analysis-number):has(input[aria-invalid='true']) {
+  border-color: var(--color-warning);
+}
+
+.typed-refusal {
+  flex: 1 0 100%;
+  grid-column: 1 / -1;
+  width: 0;
+  min-width: 100%;
+  color: var(--color-warning);
+  font-size: var(--fs-xs);
+  /* It may stand inside the field's own label, whose weight is the name's. */
+  font-weight: 400;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* Fields at the end of their row, and their reason with them. A row that
+   names its field keeps the name where it stood. */
+:is(
+  .assembly-number,
+  .motion-number,
+  .analysis-field,
+  .sketch-palette-number,
+  .transform-stamps
+):has(> .typed-refusal) {
+  flex-wrap: wrap;
+}
+
+:is(.assembly-number, .motion-number):has(> .typed-refusal) {
+  justify-content: flex-end;
+}
+
+:is(
+    .assembly-number,
+    .motion-number,
+    .analysis-field,
+    .sketch-palette-number,
+    .rail-section-panel
+  )
+  > .typed-refusal {
+  text-align: right;
+}
+
 /* ── Segmented control ─────────────────────────────────────
    A short choice shown whole. The track is a recessed surface and the
    chosen item a solid accent fill (owner decision, 2026-11-30): a tint
@@ -36,6 +208,415 @@
      a chosen item's label and fill swap which is the lighter, and a fade
      between them passes through a moment where the label does not read. */
   transition: none;
+}
+
+/* ── Menu field (select) ───────────────────────────────────
+   Every drop-down is one raised box with one drawn arrow: at rest it is as
+   plainly a control as the text field beside it, and its text starts on the
+   same 8px. It used to rest bare with the browser's own arrow and show its
+   box only under a pointer, so a touch screen never saw one. At plain
+   element weight, so a host sizes it without a fight; a select that is part
+   of a larger box (the object filter's, the new project's units, an
+   invitation's role) clears only its background-color and border. */
+select {
+  appearance: none;
+  padding: 0 26px 0 8px;
+  overflow: hidden;
+  background: var(--color-surface-2) var(--select-chevron) no-repeat right 8px
+    center / 12px 12px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  select:where(:hover:not(:disabled, :focus)) {
+    background-color: var(--color-surface-hover);
+    border-color: var(--color-border-strong);
+  }
+}
+
+select:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+/* The drawn arrow keeps its colour in a forced palette, where it may match
+   the ground: the system draws the whole control there. */
+@media (forced-colors: active) {
+  select {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+/* ── Switch ────────────────────────────────────────────────
+   One on/off: Settings, Section view, share-link options and on/off
+   parameters. The host puts the class on what draws it: a
+   `role="switch"` button, a checkbox, or a span after a hidden checkbox.
+   Off is a grey track with the knob left, on the solid accent with the knob
+   right, so the state reads from place and colour both. The track and knob
+   are drawn by the two pseudo-elements, centred, so a touch host can be
+   taller than what it draws. theme/contrast.test.ts holds the off track to
+   3:1 on every surface. */
+.oz-switch {
+  --oz-switch-w: 36px;
+  --oz-switch-h: 20px;
+  appearance: none;
+  position: relative;
+  flex: none;
+  display: inline-block;
+  width: var(--oz-switch-w);
+  height: var(--oz-switch-h);
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.oz-switch::before,
+.oz-switch::after {
+  content: '';
+  box-sizing: border-box;
+  position: absolute;
+  border-radius: 999px;
+}
+
+.oz-switch::before {
+  inset: 0;
+  height: var(--oz-switch-h);
+  margin: auto 0;
+  background: var(--color-switch-off);
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.oz-switch::after {
+  top: calc(50% - var(--oz-switch-h) / 2 + 2px);
+  left: 2px;
+  width: calc(var(--oz-switch-h) - 4px);
+  height: calc(var(--oz-switch-h) - 4px);
+  background: var(--color-surface);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+/* Ahead of the rules for on: a row that is itself the switch holds the state
+   its track cannot see, so on wins there by coming later. */
+@media (hover: hover) {
+  .oz-switch:hover:not(:checked, [aria-checked='true'], :disabled)::before,
+  input:hover:not(:checked, :disabled) + .oz-switch::before {
+    background: var(--color-text-dim);
+  }
+}
+
+.oz-switch:is(:checked, [aria-checked='true'])::before,
+[role='switch'][aria-checked='true'] > .oz-switch::before,
+input:checked + .oz-switch::before {
+  background: var(--color-accent);
+}
+
+.oz-switch:is(:checked, [aria-checked='true'])::after,
+[role='switch'][aria-checked='true'] > .oz-switch::after,
+input:checked + .oz-switch::after {
+  background: var(--color-on-accent);
+  transform: translateX(calc(var(--oz-switch-w) - var(--oz-switch-h)));
+}
+
+.oz-switch:focus-visible,
+input:focus-visible + .oz-switch {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.oz-switch:disabled,
+input:disabled + .oz-switch {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+@media (pointer: coarse) {
+  .oz-switch {
+    --oz-switch-w: 42px;
+    --oz-switch-h: 24px;
+  }
+}
+
+/* The phone's: near iOS's own size, in a finger's height. */
+[data-shell='compact'] .oz-switch {
+  --oz-switch-w: 48px;
+  --oz-switch-h: 28px;
+  height: 44px;
+}
+
+/* A forced palette flattens both fills: the track keeps a system edge, and
+   on is the system highlight. */
+@media (forced-colors: active) {
+  .oz-switch::before {
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .oz-switch::after {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .oz-switch:is(:checked, [aria-checked='true'])::before,
+  [role='switch'][aria-checked='true'] > .oz-switch::before,
+  input:checked + .oz-switch::before {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .oz-switch:is(:checked, [aria-checked='true'])::after,
+  [role='switch'][aria-checked='true'] > .oz-switch::after,
+  input:checked + .oz-switch::after {
+    background: HighlightText;
+  }
+}
+
+/* ── Popover and menu ──────────────────────────────────────
+   Anything a button drops over the workspace: one surface, one edge, one
+   shadow. The host places and sizes it. Four menus stood on the raised
+   surface, where the segmented control's own track disappeared. */
+.oz-popover {
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-popover);
+}
+
+/* A list of actions: rows inset by 4px, so a row's corner is concentric
+   with the menu's. The rows are listed one by one, each no more specific
+   than its own class, so the touch sheets can still give them a finger's
+   height. */
+.oz-menu {
+  padding: 4px;
+}
+
+.context-menu-item,
+.panel-overflow-item,
+.topbar-menu-item,
+.motion-track-menu-item,
+.start-tile-menu button {
+  min-height: 30px;
+  padding: 4px 8px;
+  color: var(--color-text);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+}
+
+/* ── Dialog ────────────────────────────────────────────────
+   One anatomy for every modal card: a title, what it asks, and a footer
+   whose last button is the answer, Cancel to its left. A card that only
+   shows something has a close button in its title row and no footer. The
+   host sets a width; this owns the surface, the title, the spacing and the
+   scrolling. The card is bounded by the window and scrolls inside itself,
+   with its footer pinned at every size, so the answer is never below a
+   fold. */
+.modal-backdrop {
+  --modal-top: 12vh;
+  --modal-bottom: 16px;
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: var(--modal-top) max(16px, env(safe-area-inset-right))
+    var(--modal-bottom) max(16px, env(safe-area-inset-left));
+  background: rgba(6, 7, 9, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+/* No room for the drop: a phone, or a short window. The status bar and the
+   home indicator keep their own. */
+@media (max-width: 480px), (max-height: 600px) {
+  .modal-backdrop {
+    --modal-top: max(16px, env(safe-area-inset-top));
+    --modal-bottom: max(16px, env(safe-area-inset-bottom));
+  }
+}
+
+.oz-dialog {
+  width: min(480px, 100%);
+  max-height: calc(100dvh - var(--modal-top) - var(--modal-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--surface-rim), var(--shadow-3);
+}
+
+/* The card scrolls; its rows are never squeezed to avoid it. */
+:where(.oz-dialog) > * {
+  flex-shrink: 0;
+}
+
+.oz-dialog h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin: 0;
+  font-size: var(--fs-dialog-title);
+  font-weight: var(--fw-semibold);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+/* A title that wraps (Delete “a long feature name”?) squeezed its icon. */
+.oz-dialog h2 > svg {
+  flex: none;
+}
+
+:where(.oz-dialog) p {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* A title row that also holds a control: the close button, or an action on
+   the whole card. */
+.oz-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+
+/* A card whose body scrolls between a fixed title and foot (Help, Project
+   properties): the parts carry the padding, not the card. */
+.oz-dialog.is-framed {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.is-framed > .oz-dialog-header {
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
+  border-bottom: var(--border-thin);
+}
+
+.is-framed > :not(.oz-dialog-header) {
+  flex-shrink: 1;
+}
+
+.oz-dialog-footer {
+  position: sticky;
+  bottom: calc(-1 * var(--sp-4));
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin: 0 calc(-1 * var(--sp-4)) calc(-1 * var(--sp-4));
+  padding: var(--sp-2) var(--sp-4) var(--sp-4);
+  background: var(--color-surface);
+}
+
+/* More below: the content fades into a hairline over the footer while there
+   is something under it, and the pair leave together at the end of the
+   scroll. In a card that fits, the timeline is inactive and neither shows.
+   An engine without scroll timelines keeps the hairline alone. */
+.oz-dialog-footer::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 100%;
+  height: 28px;
+  background: linear-gradient(to top, var(--color-surface), transparent);
+  border-bottom: 1px solid var(--color-border-strong);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@supports (animation-timeline: scroll()) {
+  .oz-dialog-footer::before {
+    /* Through a property: the build folds a literal timeline into the
+       shorthand, which no browser accepts there. */
+    --dialog-scroll: scroll(nearest block);
+    animation: dialog-more linear both;
+    animation-timeline: var(--dialog-scroll);
+    animation-range: calc(100% - 32px) 100%;
+  }
+}
+
+@supports not (animation-timeline: scroll()) {
+  .oz-dialog-footer {
+    border-top: var(--border-thin);
+  }
+}
+
+@keyframes dialog-more {
+  from {
+    opacity: 1;
+  }
+}
+
+/* A framed card has no foot to fade into: its body fades at the card's own
+   edge while more lies below. As tall as a row and more, so the last line
+   shows it wherever the cut falls. */
+.is-framed > .oz-dialog-scroll::after {
+  content: '';
+  display: block;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  height: 56px;
+  margin-top: -56px;
+  background: linear-gradient(to top, var(--color-surface) 8px, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+
+@supports (animation-timeline: scroll()) {
+  .is-framed > .oz-dialog-scroll::after {
+    --dialog-scroll: scroll(nearest block);
+    animation: dialog-more linear both;
+    animation-timeline: var(--dialog-scroll);
+    animation-range: calc(100% - 32px) 100%;
+  }
+}
+
+/* A field in a dialog takes a finger's height, as its buttons do: the red
+   ones too, which stood at the mouse's height beside a taller Cancel. */
+@media (pointer: coarse) {
+  .oz-dialog-footer > button {
+    min-height: 44px;
+  }
+
+  .oz-dialog
+    :is(input:not([type='checkbox'], [type='radio'], [type='range']), select) {
+    min-height: 44px;
+  }
+}
+
+/* On the phone the answers share the row's width. */
+[data-shell='compact'] .oz-dialog-footer > button {
+  flex: 1 1 auto;
+  /* Portalled to the body, outside the shell that sets the target. */
+  min-width: var(--compact-target, 44px);
+  min-height: var(--compact-target, 44px);
+}
+
+/* Two buttons of one width read as a pair only if both are buttons: Cancel
+   keeps a face here, where the desktop's narrower one is bare. */
+[data-shell='compact']
+  .oz-dialog-footer
+  > .secondary:not(.danger, :hover:not(:disabled), :focus-visible) {
+  background: var(--color-surface-2);
 }
 
 /* ── On-state buttons (owner decision 6) ───────────────────
@@ -109,7 +690,7 @@
 
 /* A touch leaves :hover standing, so only a pointer that hovers lights an
    unchosen item it is over. */
-@media (hover: hover) {
+@media (any-hover: hover) {
   .oz-segment:hover:not(
       [aria-pressed='true'],
       [aria-selected='true'],
@@ -209,9 +790,9 @@ input:disabled + .oz-segment {
   gap: 6px;
   box-sizing: border-box;
   min-height: 28px;
-  padding: 0 4px 0 10px;
+  padding: 0 10px;
   color: var(--color-text);
-  background: color-mix(in srgb, var(--color-surface-2) 94%, transparent);
+  background: var(--color-surface-2);
   border: var(--border-thin);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-1);
@@ -254,6 +835,8 @@ input:disabled + .oz-segment {
   place-items: center;
   width: 24px;
   height: 24px;
+  /* Its glyph, not its box, ends where the words would. */
+  margin-right: -6px;
   padding: 0;
   color: var(--color-text-muted);
   background: none;
@@ -271,6 +854,37 @@ input:disabled + .oz-segment {
 .oz-toast-close:hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
+}
+
+/* Unseen until the pointer comes, it still took 30px of the line: at
+   1280px "Parameter Depth was not changed." lost its "not changed" to it,
+   and a card without one stood off-centre in its own padding. With a mouse
+   it stands on the card's corner instead, out of the line, in the library
+   as on the stage. The compact shell draws its own row. */
+@media (hover: hover) and (pointer: fine) {
+  .oz-toast-close:where(:not([data-shell='compact'] *)) {
+    position: absolute;
+    top: -9px;
+    right: -9px;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    background: var(--color-surface-2);
+    border: var(--border-thin);
+    border-radius: 999px;
+    box-shadow: var(--shadow-1);
+  }
+
+  .oz-toast-close:where(:not([data-shell='compact'] *))::after {
+    content: '';
+    position: absolute;
+    inset: -3px;
+  }
+
+  /* The action's words end where the line's would. */
+  .oz-toast-action:where(:not([data-shell='compact'] *)) {
+    margin-right: -6px;
+  }
 }
 
 /* No hover to reveal it with. */

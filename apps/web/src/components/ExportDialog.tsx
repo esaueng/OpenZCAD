@@ -25,7 +25,9 @@ import {
   meshExportUnitsSentence
 } from '../lib/meshExportUnits';
 import { submitOnEnter } from '../lib/submitOnEnter';
+import { readTypedNumber } from '../lib/typedNumber';
 import { useModalFocus } from '../lib/useModalFocus';
+import { NumberInput } from './forms/NumberInput';
 import { StableLabel } from './StableLabel';
 import { describeFailure, type PlainFailure } from '../lib/plainFailure';
 import { FailureDetails } from './FailureDetails';
@@ -682,15 +684,15 @@ export function ExportDialog({
   const presetDeflection = QUALITY_PRESETS.find(
     (entry) => entry.id === preset
   )?.deflection;
-  const parsedCustom = Number(customDeflection);
+  const typedCustom = readTypedNumber(customDeflection);
   const customValid =
-    Number.isFinite(parsedCustom) &&
-    parsedCustom >= CUSTOM_DEFLECTION_MIN &&
-    parsedCustom <= CUSTOM_DEFLECTION_MAX;
+    typedCustom.ok &&
+    typedCustom.value >= CUSTOM_DEFLECTION_MIN &&
+    typedCustom.value <= CUSTOM_DEFLECTION_MAX;
   const deflection =
     preset === 'custom'
       ? customValid
-        ? parsedCustom
+        ? typedCustom.value
         : null
       : presetDeflection!;
 
@@ -1137,7 +1139,7 @@ export function ExportDialog({
           and the app's own range message stands in for the browser's. */}
       <form
         ref={dialogRef}
-        className="export-dialog"
+        className="export-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-dialog-title"
@@ -1160,7 +1162,7 @@ export function ExportDialog({
           <Download size={16} aria-hidden="true" />
           Export mesh
         </h2>
-        <p className="export-dialog-scope">{scopeSentence}</p>
+        <p>{scopeSentence}</p>
         {configuration && (
           <label className="export-dialog-configuration">
             <span>Configuration</span>
@@ -1209,22 +1211,24 @@ export function ExportDialog({
 
         <fieldset className="export-dialog-group">
           <legend>Mesh quality</legend>
-          <div className="export-dialog-presets">
+          <div className="export-dialog-presets oz-segmented">
             {QUALITY_PRESETS.map((entry) => (
               <button
                 key={entry.id}
                 type="button"
-                className={preset === entry.id ? 'active' : undefined}
+                className="oz-segment"
                 aria-pressed={preset === entry.id}
                 onClick={() => setPreset(entry.id)}
               >
                 {entry.label}
-                <small>{entry.deflection} mm</small>
+                <small className="oz-segment-detail">
+                  {entry.deflection} mm
+                </small>
               </button>
             ))}
             <button
               type="button"
-              className={preset === 'custom' ? 'active' : undefined}
+              className="oz-segment"
               aria-pressed={preset === 'custom'}
               onClick={() => setPreset('custom')}
             >
@@ -1234,20 +1238,20 @@ export function ExportDialog({
           {preset === 'custom' ? (
             <label className="export-dialog-custom">
               <span>Max chord deviation (mm)</span>
-              <input
-                type="number"
+              <NumberInput
                 min={CUSTOM_DEFLECTION_MIN}
                 max={CUSTOM_DEFLECTION_MAX}
-                step="0.001"
+                step={0.001}
                 value={customDeflection}
-                onChange={(event) => setCustomDeflection(event.target.value)}
+                onText={setCustomDeflection}
               />
             </label>
           ) : null}
           {preset === 'custom' && !customValid ? (
             <p className="export-dialog-error" role="alert">
-              Enter a deviation between {CUSTOM_DEFLECTION_MIN} and{' '}
-              {CUSTOM_DEFLECTION_MAX} mm.
+              {typedCustom.ok || customDeflection.trim() === ''
+                ? `Enter a deviation between ${CUSTOM_DEFLECTION_MIN} and ${CUSTOM_DEFLECTION_MAX} mm.`
+                : typedCustom.reason}
             </p>
           ) : null}
           <div className="export-dialog-fields">
@@ -1314,23 +1318,25 @@ export function ExportDialog({
               <span>OBJ colors (.mtl)</span>
             </label>
             <p className="export-dialog-hint">Also export as</p>
-            {extraChoices.map((option) => (
-              <label key={option.format} className="export-dialog-option">
-                <input
-                  type="checkbox"
-                  aria-label={`Also export ${option.label}`}
-                  checked={extraFormats.includes(option.format)}
-                  onChange={(event) =>
-                    setExtraFormats((current) =>
-                      event.target.checked
-                        ? [...current, option.format]
-                        : current.filter((entry) => entry !== option.format)
-                    )
-                  }
-                />
-                <span aria-hidden="true">{option.label}</span>
-              </label>
-            ))}
+            <div className="export-dialog-extras">
+              {extraChoices.map((option) => (
+                <label key={option.format} className="export-dialog-option">
+                  <input
+                    type="checkbox"
+                    aria-label={`Also export ${option.label}`}
+                    checked={extraFormats.includes(option.format)}
+                    onChange={(event) =>
+                      setExtraFormats((current) =>
+                        event.target.checked
+                          ? [...current, option.format]
+                          : current.filter((entry) => entry !== option.format)
+                      )
+                    }
+                  />
+                  <span aria-hidden="true">{option.label}</span>
+                </label>
+              ))}
+            </div>
             {packaged && (
               <p className="export-dialog-hint">
                 The files download together as one .zip.
@@ -1540,7 +1546,10 @@ export function ExportDialog({
         </section>
 
         {format === '3mf' && onOpenInSlicer && slicerTarget ? (
-          <section className="export-dialog-group" aria-label="Open in slicer">
+          <section
+            className="export-dialog-group export-dialog-quality"
+            aria-label="Open in slicer"
+          >
             <header>
               <strong>Open in slicer</strong>
               {slicerTargets.length > 1 ? (
@@ -1595,7 +1604,7 @@ export function ExportDialog({
           ) : null}
         </div>
 
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onClose}>
             Cancel
           </button>

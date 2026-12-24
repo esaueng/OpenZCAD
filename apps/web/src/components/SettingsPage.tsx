@@ -26,9 +26,9 @@ import {
   Cpu,
   Database,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
-  ExternalLink,
   HardDrive,
   ImageUp,
   Info,
@@ -41,11 +41,13 @@ import {
   Palette,
   PencilRuler,
   RefreshCcw,
+  RotateCcw,
   ScrollText,
   Search,
   Settings2,
   ShieldCheck,
   Trash2,
+  TriangleAlert,
   UserRound,
   X
 } from 'lucide-react';
@@ -87,6 +89,7 @@ import { APP_BUILD, appBuildDetail, appBuildLabel } from '../lib/appBuild';
 import { useCompactDocument } from '../lib/compactDocument';
 import { APP_SETTINGS_NUMBER_BOUNDS } from '../lib/appSettings';
 import { isDesktopApp } from '../lib/desktopBridge';
+import { hostWords } from '../lib/hostWords';
 import { isIosShell, nativeSessionAvailable } from '../lib/nativeShell';
 import { isApplePhone, isAppleTouchDevice } from '../lib/appleTouch';
 import { presentsPlans } from '../lib/storePolicy';
@@ -102,10 +105,16 @@ import {
   compactSettingMatches,
   settingsFoldForQuery,
   settingsFoldOfSetting,
+  settingsSearchMatches,
   visibleSettingsSections,
   type SettingRowContext,
   type SettingsSectionId
 } from '../lib/settingsSections';
+import {
+  clearFoundSetting,
+  focusFoundSetting,
+  revealSetting
+} from '../lib/settingsReveal';
 import {
   loadSettingsViewState,
   updateSettingsViewState
@@ -118,7 +127,10 @@ import {
 import { KeymapEditor } from './KeymapEditor';
 import { RelationGlyphFilter } from './RelationGlyphFilter';
 import { resolveKeymap } from '../lib/keymap';
-import { platformShortcutLabel } from '../lib/platformShortcut';
+import {
+  platformShortcutLabel,
+  referenceKeyShown
+} from '../lib/platformShortcut';
 import {
   Group,
   Meter,
@@ -142,6 +154,9 @@ import { describeFailure } from '../lib/plainFailure';
 import { DataDownload } from './DataDownload';
 import { ActivityLogSettings } from './ActivityLogSettings';
 import { useLayoutPreference } from '../hooks/useWorkspaceShell';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { isRoutineSave } from '../lib/settingsSaveStatus';
+import { signInOffered } from '../lib/signInAvailability';
 import type { LayoutPreference } from '../lib/layoutPreference';
 import { useToolNamesMode } from '../hooks/useInspectPalette';
 import type { ToolNamesMode } from '../lib/inspectPalette';
@@ -232,6 +247,8 @@ interface SettingsPageProps {
   onSaveCredential(token: string): void;
   onDeleteCredential(): void;
   onTestAssistant(): void;
+  /** Opened by a Sign in button, so its email field takes the focus. */
+  signInRequested?: boolean;
   onRequestLoginCode(
     email: string,
     turnstileToken: string
@@ -335,39 +352,6 @@ function preferencesNote(
 }
 
 /**
- * Brings a found setting into view: opens the closed group (`MoreGroups`)
- * named `fold`, and any group around the row, then scrolls to the row named
- * `title`, or to the group when there is no row.
- */
-function revealSetting(
-  content: HTMLElement | null,
-  fold: string | null,
-  title: string | null,
-  scroll = true
-) {
-  if (!content) return;
-  const group = fold
-    ? [
-        ...content.querySelectorAll<HTMLDetailsElement>('details.settings-more')
-      ].find((element) => element.dataset.fold === fold)
-    : undefined;
-  if (group) group.open = true;
-  const row = title
-    ? [...content.querySelectorAll<HTMLElement>('.setting-title')]
-        .find((element) => element.textContent?.trim() === title)
-        ?.closest<HTMLElement>('.setting-row')
-    : undefined;
-  for (
-    let around = row?.parentElement?.closest('details');
-    around;
-    around = around.parentElement?.closest('details')
-  ) {
-    around.open = true;
-  }
-  if (scroll) (row ?? group)?.scrollIntoView?.({ block: 'center' });
-}
-
-/**
  * The keyboard reference without its remappable items, which the keymap
  * editor lists with their live keys: what is left keeps one meaning always.
  */
@@ -431,7 +415,7 @@ function ControlReferenceGroupCard({
             <dt>
               <span className="settings-control-keys">
                 {item.keys.map((key) => (
-                  <kbd key={key}>{key}</kbd>
+                  <kbd key={key}>{referenceKeyShown(key)}</kbd>
                 ))}
               </span>
             </dt>
@@ -676,6 +660,18 @@ type TurnstileApi = {
 
 type TurnstileState = 'loading' | 'ready' | 'verified' | 'expired' | 'error';
 
+/**
+ * Why no code was sent. A bare refusal's words ("Authentication required.")
+ * said nothing about the email; a limit or an outage keeps its own.
+ */
+function codeNotSentMessage(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+  const fallback = 'We couldn’t send a code. Try again.';
+  return status === 401 || status === 403
+    ? fallback
+    : describeFailure(error, { fallback }).message;
+}
+
 function TurnstileWidget({
   siteKey,
   resetSignal,
@@ -869,6 +865,8 @@ function RestoringProfileRows() {
   );
 }
 
+const SPLIT_QUERY = '(min-width: 700px) and (min-height: 500px)';
+
 export function SettingsPage({
   compact = false,
   settings,
@@ -897,6 +895,7 @@ export function SettingsPage({
   onSaveCredential,
   onDeleteCredential,
   onTestAssistant,
+  signInRequested = false,
   onRequestLoginCode,
   onVerifyLoginCode,
   onRefreshAuthConfig,
@@ -916,8 +915,15 @@ export function SettingsPage({
   onClose
 }: SettingsPageProps) {
   // The save key as the user has it, for copy that tells them how to save.
+  // None where nothing but a finger is at hand (`touch-targets.css` hides
+  // the workspace's key hints there too).
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  // An iPad in the Tablet layout has room for the sections and the open one
+  // side by side; a phone on its side has the width but not the height.
+  const split = useMediaQuery(SPLIT_QUERY) && compact;
   const saveChord = resolveKeymap(settings.keymap.overrides).label('file-save');
-  const saveKeyCopy = saveChord ? ` (${platformShortcutLabel(saveChord)})` : '';
+  const saveKeyCopy =
+    saveChord && !touchOnly ? ` (${platformShortcutLabel(saveChord)})` : '';
   const [initialViewState] = useState(loadSettingsViewState);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [active, setActive] = useState<SectionId>(
@@ -927,13 +933,16 @@ export function SettingsPage({
   // the iPhone and iPad app's Swift (ADR-026), never the web form.
   const desktopApp = isDesktopApp() || nativeSessionAvailable();
   const iosApp = isIosShell();
-  // Either native app keeps its records in the app on this device, not in
-  // a browser's tab (iPhone audit #8).
-  const nativeApp = desktopApp || iosApp;
   // The touch-first phone page: no iPhone takes an Apple Pencil, so its
   // switch is left out there. An iPad in the Phone layout keeps it.
   const phone = isApplePhone();
   const pencilAvailable = !phone && (!compact || isAppleTouchDevice());
+  // A desktop with no touch screen draws no switches for fingers. The touch
+  // layouts keep them: someone chose those for a finger.
+  const touchAvailable =
+    compact || phone || isAppleTouchDevice() || navigator.maxTouchPoints > 0;
+  // The touch-first Controls page folds its 90-odd keys under one line.
+  const keyboardFolded = compact || phone;
   // A caller-specified section is a task flow (currently desktop auth), so it
   // must not be hidden by a search left over from ordinary Settings browsing.
   const [query, setQuery] = useState(
@@ -969,6 +978,10 @@ export function SettingsPage({
   // A refused code is said at the field, not only in the page's status
   // line beside the title (13 November review I4).
   const [loginCodeError, setLoginCodeError] = useState<string | null>(null);
+  const [loginEmailError, setLoginEmailError] = useState<string | null>(null);
+  // State, not a ref: the field arrives once the account check settles.
+  const [loginEmailField, setLoginEmailField] =
+    useState<HTMLInputElement | null>(null);
   const [loginChallengeId, setLoginChallengeId] = useState<string | null>(null);
   const loginCodeRef = useRef<HTMLInputElement>(null);
   // A new code can be asked for a short while after the last one was sent,
@@ -1031,6 +1044,16 @@ export function SettingsPage({
   const pageRef = useRef<HTMLDivElement>(null);
   const brandRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // A touch layout fades a routine message out. The words of the next save
+  // are often the same, and an animation that has ended does not run again
+  // for them, so only the first change was ever confirmed: each one starts
+  // the fade over.
+  const messageRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    for (const fade of messageRef.current?.getAnimations?.() ?? [])
+      fade.currentTime = 0;
+  }, [message, settings]);
+  const searchRef = useRef<HTMLInputElement>(null);
   const scrollTopRef = useRef(
     initialSection === undefined ? initialViewState.scrollTop : 0
   );
@@ -1043,9 +1066,14 @@ export function SettingsPage({
 
   activeRef.current = active;
   queryRef.current = query;
+  /** A desktop search result pressed in the column, until the next search. */
+  const [picked, setPicked] = useState<{ id: SectionId; title: string } | null>(
+    null
+  );
   const changeQuery = (nextQuery: string) => {
     queryRef.current = nextQuery;
     setQuery(nextQuery);
+    setPicked(null);
     updateSettingsViewState({ query: nextQuery });
   };
 
@@ -1133,8 +1161,7 @@ export function SettingsPage({
     if (signOutBusy) return;
     setSignOutBusy(true);
     setSignOutError(null);
-    let failureMessage =
-      "Could not check this browser's device keys. Try signing out again.";
+    let failureMessage = `Could not check ${hostWords().name}’s device keys. Try signing out again.`;
     try {
       const inspectedSession = session;
       const userId = inspectedSession?.userId;
@@ -1216,6 +1243,20 @@ export function SettingsPage({
     headingRef.current?.focus();
   }, []);
 
+  // Opened by a Sign in button: straight to the field, once the server has
+  // said it takes one. Not on touch, where focus raises the keyboard over
+  // what the page has to say, and not over anything focused meanwhile.
+  useEffect(() => {
+    if (!signInRequested || !loginEmailField) return;
+    if (!window.matchMedia?.('(hover: hover) and (pointer: fine)').matches)
+      return;
+    const current = document.activeElement;
+    if (current && current !== document.body && current !== headingRef.current)
+      return;
+    loginEmailField.focus({ preventScroll: true });
+    loginEmailField.scrollIntoView?.({ block: 'center' });
+  }, [signInRequested, loginEmailField]);
+
   useLayoutEffect(() => {
     const content = contentRef.current;
     if (!content) {
@@ -1276,15 +1317,19 @@ export function SettingsPage({
       nativeApp: desktopApp,
       profileShown,
       assistant: { credentialSource, provider },
-      pencilAvailable
+      pencilAvailable,
+      touchAvailable,
+      keyboardFolded
     }),
     [
       credentialSource,
       desktopApp,
+      keyboardFolded,
       pencilAvailable,
       profileShown,
       provider,
-      signedIn
+      signedIn,
+      touchAvailable
     ]
   );
   const visibleSections = useMemo(
@@ -1316,8 +1361,17 @@ export function SettingsPage({
     ]
   );
 
-  // A search that matches somewhere other than the open section should take the
-  // user there, otherwise the match stays invisible behind the current section.
+  // What the desktop column lists for a search, and which section it opens.
+  const searchMatches = useMemo(
+    () =>
+      compact ? [] : settingsSearchMatches(visibleSections, query, rowContext),
+    [compact, query, rowContext, visibleSections]
+  );
+  // A search opens the section that answers it best, unless the open one
+  // does as well: staying on any section that mentioned the word left "snap"
+  // on Controls' key reference, with Sketching's snap settings unseen. Only a
+  // new search moves the page; a section then picked from the column stays.
+  const searchedRef = useRef(query);
   useEffect(() => {
     const first = visibleSections[0];
     if (!first) {
@@ -1328,10 +1382,19 @@ export function SettingsPage({
     if (active === 'encryption' && encryptionAvailable === null) {
       return;
     }
-    if (!visibleSections.some((section) => section.id === active)) {
-      setActive(first.id);
-    }
-  }, [active, encryptionAvailable, visibleSections]);
+    const searched = searchedRef.current !== query;
+    searchedRef.current = query;
+    const shown = visibleSections.some((section) => section.id === active);
+    if (shown && !(searched && searchMatches.length > 0)) return;
+    const rankOf = (id: SectionId) =>
+      searchMatches.find((match) => match.id === id)?.rank ?? -1;
+    const best = searchMatches.reduce<(typeof searchMatches)[number] | null>(
+      (found, match) => (!found || match.rank > found.rank ? match : found),
+      null
+    );
+    if (!shown) setActive(best?.id ?? first.id);
+    else if (best && best.rank > rankOf(active)) setActive(best.id);
+  }, [active, encryptionAvailable, query, searchMatches, visibleSections]);
 
   useEffect(() => {
     if (session) {
@@ -1361,14 +1424,17 @@ export function SettingsPage({
   // A search with no match leaves nothing to show; the section that was open
   // before it must not linger as if it matched (`anyMatch`, below).
   // Compact: the list of sections, one pushed section, or a search's
-  // results over the section that holds the first match.
+  // results over the section that holds the first match. Split, the list
+  // stays beside whichever of the others is shown.
   const compactMode = !compact
     ? null
     : query.trim()
       ? 'search'
-      : compactPushed
-        ? 'section'
-        : 'list';
+      : split
+        ? 'split'
+        : compactPushed
+          ? 'section'
+          : 'list';
   // Where focus goes once the compact page changes: a pushed section's
   // heading, or, back on the list, the row that pushed it. Without it the
   // control tapped went away and focus fell to the document's body.
@@ -1403,7 +1469,9 @@ export function SettingsPage({
         : (settingsFoldForQuery(meta, query, rowContext)?.fold ?? null);
     compactFoundRef.current =
       settingTitle || fold ? { title: settingTitle ?? null, fold } : null;
-    compactFocusRef.current = 'heading';
+    // Split, the row tapped is still there and keeps the focus; a result
+    // goes with its search, so the section's row takes it.
+    compactFocusRef.current = !split ? 'heading' : query ? id : null;
     setActive(id);
     setCompactPushed(true);
     if (query) changeQuery('');
@@ -1413,7 +1481,7 @@ export function SettingsPage({
   // whose sections all open one tap away, none of them shown beside it, so
   // it marks none: a tint left on the last section opened read as a second,
   // stuck selection beside the row under the finger.
-  const navCurrent = compact ? null : active;
+  const navCurrent = compact && !split ? null : active;
   const activeLabel =
     visibleSections.find((section) => section.id === active)?.label ??
     'Settings';
@@ -1422,22 +1490,32 @@ export function SettingsPage({
   // A search result tapped: its row brought into view in its section.
   useLayoutEffect(() => {
     const found = compactFoundRef.current;
-    if (!found || compactMode !== 'section') return;
+    if (!found || (compactMode !== 'section' && compactMode !== 'split'))
+      return;
     compactFoundRef.current = null;
     scrollRestoreRef.current = null;
-    revealSetting(contentRef.current, found.fold, found.title);
+    const content = contentRef.current;
+    if (!revealSetting(content, found)) return;
+    // The search is gone with the result list, so its mark goes too.
+    const timer = window.setTimeout(() => clearFoundSetting(content), 1600);
+    return () => window.clearTimeout(timer);
   }, [active, compactMode]);
-  // Desktop filters sections, not rows, so a match inside the open
-  // section's closed group would stay hidden: open the group and bring the
-  // match into view. A group the user then shuts stays shut until the
-  // search lands somewhere else.
+  // Desktop: the open section shows what the search found in it. A row's own
+  // name first, opening the closed group it sits in, then the first row that
+  // says the words. A group the user then shuts stays shut until the search
+  // lands somewhere else.
   const activeMeta = visibleSections.find((section) => section.id === active);
-  const desktopFound =
-    !compact && activeMeta
-      ? settingsFoldForQuery(activeMeta, query, rowContext)
-      : null;
-  const desktopFoundFold = desktopFound?.fold ?? null;
-  const desktopFoundTitle = desktopFound?.title ?? null;
+  const pickedTitle = picked?.id === active ? picked.title : null;
+  const desktopTitle =
+    pickedTitle ??
+    searchMatches.find((match) => match.id === active)?.titles[0] ??
+    null;
+  const desktopFold =
+    compact || !activeMeta
+      ? null
+      : pickedTitle !== null
+        ? settingsFoldOfSetting(activeMeta, pickedTitle)
+        : (settingsFoldForQuery(activeMeta, query, rowContext)?.fold ?? null);
   // The view Settings opened on (a reload restoring a search) keeps the
   // scroll it saved, so its group only opens again. Any change of section
   // or search after that reveals as usual.
@@ -1449,18 +1527,22 @@ export function SettingsPage({
   const restoring =
     openedView !== null &&
     openedView.active === active &&
-    openedView.query === query;
+    openedView.query === query &&
+    picked === null;
   useLayoutEffect(() => {
     if (!restoring) openedViewRef.current = null;
-    if (!desktopFoundFold) return;
+    if (compact) return;
+    if (!query.trim()) {
+      clearFoundSetting(contentRef.current);
+      return;
+    }
     if (!restoring) scrollRestoreRef.current = null;
     revealSetting(
       contentRef.current,
-      desktopFoundFold,
-      desktopFoundTitle,
+      { fold: desktopFold, title: desktopTitle, words: query },
       !restoring
     );
-  }, [active, desktopFoundFold, desktopFoundTitle, restoring]);
+  }, [active, compact, desktopFold, desktopTitle, picked, query, restoring]);
 
   useLayoutEffect(() => {
     const target = compactFocusRef.current;
@@ -1582,6 +1664,17 @@ export function SettingsPage({
       />
     </SettingRow>
   );
+  const controlsKeyboardGroup = (
+    <Group title="Keyboard" note="Pause while you type">
+      <KeymapEditor
+        overrides={settings.keymap.overrides}
+        confirmDestructive={settings.general.confirmDestructiveActions}
+        onChange={(overrides) =>
+          onChange({ ...settings, keymap: { overrides } })
+        }
+      />
+    </Group>
+  );
   // A device habit, like the layout: kept in this browser, never the
   // account. The buttons never grow for words.
   const controlsToolNamesRow = (
@@ -1606,7 +1699,7 @@ export function SettingsPage({
       ref={pageRef}
       className={`settings-page density-${settings.appearance.density}${
         compactMode ? ` is-compact-${compactMode}` : ''
-      }`}
+      }${split ? ' is-split' : ''}`}
       data-reduced-motion={settings.appearance.reducedMotion ? 'true' : 'false'}
       data-shell={compact ? 'compact' : undefined}
     >
@@ -1627,7 +1720,21 @@ export function SettingsPage({
               OpenZCAD <ChannelTag />
             </button>
           </div>
-          <nav>
+          <nav
+            onKeyDown={(event) => {
+              // With a search in the head, the arrows walk its results.
+              if (compact || !query.trim()) return;
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+              event.preventDefault();
+              const items = [...event.currentTarget.querySelectorAll('button')];
+              const at = items.indexOf(
+                document.activeElement as HTMLButtonElement
+              );
+              const next = items[at + (event.key === 'ArrowDown' ? 1 : -1)];
+              if (next) next.focus();
+              else if (event.key === 'ArrowUp') searchRef.current?.focus();
+            }}
+          >
             {visibleSections.map((section, index) => (
               <Fragment key={section.id}>
                 {section.group !== visibleSections[index - 1]?.group &&
@@ -1645,15 +1752,18 @@ export function SettingsPage({
                   data-section={compact ? section.id : undefined}
                   aria-current={navCurrent === section.id ? 'page' : undefined}
                   title={section.detail}
-                  onClick={() =>
-                    compact
-                      ? openCompactSection(section.id)
-                      : setActive(section.id)
-                  }
+                  onClick={() => {
+                    if (compact) {
+                      openCompactSection(section.id);
+                      return;
+                    }
+                    setPicked(null);
+                    setActive(section.id);
+                  }}
                 >
                   {SECTION_ICONS[section.id]}
                   <span>{SECTION_NAV_LABELS[section.id] ?? section.label}</span>
-                  {compact ? (
+                  {compact && !split ? (
                     <ChevronRight
                       className="settings-compact-chevron"
                       size={18}
@@ -1661,6 +1771,23 @@ export function SettingsPage({
                     />
                   ) : null}
                 </button>
+                {searchMatches
+                  .find((match) => match.id === section.id)
+                  ?.titles.map((title) => (
+                    <button
+                      key={title}
+                      type="button"
+                      className="settings-nav-match"
+                      aria-label={`${title}, ${section.label}`}
+                      title={title}
+                      onClick={() => {
+                        setPicked({ id: section.id, title });
+                        setActive(section.id);
+                      }}
+                    >
+                      <span>{title}</span>
+                    </button>
+                  ))}
               </Fragment>
             ))}
             {visibleSections.length === 0 && (
@@ -1719,10 +1846,14 @@ export function SettingsPage({
             {compactMode === 'section' ? activeLabel : 'Settings'}
           </h1>
           <span
+            ref={messageRef}
             className="settings-save-message"
+            data-tone={isRoutineSave(message) ? 'saved' : undefined}
             // Compact shows this line too; while a field's own alert says
             // what went wrong (a refused email code), it is not read again.
-            aria-live={compact && loginCodeError ? 'off' : 'polite'}
+            aria-live={
+              compact && (loginCodeError ?? loginEmailError) ? 'off' : 'polite'
+            }
             // Two lines of the head hold most messages; a longer one (an
             // outage, offline mode) is cut there, and reads whole on hover.
             title={message || undefined}
@@ -1732,6 +1863,7 @@ export function SettingsPage({
           <label className="settings-search">
             <Search size={14} aria-hidden="true" />
             <input
+              ref={searchRef}
               value={query}
               placeholder="Find a setting"
               aria-label="Find a setting"
@@ -1743,6 +1875,28 @@ export function SettingsPage({
                 if (event.key === 'Escape' && query) {
                   event.stopPropagation();
                   changeQuery('');
+                  return;
+                }
+                if (!query.trim()) return;
+                if (event.key === 'Enter') {
+                  // The first result: opened on the phone, and on the
+                  // desktop, where it already shows, its control takes focus.
+                  // The key is spent here: left to go on, it also pressed the
+                  // button that focus had just reached, and a search for
+                  // "sign out" signed out.
+                  event.preventDefault();
+                  const first = compactResults[0];
+                  if (first)
+                    openCompactSection(
+                      first.section.id,
+                      first.title ?? undefined
+                    );
+                  else focusFoundSetting(contentRef.current);
+                } else if (event.key === 'ArrowDown' && !compact) {
+                  event.preventDefault();
+                  pageRef.current
+                    ?.querySelector<HTMLElement>('.settings-nav nav button')
+                    ?.focus();
                 }
               }}
             />
@@ -2118,8 +2272,8 @@ export function SettingsPage({
                   {controlsMiddleDragRow}
                   {controlsOrbitRow}
                   {controlsZoomToPointerRow}
-                  {controlsTouchHistoryRow}
-                  {controlsPencilRow}
+                  {touchAvailable ? controlsTouchHistoryRow : null}
+                  {touchAvailable ? controlsPencilRow : null}
                   {controlsToolNamesRow}
                 </Group>
               )}
@@ -2127,14 +2281,13 @@ export function SettingsPage({
                   one thing per context (C is Cylinder in the workspace and
                   Circle in a sketch); the editor's groups are those contexts.
                   The overrides follow the account, never a project. */}
-              <Group title="Keyboard" note="Pause while you type">
-                <KeymapEditor
-                  overrides={settings.keymap.overrides}
-                  onChange={(overrides) =>
-                    onChange({ ...settings, keymap: { overrides } })
-                  }
-                />
-              </Group>
+              {keyboardFolded ? (
+                <MoreGroups title="Keyboard shortcuts">
+                  {controlsKeyboardGroup}
+                </MoreGroups>
+              ) : (
+                controlsKeyboardGroup
+              )}
               {/* A 3D mouse and the fixed-key reference are for few
                   people, so they fold under one line at the foot. */}
               <MoreGroups title="3D mouse and key reference">
@@ -2433,7 +2586,15 @@ export function SettingsPage({
                 onChange={patchAssistant}
               />
 
-              <LiveAgentSessionList />
+              <LiveAgentSessionList
+                signedIn={session !== null}
+                signInAvailable={signInOffered(
+                  authConfig,
+                  authConfigStatus,
+                  desktopApp || iosApp
+                )}
+                workspaceOpen={workspaceOpen}
+              />
 
               {assistantPersonalRowsShown(settings.assistant) ? (
                 <>
@@ -2738,10 +2899,13 @@ export function SettingsPage({
                 <ShieldCheck size={14} aria-hidden="true" />
                 <span>
                   Raw STEP files and meshes are never sent.
-                  <MoreText summary="What is sent">
-                    The assistant receives feature history, model summaries,
-                    your selection, and attachments you choose to send.
-                  </MoreText>
+                  {/* The built-in assistant's data card says this itself. */}
+                  {assistantPersonalRowsShown(settings.assistant) ? (
+                    <MoreText summary="What is sent">
+                      The assistant receives feature history, model summaries,
+                      your selection, and attachments you choose to send.
+                    </MoreText>
+                  ) : null}
                 </span>
               </div>
             </Section>
@@ -3201,7 +3365,10 @@ export function SettingsPage({
                                           response.challengeId
                                         );
                                       })
-                                      .catch(() => {
+                                      .catch((error: unknown) => {
+                                        setLoginCodeError(
+                                          codeNotSentMessage(error)
+                                        );
                                         if (qaTurnstileBypass)
                                           setQaBypassRefused(true);
                                       })
@@ -3225,6 +3392,7 @@ export function SettingsPage({
                           className="settings-auth-form"
                           onSubmit={(event) => {
                             event.preventDefault();
+                            setLoginEmailError(null);
                             void onRequestLoginCode(
                               loginEmail.trim(),
                               loginSecurityToken
@@ -3232,7 +3400,8 @@ export function SettingsPage({
                               .then((response) =>
                                 setLoginChallengeId(response.challengeId)
                               )
-                              .catch(() => {
+                              .catch((error: unknown) => {
+                                setLoginEmailError(codeNotSentMessage(error));
                                 if (qaTurnstileBypass) setQaBypassRefused(true);
                               })
                               .finally(() => {
@@ -3245,7 +3414,10 @@ export function SettingsPage({
                             <strong>Email sign-in</strong>
                             <small>
                               No password. We email you a code.{' '}
-                              <ExternalAnchor href={privacyPolicyHref()}>
+                              <ExternalAnchor
+                                className="settings-auth-policy"
+                                href={privacyPolicyHref()}
+                              >
                                 Privacy policy
                               </ExternalAnchor>
                             </small>
@@ -3259,19 +3431,39 @@ export function SettingsPage({
                                 filling it. "username" is the token they fill
                                 a saved login's address into. */}
                               <input
+                                ref={setLoginEmailField}
                                 type="email"
                                 name="email"
+                                aria-invalid={
+                                  loginEmailError ? true : undefined
+                                }
+                                aria-describedby={
+                                  loginEmailError
+                                    ? 'settings-login-email-error'
+                                    : undefined
+                                }
                                 value={loginEmail}
                                 autoComplete="username"
                                 autoCapitalize="none"
                                 spellCheck={false}
                                 aria-label="Email address"
                                 placeholder="you@example.com"
-                                onChange={(event) =>
-                                  setLoginEmail(event.target.value)
-                                }
+                                onChange={(event) => {
+                                  setLoginEmailError(null);
+                                  setLoginEmail(event.target.value);
+                                }}
                               />
                             </label>
+                            {loginEmailError ? (
+                              <small
+                                id="settings-login-email-error"
+                                className="settings-field-error has-glyph"
+                                role="alert"
+                              >
+                                <TriangleAlert size={13} aria-hidden="true" />
+                                {loginEmailError}
+                              </small>
+                            ) : null}
                             {qaTurnstileBypass ? (
                               <small role="status">
                                 QA security check enabled for this browser.
@@ -3437,9 +3629,7 @@ export function SettingsPage({
                   hint={
                     // The app's own words for where its records live: Saving
                     // and Activity log say the same (iPhone audit #8).
-                    nativeApp
-                      ? 'Stays on this device until you empty Trash.'
-                      : 'Stays in this browser until you empty Trash.'
+                    `Stays ${hostWords().place} until you empty Trash.`
                   }
                   details={
                     session
@@ -3472,7 +3662,6 @@ export function SettingsPage({
           {active === 'activity' && sectionShown && (
             <ActivityLogSettings
               confirmDestructive={settings.general.confirmDestructiveActions}
-              nativeApp={nativeApp}
             />
           )}
 
@@ -3660,7 +3849,7 @@ export function SettingsPage({
                     type="button"
                     onClick={onReset}
                   >
-                    <RefreshCcw size={14} aria-hidden="true" />
+                    <RotateCcw size={14} aria-hidden="true" />
                     Reset settings
                   </button>
                 </SettingRow>

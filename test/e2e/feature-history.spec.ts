@@ -108,7 +108,7 @@ test('explains a failed downstream edit and opens the exact feature for repair',
   await page
     .locator('.feature-row-main', { hasText: 'Base corner fillets' })
     .click();
-  await expect(chip).toHaveText(`R ${originalRadius} mm`);
+  await expect(chip).toHaveText(`Radius ${originalRadius} mm`);
   expect(errors).toEqual([]);
 });
 
@@ -288,6 +288,29 @@ test('asks before resuming a suppressed row that an edit since breaks', async ({
     .click();
   await expect(fillets).toContainText('suppressed');
   expect(errors).toEqual([]);
+});
+
+/** The refusal behind the question is the dialog's to say, once. */
+test('leaves no warning behind when suppressing with dependents is cancelled', async ({
+  page
+}) => {
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Heat Sink/ }).click();
+  await expectBodyCount(page, 1);
+  const base = page.locator('.feature-row', { hasText: /^Extrude base/ });
+  await base.hover();
+  await base
+    .getByRole('button', { name: 'Suppress Extrude base', exact: true })
+    .click();
+  const dialog = page.getByRole('alertdialog', {
+    name: 'Suppress “Extrude base”?'
+  });
+  await expect(dialog).toBeVisible({ timeout: 30_000 });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toBeHidden();
+  await expect(base).not.toContainText('suppressed');
+  await expect(page.locator('.workspace-toast:not(.hidden)')).toHaveCount(0);
 });
 
 /**
@@ -519,6 +542,7 @@ test('undo inside a text field edits the text, not the document', { tag: '@ci-sm
   await expect(rows.first()).toBeVisible();
   const featureCount = await rows.count();
   expect(featureCount).toBeGreaterThan(0);
+  await page.getByRole('button', { name: 'Add parameter' }).click();
   const name = page.getByRole('textbox', { name: 'New parameter name' });
   await name.click();
   await name.pressSequentially('abc');

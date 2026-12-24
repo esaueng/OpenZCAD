@@ -13,7 +13,7 @@ import { trackDetail } from './analytics';
 import type { FileImportHost } from './fileImportRun';
 
 import { exportFileStem } from './model';
-import { describeProjectImportFailure } from './plainFailure';
+import { describeProjectImportFailure } from './importFailureText';
 import { projectInsertLayout, projectInsertLeftOut } from './projectInsert';
 import {
   INSERT_DESTINATION_CHANGED,

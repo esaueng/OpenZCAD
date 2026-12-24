@@ -158,6 +158,9 @@ test(
     // Tweak's bar (which sits outside the viewer), not over the model.
     await expectBesideDisplayButton(page, panel);
     await page.getByRole('button', { name: 'Tweak', exact: true }).click();
+    // Tweak's bar holds Undo and Redo too, so its Display button is lower:
+    // with Details open the card would end at the stage's foot instead.
+    await panel.getByText('Details', { exact: true }).click();
     await expectBesideDisplayButton(page, panel);
 
     // Off from the panel: the overlay goes with it.

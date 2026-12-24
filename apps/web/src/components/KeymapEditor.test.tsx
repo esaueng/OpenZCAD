@@ -1,4 +1,12 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { KeymapOverrides } from '@openzcad/shared';
@@ -44,9 +52,7 @@ describe('KeymapEditor', () => {
     );
     expect(onChange).toHaveBeenLastCalledWith({ 'view-grid': ['H'] });
     expect(within(row('view-grid')).getByText('H')).toBeInTheDocument();
-    expect(
-      screen.getByText('1 command has a custom shortcut.')
-    ).toBeInTheDocument();
+    expect(screen.getByText('1 customized')).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole('button', { name: 'Reset Toggle the grid' })
@@ -81,7 +87,7 @@ describe('KeymapEditor', () => {
     ).toHaveFocus();
   });
 
-  it('refuses a taken key and names the command holding it', () => {
+  it('refuses a taken key, names the command holding it, and moves it on Replace', () => {
     const onChange = vi.fn();
     render(<Harness onChange={onChange} />);
     const add = screen.getByRole('button', {
@@ -90,11 +96,93 @@ describe('KeymapEditor', () => {
     fireEvent.click(add);
     fireEvent.keyDown(add, { key: 'f', code: 'KeyF' });
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'F is already Fit view. Remove it there first.'
+      'F is used by Fit view.'
     );
     expect(onChange).not.toHaveBeenCalled();
     // Still listening: the refusal is not the end of the capture.
     expect(add).toHaveAttribute('aria-pressed', 'true');
+
+    // One change for both commands, so neither is saved half moved.
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Replace: use it for Toggle the grid'
+      })
+    );
+    expect(onChange).toHaveBeenCalledOnce();
+    expect(onChange).toHaveBeenCalledWith({
+      'view-fit': [],
+      'view-grid': ['G', 'F']
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(add).toHaveAttribute('aria-pressed', 'false');
+    expect(within(row('view-fit')).getByText('Unassigned')).toBeInTheDocument();
+  });
+
+  it('names every command Replace takes the key from', () => {
+    // M is Measure in View and Move in Build; Front view answers in both, so
+    // Replace takes it from each. Only the first was named.
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const add = screen.getByRole('button', {
+      name: 'Add a shortcut for Front view'
+    });
+    fireEvent.click(add);
+    fireEvent.keyDown(add, { key: 'm', code: 'KeyM' });
+    expect(within(row('view-front')).getByRole('alert')).toHaveTextContent(
+      'M is used by Measure and Move.'
+    );
+    fireEvent.click(
+      within(row('view-front')).getByRole('button', { name: /^Replace/ })
+    );
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({
+      'view-measure': [],
+      'tool-transform': [],
+      'view-front': ['1', 'M']
+    });
+  });
+
+  it('names every command holding a default that Reset would take back', () => {
+    const onChange = vi.fn();
+    render(
+      <KeymapEditor
+        overrides={{
+          'view-fit': ['J'],
+          'view-measure': ['M', 'F'],
+          'tool-transform': ['F']
+        }}
+        onChange={onChange}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Fit view' }));
+    expect(within(row('view-fit')).getByRole('alert')).toHaveTextContent(
+      'F is used by Measure and Move.'
+    );
+    fireEvent.click(
+      within(row('view-fit')).getByRole('button', { name: /^Replace/ })
+    );
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ 'tool-transform': [] });
+  });
+
+  it('keeps the focus on the row when Replace is pressed from the keyboard', async () => {
+    // Replace goes with the refusal it answers, and focus fell to <body>.
+    const user = userEvent.setup();
+    render(<Harness onChange={vi.fn()} />);
+    const add = screen.getByRole('button', {
+      name: 'Add a shortcut for Toggle the grid'
+    });
+    add.focus();
+    await user.keyboard('{Enter}');
+    await user.keyboard('f');
+    await user.tab({ shift: true });
+    // The grid's own G sits between them.
+    const replace = within(row('view-grid')).getByRole('button', {
+      name: /^Replace/
+    });
+    while (document.activeElement !== replace) await user.tab({ shift: true });
+    await user.keyboard('{Enter}');
+    expect(within(row('view-grid')).getByText('F')).toBeInTheDocument();
+    expect(add).toHaveFocus();
+    expect(add).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('refuses a key the command already has', () => {
@@ -149,7 +237,7 @@ describe('KeymapEditor', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset Fit view' }));
     expect(within(row('view-fit')).getByRole('alert')).toHaveTextContent(
-      'F is already Front view. Remove it there first.'
+      'F is used by Front view.'
     );
     expect(onChange).not.toHaveBeenCalled();
     expect(
@@ -179,11 +267,16 @@ describe('KeymapEditor', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(within(row('view-fit')).getByText('J')).toBeInTheDocument();
     expect(within(row('view-fit')).getByRole('alert')).toHaveTextContent(
-      'F is already Front view.'
+      'F is used by Front view.'
     );
+    // Replace finishes the reset: the default comes back from its holder.
+    fireEvent.click(
+      within(row('view-fit')).getByRole('button', { name: /^Replace/ })
+    );
+    expect(onChange).toHaveBeenCalledWith({});
   });
 
-  it('resets every shortcut at once', () => {
+  it('asks before it resets every shortcut at once', async () => {
     const onChange = vi.fn();
     render(
       <KeymapEditor
@@ -191,13 +284,69 @@ describe('KeymapEditor', () => {
         onChange={onChange}
       />
     );
+    expect(screen.getByText('2 customized')).toBeInTheDocument();
+    const reset = screen.getByRole('button', { name: 'Reset all shortcuts' });
+    fireEvent.click(reset);
+    const dialog = screen.getByRole('alertdialog', {
+      name: 'Reset 2 custom shortcuts?'
+    });
     expect(
-      screen.getByText('2 commands have a custom shortcut.')
-    ).toBeInTheDocument();
+      within(dialog).getByRole('button', { name: 'Cancel' })
+    ).toHaveFocus();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(onChange).not.toHaveBeenCalled();
+
+    fireEvent.click(reset);
+    fireEvent.click(screen.getByRole('button', { name: 'Reset shortcuts' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({}));
+  });
+
+  it('resets at once where destructive actions are not confirmed', async () => {
+    const onChange = vi.fn();
+    render(
+      <KeymapEditor
+        overrides={{ 'view-grid': ['H'] }}
+        confirmDestructive={false}
+        onChange={onChange}
+      />
+    );
     fireEvent.click(
       screen.getByRole('button', { name: 'Reset all shortcuts' })
     );
-    expect(onChange).toHaveBeenCalledWith({});
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({}));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('filters the commands by name or by the key they answer to', () => {
+    const outside = vi.fn();
+    render(<Harness onChange={vi.fn()} />);
+    const filter = screen.getByRole('searchbox', { name: 'Filter commands' });
+    const shown = () =>
+      [...document.querySelectorAll('[data-keymap-command]')].map((element) =>
+        element.getAttribute('data-keymap-command')
+      );
+    const all = shown().length;
+
+    fireEvent.change(filter, { target: { value: 'fit v' } });
+    expect(shown()).toEqual(['view-fit']);
+    expect(screen.getByText('1 command')).toBeInTheDocument();
+
+    fireEvent.change(filter, { target: { value: 'ctrl+k' } });
+    expect(shown()).toEqual(['command-palette']);
+
+    fireEvent.change(filter, { target: { value: 'nothing here' } });
+    expect(shown()).toEqual([]);
+    expect(
+      screen.getByText('No command matches “nothing here”.')
+    ).toBeInTheDocument();
+
+    // Escape clears the filter first; Settings closes on the next one.
+    window.addEventListener('keydown', outside);
+    fireEvent.keyDown(filter, { key: 'Escape' });
+    window.removeEventListener('keydown', outside);
+    expect(shown()).toHaveLength(all);
+    expect(outside).not.toHaveBeenCalled();
   });
 
   it('shows saved shortcuts as assigned and newly conflicting defaults as unassigned', () => {

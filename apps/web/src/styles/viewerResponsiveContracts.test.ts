@@ -98,14 +98,11 @@ describe('the instrument rail over the cube', () => {
     expect(phoneCube).toMatch(
       /bottom:[^;]*var\(--workspace-guidance-h, 0px\)[^;]*var\(--status-row-h\)/
     );
-    // Off the corner, narrow and short, the cube is nearer the row's centre.
-    const narrow = media(
-      css,
-      '(min-width: 521px) and (max-width: 960px) and (max-height: 657px)'
-    );
+    // On an iPad held upright the card hid all but the cube's top edge.
+    const narrow = media(css, '(min-width: 521px) and (max-width: 960px)');
     expect(narrow).toMatch(/--stage-corner-h:[^;]*var\(--status-row-h\)/);
     expect(narrow.slice(narrow.indexOf(CUBE))).toMatch(
-      /bottom:[^;]*var\(--status-row-h\)/
+      /bottom:[^;]*var\(--workspace-guidance-h, 0px\)[^;]*var\(--status-row-h\)/
     );
   });
 });
@@ -226,8 +223,23 @@ describe('a refusal in the command strip (F014)', () => {
     expect(rules(css, '.in-place-command-hint').join('\n')).toMatch(
       /white-space:\s*normal/
     );
-    expect(rules(css, '.in-place-command-hint').join('\n')).toMatch(
-      /flex:\s*1 0 100%/
+  });
+
+  // The bar was one wrapping row: a long hint, or a third tool beside
+  // Options, dropped Done to a second row, at another place on screen.
+  it('keeps the buttons on a row of their own, Done at its end', () => {
+    expect(rules(css, '.in-place-command').join('\n')).toMatch(
+      /flex-direction:\s*column/
+    );
+    const actions = rules(css, '.in-place-command-actions').join('\n');
+    expect(actions).toMatch(/display:\s*flex/);
+    expect(actions).not.toMatch(/flex-wrap/);
+    expect(rules(css, '.in-place-command-finish').join('\n')).toMatch(
+      /margin-left:\s*auto/
+    );
+    // One width for every step, so its end does not travel with the words.
+    expect(rules(css, '.in-place-command').join('\n')).toMatch(
+      /(^|\s)width:\s*min\(/
     );
   });
 });
@@ -300,6 +312,22 @@ describe('the empty stage while a file comes in', () => {
 });
 
 describe('the notice lane beside the cube (#2608)', () => {
+  it('gives a line of text the room up to the cube, on the bar’s centre', () => {
+    // The card's lane keeps 44px from the cube; at 1280px that left a status
+    // 248px, and "Parameter Depth was not changed." lost its last words.
+    const css = sheet('quiet-stage.css');
+    const at = css.search(
+      /\.viewer-area :is\(\.workspace-toast, \.toast\) \{\s*--notice-end:\s*max\(\s*var\(--lane-right\),\s*calc\(\s*var\(--lane-end\) - var\(--right-peek-w, 0px\) \+ var\(--cube-size\) \+ 12px\s*\)\s*\)/
+    );
+    expect(at).toBeGreaterThan(-1);
+    const query = css.lastIndexOf('@media', at);
+    expect(css.slice(query, css.indexOf('{', query))).toBe(
+      '@media (min-width: 961px) '
+    );
+    // After the rule that works the lane out, whose specificity it shares.
+    expect(at).toBeGreaterThan(css.indexOf('--notice-centred-left: max('));
+  });
+
   it('ends the lane before the corner cube past 960px, keeping its centre', () => {
     // The import card, wider than the search bar, ran over the cube's
     // top-front-left corner at 1024 × 768. The lane's end takes the cube's

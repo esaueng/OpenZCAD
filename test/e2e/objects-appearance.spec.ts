@@ -100,9 +100,9 @@ for (const width of [1440, 390]) {
       await expect(
         page.getByRole('region', { name: 'Feature inspector' })
       ).toHaveCount(0);
-      await editor.getByRole('button', { name: 'Use color #5f8fe8' }).click();
+      await editor.getByRole('button', { name: 'Use color Blue' }).click();
       await expect(swatch).toHaveCSS('--body-color', '#5f8fe8');
-      const hex = editor.getByRole('textbox', { name: 'hex', exact: true });
+      const hex = editor.getByRole('textbox', { name: 'Hex', exact: true });
       await hex.fill('#a78bfa');
       await hex.press('Enter');
       await expect(swatch).toHaveCSS('--body-color', '#a78bfa');

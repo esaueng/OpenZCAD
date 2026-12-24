@@ -597,10 +597,10 @@ export const ANNOTATION_TOOL_LABELS: Readonly<
   'three-point-angle': '3-point angle',
   chamfer: 'Chamfer',
   note: 'Note',
-  'center-mark': 'Centre mark',
+  'center-mark': 'Center mark',
   'intersection-mark': 'Intersection mark',
-  centerline: 'Centreline',
-  'circle-centerline': 'Circular centreline',
+  centerline: 'Centerline',
+  'circle-centerline': 'Circular centerline',
   balloon: 'Balloon',
   'parts-list': 'Parts list',
   'hole-table': 'Hole table',
@@ -656,21 +656,21 @@ export function annotationToolHint(tool: AnnotationTool): string {
     case 'note':
       return 'Note: pick an edge for its leader, or click empty paper to place it.';
     case 'distance':
-      return `Distance: pick ${(tool.targets ?? []).length === 0 ? 'what it measures from' : 'what it measures to'}: a straight edge or centreline (away from its ends), a circle, an edge end or a mark.`;
+      return `Distance: pick ${(tool.targets ?? []).length === 0 ? 'what it measures from' : 'what it measures to'}: a straight edge or centerline (away from its ends), a circle, an edge end or a mark.`;
     case 'center-mark':
-      return 'Centre mark: pick a circle or arc seen face-on.';
+      return 'Center mark: pick a circle or arc seen face-on.';
     case 'intersection-mark':
       return tool.edges.length === 0
         ? 'Intersection mark: pick the first straight edge.'
         : 'Intersection mark: pick the second straight edge; the mark sits where their lines cross.';
     case 'centerline':
       return tool.edges.length === 1
-        ? 'Centreline: pick the second straight edge, parallel to the first; the line runs midway between them.'
+        ? 'Centerline: pick the second straight edge, parallel to the first; the line runs midway between them.'
         : tool.points.length === 1
-          ? 'Centreline: pick the second point (an edge end, circle or mark).'
-          : 'Centreline: pick a point (an edge end, circle or mark), or a straight edge to run midway between two.';
+          ? 'Centerline: pick the second point (an edge end, circle or mark).'
+          : 'Centerline: pick a point (an edge end, circle or mark), or a straight edge to run midway between two.';
     case 'circle-centerline':
-      return `Circular centreline: pick point ${tool.points.length + 1} of 3 (an edge end, circle or mark).`;
+      return `Circular centerline: pick point ${tool.points.length + 1} of 3 (an edge end, circle or mark).`;
     case 'balloon':
       return 'Balloon: pick an edge of an assembly part for its leader.';
     case 'parts-list':
@@ -680,7 +680,7 @@ export function annotationToolHint(tool: AnnotationTool): string {
         ? 'Hole table: click where its top-left corner goes.'
         : 'Hole table: click the view whose holes it lists, one that looks down them.';
     case 'image':
-      return 'Image: click where its centre goes.';
+      return 'Image: click where its center goes.';
     case 'datum-feature':
       return 'Datum feature: pick the edge of the datum surface, or a size dimension (or its frame) to attach it to.';
     case 'feature-control-frame':

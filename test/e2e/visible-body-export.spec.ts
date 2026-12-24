@@ -139,7 +139,7 @@ test('STEP and every mesh format export only visible result bodies through hide,
   });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await createProject(page, document.name);
-  await expect(page).toHaveTitle('OpenZCAD');
+  await expect(page).toHaveTitle(`${document.name} · OpenZCAD`);
   await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
   await expect(page.getByRole('region', { name: '3D viewport' })).toBeVisible();
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
@@ -257,7 +257,11 @@ test('STEP and every mesh format export only visible result bodies through hide,
 
   // Parameter-off bodies use the same scope count and recovery as local eyes.
   await expect(fileMenu).not.toHaveAttribute('open');
-  await page.getByLabel('New parameter type').selectOption('toggle');
+  // The form folds away once there is a parameter.
+  await page
+    .getByRole('button', { name: 'Add parameter', exact: true })
+    .click();
+  await page.getByRole('radio', { name: 'On/off' }).click();
   await page.getByLabel('New parameter name').fill('show_parts');
   for (const name of ['Plate', 'Upper']) {
     await page.getByRole('checkbox', { name, exact: true }).check();

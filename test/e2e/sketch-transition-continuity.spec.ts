@@ -109,7 +109,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
         contentType: 'image/png'
       });
       await page
-        .getByRole('button', { name: 'Finish Sketch', exact: true })
+        .getByRole('button', { name: 'Finish sketch', exact: true })
         .click();
       await expect(
         page.getByRole('toolbar', { name: 'Sketch tools' })

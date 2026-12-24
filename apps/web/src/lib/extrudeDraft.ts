@@ -19,6 +19,7 @@ import type {
   UnitSystem
 } from '@openzcad/shared';
 import type { ExtrudeChoice } from './extrudeInference';
+import { NONZERO_DISTANCE } from './keypad';
 import { paramValueText, previewExpression } from './model';
 
 /**
@@ -457,6 +458,13 @@ export function extrudeNeedsTarget(choice: ExtrudeChoice): boolean {
   );
 }
 
+/** Said where the target would be picked, with no other body in the model. */
+export function extrudeNoTargetText(
+  operation: ExtrudeChoice['operation']
+): string {
+  return `No other body to ${operation === 'cut' ? 'cut' : operation === 'add' ? 'add to' : 'intersect'}`;
+}
+
 /** The choice with `operation` picked, keeping (or guessing) its target. */
 export function extrudeChoiceWith(
   choice: ExtrudeChoice,
@@ -645,9 +653,7 @@ export function extrudeDraftRefusal(
       return `Distance: ${distance.text}.`;
     }
     if (distance.value === 0) {
-      return distanceEdited
-        ? 'Distance cannot be zero — a zero-distance extrude builds no solid.'
-        : '';
+      return distanceEdited ? `${NONZERO_DISTANCE}.` : '';
     }
     if (!draft.symmetric) {
       const back = previewExpression(
@@ -675,7 +681,9 @@ export function extrudeDraftRefusal(
     const targetBodyId =
       'targetBodyId' in draft.choice ? draft.choice.targetBodyId : undefined;
     if (!ctx.bodies.some((body) => body.bodyId === targetBodyId)) {
-      return 'Select a target before applying.';
+      return ctx.bodies.length === 0
+        ? `${extrudeNoTargetText(draft.choice.operation)}. Choose New body instead.`
+        : 'Select a target before applying.';
     }
     if (throughAll) {
       const also = extrudeAlsoTargets(draft.choice);

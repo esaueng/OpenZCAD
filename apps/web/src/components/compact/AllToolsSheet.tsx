@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import {
   allToolsLead,
   allToolsSections,
-  compactToolLabel
+  toolTileLabel
 } from '../../lib/compactTray';
 import {
   TOOL_META,
@@ -32,8 +32,7 @@ export function AllToolsSheet({
 }) {
   const [query, setQuery] = useState('');
   const [reason, showReason, reasonTurn] = useTrayReason();
-  // The group the refused tile was tapped in. A recent tool stands in its
-  // own group as well; the reason goes under the tile that was tapped.
+  // The group the refused tile was tapped in: the reason goes under it.
   const [reasonSection, setReasonSection] = useState<string | null>(null);
   const reasonRef = useRef<HTMLParagraphElement | null>(null);
   useEffect(() => {
@@ -101,7 +100,7 @@ export function AllToolsSheet({
                       {TOOL_META[tool].icon}
                     </span>
                     <span className="compact-tool-label" aria-hidden="true">
-                      {compactToolLabel(tool)}
+                      {toolTileLabel(tool)}
                     </span>
                   </button>
                 </li>

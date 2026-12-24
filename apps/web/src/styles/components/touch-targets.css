@@ -46,6 +46,7 @@
     .start-account-action,
     .start-tile-select,
     .start-tile-action,
+    .start-folders-new,
     .workspace-toast-body,
     .workspace-hint-help summary,
     .command-bar-attach,
@@ -71,6 +72,7 @@
     .start-account-action,
     .start-tile-select,
     .start-tile-action,
+    .start-folders-new,
     .workspace-toast-body,
     .workspace-hint-help summary,
     .command-bar-attach,
@@ -112,7 +114,11 @@
 
   .start-shelf-tabs button,
   .start-about-button,
+  .settings-auth-controls input,
+  .settings-auth-controls > .primary,
+  .start-folder-link,
   .about-close,
+  .shortcuts-header .icon-button,
   .about-tabs button,
   .start-layout-button,
   .view-mode-button,
@@ -150,6 +156,8 @@
   .palette-row,
   .assistant-suggestion,
   .assistant-verified-action,
+  .assistant-card button,
+  .assistant-link,
   .assistant-panel summary,
   .settings-head .settings-search {
     min-height: 44px;
@@ -163,6 +171,30 @@
     align-items: center;
     min-width: 44px;
     min-height: 44px;
+  }
+
+  /* In a sentence it reaches past its line instead: drawn that tall it
+     pushed the lines around it apart. */
+  :is(p, .settings-auth-form small, .cloud-deletion-confirmation > span)
+    .private-text {
+    margin-block: -12px;
+  }
+
+  /* A typed answer takes its own line under the choices, as tall as they
+     are. */
+  .assistant-chip-input {
+    flex: 1 0 100%;
+  }
+
+  .assistant-chip-input input {
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+  }
+
+  /* Hints for a keyboard that is not there. */
+  .assistant-card.proposal .assistant-card-actions kbd {
+    display: none;
   }
 
   /* Rows that hold a 44 px control. */
@@ -196,9 +228,10 @@
     min-height: 44px;
   }
 
-  /* The brand's reach would end on the project name 7 px away. */
+  /* The brand's reach would end on the project name 7 px away, whose own
+     button starts another 5 px nearer. */
   .topbar button.brand {
-    margin-right: 5px;
+    margin-right: 10px;
   }
 
   /* The settings fields share two columns; Ø and R keep 44 px each. */
@@ -236,6 +269,15 @@
     box-shadow: none;
     opacity: 1;
     pointer-events: auto;
+  }
+
+  /* Without its card the strip stands on a chosen row's accent. */
+  .measurement-row.active .measurement-row-actions {
+    color: var(--color-on-accent);
+  }
+
+  .measurement-row.active .measurement-row-actions button:focus-visible {
+    outline-color: currentcolor;
   }
 
   /* The field inside the bar's 1px border is the 44 px target. */
@@ -302,6 +344,583 @@
   }
 }
 
+/* ── The regular workspace on a tablet ───────────────────────
+   An iPad opens in the desktop's own layout, so everything a finger has to
+   hit there is sized here: the modes, a panel's header and rows, Assemble,
+   Draw and the sketch relations stood at 24 to 32 px (J4). A phone on its
+   side (540 px and under) has no height for 44 px rows and keeps its own. */
+
+@media (pointer: coarse) {
+  /* The modes share the top bar's height with the islands beside them, and
+     nothing stands within 8 px above or below: they reach up and down, and
+     are drawn wide enough across. */
+  .mode-switch-option {
+    position: relative;
+    min-width: 44px;
+  }
+
+  .mode-switch-option::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2)) 0;
+  }
+
+  /* A dialog's or a form's buttons. */
+  .primary,
+  .secondary,
+  .setting-control .secondary,
+  .settings-token-control .secondary,
+  .danger-ghost,
+  .context-menu-item,
+  .settings-nav nav button,
+  .setting-control :is(select, input:not([type='checkbox'])),
+  .drawing-sheet-item,
+  .drawing-sheet-tab,
+  .drawing-sheet-list-button,
+  .drawing-sheet-list-item {
+    min-height: 44px;
+  }
+
+  /* Dialog buttons whose own rules size them for a mouse. */
+  .sharing-tab,
+  .sharing-invite .primary,
+  .sharing-verify,
+  .sharing-confirm-actions .secondary,
+  .sharing-leave-button,
+  .sharing-footer-action,
+  .sharing-row-action,
+  .share-link-card-actions > .secondary,
+  .share-link-copy-main:is(.primary, *),
+  .share-link-copy-caret:is(.primary, *),
+  .share-link-copy-menu > button,
+  .project-properties-message .secondary,
+  .export-dialog-quality header button,
+  .export-dialog-overlimit-actions button {
+    min-height: 44px;
+  }
+
+  /* A search's results in Settings' column stand directly on each other. The
+     class outweighs the section rows' rule above, so it has its own. */
+  .settings-nav nav button.settings-nav-match {
+    min-height: 44px;
+    padding-block: 12px;
+  }
+
+  .share-link-copy-caret {
+    width: 44px;
+    justify-content: center;
+  }
+
+  /* Over the gap beside it, so the row still fits one line on a phone. */
+  .sharing-row-icon {
+    width: 44px;
+    margin-inline: -8px;
+  }
+
+  .sharing-list > li:has(> .sharing-verify) > .sharing-row-text {
+    flex-basis: 5rem;
+  }
+
+  /* A link or a fold on a line of its own reaches into the space around it,
+     which holds nothing to press, instead of opening a gap in the copy. */
+  .encryption-link-button,
+  .settings-auth-link,
+  .settings-more > summary,
+  .failure-details > summary,
+  .convert-units-expressions > summary {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    margin-block: -10px;
+  }
+
+  .drawing-zoom-button,
+  .drawing-sheet-new,
+  .modal-backdrop .icon-button {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .drawing-sheet-tab-rename {
+    min-height: 44px;
+  }
+
+  /* A choice in a dialog is its whole row. */
+  .export-dialog-option {
+    min-height: 46px;
+    align-items: center;
+  }
+
+  .export-dialog-option + .export-dialog-option {
+    margin-top: calc(-1 * var(--sp-2));
+  }
+
+  /* Two to a row, so the grid's own gap closes instead: the pull above
+     lifted every choice but the first off its neighbour's line. */
+  .export-dialog-extras {
+    row-gap: 0;
+  }
+
+  .export-dialog-extras > .export-dialog-option {
+    margin-top: 0;
+  }
+
+  .export-dialog-custom:has(> input[type='checkbox']) {
+    min-height: 44px;
+  }
+
+  .export-dialog-presets button,
+  .export-dialog-quality header button,
+  .modal-backdrop
+    :is(
+      select,
+      input:not(
+        [type='checkbox'],
+        [type='radio'],
+        [type='range'],
+        [type='color']
+      )
+    ) {
+    min-height: 44px;
+  }
+
+  /* 44 px inside its border. */
+  .export-dialog-presets button {
+    min-height: 46px;
+  }
+
+  /* Project properties' (i) and Copy sit in lines of text: they reach, from
+     rows tall enough that no two meet. */
+  .modal-backdrop
+    :is(.project-properties-note-toggle, .project-properties-id .icon-button) {
+    position: relative;
+    min-width: 0;
+    width: 24px;
+    height: 24px;
+  }
+
+  :is(
+    .project-properties-note-toggle,
+    .project-properties-id .icon-button
+  )::after {
+    content: '';
+    position: absolute;
+    inset: -11px;
+  }
+
+  .project-properties-list > div {
+    min-height: 46px;
+    align-content: center;
+    align-items: center;
+  }
+
+  /* A palette's swatches keep their size, each in the middle of its own
+     44 px cell. */
+  .color-picker-presets,
+  .object-appearance .color-picker-presets {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, 44px);
+    grid-auto-rows: 44px;
+    gap: 0;
+    place-items: center;
+  }
+
+  .color-picker-presets button {
+    position: relative;
+    width: 28px;
+    height: 28px;
+  }
+
+  .color-picker-presets button::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+
+  .color-picker-hex input {
+    height: 44px;
+  }
+
+  .appearance-reset {
+    min-height: 44px;
+  }
+}
+
+@media (pointer: coarse) and (min-height: 541px) {
+  .model-panel-header {
+    height: 44px;
+    padding: 0;
+  }
+
+  /* View's and Tweak's panels clip where the header begins: its button's
+     44 px and the rule beneath it. */
+  :is(.view-flyouts, .tweak-flyouts) .model-panel-header {
+    height: 45px;
+  }
+
+  .model-panel-action,
+  button.model-panel-grip,
+  .model-panel-header > .history-find-toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* History's two tools leave its title 57 px: the glyph and the count give
+     way to the name, as they do in a narrow column. */
+  .model-panel-header:has(> .history-find-toggle) .model-panel-count,
+  .model-panel-header:has(> .history-find-toggle) > .model-panel-icon {
+    display: none;
+  }
+
+  /* A parameter: its value a finger tall, its type a picker of the same
+     size, and what it can do in the menu at the row's end. */
+  .model-panel :is(.param-row, .param-clearance) {
+    grid-template-columns: minmax(72px, 1fr) 64px minmax(0, max-content) 44px;
+    column-gap: 2px;
+    min-height: 44px;
+  }
+
+  @supports (field-sizing: content) {
+    .model-panel :is(.param-row, .param-clearance) {
+      grid-template-columns:
+        minmax(72px, 1fr) minmax(64px, max-content) minmax(0, max-content)
+        44px;
+    }
+  }
+
+  .model-panel :is(.param-row, .param-clearance) > .row-more {
+    grid-column: 4;
+    width: 44px;
+    height: 44px;
+  }
+
+  .model-panel .param-name-button,
+  .model-panel :is(.param-row, .param-clearance, .param-add) input,
+  .model-panel :is(.param-toggle, .param-description),
+  .model-panel .param-quantity-chip {
+    height: auto;
+    min-height: 44px;
+  }
+
+  .model-panel .param-quantity-chip,
+  .model-panel .param-clearance > .param-value {
+    min-width: 44px;
+  }
+
+  /* The picker takes the chip's 1px border too, and the amber dot stays by
+     the glyph it marks. */
+  .model-panel .param-quantity {
+    inset: -1px;
+    width: calc(100% + 2px);
+    height: calc(100% + 2px);
+  }
+
+  .model-panel .param-quantity-chip.suggested::after {
+    top: 11px;
+    right: 7px;
+  }
+
+  /* A panel too narrow for a name beside the field, the type and the menu
+     (an iPad in Split View docks one at 175 to 220px, where the name had 0
+     to 43px and broke a letter to a line): the name takes a line of its own
+     over them. */
+  .model-panel-body {
+    container: model-panel-body / inline-size;
+  }
+
+  @container model-panel-body (max-width: 240px) {
+    .model-panel :is(.param-row, .param-clearance) {
+      grid-template-columns: minmax(0, 1fr) minmax(44px, max-content) 44px;
+      row-gap: 0;
+      padding-bottom: var(--sp-1);
+    }
+
+    .model-panel :is(.param-row, .param-clearance) > * {
+      grid-row: 2;
+    }
+
+    .model-panel :is(.param-row, .param-clearance) > :first-child {
+      grid-area: 1 / 1 / auto / -1;
+    }
+
+    .model-panel :is(.param-row, .param-clearance) > .row-more {
+      grid-column: 3;
+    }
+
+    /* The rest of the row is the field's; the row's menu renames too. */
+    .model-panel :is(.param-row, .param-clearance) > .param-expression {
+      width: 100%;
+      max-width: none;
+    }
+
+    .model-panel .param-name-button {
+      min-height: 32px;
+    }
+  }
+
+  .object-toolbar .object-filter :is(select, input) {
+    min-height: 44px;
+  }
+
+  /* The other panels' rows: a finger tall, each with one More button where
+     a pointer has its hover icons, and a last column of the same width. */
+  .model-panel
+    :is(
+      .feature-row,
+      .feature-row-main,
+      .feature-row-grip,
+      .object-row,
+      .body-row,
+      .body-row-main,
+      .consumed-toggle,
+      .object-folder-toggle,
+      .revision-action,
+      .history-link,
+      .history-links-more,
+      .feature-history-panel summary,
+      .history-find-field,
+      .history-find-related,
+      .history-find-problems
+    ) {
+    min-height: 44px;
+  }
+
+  .model-panel
+    :is(.feature-row, .object-row, .body-row, .revision-row)
+    > :is(.row-more, .row-visibility, .object-color-swatch),
+  .model-panel .history-row-actions > .row-more {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .model-panel .object-folder-toggle {
+    width: 32px;
+  }
+
+  /* More has Suppress and Roll back in it (as in a narrow panel,
+     sidebar.css). */
+  .model-panel .history-row-actions :is(.row-suppression, .row-rollback) {
+    display: none;
+  }
+
+  .model-panel .history-timeline .feature-row {
+    --history-actions-w: 44px;
+    padding-right: 0;
+  }
+
+  /* From the timeline to the name: the glyph stays where it was. */
+  .model-panel .history-timeline .feature-row-grip {
+    width: 44px;
+    margin-inline: -12px -8px;
+  }
+
+  /* The end of history: a larger knob, its reach a finger's, in a foot of
+     that height under the last row. */
+  .model-panel .history-timeline .feature-list:has(> .history-handle) {
+    padding-bottom: 44px;
+  }
+
+  .model-panel .history-handle::before {
+    width: 20px;
+    height: 20px;
+  }
+
+  .model-panel .history-handle::after {
+    inset: -12px;
+  }
+
+  /* As tall as its field; wider, it would cut the field's own words. */
+  .object-toolbar .object-folder-new {
+    width: 32px;
+    height: 44px;
+    margin-right: -4px;
+  }
+
+  .model-panel .param-add button {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .model-panel
+    :is(
+      .param-add-open,
+      .param-create-type > .oz-segment,
+      .param-body-choices label
+    ) {
+    min-height: 44px;
+  }
+
+  .model-panel :is(.param-create-close, .configuration-export) {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* A configuration's row runs edge to edge: the pick and Delete are as tall
+     and wide as Export between them, and the name gives up the room. */
+  .configuration-row-name {
+    display: flex;
+    gap: 0;
+    margin-inline: -6px;
+  }
+
+  .configuration-row-name .configuration-cell-input {
+    flex: 1 0 auto;
+    width: 13ch;
+    height: 44px;
+  }
+
+  .configuration-pick,
+  .configuration-table
+    :is(.configuration-header, .configuration-row-name)
+    > .icon-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* The dot reaches the whole square itself: a browser aims a finger that
+     lands on the label's edge at the field beside it. */
+  .configuration-pick > input {
+    position: relative;
+    margin: 0;
+  }
+
+  .configuration-pick > input::after {
+    content: '';
+    position: absolute;
+    inset: -15.5px;
+  }
+
+  /* The active row has no Delete: its Export stays in the others' column. */
+  .configuration-row-name > .configuration-export:last-child {
+    margin-right: 44px;
+  }
+
+  /* As wide as a docked panel leaves it beside a whole name. */
+  .configuration-health,
+  .configuration-health-slot {
+    width: 32px;
+    height: 44px;
+  }
+
+  /* The heading's own line keeps its height: the button reaches over the
+     table's edge below. */
+  .configuration-header > .icon-button {
+    position: relative;
+    z-index: 1;
+    margin-block: -8px;
+  }
+
+  .configuration-column-title > .icon-button {
+    position: relative;
+  }
+
+  .configuration-column-title > .icon-button::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+
+  /* Alone at its row's end: at 44 px the tinted pill outweighed the card's
+     own button. */
+  .assembly-pin {
+    position: relative;
+    min-height: 30px;
+  }
+
+  .assembly-pin::after {
+    content: '';
+    position: absolute;
+    inset: -8px 0;
+  }
+
+  .assembly-panel
+    :is(
+      .assembly-link-button,
+      .assembly-add-button,
+      .assembly-kind-option,
+      .assembly-position-apply,
+      .assembly-position-delete,
+      .assembly-study-action,
+      .assembly-name-field,
+      .assembly-study-rename,
+      .oz-segment,
+      select,
+      input:not([type='checkbox'], [type='radio']),
+      .primary,
+      .secondary,
+      summary
+    ),
+  .assembly-tool-button,
+  .assembly-row-text-action,
+  .assembly-row-main,
+  .assembly-first-run-row,
+  .assembly-check,
+  .view-mode-rail-name,
+  .tweak-panel .param-row input {
+    min-height: 44px;
+  }
+
+  .assembly-row-action,
+  .assembly-icon-button,
+  .view-mode-rail-action {
+    width: 44px;
+    height: 44px;
+  }
+
+  .assembly-row-line {
+    --row-pin-w: 46px;
+  }
+}
+
+/* The sketch relations, in two columns: thirteen of them in one would be
+   taller than an iPad on its side. Two columns leave no room for the names
+   beside them (as on a short window, quiet-stage.css), and the lane that
+   keeps clear of the rails steps left by the second. A phone's relations
+   stand in its one rail (600 px and under) and keep its size. */
+@media (pointer: coarse) and (min-width: 601px) and (min-height: 541px) {
+  .instrument-rail > .sketch-relations {
+    display: grid;
+    grid-template-columns: repeat(2, 44px);
+    width: auto;
+    padding: 4px;
+  }
+
+  .instrument-rail > .sketch-relations .sketch-relation {
+    width: 44px;
+    height: 44px;
+  }
+
+  .instrument-rail > .sketch-relations .sketch-relations-divider {
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+
+  .instrument-rail > .sketch-relations .sketch-relation-name {
+    display: none;
+  }
+
+  .sketch-point-relation {
+    height: 44px;
+  }
+
+  .workspace.column-layout .viewer-area:has(.sketch-relations) {
+    --lane-end: calc(
+      var(--rail-w) * 3 + var(--island-gap) * 3 + var(--right-panels-w)
+    );
+  }
+}
+
+/* The instrument rail beside them is two columns too (target-size.css). */
+@media (pointer: coarse) and (min-width: 601px) and (min-height: 541px) and (max-height: 900px) {
+  .workspace.column-layout .viewer-area:has(.sketch-relations) {
+    --lane-end: calc(
+      var(--rail-w) * 4 + var(--island-gap) * 3 + var(--right-panels-w)
+    );
+  }
+}
+
 /* A touch-only device has no keys to press: the hints that name them are
    noise there (I23), and the File menu named Ctrl+S on a phone. A tablet
    with a keyboard and trackpad reports hover and keeps them. */
@@ -309,6 +928,8 @@
   .topbar-menu-key,
   .palette-row kbd,
   .command-tile kbd,
+  .command-bar > kbd,
+  .form-actions kbd,
   .in-place-command kbd {
     display: none;
   }
@@ -358,7 +979,8 @@
 /* View's bar stands over Tweak's sheet on a phone: seven 30 px tools ended
    above the sheet, but at 44 px the bar is 339 px tall and ran 95 px down
    into it at 390 × 844. With the sheet up it takes two columns, as the
-   touch instrument rail does (target-size.css), and ends above it. */
+   touch instrument rail does (target-size.css), and ends above it, its
+   groups closed up: their two rules put it 12 px into the sheet there. */
 @media (pointer: coarse) and (max-width: 520px) {
   .workspace.column-layout:has(.tweak-flyouts.is-open) .view-mode-bar {
     display: grid;
@@ -367,8 +989,9 @@
     width: calc(var(--rail-w) * 2 - 8px);
   }
 
-  .workspace.column-layout:has(.tweak-flyouts.is-open) .view-mode-divider {
-    grid-column: 1 / -1;
-    justify-self: center;
+  .workspace.column-layout:has(.tweak-flyouts.is-open)
+    .view-mode-bar
+    :is(.view-mode-divider, .view-mode-group-break) {
+    display: none;
   }
 }

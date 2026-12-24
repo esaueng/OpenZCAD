@@ -8,10 +8,13 @@ import { describe, expect, it } from 'vitest';
  * sizes happy-dom cannot lay out. `test/e2e/compact-panel-density.spec.ts`
  * measures the same in a browser.
  */
-const css = readFileSync(
-  join(resolve(__dirname), 'components', 'compact-shell.css'),
-  'utf8'
-).replace(/\/\*[\s\S]*?\*\//g, '');
+const sheet = (file: string) =>
+  readFileSync(join(resolve(__dirname), 'components', file), 'utf8').replace(
+    /\/\*[\s\S]*?\*\//g,
+    ''
+  );
+const css = sheet('compact-shell.css');
+const surfaces = sheet('compact-surfaces.css');
 
 /** The declarations of every rule whose selector list is exactly `selector`. */
 function rules(source: string, selector: string): string[] {
@@ -80,7 +83,7 @@ describe('compact panel sheet density', () => {
     );
     expect(
       rules(css, '.compact-panel-list.is-objects .consumed-toggle').join('')
-    ).toMatch(/font-size:\s*15px/);
+    ).toMatch(/font-size:\s*var\(--fs-sm\)/);
   });
 
   it('lets a step’s value give way before its name (N10)', () => {
@@ -90,6 +93,19 @@ describe('compact panel sheet density', () => {
     expect(rules(css, '.compact-row-text').join('')).toMatch(
       /flex:\s*0 1 auto;/
     );
+  });
+});
+
+describe('compact stage status', () => {
+  // A size chip (at most three over the viewer's overlay layer) lay across
+  // the words of a refusal: the only word on why a value went back.
+  it('stands over the model’s own labels, under what floats on the stage', () => {
+    const status =
+      /\.workspace\.column-layout\s+:is\(\.workspace-toast, \.activity-lane\) \{([^{}]*top: var\(--compact-notice-top\);[^{}]*)\}/.exec(
+        css
+      );
+    expect(status).not.toBeNull();
+    expect(status![1]).toMatch(/z-index:\s*calc\(var\(--z-panel-float\) - 1\)/);
   });
 });
 
@@ -134,6 +150,44 @@ describe('compact landscape (N11)', () => {
 
   it('draws the phone’s 88px cube beside the side sheet', () => {
     expect(sideSheet).toMatch(/--cube-size:\s*88px/);
+  });
+});
+
+// Safari's keyboard covers the page rather than shortening it, and the shell
+// undoes the pan that would show what is under it (watchShellKeyboard): what
+// is fixed to the screen's foot has to end at the keyboard itself.
+describe('what is fixed to the screen over the on-screen keyboard', () => {
+  const declared = (source: string, selector: string, property: string) =>
+    new RegExp(`(?:^|;)\\s*${property}:([^;]*);`)
+      .exec(rules(source, selector).join(''))?.[1]
+      ?.replace(/\s+/g, ' ')
+      .trim() ?? '';
+  const foot = 'max(env(safe-area-inset-bottom), var(--keyboard-inset, 0px))';
+
+  it('ends the search’s rows above it', () => {
+    const shell = ".app-shell[data-shell='compact']";
+    expect(
+      declared(
+        surfaces,
+        `${shell} .command-bar.open .command-bar-float`,
+        'inset'
+      )
+    ).toContain(` ${foot} `);
+    expect(
+      declared(
+        surfaces,
+        `${shell} .command-bar-lane:has(.command-bar.open)`,
+        'padding'
+      )
+    ).toContain(` ${foot} `);
+  });
+
+  it('says a refused side count above the sheet, wherever that stands', () => {
+    expect(
+      declared(css, '.compact-sketch-types .sketch-type-sides-error', 'bottom')
+    ).toBe(
+      'calc( var(--shell-safe-bottom) + var(--keyboard-inset, 0px) + var(--compact-sheet-h, 0px) + var(--sp-2) )'
+    );
   });
 });
 
@@ -211,17 +265,16 @@ describe('compact polish', () => {
     }
   });
 
-  it('leads a top-level sheet with its title, the grip centred above', () => {
-    expect(
-      rules(css, '.compact-sheet-head.is-top-level .compact-sheet-grip').join(
-        ''
-      )
-    ).toMatch(/left:\s*50%/);
-    expect(
-      rules(css, '.compact-sheet-head.is-top-level .compact-sheet-title').join(
-        ''
-      )
-    ).toMatch(/font-size:\s*20px/);
+  it('leads every sheet with its title, the grip centred above', () => {
+    expect(rules(css, '.compact-sheet-grip').join('')).toMatch(/left:\s*50%/);
+    expect(rules(css, '.compact-sheet-title').join('')).toMatch(
+      /font-size:\s*var\(--fs-lg\)/
+    );
+    // One head: only a page over another one makes room for Back.
+    expect(css).not.toMatch(/\.compact-sheet-head\.is-top-level/);
+    expect(rules(css, '.compact-sheet-head.has-back').join('')).toMatch(
+      /grid-template-columns:\s*auto minmax\(0, 1fr\)/
+    );
     // Close keeps a finger's 44px target around its 30px disc.
     const close = rules(css, '.compact-sheet-close').join('');
     expect(close).toMatch(/padding:\s*7px/);

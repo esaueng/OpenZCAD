@@ -1350,7 +1350,7 @@ describe('mass properties tensor, axes and density', () => {
       target: { value: 'custom' }
     });
     const input = screen.getByLabelText(
-      'Custom density in kilograms per cubic metre'
+      'Custom density in kilograms per cubic meter'
     );
     expect(input).toHaveValue('1000');
     fireEvent.change(input, { target: { value: '2700' } });

@@ -74,13 +74,13 @@ test(
 
     // A centreline midway up, then the distance from it to the top edge.
     await tools
-      .getByRole('button', { name: 'Centreline', exact: true })
+      .getByRole('button', { name: 'Centerline', exact: true })
       .click();
     front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.top);
     await page.mouse.click(front.centreX, front.bottom);
     const centreline = canvas.getByRole('button', {
-      name: 'Centreline between lines'
+      name: 'Centerline between lines'
     });
     await expect(centreline).toBeVisible();
     await tools.getByRole('button', { name: 'Distance', exact: true }).click();

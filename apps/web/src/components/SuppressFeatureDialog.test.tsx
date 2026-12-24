@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { SuppressFeatureDialog } from './SuppressFeatureDialog';
 
 describe('SuppressFeatureDialog', () => {
-  it('names the dependents and focuses Suppress them too', () => {
+  it('names the dependents and starts on Cancel', () => {
     const onSuppressAll = vi.fn();
     const onCancel = vi.fn();
     render(
@@ -25,7 +25,8 @@ describe('SuppressFeatureDialog', () => {
       screen.getAllByRole('listitem').map((item) => item.textContent)
     ).toEqual(['Place boss on wall', 'Union boss', 'Fillet']);
     const confirm = screen.getByRole('button', { name: 'Suppress them too' });
-    expect(confirm).toHaveFocus();
+    // One press suppresses the whole branch, so the way out has the focus.
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
     fireEvent.click(confirm);
     expect(onSuppressAll).toHaveBeenCalledOnce();
     expect(onCancel).not.toHaveBeenCalled();

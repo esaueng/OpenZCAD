@@ -11,7 +11,9 @@
 .start-screen[data-shell='compact'] {
   --compact-target: 44px;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(max-content, 1fr) auto auto;
+  /* The account card takes what a short library leaves, at its top: given
+     to the shelf it opened a hole over the examples. */
+  grid-template-rows: auto auto auto max-content auto 1fr;
   grid-template-areas:
     'head'
     'shelves'
@@ -95,6 +97,9 @@
   z-index: 5;
   height: env(safe-area-inset-top);
   background: var(--color-bg);
+  /* Overlaps the shelves below: at a fraction of a pixel the cards showed
+     through the seam. */
+  box-shadow: 0 1px 0 var(--color-bg);
   pointer-events: none;
 }
 
@@ -141,7 +146,7 @@
 .compact-library-option-caption {
   padding: var(--sp-2) var(--sp-2) var(--sp-1);
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 
@@ -164,7 +169,15 @@
 /* The field draws no border or ring of its own, so this is its only focus
    mark; the tint alone was about 1.3:1. */
 .compact-library-search:focus-within {
-  box-shadow: 0 0 0 2px var(--color-accent);
+  /* Inside the field: the pinned shelves below cut a ring drawn round it. */
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+.compact-library-search-count {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 .compact-library-search input {
@@ -212,7 +225,7 @@
   min-width: var(--compact-target);
   min-height: var(--compact-target);
   padding: 0 6px;
-  font-size: 15px;
+  font-size: var(--fs-sm);
 }
 
 .compact-segmented .compact-segment-label {
@@ -222,9 +235,12 @@
   white-space: nowrap;
 }
 
-/* Painted as the segment's detail (primitives.css). */
+/* Painted as the segment's detail (primitives.css). Centred beside the
+   larger word it read as raised: the pixel puts both on one baseline. */
 .compact-segment-count {
-  font-size: 13px;
+  padding-top: 1px;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* A card dragged over Archive or Trash: the segment it would go to lights
@@ -261,33 +277,14 @@
   }
 }
 
-.compact-library-clear:focus-visible,
-.compact-swipe-action:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-/* Folders: a row of chips under the launch, when there are any. */
+/* Folders are cards on the shelf, and New folder is in the ⋯ sheet. */
 .start-screen[data-shell='compact'] .start-library {
-  padding: var(--sp-2) max(var(--sp-3), env(safe-area-inset-right)) 0
-    max(var(--sp-3), env(safe-area-inset-left));
+  display: none;
 }
 
-.start-screen[data-shell='compact'] .start-folders-head {
-  min-height: var(--compact-target);
-}
-
-.start-screen[data-shell='compact'] .start-folders-new,
-.start-screen[data-shell='compact'] .start-folder-link,
 .start-screen[data-shell='compact'] .start-crumb {
   min-width: var(--compact-target);
   min-height: var(--compact-target);
-}
-
-.start-screen[data-shell='compact'] .start-folders-list {
-  display: flex;
-  gap: var(--sp-1);
-  overflow-x: auto;
 }
 
 .start-screen[data-shell='compact'] .start-stage {
@@ -382,6 +379,14 @@
   margin: 0 4px 4px 0;
 }
 
+/* The dots alone at rest: a 44px outlined circle round a small mark was the
+   heaviest thing on every card. */
+.start-screen[data-shell='compact']
+  .start-tile-menu-button:not(:active, :focus-visible, [aria-expanded='true']) {
+  background: none;
+  border-color: transparent;
+}
+
 /* The card's name and date keep clear of that 44px ⋯ and its 4px margin:
    the regular card's 40px edge let a long name ("Pipe Flange (copy)") run
    under it. */
@@ -403,6 +408,12 @@
 
 .start-screen[data-shell='compact'] .start-tile-grid.is-list .start-tile-open {
   min-height: 64px;
+}
+
+/* The name's field takes the row's columns, so it ends where the name does. */
+.start-screen[data-shell='compact']
+  .start-tile-grid.is-list
+  :is(.start-tile-open, .start-folder-rename-field) {
   padding-right: calc(var(--compact-target) * 2 + var(--sp-3));
 }
 
@@ -478,6 +489,29 @@
   margin: 0;
 }
 
+/* A folder's card: the row's clip (below) cuts its tab off, which left one
+   square corner and nothing to say it is a folder. Whole corners, and a
+   folder by its count. */
+.start-screen[data-shell='compact'] .start-tile-folder,
+.start-screen[data-shell='compact'] .start-tile-folder .start-folder-thumb {
+  border-top-left-radius: var(--radius-lg);
+}
+
+.start-screen[data-shell='compact'] .start-tile-folder::before {
+  display: none;
+}
+
+.start-folder-glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-text-muted);
+}
+
+.start-folder-glyph + .start-tile-when {
+  flex: 1;
+}
+
 /* An empty shelf on a phone is a few lines on the page, not a dashed
    drop zone: nothing is dropped onto a phone's library, and the box took
    a third of the first screen (4 Dec 2026 review). */
@@ -488,11 +522,22 @@
   border: 0;
 }
 
+/* As tall as "No projects yet" with its button, which takes its place. */
+.start-screen[data-shell='compact'] .start-empty.is-pending {
+  min-height: 164px;
+}
+
+@media (min-width: 600px) and (min-height: 600px) {
+  .start-screen[data-shell='compact'] .start-empty.is-pending {
+    min-height: 194px;
+  }
+}
+
 /* A phone picks a project by a held press, so a tile's checkbox shows only
    once something is picked; until then the row starts at its own edge. A
-   project's pin shows once it is pinned, as its mark: it is pinned from the
-   ⋯ sheet (4 Dec 2026 review: three controls on every card). A folder keeps
-   its pin, which its menu does not offer. */
+   pin shows once its project or folder is pinned, as its mark: both are
+   pinned from the ⋯ sheet (4 Dec 2026 review: three controls on every
+   card). */
 /* A keyboard's arrows still reach the box from the row's Open button:
    walkTile marks the row it walks (data-walk) until focus leaves it. */
 .start-screen[data-shell='compact']:not(.is-selecting)
@@ -559,22 +604,24 @@
   overflow: visible;
 }
 
-/* Its menu stands at the screen's foot, unclipped by the row. */
+/* So does the one being renamed: what is wrong with the name hangs under
+   its field, over the row below. */
 .start-screen[data-shell='compact']
-  .start-tile-project:has(> .start-tile-menu) {
+  .start-tile-project:has(> .start-folder-rename-field) {
+  z-index: 3;
   overflow: visible;
 }
 
 .start-screen[data-shell='compact']
   .start-tile-project
-  > :not(.compact-swipe-actions, .start-tile-menu) {
+  > :not(.compact-swipe-actions) {
   transform: translateX(var(--swipe-x, 0px));
   transition: transform var(--dur-base) var(--ease-out);
 }
 
 .start-screen[data-shell='compact']
   .start-tile-project.is-swiping
-  > :not(.compact-swipe-actions, .start-tile-menu) {
+  > :not(.compact-swipe-actions) {
   transition: none;
 }
 
@@ -614,7 +661,7 @@
   border-radius: 0;
   background: var(--color-surface-2);
   color: var(--color-text);
-  font-size: 15px;
+  font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
 }
 
@@ -623,44 +670,17 @@
   color: var(--color-on-accent, #fff);
 }
 
-/* The tile's ⋯ menu stands as an action sheet at the screen's foot. */
-.start-screen[data-shell='compact'] .start-tile-menu {
-  position: fixed;
-  inset: auto 0 0;
-  z-index: 30;
-  box-sizing: border-box;
-  max-height: 70dvh;
-  min-width: 0;
-  padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
-    calc(var(--sp-2) + env(safe-area-inset-bottom))
-    max(var(--sp-2), env(safe-area-inset-left));
-  border: 0;
-  border-radius: var(--radius-xl, 24px) var(--radius-xl, 24px) 0 0;
-  box-shadow: var(--shadow-popover);
-}
-
-.start-screen[data-shell='compact'] .start-tile-menu > button {
-  min-height: 48px;
-  font-size: 17px;
-}
-
-/* A status toast steps aside while the action sheet holds the screen's
-   foot: it stood over the sheet's last row (Move to trash). It comes back
-   when the sheet closes. */
-.start-screen[data-shell='compact']:has(.start-tile-menu) ~ .toast {
-  visibility: hidden;
-}
-
 /* The selection bar is the screen's bottom toolbar. */
 .start-screen[data-shell='compact'] .start-selection-bar {
   left: 0;
   right: 0;
   bottom: 0;
   width: auto;
+  max-width: none;
   transform: none;
-  justify-content: center;
-  padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
-    calc(var(--sp-2) + env(safe-area-inset-bottom))
+  gap: 0;
+  padding: var(--sp-1) max(var(--sp-2), env(safe-area-inset-right))
+    calc(var(--sp-1) + env(safe-area-inset-bottom))
     max(var(--sp-2), env(safe-area-inset-left));
   border: 0;
   border-top: var(--border-thin);
@@ -670,6 +690,63 @@
 .start-screen[data-shell='compact'] .start-selection-bar button {
   min-height: var(--compact-target);
   min-width: var(--compact-target);
+}
+
+/* Two rows: how many are picked, Select all and the way out, over the
+   actions as equal columns, their glyphs above their words as a tab bar's
+   are. Side by side they broke into uneven rows. */
+.start-screen[data-shell='compact'] .start-selection-count {
+  flex: 1 1 auto;
+  padding-left: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.start-screen[data-shell='compact'] .start-selection-link {
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.start-screen[data-shell='compact'] .start-selection-divider {
+  order: 1;
+  flex: 0 0 100%;
+  height: 0;
+  margin: 0;
+  background: none;
+}
+
+.start-screen[data-shell='compact'] .start-selection-move,
+.start-screen[data-shell='compact']
+  .start-selection-bar
+  > .start-selection-action {
+  order: 2;
+  /* A basis of its own: at 0 the first shared the divider's full row. */
+  flex: 1 1 56px;
+  min-width: 0;
+}
+
+.start-screen[data-shell='compact'] .start-selection-action {
+  width: 100%;
+  min-height: 52px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+.start-screen[data-shell='compact'] .start-selection-action > svg {
+  width: 20px;
+  height: 20px;
+}
+
+.start-screen[data-shell='compact'] .start-selection-clear > svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* A sheet opens, not a menu hanging from the button. */
+.start-screen[data-shell='compact'] .start-selection-action > svg + svg {
+  display: none;
 }
 
 .start-screen[data-shell='compact'].is-selecting {
@@ -713,10 +790,6 @@
   border-radius: 0;
   box-shadow: none;
   transform: none;
-}
-
-.start-screen[data-shell='compact'] .demo-card:active:not(:disabled) {
-  background: var(--color-surface-hover);
 }
 
 .start-screen[data-shell='compact'] .demo-card:focus-visible {
@@ -828,10 +901,6 @@
   border-color: transparent;
 }
 
-.start-screen[data-shell='compact'] .start-account-open:active {
-  background: var(--color-surface-hover);
-}
-
 /* Closed, the readout is a card like the ones above it, so opening only
    extends it; the border stays the same width either way. */
 .start-screen[data-shell='compact'] .start-account {
@@ -857,12 +926,6 @@
 .start-screen[data-shell='compact'] .start-account.is-open .start-account-open {
   background: none;
   border-color: transparent;
-}
-
-.start-screen[data-shell='compact']
-  .start-account.is-open
-  .start-account-open:active {
-  background: var(--color-surface-hover);
 }
 
 /* The card's lower half. It unfolds from the readout and folds back into
@@ -984,7 +1047,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   border: 0;
-  border-radius: var(--radius-md);
+  /* The pill it stands in on an iPad is round: so is what lights in it. */
+  border-radius: 999px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -995,11 +1059,6 @@
 .compact-project-button:hover,
 .compact-project-button[aria-expanded='true'] {
   background: var(--color-surface-hover);
-}
-
-.compact-project-button:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 /* ── Project sheet ── */
@@ -1036,7 +1095,7 @@
   margin: 0;
   padding: 0 var(--sp-3);
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);
 }
 
@@ -1052,7 +1111,7 @@
   padding-block: var(--sp-1);
   overflow-wrap: anywhere;
   color: var(--color-text-subtle);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* A reason every row under it shares, said once over the rows. */
@@ -1060,7 +1119,7 @@
   margin: 0;
   padding: 0 var(--sp-3);
   color: var(--color-text-subtle);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* A group with nothing under its title (Stored files with no files and
@@ -1122,6 +1181,9 @@
 .settings-page[data-shell='compact'] .settings-head-title {
   flex: 1 1 auto;
   min-width: 0;
+  /* As tall as a section's Back beside it: the root's line was 4px shorter,
+     so the title and the × dropped 2px as a section opened. */
+  min-height: var(--compact-target);
   margin: 0;
   font-size: 22px;
   font-weight: var(--fw-semibold);
@@ -1156,6 +1218,36 @@
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+/* A change that saved is confirmed by its own switch; the head only echoes
+   it, beside the title and gone in two seconds. On a line of its own it
+   pushed the whole page down 33px under the finger, and stayed. */
+.settings-page[data-shell='compact']
+  .settings-head
+  .settings-save-message[data-tone='saved'] {
+  order: 1;
+  /* All the room the title leaves: shared evenly with it, "Saved on this
+     device." was cut on a phone. */
+  flex: 100 1 0;
+  /* Not the narrow head's, for a line under the title: it lifted the words
+     off the title's middle. */
+  padding: 0;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* The wait is a delay, not part of the fade: reduced motion shortens every
+     animation to nothing, and the line would never have been seen. */
+  animation: settings-saved var(--dur-slow) var(--ease-out) 2s forwards;
+}
+
+@keyframes settings-saved {
+  to {
+    opacity: 0;
+  }
 }
 
 .settings-page[data-shell='compact'] .settings-search {
@@ -1204,12 +1296,6 @@
   border-radius: 999px;
   background: transparent;
   color: var(--color-text);
-}
-
-.settings-compact-back:focus-visible,
-.settings-compact-result:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
 }
 
 /* The list: every section a full-width row, its content one tap away. */
@@ -1290,35 +1376,16 @@
   text-align: left;
 }
 
-/* A finger leaves :hover on the last row it touched, and a scroll drags it
-   from row to row; a touch screen shows only the press. */
-@media (hover: none) {
-  .settings-page[data-shell='compact']
-    .settings-nav
-    nav
-    button:not(.active):hover {
-    color: var(--color-text-muted);
-    background: transparent;
-    border-color: transparent;
-  }
-}
-
 .settings-page[data-shell='compact']
   .settings-nav
   nav
   button:not(.active):active {
   color: var(--color-text);
-  background: var(--color-surface-2);
-  /* A drag that starts on a row scrolls the list, and WebKit drops the
-     press as it does; held back a moment, the tint never lights a row the
-     finger only passed over (iPhone audit #10). A tap still shows it. */
-  transition-duration: 0s;
-  transition-delay: 90ms;
 }
 
 .settings-page[data-shell='compact'] .settings-nav nav button > span {
   max-width: none;
-  font-size: 17px;
+  font-size: var(--fs-base);
   line-height: 1.3;
   white-space: nowrap;
   hyphens: manual;
@@ -1335,7 +1402,7 @@
         max(4px, env(safe-area-inset-right, 0px))
     );
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--fs-xs);
   letter-spacing: normal;
   text-transform: none;
 }
@@ -1350,7 +1417,8 @@
 .settings-page[data-shell='compact'] .settings-content {
   grid-column: 1;
   grid-row: 2;
-  padding: var(--sp-3) max(var(--sp-3), env(safe-area-inset-right))
+  --settings-top: var(--sp-3);
+  padding: var(--settings-top) max(var(--sp-3), env(safe-area-inset-right))
     calc(var(--sp-5) + env(safe-area-inset-bottom))
     max(var(--sp-3), env(safe-area-inset-left));
   scrollbar-gutter: auto;
@@ -1367,6 +1435,61 @@
    header holds, so the header goes and the first group starts the page. */
 .settings-page.is-compact-section .settings-section > header {
   display: none;
+}
+
+/* ── Settings on an iPad: the sections beside the open one ──
+   As iPadOS draws its own. The phone's push list, stretched to 1194px, put
+   each row's chevron a screen away from its name and asked for Back between
+   any two sections. */
+.settings-page[data-shell='compact'].is-split .settings-layout {
+  grid-template-columns: calc(280px + var(--sp-3)) minmax(0, 1fr);
+}
+
+.settings-page[data-shell='compact'].is-split .settings-head {
+  grid-column: 1 / -1;
+  padding-inline: max(20px, env(safe-area-inset-left))
+    max(20px, env(safe-area-inset-right));
+}
+
+.settings-page[data-shell='compact'].is-split .settings-search {
+  order: 1;
+  flex: 0 0 300px;
+}
+
+.settings-page[data-shell='compact'].is-split
+  .settings-head
+  .settings-save-message:not(:empty) {
+  order: 0;
+  flex: 1 1 0;
+  text-align: right;
+}
+
+.settings-page[data-shell='compact'].is-split .settings-nav {
+  display: flex;
+  padding: var(--sp-2) 0 env(safe-area-inset-bottom)
+    max(var(--sp-3), env(safe-area-inset-left));
+}
+
+.settings-page[data-shell='compact'].is-split .settings-nav nav button {
+  grid-template-columns: 24px minmax(0, 1fr);
+  min-height: var(--compact-target);
+  padding-inline: var(--sp-2);
+}
+
+.settings-page[data-shell='compact'].is-split .settings-nav-group {
+  padding-inline: var(--sp-2);
+}
+
+.settings-page[data-shell='compact'].is-split .settings-content {
+  grid-column: 2;
+  display: block;
+  padding-inline: var(--sp-5) max(var(--sp-5), env(safe-area-inset-right));
+}
+
+.settings-page[data-shell='compact'].is-split .settings-content > * {
+  width: 100%;
+  max-width: 760px;
+  margin-inline: auto;
 }
 
 .settings-page[data-shell='compact'] .setting-row {
@@ -1390,25 +1513,6 @@
   text-overflow: ellipsis;
 }
 
-/* A switch takes a finger: its 40 × 22 track drawn in a 44px square, the
-   invisible checkbox over all of it. */
-.settings-page[data-shell='compact'] .settings-toggle {
-  width: var(--compact-target);
-  height: var(--compact-target);
-  align-items: center;
-  justify-content: center;
-}
-
-.settings-page[data-shell='compact'] .settings-toggle span {
-  position: relative;
-}
-
-/* The knob is placed in the track now, inside its 1px border. */
-.settings-page[data-shell='compact'] .settings-toggle span::after {
-  top: 2px;
-  left: 2px;
-}
-
 /* A segmented choice's options, and the toggle buttons the sections lay
    out as choices (SpaceMouse axes, relation glyphs), are 44px both ways. */
 .settings-page[data-shell='compact'] .settings-segmented span {
@@ -1425,6 +1529,8 @@
   grid-auto-flow: column;
   grid-auto-columns: minmax(min-content, 1fr);
   width: 100%;
+  /* A tablet's row is three times what four short options need. */
+  max-width: 480px;
   box-sizing: border-box;
 }
 
@@ -1464,7 +1570,7 @@
 .settings-compact-result-title {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .settings-compact-result-section {
@@ -1474,13 +1580,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--color-text-subtle);
-  font-size: 13px;
+  font-size: var(--fs-xs);
 }
 
 /* ── Command search and the assistant, full-screen ── */
 
 /* Open, the search takes everything under the header: its field on top and
-   its rows below, at a finger's height. */
+   its rows below, at a finger's height, ending at the on-screen keyboard
+   where that only covers the page (Safari): under it, the last rows could
+   not be scrolled into view. */
 .app-shell[data-shell='compact'] .command-bar-lane:has(.command-bar.open) {
   position: fixed;
   inset: calc(var(--compact-header-h) + env(safe-area-inset-top)) 0 0;
@@ -1489,7 +1597,8 @@
   max-width: none;
   margin: 0;
   padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
-    env(safe-area-inset-bottom) max(var(--sp-2), env(safe-area-inset-left));
+    max(env(safe-area-inset-bottom), var(--keyboard-inset, 0px))
+    max(var(--sp-2), env(safe-area-inset-left));
   background: var(--color-bg);
   transform: none;
 }
@@ -1511,7 +1620,8 @@
       var(--compact-header-h) + env(safe-area-inset-top) + var(--sp-2) +
         var(--command-bar-h, 44px) + var(--sp-2)
     )
-    max(var(--sp-2), env(safe-area-inset-right)) env(safe-area-inset-bottom)
+    max(var(--sp-2), env(safe-area-inset-right))
+    max(env(safe-area-inset-bottom), var(--keyboard-inset, 0px))
     max(var(--sp-2), env(safe-area-inset-left));
   max-height: none;
   width: auto;
@@ -1521,13 +1631,76 @@
   transform: none;
 }
 
+/* Its rows stand in a card of their own under the field, not on its top
+   edge (quiet-stage.css), so the field keeps all four of its corners. */
+.app-shell[data-shell='compact'] .command-bar.open:has(> .command-bar-float) {
+  border-radius: var(--radius-lg);
+}
+
+.command-bar-search {
+  display: block;
+  color: var(--color-text-muted);
+}
+
+.app-shell[data-shell='compact'] .command-bar-lead {
+  width: 18px;
+}
+
 .app-shell[data-shell='compact'] .command-bar .palette-list {
   max-height: none;
 }
 
+/* A row's group, in the size of the phone's small text; a tap needs no
+   line saying to tap. */
+.app-shell[data-shell='compact'] .command-bar .palette-group {
+  font-size: var(--fs-xs);
+}
+
+.app-shell[data-shell='compact'] .palette-list + .command-bar-keys {
+  display: none;
+}
+
+/* An iPad has the width for a search over the model rather than instead of
+   it: 1168px rows held each group's name 1000px from its command (the iPad
+   review). Centred under the header, as wide as the desktop's. */
+.app-shell[data-tablet] .command-bar-lane:has(.command-bar.open) {
+  inset: calc(var(--compact-header-h) + env(safe-area-inset-top)) 0 auto;
+  width: min(640px, 100% - 2 * var(--sp-4));
+  margin-inline: auto;
+  padding: var(--sp-2) 0 0;
+  background: transparent;
+}
+
+.app-shell[data-tablet] .command-bar.open .command-bar-float {
+  position: absolute;
+  inset: calc(100% + var(--sp-2)) 0 auto;
+  max-height: calc((100dvh - var(--keyboard-inset, 0px)) * 0.6);
+}
+
+/* A phone held landscape with its keyboard up has about 190px: under the
+   header the search showed one clipped row. It starts at the top there,
+   over the header, and its rows run down to the keyboard. */
+@media (orientation: landscape) and (max-height: 300px) {
+  .app-shell[data-shell='compact']:not([data-tablet])
+    .command-bar-lane:has(.command-bar.open) {
+    inset: 0;
+    z-index: var(--z-popover);
+    padding-top: calc(env(safe-area-inset-top) + var(--sp-1));
+  }
+
+  .app-shell[data-shell='compact']:not([data-tablet])
+    .command-bar.open
+    .command-bar-float {
+    inset-block: calc(
+        env(safe-area-inset-top) + var(--command-bar-h, 44px) + var(--sp-2)
+      )
+      0;
+  }
+}
+
 .app-shell[data-shell='compact'] .command-bar .palette-row {
   min-height: 48px;
-  font-size: 17px;
+  font-size: var(--fs-base);
 }
 
 .app-shell[data-shell='compact'] .command-bar-input {
@@ -1535,28 +1708,31 @@
 }
 
 /* The assistant: the stage's whole height under the header, standing on the
-   prompt line, which stays at the foot while the conversation is up. */
+   prompt line, which stays at the foot while the conversation is up. Open
+   too: at the top, as the search alone is, the conversation covered it. */
 .app-shell[data-shell='compact'] .workspace.with-assistant .command-bar-lane {
   display: block;
-}
-
-.app-shell[data-shell='compact']
-  .workspace.with-assistant
-  .command-bar-lane:not(:has(.command-bar.open)) {
   position: fixed;
-  inset: auto 0 0;
+  inset: auto 0 var(--keyboard-inset, 0px);
   z-index: calc(var(--z-panel-float) + 4);
+  /* An iPad's search alone is a centred 640px: under the conversation the
+     line keeps the conversation's width as it takes the focus. */
+  width: auto;
+  margin: 0;
   padding: var(--sp-2) max(var(--sp-2), env(safe-area-inset-right))
-    calc(var(--sp-2) + env(safe-area-inset-bottom))
+    calc(var(--sp-2) + var(--shell-safe-bottom))
     max(var(--sp-2), env(safe-area-inset-left));
   background: var(--color-bg);
 }
 
-.app-shell[data-shell='compact'] .workspace.with-assistant .assistant-panel {
+.app-shell[data-shell='compact']
+  .workspace.with-assistant
+  :is(.assistant-panel, .command-bar.open .command-bar-float) {
   position: fixed;
   inset: calc(var(--compact-header-h) + env(safe-area-inset-top)) 0
     calc(
-      var(--command-bar-h, 44px) + var(--sp-2) * 2 + env(safe-area-inset-bottom)
+      var(--command-bar-h, 44px) + var(--sp-2) * 2 + var(--shell-safe-bottom) +
+        var(--keyboard-inset, 0px)
     );
   z-index: calc(var(--z-panel-float) + 4);
   max-width: none;
@@ -1568,10 +1744,20 @@
   clip-path: none;
 }
 
+/* The commands a word names take the conversation's place, not the field's,
+   and stand on the field as the conversation did. */
 .app-shell[data-shell='compact']
   .workspace.with-assistant:has(.command-bar.open.listing)
   .assistant-panel {
   display: none;
+}
+
+.app-shell[data-shell='compact']
+  .workspace.with-assistant
+  .command-bar-float
+  > .palette-list {
+  flex: 0 1 auto;
+  margin-top: auto;
 }
 
 .app-shell[data-shell='compact'] .assistant-panel :is(button, select) {
@@ -1586,8 +1772,9 @@
    cannot run off-screen (I12). Folded, it is one chip with its step. */
 .app-shell[data-shell='compact'] .workspace-tour {
   --compact-guide-bottom: calc(
-    var(--compact-tabs-h) + env(safe-area-inset-bottom) +
-      var(--compact-sheet-h, 0px) + var(--compact-target) + var(--sp-2) * 2
+    var(--compact-tabs-h) + var(--shell-safe-bottom) +
+      var(--keyboard-inset, 0px) + var(--compact-sheet-h, 0px) +
+      var(--compact-target) + var(--sp-2) * 2
   );
   position: fixed;
   inset: auto max(var(--sp-2), env(safe-area-inset-right))
@@ -1603,6 +1790,22 @@
   margin: 0;
   overflow-y: auto;
   transform: none;
+}
+
+/* A tablet has the width for two lines of text at the stage's side rather
+   than one 800px long across the model. */
+@media (min-width: 600px) and (min-height: 600px) {
+  .app-shell[data-shell='compact'] .workspace-tour {
+    right: auto;
+    width: 420px;
+  }
+}
+
+/* The guide stands where the scale bar does, whose ends stuck out above and
+   below it. */
+.app-shell[data-shell='compact']:has(.workspace-tour)
+  .viewport-scale-indicator {
+  visibility: hidden;
 }
 
 /* While the sheet stands above peek it has the screen. */

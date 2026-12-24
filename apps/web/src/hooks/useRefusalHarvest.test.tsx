@@ -42,7 +42,7 @@ function scene() {
     featureId: listFeaturesInOrder(document)[0]!.featureId,
     featureName: 'Box',
     kind: 'build-failed',
-    message: 'Feature "Box": The height must be positive.\nKernel detail'
+    message: 'Feature "Box": The solid could not be built.\nKernel detail'
   };
   const derived: ExactDerivedState = {
     ...requireExactDerivedState(document.derived),

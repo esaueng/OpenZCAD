@@ -74,12 +74,14 @@ function showPose(
  * command: nothing a viewer does here is saved, and the study's own
  * playback mode is only a default for the loop toggle.
  *
- * Showing poses: the first Play or scrub turns the runtime on
- * (`assemblyRuntime.setActive(true)`), so the viewport draws components at
- * their joint poses. It stays on while the player shows a pose — playing,
- * or paused anywhere, 0 included — so pausing never makes the parts jump.
- * Stop (the square), leaving View mode (unmount) or another owner turning
- * the runtime off ends it; the player only turns off what it turned on.
+ * Showing poses: View draws the parts at their saved pose, the one Assemble
+ * shows (`restAssemblyView`). The first Play or scrub turns the runtime on
+ * (`assemblyRuntime.setActive(true)`), and the parts depart from it. It
+ * stays on while the player shows a pose — playing, or paused anywhere, 0
+ * included — so pausing never makes the parts jump. Stop (the square) puts
+ * them back at the saved pose; so does leaving View mode (unmount) or
+ * another owner turning the runtime off. The player only turns off what it
+ * turned on.
  *
  * Its poses are the runtime's preview (`startPreview`), never an edit: where
  * parts can be dragged (the compact Assemble sheet), a drag or anything
@@ -303,7 +305,7 @@ export function AssemblyPlayer({ assembly }: AssemblyPlayerProps) {
           type="button"
           className="assembly-player-toggle"
           aria-label="Stop"
-          title="Stop playing and return to the model"
+          title="Stop and return to the saved pose"
           onClick={stop}
         >
           <Square size={12} aria-hidden="true" />

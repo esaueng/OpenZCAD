@@ -11,6 +11,7 @@ import {
   useCompactTrayHost,
   type CompactTrayWork
 } from './compactSlots';
+import { SheetHeadActionHost } from './sheetHeadAction';
 import { trayLabel } from './shortLabels';
 import { TOOL_NAME_ATTRIBUTE, TOOL_NAMES_SIDE_ATTRIBUTE } from './ToolNames';
 
@@ -99,9 +100,9 @@ export function TrayCaption({ label }: { label: string }) {
 }
 
 /**
- * What a tray's row ends with (the Comments chip, `CompactTraySlot`'s
- * `trailing`): pushed to the row's trailing end, where Build has All
- * tools, after a thin rule that sets it apart from the mode's own verbs.
+ * What a tray's row ends with (Build's All tools; elsewhere the Comments
+ * chip, `CompactTraySlot`'s `trailing`), after a thin rule that sets it
+ * apart from the mode's own verbs.
  */
 export function TrayTrailing({ children }: { children: ReactNode }) {
   if (children === null || children === undefined || children === false) {
@@ -117,10 +118,15 @@ export function TrayTrailing({ children }: { children: ReactNode }) {
 
 /** How long a sheet's change of height takes at most (its spring). */
 const SHEET_SETTLE_MS = 420;
+/** Between looks at one still moving after that: a busy phone is late. */
+const SHEET_LATE_MS = 100;
 
 /**
  * Runs `run` once the sheet around `from` has stopped moving: its height
- * transition ended, or the longest one has had time to. Returns a cancel.
+ * transition ended, or the longest one has had time to. One started late, as
+ * a tool's preview was built, was still on its way then, and the model was
+ * framed for the sliver of stage above it: that is waited for. Returns a
+ * cancel.
  */
 export function whenSheetSettles(
   from: Element | null,
@@ -136,7 +142,17 @@ export function whenSheetSettles(
       finish();
     }
   };
-  const timer = window.setTimeout(() => finish(), SHEET_SETTLE_MS);
+  const moving = () =>
+    (sheet?.getAnimations?.() ?? []).some(
+      (animation) =>
+        animation.playState === 'running' &&
+        (animation as CSSTransition).transitionProperty === 'height'
+    );
+  const look = () => {
+    if (moving()) timer = window.setTimeout(look, SHEET_LATE_MS);
+    else finish();
+  };
+  let timer = window.setTimeout(look, SHEET_SETTLE_MS);
   sheet?.addEventListener('transitionend', onEnd);
   function stop() {
     done = true;
@@ -176,24 +192,6 @@ function isTextEntry(element: HTMLElement): boolean {
 }
 
 /**
- * Tablet layout changes continue the opening fit. The camera timestamps
- * start at -Infinity, so any gesture or subsequent view request (including
- * restoring a saved view) takes precedence over these layout requests.
- */
-export const TABLET_OPENING_FIT = { since: 0 } as const;
-
-/**
- * A phone turned continues the opening fit, as a tablet's layout changes
- * do (`TABLET_OPENING_FIT`): turned upright, the camera's distance framed
- * for the wider, shorter stage held landscape ran the model off both sides
- * of the narrow one (the iPhone 17 Pro Max simulator review). A view the
- * user chose stands, unless the turn left none of the model on the screen
- * (`ClearStageRequest.rescue`): Fit pressed beside the side sheet framed it
- * left of the middle, and upright that was off the screen.
- */
-export const PHONE_TURN_FIT = { since: 0, rescue: true } as const;
-
-/**
  * Runs `run` each time the window turns between upright and landscape, not
  * on any other resize (a keyboard, a toolbar folding away). Returns a
  * cancel.
@@ -225,20 +223,22 @@ export function whenWindowTurns(
  * keeps the tray's state and the workspace's handlers. Focus follows the
  * page in: the sheet moves it into a page as it opens, but this content
  * arrives a render later, after the sheet has settled for its grabber.
- * Opening a page also asks for the model to be kept in view above the
- * sheet (I47), once the sheet has risen.
  */
 export function TrayPage({
   page,
-  children,
-  onStageCovered
+  children
 }: {
   page: string;
   children: ReactNode;
-  onStageCovered?(options?: { since?: number }): void;
 }) {
   const tray = useCompactTray();
   const host = tray?.page === page ? tray.pageHost : null;
+  // Drawn from the tray's own tree, the page finds the head's slot beside
+  // Close by where it lands (SheetHeadAction).
+  const head =
+    host
+      ?.closest('.compact-sheet')
+      ?.querySelector<HTMLElement>('.compact-sheet-head-actions') ?? null;
   const focused = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!host || focused.current === host) return;
@@ -260,17 +260,14 @@ export function TrayPage({
         ?.focus({ preventScroll: true });
     }
   }, [host]);
-  const coveredRef = useRef(onStageCovered);
-  coveredRef.current = onStageCovered;
-  useEffect(() => {
-    if (!host) return;
-    return whenSheetSettles(host, () => {
-      if (host.closest('.app-shell[data-tablet-layout]'))
-        coveredRef.current?.(TABLET_OPENING_FIT);
-      else coveredRef.current?.();
-    });
-  }, [host]);
-  return host ? createPortal(children, host) : null;
+  return host
+    ? createPortal(
+        <SheetHeadActionHost.Provider value={head}>
+          {children}
+        </SheetHeadActionHost.Provider>,
+        host
+      )
+    : null;
 }
 
 /**

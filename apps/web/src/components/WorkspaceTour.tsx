@@ -18,7 +18,7 @@ import { useKeymap } from '../lib/keymap';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 import { StableLabel } from './StableLabel';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
-import { useWorkspaceShell } from '../hooks/useWorkspaceShell';
+import { useTouchFrame } from '../hooks/useWorkspaceShell';
 import { useStageFootClaim } from '../hooks/useStageFootClaim';
 import { guideShapesClearStage } from '../lib/fitFrame';
 
@@ -91,7 +91,7 @@ export function WorkspaceTour({
 }: WorkspaceTourProps) {
   const keymap = useKeymap();
   const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
-  const compact = useWorkspaceShell().shell === 'compact';
+  const frame = useTouchFrame();
   const [localMinimized, setLocalMinimized] = useState(false);
   const savedMinimized = minimizedProp ?? localMinimized;
   // Expand pressed while the guide was folded for a card: it stays open
@@ -187,7 +187,7 @@ export function WorkspaceTour({
 
   const step = WORKSPACE_TOUR_STEPS[index];
   const signals = { featureCount, hasSelection, historyOpen, exportSeen };
-  const target = tourStepTarget(index, signals, compact);
+  const target = tourStepTarget(index, signals, frame !== null);
 
   // Outline the chrome region the step talks about. Imperative by design:
   // the targets (tool palette, History control) belong to other components, and
@@ -337,7 +337,11 @@ export function WorkspaceTour({
         <button
           type="button"
           className="icon-button workspace-tour-close"
-          title="Close the guide. Help & keyboard shortcuts opens it again."
+          title={
+            frame
+              ? 'Close the guide. More › Guide opens it again.'
+              : 'Close the guide. Help & keyboard shortcuts opens it again.'
+          }
           aria-label="Close modeling guide"
           onClick={() => {
             releaseFocus();
@@ -372,7 +376,7 @@ export function WorkspaceTour({
               return chord ? platformShortcutLabel(chord) : undefined;
             },
             touchOnly,
-            compact
+            frame
           )}
         </p>
       </div>

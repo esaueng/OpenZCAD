@@ -62,7 +62,7 @@ export function ShaprImportDialog({
           the submit is refused, as the disabled button is. */}
       <form
         ref={dialogRef}
-        className="shapr-import-dialog"
+        className="shapr-import-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="shapr-import-title"
@@ -153,7 +153,7 @@ export function ShaprImportDialog({
 
             <section className="shapr-import-history">
               <h3>Recognized history</h3>
-              <p>Values and the metre scale are unverified.</p>
+              <p>Values and the meter scale are unverified.</p>
               <MoreText>
                 After import, Auto-parameterize offers only exact planar face
                 distances that pass a real changed-value rebuild; source history
@@ -190,7 +190,7 @@ export function ShaprImportDialog({
           </>
         ) : null}
 
-        <div className="shapr-import-actions">
+        <div className="oz-dialog-footer">
           <button
             type="button"
             className="secondary"

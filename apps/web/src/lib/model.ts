@@ -1,4 +1,6 @@
+import { shownProjectName } from './demoDefinitions';
 import { saveFile } from './saveFile';
+import { typedValueReason } from './valueRefusal';
 import {
   avoidWindowsReservedName,
   transformOperations
@@ -68,7 +70,11 @@ export function previewExpression(
     const undefinedParameter = undefinedParameterIn(trimmed, scope, quantity);
     return {
       ok: false,
-      text: error instanceof Error ? error.message : 'invalid',
+      text: typedValueReason(
+        trimmed,
+        error instanceof Error ? error.message : 'Not a number or expression.',
+        Object.keys(scope)
+      ),
       ...(undefinedParameter ? { undefinedParameter } : {})
     };
   }
@@ -294,11 +300,12 @@ export function downloadText(
 }
 
 /**
- * File-safe stem derived from the project name (e.g. for exports): ASCII,
- * never empty and never a Windows reserved device name (#2508).
+ * File-safe stem derived from the project name (e.g. for exports), as the
+ * app shows it: ASCII, never empty and never a Windows reserved device name
+ * (#2508).
  */
 export function exportFileStem(projectName: string): string {
-  const cleaned = projectName
+  const cleaned = shownProjectName(projectName)
     .trim()
     .replace(/[^a-zA-Z0-9._ -]+/g, '')
     .replace(/\s+/g, '-');

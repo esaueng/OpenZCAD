@@ -6,6 +6,7 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  allToolsTile,
   expectCompactWorkspace,
   newCompactProject,
   preferCompact,
@@ -24,7 +25,8 @@ const PHONE = { width: 440, height: 956 };
 async function openCompact(
   page: Page,
   scheme: 'light' | 'dark',
-  document: ProjectDocument | null = null
+  document: ProjectDocument | null = null,
+  size = PHONE
 ) {
   await stubApi(page, { panelLayout: MODEL_ONLY });
   if (document) {
@@ -48,7 +50,7 @@ async function openCompact(
   }
   await preferCompact(page);
   await page.emulateMedia({ colorScheme: scheme });
-  await page.setViewportSize(PHONE);
+  await page.setViewportSize(size);
   await page.goto('/');
   await newCompactProject(page);
   await expectCompactWorkspace(page);
@@ -95,10 +97,7 @@ async function circleSketch(page: Page) {
     .getByRole('group', { name: 'Build tray' })
     .getByRole('button', { name: 'All tools' })
     .tap();
-  await sheet(page)
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Sketch', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Sketch').tap();
   await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
   await expect(sketchTools(page)).toBeVisible({ timeout: 30_000 });
   await sketchTools(page)
@@ -114,7 +113,7 @@ async function circleSketch(page: Page) {
   await sketchTools(page)
     .getByRole('button', { name: 'Select', exact: true })
     .tap();
-  await page.getByRole('button', { name: 'Finish Sketch', exact: true }).tap();
+  await page.getByRole('button', { name: 'Finish sketch', exact: true }).tap();
   await expect(sketchTools(page)).toHaveCount(0);
 }
 
@@ -455,7 +454,7 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
         );
 
         // N1: the result's status line stands alone at the stage's top: the
-        // desktop's Edit Sketch shortcut is not drawn over it, nor left bare
+        // desktop's Edit sketch shortcut is not drawn over it, nor left bare
         // on the model after it.
         const status = page.locator('.workspace-toast:not(.hidden)');
         await expect(status).toContainText('Extruded');
@@ -820,5 +819,159 @@ test.describe('the compact stage over a running Extrude (iPhone review)', () => 
         { timeout: 10_000 }
       )
       .toBe(true);
+  });
+
+  test('keeps Move’s gizmo clear of the Options its sheet rises for', async ({
+    page
+  }) => {
+    test.setTimeout(240_000);
+    const document = addPrimitiveFeature(
+      createProjectDocument('Compact move', toUserId('user_e2e')),
+      {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 20, depth: 20 }
+      }
+    );
+    await openCompact(page, 'dark', document);
+    await sheet(page)
+      .getByRole('group', { name: 'Build tray' })
+      .getByRole('button', { name: 'All tools' })
+      .tap();
+    // In the suggestions too, once there is a body.
+    await sheet(page)
+      .getByRole('button', { name: 'Move', exact: true })
+      .first()
+      .tap();
+    const canvas = page.locator('.viewer-host canvas');
+    await expect(canvas).toHaveAttribute('data-e2e-move-gizmo-y', /.+/, {
+      timeout: 60_000
+    });
+    // The gizmo stands at the block's centre.
+    const centre = () =>
+      canvas.evaluate(
+        (element) =>
+          new Promise<{ x: number; y: number }>((resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-project-points', {
+                detail: {
+                  points: [[10, 10, 10]],
+                  resolve: (state: { points: { x: number; y: number }[] }) =>
+                    resolve(state.points[0]!)
+                }
+              })
+            );
+          })
+      );
+    await waitForSheetToSettle(page);
+    await waitForStillViewport(page);
+    await panHandleTo(page, centre, (await ridingTop(page)) - 60);
+    await sheet(page)
+      .locator('.compact-command-row')
+      .getByRole('button', { name: /^Move options/ })
+      .tap();
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+    await waitForSheetToSettle(page);
+    // Its arrows and rings reach that far below the centre at any zoom.
+    await expect
+      .poll(async () => (await ridingTop(page)) - (await centre()).y, {
+        timeout: 10_000
+      })
+      .toBeGreaterThan(60);
+  });
+
+  for (const size of [
+    { width: 375, height: 667 },
+    { width: 852, height: 393 }
+  ]) {
+    test(`keeps a new box's Height value under the header once it is typed, ${size.width}×${size.height}`, async ({
+      page
+    }) => {
+      test.setTimeout(240_000);
+      await openCompact(page, 'light', null, size);
+      await sheet(page)
+        .getByRole('group', { name: 'Build tray' })
+        .getByRole('button', { name: 'Box', exact: true })
+        .tap();
+      const height = page
+        .locator('.handle-value-chip')
+        .filter({ hasText: 'Height' });
+      await height.tap();
+      const keypad = page.locator('.numeric-keypad');
+      await expect(keypad).toBeVisible();
+      await waitForSheetToSettle(page);
+      for (const digit of ['9', '0']) {
+        await keypad.getByRole('button', { name: digit, exact: true }).tap();
+      }
+      await keypad.getByRole('button', { name: /^Apply/ }).tap();
+      await expect(keypad).toHaveCount(0);
+      await expect(height).toContainText('90');
+      await waitForSheetToSettle(page);
+      // The box is fitted again in the room the keypad leaves; its chip
+      // ended under the header's pills.
+      await expect
+        .poll(
+          async () => {
+            await waitForStillViewport(page);
+            const chip = (await height.boundingBox())!;
+            const header = (await page
+              .locator('.compact-header')
+              .boundingBox())!;
+            return chip.y - (header.y + header.height);
+          },
+          { timeout: 20_000 }
+        )
+        .toBeGreaterThanOrEqual(0);
+    });
+  }
+
+  test('puts an empty stage’s starters away while a phone’s sheet is up', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await openCompact(page, 'light', null, { width: 375, height: 667 });
+    const starters = page.locator('.stage-empty');
+    await expect(starters).toBeVisible();
+    const tabs = page.locator('.compact-tabs');
+    for (const panel of ['History', 'Parameters']) {
+      await tabs.getByRole('button', { name: panel, exact: true }).tap();
+      await expect(page.locator('.compact-sheet-title')).toHaveText(panel);
+      await expect(starters).toBeHidden();
+    }
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await expect(starters).toBeVisible();
+  });
+
+  test('fills the home indicator’s strip under a landscape keypad', async ({
+    page,
+    browserName
+  }) => {
+    test.skip(
+      browserName !== 'chromium',
+      'safe-area insets are emulated over CDP'
+    );
+    test.setTimeout(240_000);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+      insets: { left: 59, right: 59, top: 0, bottom: 21 }
+    });
+    await openCompact(page, 'light', null, { width: 852, height: 393 });
+    await sheet(page)
+      .getByRole('group', { name: 'Build tray' })
+      .getByRole('button', { name: 'Box', exact: true })
+      .tap();
+    await page.locator('.handle-value-chip').filter({ hasText: 'Width' }).tap();
+    await expect(page.locator('.numeric-keypad')).toBeVisible();
+    await waitForSheetToSettle(page);
+    // The tabs, which painted it, are away: the grid showed there.
+    const strip = await sheet(page).evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      return {
+        below: window.innerHeight - box.bottom,
+        shadow: getComputedStyle(element).boxShadow
+      };
+    });
+    expect(strip.below).toBeGreaterThan(0);
+    expect(strip.shadow).toContain(` 0px ${strip.below}px 0px 0px`);
   });
 });

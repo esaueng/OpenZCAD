@@ -16,6 +16,7 @@ import {
   X
 } from 'lucide-react';
 import { formatBytes } from '../lib/formatBytes';
+import { hostWords } from '../lib/hostWords';
 import { reducesMotion } from '../lib/reducedMotion';
 import { countLabel } from '../lib/toasts';
 import {
@@ -73,6 +74,8 @@ interface StorageUsagePanelProps {
   onShowTrash?(): void;
   onOpenAccountSettings?(): void;
   onSignIn?(): void;
+  /** False where this server offers no sign-in: the note leaves it out. */
+  signInAvailable?: boolean;
 }
 
 /**
@@ -98,7 +101,8 @@ export function StorageUsagePanel({
   onClose,
   onShowTrash,
   onOpenAccountSettings,
-  onSignIn
+  onSignIn,
+  signInAvailable = true
 }: StorageUsagePanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -151,6 +155,7 @@ export function StorageUsagePanel({
     anchorRef.current?.focus();
   };
 
+  const host = hostWords();
   const used = usage ? storedBytes(usage) : 0;
   const limit = storageLimitOf(usage);
   const level = storageLevel(used, limit);
@@ -161,7 +166,7 @@ export function StorageUsagePanel({
     <div
       ref={panelRef}
       id={id}
-      className={`storage-panel${inline ? ' is-inline' : ''}`}
+      className={`storage-panel oz-popover${inline ? ' is-inline' : ''}`}
       role={inline ? 'region' : 'dialog'}
       aria-label="Storage"
       tabIndex={-1}
@@ -315,7 +320,8 @@ export function StorageUsagePanel({
             <Info size={14} />
           </span>
           <span>
-            Projects stay in this browser. Sign in to use them anywhere.
+            Projects stay {host.place}.
+            {signInAvailable && ' Sign in to use them anywhere.'}
           </span>
         </div>
       )}
@@ -357,7 +363,7 @@ export function StorageUsagePanel({
                 <span className="storage-panel-lead" aria-hidden="true">
                   <Database size={14} />
                 </span>
-                Browser storage
+                {host.storage}
               </dt>
               <dd>{formatBytes(device.usage)}</dd>
             </div>
@@ -372,12 +378,16 @@ export function StorageUsagePanel({
                     <Shield size={14} />
                   )}
                 </span>
-                Kept
+                {host.storage === 'App storage'
+                  ? 'May be cleared'
+                  : 'Browser may clear it'}
               </dt>
               <dd>
                 {device.persisted
-                  ? 'Until you clear it'
-                  : 'May be cleared if space runs low'}
+                  ? 'No'
+                  : signedIn
+                    ? 'If space runs low'
+                    : `If space runs low. Export ${signInAvailable ? 'or sign in ' : ''}to keep a copy.`}
               </dd>
             </div>
           )}

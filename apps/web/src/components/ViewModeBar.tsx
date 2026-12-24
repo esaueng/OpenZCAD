@@ -19,6 +19,10 @@ import type {
   ViewerSettings
 } from '@openzcad/viewport';
 import { AxisTriadIcon } from './ViewerRailIcons';
+import {
+  HistoryStepButtons,
+  type HistoryStepButtonsProps
+} from './HistoryStepButtons';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
 import { sectionLabel as sectionCutLabel } from '../lib/sectionPlaneLabels';
 import { Tooltip } from './Tooltip';
@@ -53,6 +57,11 @@ const PROJECTION_LABELS: Record<ProjectionMode, string> = {
 };
 
 interface ViewModeBarProps {
+  /**
+   * Undo and Redo, first in the bar. Absent only where nobody can ever step
+   * the history: a link shared to look at.
+   */
+  history?: HistoryStepButtonsProps;
   settings: ViewerSettings;
   projection: ProjectionMode;
   /** True while the View-only measurement workbench owns measurement picks. */
@@ -83,16 +92,16 @@ interface ViewModeBarProps {
 }
 
 /**
- * View mode's one piece of chrome: a bar of viewport controls floated at the
- * bottom of the viewport, where the modeling tool palette would otherwise be.
+ * The one bar of View, Tweak and Assemble, where Build has its viewer bar.
  *
- * It carries what someone reading a model needs — measure, fit, grid,
- * projection, orbit mode, section, display (with X-ray), standard views: the
- * order Build's viewer bar keeps, so a control stands in the same place in
- * every mode (I52) — and nothing that writes to the document. Build mode
- * keeps its own right-hand `ViewerToolbar`; the two never render together.
+ * It carries undo and redo, then what someone reading a model needs —
+ * measure, fit, grid, projection, orbit mode, section, display (with X-ray),
+ * standard views: the order Build's viewer bar keeps, so a control stands in
+ * the same place in every mode (I52). Build mode keeps its own right-hand
+ * `ViewerToolbar`; the two never render together.
  */
 export function ViewModeBar({
+  history,
   settings,
   projection,
   measuring,
@@ -163,183 +172,196 @@ export function ViewModeBar({
   // without the keys.
   return (
     <div className="view-mode-bar" role="toolbar" aria-label="View tools">
-      <Tooltip
-        label="Measure"
-        shortcut={keymap.label('view-measure')}
-        description="Inspect geometry, distance, and angle"
-      >
-        <button
-          type="button"
-          className={`view-mode-button wide${measuring ? ' active' : ''}`}
-          aria-pressed={measuring}
-          aria-label="Measure"
-          onClick={() => onMeasure(!measuring)}
-        >
-          <Ruler size={16} aria-hidden="true" />
-          <span className="view-mode-button-label">Measure</span>
-        </button>
-      </Tooltip>
-      <span className="view-mode-divider" aria-hidden="true" />
-      <Tooltip
-        label="Fit view"
-        shortcut={keymap.label('view-fit')}
-        description="Double-click the viewport to fit"
-      >
-        <button
-          type="button"
-          className="view-mode-button"
-          onClick={onFit}
-          aria-label={labelWithKey('Fit view', keymap.label('view-fit'))}
-        >
-          <Maximize2 size={16} aria-hidden="true" />
-        </button>
-      </Tooltip>
-      <Tooltip label="Toggle grid" shortcut={keymap.label('view-grid')}>
-        <button
-          type="button"
-          className={`view-mode-button${settings.showGrid ? ' active' : ''}`}
-          onClick={onToggleGrid}
-          aria-label={labelWithKey('Toggle grid', keymap.label('view-grid'))}
-          aria-pressed={settings.showGrid}
-        >
-          <Grid3x3 size={16} aria-hidden="true" />
-        </button>
-      </Tooltip>
-      <Tooltip
-        label="Projection"
-        shortcut={keymap.label('view-projection')}
-        description={`Now: ${projectionLabel}`}
-      >
-        <button
-          type="button"
-          className={`view-mode-button${projection === 'orthographic' ? ' active' : ''}`}
-          onClick={onToggleProjection}
-          aria-label={`${labelWithKey('Orthographic projection', keymap.label('view-projection'))} — now: ${projectionLabel}`}
-          aria-pressed={projection === 'orthographic'}
-        >
-          <Camera size={16} aria-hidden="true" />
-        </button>
-      </Tooltip>
-      {onToggleOrbitMode && (
+      {history && (
+        <>
+          <div className="view-mode-group" role="group" aria-label="Edit">
+            <HistoryStepButtons {...history} className="view-mode-button" />
+          </div>
+          <span
+            className="view-mode-divider view-mode-group-break"
+            aria-hidden="true"
+          />
+        </>
+      )}
+      <div className="view-mode-group" role="group" aria-label="View">
         <Tooltip
-          label="Orbit mode"
-          shortcut={orbitKey}
-          description={`Now: ${ORBIT_MODE_LABELS[orbitMode]} · ${ORBIT_MODE_DETAILS[orbitMode]}`}
+          label="Measure"
+          shortcut={keymap.label('view-measure')}
+          description="Inspect geometry, distance, and angle"
         >
           <button
             type="button"
-            className={`view-mode-button view-orbit-mode${orbitMode === 'turntable' ? ' active' : ''}`}
-            onClick={onToggleOrbitMode}
-            aria-label={`${labelWithKey('Turntable orbit', orbitKey)} — now: ${ORBIT_MODE_LABELS[orbitMode]}`}
-            aria-pressed={orbitMode === 'turntable'}
+            className={`view-mode-button wide${measuring ? ' active' : ''}`}
+            aria-pressed={measuring}
+            aria-label="Measure"
+            onClick={() => onMeasure(!measuring)}
           >
-            <Orbit size={16} aria-hidden="true" />
+            <Ruler size={16} aria-hidden="true" />
+            <span className="view-mode-button-label">Measure</span>
           </button>
         </Tooltip>
-      )}
-      {onToggleSection && (
+        <span className="view-mode-divider" aria-hidden="true" />
         <Tooltip
-          label="Section view"
-          description={`Now: ${sectionLabel} · ${
-            sectionOn
-              ? 'click to turn off'
-              : nothingToSection
-                ? 'nothing to cut yet'
-                : 'cuts the display only'
-          }`}
+          label="Fit view"
+          shortcut={keymap.label('view-fit')}
+          description="Double-click the viewport to fit"
         >
           <button
             type="button"
-            className={`view-mode-button view-mode-section-toggle${
-              sectionOn ? ' active' : ''
+            className="view-mode-button"
+            onClick={onFit}
+            aria-label={labelWithKey('Fit view', keymap.label('view-fit'))}
+          >
+            <Maximize2 size={16} aria-hidden="true" />
+          </button>
+        </Tooltip>
+        <Tooltip label="Toggle grid" shortcut={keymap.label('view-grid')}>
+          <button
+            type="button"
+            className={`view-mode-button${settings.showGrid ? ' active' : ''}`}
+            onClick={onToggleGrid}
+            aria-label={labelWithKey('Toggle grid', keymap.label('view-grid'))}
+            aria-pressed={settings.showGrid}
+          >
+            <Grid3x3 size={16} aria-hidden="true" />
+          </button>
+        </Tooltip>
+        <Tooltip
+          label="Projection"
+          shortcut={keymap.label('view-projection')}
+          description={`Now: ${projectionLabel}`}
+        >
+          <button
+            type="button"
+            className={`view-mode-button${projection === 'orthographic' ? ' active' : ''}`}
+            onClick={onToggleProjection}
+            aria-label={`${labelWithKey('Orthographic projection', keymap.label('view-projection'))} — now: ${projectionLabel}`}
+            aria-pressed={projection === 'orthographic'}
+          >
+            <Camera size={16} aria-hidden="true" />
+          </button>
+        </Tooltip>
+        {onToggleOrbitMode && (
+          <Tooltip
+            label="Orbit mode"
+            shortcut={orbitKey}
+            description={`Now: ${ORBIT_MODE_LABELS[orbitMode]} · ${ORBIT_MODE_DETAILS[orbitMode]}`}
+          >
+            <button
+              type="button"
+              className={`view-mode-button view-orbit-mode${orbitMode === 'turntable' ? ' active' : ''}`}
+              onClick={onToggleOrbitMode}
+              aria-label={`${labelWithKey('Turntable orbit', orbitKey)} — now: ${ORBIT_MODE_LABELS[orbitMode]}`}
+              aria-pressed={orbitMode === 'turntable'}
+            >
+              <Orbit size={16} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
+        {onToggleSection && (
+          <Tooltip
+            label="Section view"
+            description={`Now: ${sectionLabel} · ${
+              sectionOn
+                ? 'click to turn off'
+                : nothingToSection
+                  ? 'nothing to cut yet'
+                  : 'cuts the display only'
             }`}
-            onClick={() => {
-              // Greyed by aria, as on Build's rail: a disabled button
-              // cannot take focus or show the tooltip that says why.
-              if (!sectionOn && nothingToSection) return;
-              onToggleSection();
-            }}
-            aria-label={`Section view — now: ${sectionLabel}`}
-            aria-pressed={sectionOn}
-            aria-disabled={!sectionOn && nothingToSection ? true : undefined}
           >
-            <SquareSplitVertical size={16} aria-hidden="true" />
-          </button>
-        </Tooltip>
-      )}
-      <DisplayModeMenu
-        variant="bar"
-        settings={settings}
-        onDisplayMode={onDisplayMode}
-        onToggleXray={onToggleXray}
-        onOpenChange={(open) => {
-          if (open) setViewsOpen(false);
-        }}
-      />
-      <div className="view-mode-views-anchor" ref={anchorRef}>
-        <Tooltip label="Standard views">
-          <button
-            type="button"
-            ref={triggerRef}
-            className={`view-mode-button${viewsOpen ? ' open' : ''}`}
-            onClick={() => setViewsOpen((open) => !open)}
-            aria-label="Standard views"
-            aria-expanded={viewsOpen}
-            aria-controls={viewsOpen ? panelId : undefined}
-          >
-            <AxisTriadIcon />
-          </button>
-        </Tooltip>
-        {viewsOpen && (
-          <div
-            className="view-mode-views-panel"
-            data-rail-flyout=""
-            id={panelId}
-            role="group"
-            aria-label="Standard views"
-          >
-            {VIEWS.map((view) => {
-              const label = `${VIEW_LABELS[view.id]} view`;
-              return (
-                <button
-                  key={view.id}
-                  type="button"
-                  className={
-                    view.id === 'iso' ? 'view-mode-view-wide' : undefined
-                  }
-                  onClick={() => {
-                    onView(view.id);
+            <button
+              type="button"
+              className={`view-mode-button view-mode-section-toggle${
+                sectionOn ? ' active' : ''
+              }`}
+              onClick={() => {
+                // Greyed by aria, as on Build's rail: a disabled button
+                // cannot take focus or show the tooltip that says why.
+                if (!sectionOn && nothingToSection) return;
+                onToggleSection();
+              }}
+              aria-label={`Section view — now: ${sectionLabel}`}
+              aria-pressed={sectionOn}
+              aria-disabled={!sectionOn && nothingToSection ? true : undefined}
+            >
+              <SquareSplitVertical size={16} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
+        <DisplayModeMenu
+          variant="bar"
+          settings={settings}
+          onDisplayMode={onDisplayMode}
+          onToggleXray={onToggleXray}
+          onOpenChange={(open) => {
+            if (open) setViewsOpen(false);
+          }}
+        />
+        <div className="view-mode-views-anchor" ref={anchorRef}>
+          <Tooltip label="Standard views">
+            <button
+              type="button"
+              ref={triggerRef}
+              className={`view-mode-button${viewsOpen ? ' open' : ''}`}
+              onClick={() => setViewsOpen((open) => !open)}
+              aria-label="Standard views"
+              aria-expanded={viewsOpen}
+              aria-controls={viewsOpen ? panelId : undefined}
+            >
+              <AxisTriadIcon />
+            </button>
+          </Tooltip>
+          {viewsOpen && (
+            <div
+              className="view-mode-views-panel oz-popover oz-menu"
+              data-rail-flyout=""
+              id={panelId}
+              role="group"
+              aria-label="Standard views"
+            >
+              {VIEWS.map((view) => {
+                const label = `${VIEW_LABELS[view.id]} view`;
+                return (
+                  <button
+                    key={view.id}
+                    type="button"
+                    className={
+                      view.id === 'iso' ? 'view-mode-view-wide' : undefined
+                    }
+                    onClick={() => {
+                      onView(view.id);
+                      setViewsOpen(false);
+                      // The chosen tile unmounts with the panel; the keyboard
+                      // returns to the button that opened it, not to <body>.
+                      triggerRef.current?.focus();
+                    }}
+                    aria-label={labelWithKey(
+                      label,
+                      view.command && keymap.label(view.command)
+                    )}
+                  >
+                    {VIEW_LABELS[view.id]}
+                    {view.command && keymap.label(view.command) ? (
+                      <kbd aria-hidden="true">
+                        {platformShortcutLabel(keymap.label(view.command)!)}
+                      </kbd>
+                    ) : null}
+                  </button>
+                );
+              })}
+              {savedViews && (
+                <SavedViewsSection
+                  {...savedViews}
+                  onApply={(viewId) => {
+                    savedViews.onApply(viewId);
                     setViewsOpen(false);
-                    // The chosen tile unmounts with the panel; the keyboard
-                    // returns to the button that opened it, not to <body>.
                     triggerRef.current?.focus();
                   }}
-                  aria-label={labelWithKey(
-                    label,
-                    view.command && keymap.label(view.command)
-                  )}
-                >
-                  {VIEW_LABELS[view.id]}
-                  {view.command && keymap.label(view.command) ? (
-                    <kbd aria-hidden="true">
-                      {platformShortcutLabel(keymap.label(view.command)!)}
-                    </kbd>
-                  ) : null}
-                </button>
-              );
-            })}
-            {savedViews && (
-              <SavedViewsSection
-                {...savedViews}
-                onApply={(viewId) => {
-                  savedViews.onApply(viewId);
-                  setViewsOpen(false);
-                  triggerRef.current?.focus();
-                }}
-              />
-            )}
-          </div>
-        )}
+                />
+              )}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

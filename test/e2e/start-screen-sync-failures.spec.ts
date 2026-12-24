@@ -156,7 +156,9 @@ test(
       .click();
     await expect.poll(() => deleted).toBe(true);
     await expect(
-      page.getByText('Reset Heat Sink. It opens as the original.')
+      page
+        .locator('.toast')
+        .getByText('Reset Heat Sink. It opens as the original.')
     ).toBeVisible();
     await example.click();
     await expect(page.locator('.viewer-host canvas')).toBeVisible();
@@ -192,7 +194,7 @@ test('resetting an example preserves the project moved to the account', async ({
   });
   await example.click();
   const originalTitle = page.getByRole('button', {
-    name: 'Rename project Demo · Mounting Bracket'
+    name: 'Rename project Mounting Bracket'
   });
   await originalTitle.click();
   const name = page.getByRole('textbox', { name: 'Project name', exact: true });
@@ -270,7 +272,9 @@ test('resetting an example preserves the project moved to the account', async ({
   await example.hover();
   await reset.click();
   await expect(
-    page.getByText('Mounting Bracket is already at the original.')
+    page
+      .locator('.toast')
+      .getByText('Mounting Bracket is already at the original.')
   ).toBeVisible();
   expect(deletedIds).toEqual([]);
   await expect(accountCopy).toHaveCount(1);
@@ -285,7 +289,9 @@ test('resetting an example preserves the project moved to the account', async ({
     .getByRole('button', { name: 'Reset sample' })
     .click();
   await expect(
-    page.getByText('Reset Mounting Bracket. It opens as the original.')
+    page
+      .locator('.toast')
+      .getByText('Reset Mounting Bracket. It opens as the original.')
   ).toBeVisible();
   expect(deletedIds).toEqual([`${definition.projectId}_working_2`]);
   await expect(accountCopy).toHaveCount(1);

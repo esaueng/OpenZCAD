@@ -1,11 +1,24 @@
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent
 } from 'react';
-import { hexToHsv, hsvToHex, normalizeHex, type HsvColor } from '../lib/color';
+import {
+  hexToHsv,
+  hsvToHex,
+  hueName,
+  normalizeHex,
+  type HsvColor
+} from '../lib/color';
+
+export interface ColorPreset {
+  color: string;
+  /** What the swatch is called: a hex code read out says no color. */
+  name: string;
+}
 
 /**
  * In-app HSV color picker: saturation/value pad, hue slider, hex entry, and
@@ -20,7 +33,7 @@ export function ColorPicker({
   onCommit
 }: {
   color: string;
-  presets?: readonly string[];
+  presets?: readonly ColorPreset[];
   onChange(color: string): void;
   onCommit(color: string): void;
 }) {
@@ -28,6 +41,9 @@ export function ColorPicker({
     () => hexToHsv(color) ?? { h: 210, s: 0.65, v: 1 }
   );
   const [hexDraft, setHexDraft] = useState(color);
+  // Said once the entry is finished: every hex code is wrong while typed.
+  const [hexRefused, setHexRefused] = useState(false);
+  const hexErrorId = useId();
   const hsvRef = useRef(hsv);
   const draggingRef = useRef(false);
   const svRef = useRef<HTMLDivElement | null>(null);
@@ -45,6 +61,7 @@ export function ColorPicker({
       setHsv(parsed);
     }
     setHexDraft(color);
+    setHexRefused(false);
   }, [color]);
 
   function emit(next: HsvColor, commit: boolean) {
@@ -52,6 +69,7 @@ export function ColorPicker({
     setHsv(next);
     const hex = hsvToHex(next);
     setHexDraft(hex);
+    setHexRefused(false);
     if (commit) {
       onCommit(hex);
     } else {
@@ -89,7 +107,8 @@ export function ColorPicker({
   function commitHex() {
     const normalized = normalizeHex(hexDraft);
     if (!normalized) {
-      setHexDraft(hsvToHex(hsvRef.current));
+      // Left as typed, to be put right; the color stays what it was.
+      setHexRefused(true);
       return;
     }
     const parsed = hexToHsv(normalized);
@@ -218,6 +237,7 @@ export function ColorPicker({
         aria-valuenow={Math.round(hsv.h)}
         aria-valuemin={0}
         aria-valuemax={360}
+        aria-valuetext={`${hueName(hsv.h)}, ${Math.round(hsv.h)}°`}
         onKeyDown={(event) =>
           onSliderKeyDown(event, (current, dx, dy) => ({
             ...current,
@@ -255,17 +275,24 @@ export function ColorPicker({
         />
       </div>
       <label className="color-picker-hex">
-        <span>hex</span>
+        <span>Hex</span>
         <input
           value={hexDraft}
           spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          aria-invalid={hexRefused || undefined}
+          aria-describedby={hexRefused ? hexErrorId : undefined}
           onChange={(event) => {
             const raw = event.target.value;
             setHexDraft(raw);
             const normalized = normalizeHex(raw);
-            if (!normalized) {
+            // The short form waits for Enter or blur: "#e1a" previewed on
+            // the way to "#e1a948" came back as "#ee11aa" under the typing.
+            if (!normalized || raw.trim().replace('#', '').length < 6) {
               return;
             }
+            setHexRefused(false);
             const parsed = hexToHsv(normalized);
             if (parsed) {
               hsvRef.current = parsed;
@@ -281,25 +308,30 @@ export function ColorPicker({
           }}
         />
       </label>
+      {hexRefused && (
+        <p id={hexErrorId} className="color-picker-error" role="alert">
+          Use a hex color like #E1A948.
+        </p>
+      )}
       {presets.length > 0 && (
         <div className="color-picker-presets">
           {presets.map((preset) => (
             <button
-              key={preset}
+              key={preset.color}
               type="button"
-              aria-label={`Use color ${preset}`}
-              className={
-                preset.toLowerCase() === color.toLowerCase() ? 'active' : ''
-              }
-              style={{ background: preset }}
+              aria-label={`Use color ${preset.name}`}
+              title={preset.name}
+              aria-pressed={preset.color.toLowerCase() === color.toLowerCase()}
+              style={{ background: preset.color }}
               onClick={() => {
-                const parsed = hexToHsv(preset);
+                const parsed = hexToHsv(preset.color);
                 if (parsed) {
                   hsvRef.current = parsed;
                   setHsv(parsed);
                 }
-                setHexDraft(preset);
-                onCommit(preset);
+                setHexDraft(preset.color);
+                setHexRefused(false);
+                onCommit(preset.color);
               }}
             />
           ))}

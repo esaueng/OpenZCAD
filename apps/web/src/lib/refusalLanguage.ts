@@ -119,8 +119,7 @@ const CATEGORY_SENTENCES: Readonly<Record<string, string>> = {
   resource_limit:
     "This operation went past the exact kernel's budget for this kind of work.",
   quality_refused:
-    'The exact kernel could not build this exactly, and an approximate ' +
-    'result was declined.',
+    "An exact result can't be built here. Try a slightly different size or position.",
   nonconvergence:
     'The exact kernel could not settle where these surfaces meet.',
   tolerance_violation:
@@ -762,6 +761,11 @@ const TRANSLATIONS: readonly Translation[] = [
     sentence: 'The exact kernel crashed on this operation.'
   },
   {
+    // The kernel's own words for a full turn; said as what to change.
+    pattern: /profile crosses the axis of a full revolution/i,
+    sentence: 'The axis crosses the profile. Pick an axis outside it.'
+  },
+  {
     pattern: /exact-only policy|approximate fallback/i,
     sentence: 'The exact kernel could not build this result.'
   },
@@ -1048,12 +1052,12 @@ const TRANSLATIONS: readonly Translation[] = [
   {
     pattern: /sweep profile reaches the axis of path arc/i,
     sentence:
-      'The profile is too big for a bend in the sweep path: it would reach past the bend’s centre. Use a larger bend radius or a smaller profile.'
+      'The profile is too big for a bend in the sweep path: it would reach past the bend’s center. Use a larger bend radius or a smaller profile.'
   },
   {
     pattern: /does not cross the sweep profile's plane transversally/i,
     sentence:
-      'The sweep would fold through itself: the path runs along the profile, or the profile is too big for a bend and reaches past the bend’s centre. Draw the profile across the path, or use a larger bend radius or a smaller profile.'
+      'The sweep would fold through itself: the path runs along the profile, or the profile is too big for a bend and reaches past the bend’s center. Draw the profile across the path, or use a larger bend radius or a smaller profile.'
   },
   {
     pattern: /the swept body could meet itself/i,
@@ -1106,7 +1110,7 @@ const TRANSLATIONS: readonly Translation[] = [
     pattern:
       /(?:scaled|twisted) extrusion cannot sweep (?:a closed edge off the axis|a top edge unlike its profile edge)/i,
     sentence:
-      'Twist and end scale can carry a full circle only when it is centred on the path. Centre it on the path, or draw it as two arcs.'
+      'Twist and end scale can carry a full circle only when it is centered on the path. Center it on the path, or draw it as two arcs.'
   },
   {
     pattern: /end scale must be between ([\d.e+-]+) and ([\d.e+-]+)/i,

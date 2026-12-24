@@ -1,6 +1,8 @@
 import {
   Check,
   Download,
+  FileAxis3d,
+  FileBox,
   History,
   Minus,
   Plus,
@@ -12,8 +14,12 @@ import type { ParameterNode, UnitSystem } from '@openzcad/shared';
 import { useLengthReadout } from '../../lib/displayUnits';
 import { formatNumber } from '../../lib/model';
 import { parameterDisplayName } from '../../lib/parameterDisplayName';
+import { parameterUnit } from '../../lib/parameterUnit';
+import { parameterRefusalText } from '../../lib/valueRefusal';
 import { NumericKeypad, type KeypadRequest } from '../NumericKeypad';
-import { useCompactTray } from './compactSlots';
+import { EDITED_ROW_ATTRIBUTE, useCompactTray } from './compactSlots';
+import { MenuList } from './CompactMenuList';
+import { ExportRow } from './ExportRow';
 import {
   TrayPage,
   TrayRow,
@@ -21,7 +27,8 @@ import {
   useTrayWork,
   type TrayItem
 } from './CompactTray';
-import { useMeasurePage, type CompactMeasure } from './CompactViewTray';
+import { useMeasurePage } from './CompactMeasurePage';
+import type { CompactMeasure } from './compactSlots';
 import type { ExactExportControls } from '../../lib/exactExportScope';
 
 /** Every format the Export mesh dialog offers, as Tweak's rail names them. */
@@ -31,6 +38,8 @@ export interface CompactTweakTrayProps {
   /** Measure has no verb in Tweak's tray; a workbench opened by M shows. */
   measure: CompactMeasure;
   units: UnitSystem;
+  /** Untyped parameters only ever used as a length. */
+  parametersInUnits?: ReadonlySet<string>;
   parameters: readonly ParameterNode[];
   parameterValues: Record<string, number>;
   parameterMinimums?: Record<string, number>;
@@ -59,8 +68,8 @@ export interface CompactTweakTrayProps {
   exactExport?: ExactExportControls | null;
   onExportStep(): void;
   onOpenMeshExport(): void;
+  /** Opens Settings › Activity log. */
   onViewActivityLog(): void;
-  onStageCovered?(): void;
 }
 
 type TweakPage = 'parameters' | 'configuration' | 'export';
@@ -123,6 +132,7 @@ export function CompactParameterRow({
   value,
   minimum,
   units,
+  measuresLength = false,
   scope,
   draftOwner,
   onSet,
@@ -132,6 +142,8 @@ export function CompactParameterRow({
   value: number | undefined;
   minimum?: number;
   units: UnitSystem;
+  /** Untyped, and only ever used as a length. */
+  measuresLength?: boolean;
   scope: Record<string, number>;
   /** Shared by the page's rows; a row alone keeps its own. */
   draftOwner?: ParameterDraftOwner;
@@ -174,16 +186,9 @@ export function CompactParameterRow({
     value === undefined
       ? '—'
       : formatNumber(converted ? readout.length(value) : value);
-  const unit =
-    parameter.quantity === 'length'
-      ? converted
-        ? readout.symbol
-        : units === 'inch'
-          ? 'in'
-          : units
-      : parameter.quantity === 'angle'
-        ? '°'
-        : null;
+  const unit = converted
+    ? readout.symbol
+    : parameterUnit(parameter, units, measuresLength);
 
   async function set(expression: string) {
     // An applied edit replaces whatever draft the model was previewing, and
@@ -194,7 +199,20 @@ export function CompactParameterRow({
     setPending(true);
     try {
       const refusal = await onSet(parameter.name, expression);
-      if (token === submission.current) setError(refusal ?? null);
+      if (token !== submission.current) return;
+      if (!refusal) return setError(null);
+      const said = parameterRefusalText(refusal, {
+        name: parameter.name,
+        label: name,
+        typed: expression,
+        names: Object.keys(scope)
+      });
+      // The keypad took the refused value with it: the row says what stands.
+      setError(
+        `${/[.!?…]$/.test(said) ? said : `${said}.`} Still ${shownValue}${
+          unit ? ` ${unit}` : ''
+        }.`
+      );
     } catch {
       if (token === submission.current) {
         setError('The parameter could not be updated.');
@@ -211,13 +229,11 @@ export function CompactParameterRow({
         <button
           type="button"
           role="switch"
-          className="compact-switch"
+          className="oz-switch"
           aria-label={`Toggle ${name}`}
           aria-checked={value === 1}
           onClick={() => void set(value === 1 ? '0' : '1')}
-        >
-          <span aria-hidden="true" />
-        </button>
+        />
       </li>
     );
   }
@@ -231,7 +247,11 @@ export function CompactParameterRow({
     void set(String(next));
   };
   return (
-    <li className="compact-param">
+    <li
+      className="compact-param"
+      // The row the keypad is typing into (CompactWorkspace scrolls it in).
+      {...(keypadOpen ? { [EDITED_ROW_ATTRIBUTE]: '' } : {})}
+    >
       <span className="compact-param-name">{name}</span>
       <div className="compact-param-controls">
         <button
@@ -286,7 +306,8 @@ export function CompactParameterRow({
             label: name,
             initial: parameter.expression,
             selectInitial: true,
-            unitKind: keypadUnitKind(parameter)
+            unitKind: keypadUnitKind(parameter),
+            ...(unit && !converted ? { unitNote: unit } : {})
           }}
           units={units}
           scope={scope}
@@ -316,6 +337,7 @@ function ParametersPage(props: CompactTweakTrayProps) {
     parameterValues,
     parameterMinimums,
     units,
+    parametersInUnits,
     modelError,
     onSetParameter,
     onPreviewParameter
@@ -337,6 +359,7 @@ function ParametersPage(props: CompactTweakTrayProps) {
               value={parameterValues[parameter.name]}
               minimum={parameterMinimums?.[parameter.name]}
               units={units}
+              measuresLength={parametersInUnits?.has(parameter.name) ?? false}
               scope={parameterValues}
               draftOwner={draftOwner}
               onSet={onSetParameter}
@@ -429,55 +452,39 @@ function ExportPage(props: CompactTweakTrayProps) {
   return (
     <>
       <ul className="compact-menu" aria-label="Export">
-        <li>
-          <button
-            type="button"
-            className="compact-menu-row"
-            aria-label={`Export STEP — ${stepScope ?? 'all bodies'}`}
-            disabled={!canExportStep}
-            onClick={props.onExportStep}
-          >
-            <span className="compact-menu-icon" aria-hidden="true">
-              <Download size={18} />
-            </span>
-            <span className="compact-menu-label" aria-hidden="true">
-              STEP
-            </span>
-          </button>
-        </li>
-        <li>
-          <button
-            type="button"
-            className="compact-menu-row"
-            aria-label={`Export mesh… — ${MESH_FORMATS}`}
-            disabled={!canExport}
-            onClick={props.onOpenMeshExport}
-          >
-            <span className="compact-menu-icon" aria-hidden="true">
-              <Download size={18} />
-            </span>
-            <span className="compact-menu-label" aria-hidden="true">
-              Mesh
-            </span>
-          </button>
-        </li>
-        <li>
-          <button
-            type="button"
-            className="compact-menu-row"
-            aria-label="Activity log"
-            onClick={props.onViewActivityLog}
-          >
-            <span className="compact-menu-icon" aria-hidden="true">
-              <History size={18} />
-            </span>
-            <span className="compact-menu-label" aria-hidden="true">
-              Activity
-            </span>
-          </button>
-        </li>
+        <ExportRow
+          name={`Export STEP — ${stepScope ?? 'all bodies'}`}
+          word="STEP"
+          use="Exact solid, for other CAD"
+          icon={<FileBox size={18} />}
+          disabled={!canExportStep}
+          onExport={props.onExportStep}
+        />
+        <ExportRow
+          name={`Export mesh… — ${MESH_FORMATS}`}
+          word="Mesh"
+          use="STL or 3MF, for printing"
+          icon={<FileAxis3d size={18} />}
+          disabled={!canExport}
+          onExport={props.onOpenMeshExport}
+        />
       </ul>
       {reason ? <p className="compact-page-note">{reason}</p> : null}
+      {/* What a refused value or a failed export said, once its notice has
+          gone: the plan keeps it on Tweak's sheet. It is a page in
+          Settings, so it is a way there rather than one of the exports. */}
+      <MenuList
+        label="Activity"
+        rows={[
+          {
+            id: 'activity-log',
+            label: 'Activity log',
+            icon: <History size={18} />,
+            drillIn: true,
+            run: props.onViewActivityLog
+          }
+        ]}
+      />
     </>
   );
 }
@@ -525,14 +532,12 @@ export function CompactTweakTray(props: CompactTweakTrayProps) {
   return (
     <>
       <TrayRow label="Tweak tools" items={items} page={page} />
-      <TrayPage page="measure" onStageCovered={props.onStageCovered}>
-        {props.measure.dock}
-      </TrayPage>
-      <TrayPage page="parameters" onStageCovered={props.onStageCovered}>
+      <TrayPage page="measure">{props.measure.dock}</TrayPage>
+      <TrayPage page="parameters">
         <ParametersPage {...props} />
       </TrayPage>
       {configuration && hasConfigurations ? (
-        <TrayPage page="configuration" onStageCovered={props.onStageCovered}>
+        <TrayPage page="configuration">
           <ConfigurationPage configuration={configuration} />
         </TrayPage>
       ) : null}

@@ -62,6 +62,51 @@ describe('CompactActionSheet', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('is a popover at its press on a tablet, kept inside the window', () => {
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.setAttribute('data-tablet', 'true');
+    document.body.append(shell);
+    const size = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, 0, 280, 400));
+    const onClose = vi.fn();
+    try {
+      const at = (x: number, y: number) => {
+        const { container, unmount } = render(
+          <CompactActionSheet
+            menu={{ ...MENU, x, y }}
+            onSelect={vi.fn()}
+            onClose={onClose}
+          />
+        );
+        const menu = screen.getByRole('menu', { name: 'Box 1' });
+        const place = [menu.style.left, menu.style.top];
+        expect(
+          container.querySelector('.compact-action-sheet-scrim')
+        ).toHaveClass('is-popover');
+        return { container, place, unmount };
+      };
+      const near = at(120, 90);
+      expect(near.place).toEqual(['120px', '90px']);
+      // A tap outside is its way out; a sheet's Cancel is not drawn.
+      expect(screen.queryByRole('menuitem', { name: 'Cancel' })).toBeNull();
+      fireEvent.pointerDown(
+        near.container.querySelector('.compact-action-sheet-scrim')!
+      );
+      expect(onClose).toHaveBeenCalledTimes(1);
+      near.unmount();
+      const corner = at(window.innerWidth - 10, window.innerHeight - 10);
+      expect(corner.place).toEqual([
+        `${window.innerWidth - 288}px`,
+        `${window.innerHeight - 408}px`
+      ]);
+    } finally {
+      size.mockRestore();
+      shell.remove();
+    }
+  });
+
   it('is deaf while it fades out', () => {
     const onClose = vi.fn();
     const { container } = render(

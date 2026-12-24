@@ -31,8 +31,9 @@ export function SuppressFeatureDialog({
   onSuppressAll
 }: SuppressFeatureDialogProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
-  const confirmRef = useRef<HTMLButtonElement | null>(null);
-  useModalFocus(dialogRef, { autoFocus: true, initialFocusRef: confirmRef });
+  const cancelRef = useRef<HTMLButtonElement | null>(null);
+  // On Cancel, as Delete's dialog: one press here pauses the whole branch.
+  useModalFocus(dialogRef, { autoFocus: true, initialFocusRef: cancelRef });
 
   const named = dependents.slice(0, NAMED_DEPENDENTS);
   const unnamed = dependents.length - named.length;
@@ -41,7 +42,7 @@ export function SuppressFeatureDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="delete-feature-dialog"
+        className="delete-feature-dialog oz-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="suppress-feature-dialog-title"
@@ -76,16 +77,16 @@ export function SuppressFeatureDialog({
             whole branch. Undo brings everything back.
           </p>
         </div>
-        <div className="delete-feature-actions">
-          <button type="button" className="secondary" onClick={onCancel}>
+        <div className="oz-dialog-footer">
+          <button
+            ref={cancelRef}
+            type="button"
+            className="secondary"
+            onClick={onCancel}
+          >
             Cancel
           </button>
-          <button
-            ref={confirmRef}
-            type="button"
-            className="primary"
-            onClick={onSuppressAll}
-          >
+          <button type="button" className="primary" onClick={onSuppressAll}>
             {dependents.length === 1 ? 'Suppress it too' : 'Suppress them too'}
           </button>
         </div>

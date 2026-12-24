@@ -98,7 +98,7 @@ async function openThreadOptions(page: Page) {
       )
     )
     .not.toBeNull();
-  await expect(bar).toContainText('Enter to finish');
+  await expect(bar).toContainText('Drag the arrow to stop the thread short');
   await bar.getByLabel('Thread options').click();
   const panel = page.locator('.in-place-params');
   return { bar, panel };
@@ -120,8 +120,9 @@ test('Thread options: custom numbers show where they apply, More folds shut', as
   await expect(panel.getByText('Gap', { exact: true })).toHaveCount(0);
   // Five fits since Document joined them (L09, #1563): a list, not radios.
   await panel
-    .getByRole('combobox', { name: 'Fit' })
-    .selectOption({ label: 'Custom' });
+    .getByRole('radiogroup', { name: 'Fit' })
+    .getByRole('radio', { name: 'Custom' })
+    .click();
   await expect(panel.getByText('Gap', { exact: true })).toBeVisible();
 });
 

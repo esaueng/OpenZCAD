@@ -21,7 +21,7 @@ afterEach(() => {
   setAnimatePrefs({ mode: 'ping-pong', sweepS: 1.5 });
 });
 
-/** Two parts, the first fixed, no joints: where Set up motion starts. */
+/** Two parts, the first fixed, no joints: where Make it move starts. */
 function renderSetup(options: { reducedMotion?: boolean } = {}) {
   const fixture = scissorsManager({ components: true });
   const recorder = recordingExecute(fixture.manager);
@@ -49,22 +49,21 @@ function renderSetup(options: { reducedMotion?: boolean } = {}) {
   };
 }
 
-const card = () => screen.getByRole('region', { name: 'Set up motion' });
+const card = () => screen.getByRole('region', { name: 'Make it move' });
 
-describe('Set up motion card', () => {
-  it('offers Set up motion while no part moves yet', () => {
+describe('Make it move card', () => {
+  it('offers Make it move while no part moves yet', () => {
     renderSetup();
     const joints = screen.getByRole('region', { name: 'Joints' });
-    expect(
-      within(joints).getByRole('button', { name: 'Set up motion' })
-    ).toBeInTheDocument();
-    // The header's Motion button joins once a part moves.
-    expect(screen.queryByRole('button', { name: 'Make it move' })).toBeNull();
+    // The one way in: the header's button joins once a part moves.
+    expect(screen.getAllByRole('button', { name: 'Make it move' })).toEqual([
+      within(joints).getByRole('button', { name: 'Make it move' })
+    ]);
   });
 
   it('defaults to lifting the free part clear of the fixed one, then creates and plays it', () => {
     const { commands, rerender, status } = renderSetup();
-    fireEvent.click(screen.getByRole('button', { name: 'Set up motion' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
     const form = card();
     expect(
       within(form).getByRole('combobox', { name: 'Part that stays put' })
@@ -120,8 +119,11 @@ describe('Set up motion card', () => {
     expect(runtime.selectedJointId).toBe(
       (commands[0]?.payload as { joint: { id: string } }).joint.id
     );
-    expect(screen.queryByRole('region', { name: 'Set up motion' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Make it move' })).toBeEnabled();
+    expect(screen.queryByRole('region', { name: 'Make it move' })).toBeNull();
+    // Back to the panel. The one free part moves now, so nothing is left to
+    // make move.
+    expect(screen.getByRole('button', { name: 'Joint' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Make it move' })).toBeNull();
     expect(status.at(-1)).toBe(
       'Blade B slide is ready. Space plays it; Esc stops.'
     );
@@ -129,7 +131,7 @@ describe('Set up motion card', () => {
 
   it('turns about a chosen axis with its own range, cycle and speed', () => {
     const { commands } = renderSetup();
-    fireEvent.click(screen.getByRole('button', { name: 'Set up motion' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
     const form = card();
     fireEvent.click(within(form).getByRole('button', { name: /Turn/ }));
     fireEvent.click(within(form).getByRole('button', { name: 'X axis' }));
@@ -163,9 +165,34 @@ describe('Set up motion card', () => {
     expect(getAnimatePrefs()).toEqual({ mode: 'loop', sweepS: 3 });
   });
 
+  it('creates nothing while the range shows text it could not read', () => {
+    const { commands } = renderSetup();
+    fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
+    const form = card();
+    const to = within(form).getByRole('textbox', { name: 'Slide to' });
+    const create = within(form).getByRole('button', {
+      name: 'Create and play'
+    });
+    fireEvent.change(to, { target: { value: '45x' } });
+    fireEvent.blur(to);
+    expect(to).toHaveValue('45x');
+    expect(create).toBeDisabled();
+    expect(create).toHaveAttribute('title', 'Correct “Slide to” first');
+    // Another motion starts the range afresh.
+    fireEvent.click(within(form).getByRole('button', { name: /Turn/ }));
+    expect(within(form).getByRole('textbox', { name: 'Turn to' })).toHaveValue(
+      '90'
+    );
+    expect(create).toBeEnabled();
+    fireEvent.click(create);
+    expect(commands.at(-1)?.payload).toMatchObject({
+      joint: { limits: [{ min: 0, max: 90 }] }
+    });
+  });
+
   it('leaves a fixed part out of Moves, and says why nothing can move', () => {
     renderSetup();
-    fireEvent.click(screen.getByRole('button', { name: 'Set up motion' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
     const form = card();
     fireEvent.change(
       within(form).getByRole('combobox', { name: 'Part that stays put' }),
@@ -188,7 +215,7 @@ describe('Set up motion card', () => {
 
   it('keeps the preview paused under Reduce motion, and Cancel saves nothing', () => {
     const { commands } = renderSetup({ reducedMotion: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Set up motion' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
     const form = card();
     expect(
       within(form).getByRole('checkbox', { name: 'Preview motion' })
@@ -201,7 +228,7 @@ describe('Set up motion card', () => {
 
   it('hands over to the Joint tool for picked geometry', () => {
     renderSetup();
-    fireEvent.click(screen.getByRole('button', { name: 'Set up motion' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Make it move' }));
     fireEvent.click(
       within(card()).getByRole('button', { name: 'Pick on the model' })
     );

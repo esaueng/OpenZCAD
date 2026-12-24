@@ -1,6 +1,5 @@
 import {
   Camera,
-  Check,
   Grid3x3,
   Layers2,
   Maximize2,
@@ -207,16 +206,20 @@ export function SectionPage({ section }: { section: CompactSectionControls }) {
   );
 }
 
-/** A row that switches something on or off, or runs it once. */
+/**
+ * A row that switches something on or off, with the switch to say which, or
+ * runs it once. Each on row a bar of solid accent, a page with the grid and
+ * the edges on read as mostly selected.
+ */
 function OptionRow({
   label,
   icon,
-  pressed,
+  on,
   onPress
 }: {
   label: string;
   icon: ReactNode;
-  pressed?: boolean;
+  on?: boolean;
   onPress(): void;
 }) {
   return (
@@ -225,7 +228,7 @@ function OptionRow({
         type="button"
         className="compact-menu-row"
         aria-label={label}
-        {...(pressed === undefined ? {} : { 'aria-pressed': pressed })}
+        {...(on === undefined ? {} : { role: 'switch', 'aria-checked': on })}
         onClick={onPress}
       >
         <span className="compact-menu-icon" aria-hidden="true">
@@ -234,9 +237,9 @@ function OptionRow({
         <span className="compact-menu-label" aria-hidden="true">
           {label}
         </span>
-        {pressed ? (
-          <Check className="compact-menu-check" size={18} aria-hidden="true" />
-        ) : null}
+        {on === undefined ? null : (
+          <span className="oz-switch" aria-hidden="true" />
+        )}
       </button>
     </li>
   );
@@ -249,7 +252,7 @@ export function DisplayPage({ display }: { display: CompactDisplayControls }) {
   return (
     <>
       <div
-        className="compact-choice-grid"
+        className="compact-choice-grid is-styles"
         role="group"
         aria-label="Display mode"
       >
@@ -270,31 +273,26 @@ export function DisplayPage({ display }: { display: CompactDisplayControls }) {
         <OptionRow
           label="X-ray"
           icon={<ScanEye size={18} />}
-          pressed={settings.xray === true}
+          on={settings.xray === true}
           onPress={display.onToggleXray}
         />
         <OptionRow
           label="Grid"
           icon={<Grid3x3 size={18} />}
-          pressed={settings.showGrid}
+          on={settings.showGrid}
           onPress={display.onToggleGrid}
         />
         <OptionRow
           label="Orthographic"
           icon={<Camera size={18} />}
-          pressed={display.projection === 'orthographic'}
+          on={display.projection === 'orthographic'}
           onPress={display.onToggleProjection}
         />
         <OptionRow
           label="Turntable orbit"
           icon={<Orbit size={18} />}
-          pressed={(settings.orbitMode ?? 'free') === 'turntable'}
+          on={(settings.orbitMode ?? 'free') === 'turntable'}
           onPress={display.onToggleOrbitMode}
-        />
-        <OptionRow
-          label="Fit view"
-          icon={<Maximize2 size={18} />}
-          onPress={display.onFit}
         />
       </ul>
       <ul className="compact-menu" aria-label="Analysis">
@@ -303,13 +301,22 @@ export function DisplayPage({ display }: { display: CompactDisplayControls }) {
             key={kind}
             label={`${ANALYSIS_LABELS[kind]} analysis`}
             icon={<Icon size={18} />}
-            pressed={analysisKind === kind}
+            on={analysisKind === kind}
             onPress={() => analysisRuntime.toggle(kind)}
           />
         ))}
       </ul>
       {/* The analysis switched on draws its panel here (ViewerShell). */}
       <div ref={analysisSlot?.setHost} className="compact-analysis-host" />
+      {/* Something to do, apart from what stays on or off. The stage's own
+          Fit steps aside for a pick's chip. */}
+      <ul className="compact-menu" aria-label="View">
+        <OptionRow
+          label="Fit view"
+          icon={<Maximize2 size={18} />}
+          onPress={display.onFit}
+        />
+      </ul>
     </>
   );
 }

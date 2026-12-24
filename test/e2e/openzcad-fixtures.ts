@@ -1646,7 +1646,7 @@ export async function createHoleInPlace(
 ) {
   await page.getByRole('button', { name: /^Hole/ }).click();
   const bar = page.getByRole('group', { name: 'Hole command' });
-  await expect(bar).toContainText('Click a flat face');
+  await expect(bar).toContainText(/(Click|Tap) a flat face/);
   await expect
     .poll(() => pickPlanarFace(page, options.normal ?? { x: 0, y: 0, z: 1 }), {
       timeout: 60_000
@@ -1909,6 +1909,20 @@ export async function openMoveOptions(move: Locator) {
 }
 
 /**
+ * Names the body a Move just started moves: with several and none selected
+ * it asks for one, in its bar's Options as well as on the model.
+ */
+export async function pickMoveBody(page: Page, body: string) {
+  const waiting = page.getByRole('group', { name: 'Move command' });
+  await waiting.locator('details.in-place-command-options summary').click();
+  await settleFrames(page);
+  const menu = barMenu(waiting, 'Body');
+  if ((await menu.count()) > 0) await menu.selectOption({ label: body });
+  else await barChoice(waiting, 'Body', body).click();
+  await expect(page.getByRole('form', { name: 'Move controls' })).toBeVisible();
+}
+
+/**
  * Types exact values behind an in-place command's Options (a primitive's
  * position), each in its field (or an Extrude's on its keypad), and closes
  * Options again.
@@ -1931,7 +1945,7 @@ export async function setBarValues(
   bar: Locator,
   values: Record<string, string>
 ) {
-  // The Options fold itself: a refusal's Technical details fold on the same
+  // The Options fold itself: a refusal's Why? fold on the same
   // bar shares `in-place-command-options`.
   const options = bar.locator('details.in-place-command-parameters');
   // An open More tools fold stands over the bar on a narrow window: fold it
@@ -1996,7 +2010,7 @@ export async function chooseBarOption(
   row: string,
   choice: string
 ) {
-  // Not a refusal's Technical details fold, which shares the options class:
+  // Not a refusal's Why? fold, which shares the options class:
   // a choice that is refused (a Loft's End on its closing plane) shows one.
   const options = bar.locator('details.in-place-command-parameters');
   if ((await options.getAttribute('open')) === null) {

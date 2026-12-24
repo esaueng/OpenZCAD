@@ -173,7 +173,14 @@ test('a drag past either rail makes a new column, the rail sliding over while it
 
   // Left: just past the verb rail, at the screen's edge.
   const verbBefore = await box(verbRail(page));
+  const bar = page.locator('.command-bar');
+  const cube = page.locator('.viewer-rail-stack');
   await pickUp(page, 'History');
+  const held = {
+    bar: await box(bar),
+    cube: await box(cube),
+    instruments: await box(instrumentRail(page))
+  };
   await page.mouse.move(160, 400, { steps: 12 });
   await expect(
     page.locator('.panel-column[data-side="left"] .panel-drop-slot')
@@ -181,6 +188,24 @@ test('a drag past either rail makes a new column, the rail sliding over while it
   await expect
     .poll(async () => (await box(verbRail(page))).x - verbBefore.x)
     .toBeCloseTo(step, 0);
+  // That rail alone: the search bar and the cube used to jump half a column
+  // with it, and back when the pointer left.
+  const settled = { x: 0, y: 0, width: 0, height: 0 };
+  await expect
+    .poll(async () => {
+      const now = await box(bar);
+      const still = now.x === settled.x && now.width === settled.width;
+      Object.assign(settled, now);
+      return still;
+    })
+    .toBe(true);
+  expect(settled.x).toBeCloseTo(held.bar.x, 0);
+  expect(settled.width).toBeCloseTo(held.bar.width, 0);
+  expect((await box(cube)).x).toBeCloseTo(held.cube.x, 0);
+  expect((await box(instrumentRail(page))).x).toBeCloseTo(
+    held.instruments.x,
+    0
+  );
   // Still the same target where the rail now stands: no flicker.
   await page.mouse.move(verbBefore.x + step + 20, 420, { steps: 4 });
   await expect(
@@ -363,7 +388,9 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
   await openWorkspace(page, 'Move by keys', {
     right: [['parameters', 'history']]
   });
-  await moveByKeys(page, 'History', 'New column left');
+  // An empty dock is one place, "Dock left"; one with panels in it is each
+  // of its columns by name, and a new column beside them.
+  await moveByKeys(page, 'History', 'Dock left');
   expect(await dockedTitles(page, 'left')).toEqual([['History']]);
   await moveByKeys(page, 'History', 'New column right');
   expect(await dockedTitles(page, 'left')).toEqual([]);
@@ -372,7 +399,7 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
     ['History']
   ]);
   // Into a named column, at its end, then up a slot.
-  await moveByKeys(page, 'History', 'Move to Right 1: Parameters');
+  await moveByKeys(page, 'History', 'Stack with Parameters');
   expect(await dockedTitles(page, 'right')).toEqual([
     ['Parameters', 'History']
   ]);
@@ -395,7 +422,7 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
   // Float, then stack another panel into that window.
   await moveByKeys(page, 'Parameters', 'Float');
   await expect(modelPanel(page, 'Parameters')).toHaveClass(/is-floating/);
-  await moveByKeys(page, 'History', 'Move to Window: Parameters');
+  await moveByKeys(page, 'History', 'Stack with Parameters');
   const window = page.locator('.panel-float');
   await expect(window).toHaveCount(1);
   await expect(window.locator('.model-panel')).toHaveCount(2);
@@ -404,7 +431,7 @@ test('the Move menu places a panel by keyboard: new columns, a named column and 
     right: [],
     floats: [{ panels: ['parameters', 'history'] }]
   });
-  // Dock right puts it at the end of the first right column.
+  // The dock it emptied is a place again.
   await moveByKeys(page, 'History', 'Dock right');
   expect(await dockedTitles(page, 'right')).toEqual([['History']]);
   await moveByKeys(page, 'Parameters', 'Dock left');

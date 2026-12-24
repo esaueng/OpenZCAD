@@ -1,14 +1,19 @@
 import {
+  cloneElement,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
+  type ComponentType,
   type KeyboardEvent,
   type ReactNode,
-  type Ref
+  type Ref,
+  type RefObject
 } from 'react';
 import {
   ArrowRightToLine,
+  Check,
   Crosshair,
   Dot,
   RectangleHorizontal,
@@ -28,13 +33,13 @@ import {
   MousePointer2,
   Minus,
   Move,
+  PenLine,
   Play,
   Projector,
   Radius,
   RotateCw,
   ScanSearch,
   Scissors,
-  Slice,
   Spline,
   Square,
   SquareDashed,
@@ -69,6 +74,7 @@ import {
 import { CONSTRAINT_TOOL_SPECS } from '../lib/sketch/constraints';
 import type { SketchDefinedState } from '../lib/sketch/constraints';
 import type { ConstraintInspectionTarget } from '../lib/sketch/constraintInspection';
+import { chamferGlyph } from '../lib/toolIcons';
 import {
   SKETCH_EDIT_TOOL_SPECS,
   sketchMirrorSetHint,
@@ -80,6 +86,9 @@ import { Tooltip } from './Tooltip';
 import { SketchModifyFlyout } from './SketchModifyFlyout';
 import { RelationGlyphFilter } from './RelationGlyphFilter';
 import { useKeymap } from '../lib/keymap';
+import { readTypedNumber } from '../lib/typedNumber';
+import { LiveNumberInput, NumberInput } from './forms/NumberInput';
+import { useTypedRefusal } from './typedRefusal';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 import { ICON_STROKE_WIDTH } from '../lib/iconStroke';
 
@@ -156,6 +165,11 @@ interface SketchToolRailProps {
   canConstrain: boolean;
   /** Armed modify tool, if any. */
   pendingEdit: PendingSketchEdit | null;
+  /**
+   * The modify tool whose picks are in and whose value is being typed: still
+   * the tool in hand, so it stays lit, with nothing left to set beside it.
+   */
+  valueTool?: SketchEditToolKind | null;
   /**
    * The modify tools' settings — Offset's corner join and chain, the
    * patterns' spacing and orientation; absent is the default.
@@ -415,7 +429,7 @@ function ControlSpline({ size }: { size: number }) {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d="M3 20 8 5l8 14 5-15" strokeDasharray="2 3" strokeWidth={1.5} />
+      <path d="M3 20 8 5l8 14 5-15" strokeDasharray="2 3" />
       <path d="M3 20C6 9 10 9 12 13s5 4 9-9" />
     </svg>
   );
@@ -482,6 +496,12 @@ function validPolygonSides(sides: number): boolean {
   );
 }
 
+/** The count typed, or null where it is not one a polygon takes. */
+function typedPolygonSides(text: string): number | null {
+  const typed = readTypedNumber(text, { whole: true });
+  return typed.ok && validPolygonSides(typed.value) ? typed.value : null;
+}
+
 /**
  * The polygon's side count as typed: the draft stays in the field while it
  * is on its way to valid ("", "1" on the way to "12"), and only a whole
@@ -500,27 +520,22 @@ export function PolygonSidesField({
   const [draft, setDraft] = useState<string | null>(null);
   const errorId = useId();
   const invalid =
-    draft !== null && draft.trim() !== '' && !validPolygonSides(Number(draft));
+    draft !== null && draft.trim() !== '' && typedPolygonSides(draft) === null;
   return (
     <label className={`sketch-type-sides${invalid ? ' is-invalid' : ''}`}>
       <span>Sides</span>
-      <input
-        type="number"
+      <NumberInput
+        whole
         min={MIN_POLYGON_SIDES}
         max={MAX_SKETCH_POLYGON_SIDES}
-        step="1"
-        inputMode="numeric"
         value={draft ?? String(value)}
         aria-label="Polygon sides"
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? errorId : undefined}
-        onChange={(event) => {
-          const text = event.currentTarget.value;
+        onText={(text) => {
           setDraft(text);
-          const next = Number(text);
-          if (validPolygonSides(next)) {
-            onCommit(next);
-          }
+          const next = typedPolygonSides(text);
+          if (next !== null) onCommit(next);
         }}
         // An empty field goes back to the count in use; a refused one
         // keeps its message until it is corrected.
@@ -537,9 +552,17 @@ export function PolygonSidesField({
   );
 }
 
-export const EDIT_TOOL_ICONS: Record<SketchEditToolKind, typeof Minus> = {
+/** The chamfer every other surface draws, at the size this one asks for. */
+function ChamferIcon({ size = 24 }: { size?: number }) {
+  return cloneElement(chamferGlyph, { width: size, height: size });
+}
+
+export const EDIT_TOOL_ICONS: Record<
+  SketchEditToolKind,
+  ComponentType<{ size?: number }>
+> = {
   fillet: Radius,
-  chamfer: Slice,
+  chamfer: ChamferIcon,
   offset: SquareDashed,
   trim: Scissors,
   extend: ArrowRightToLine,
@@ -687,44 +710,62 @@ export function radioGroupKeyStep(
 }
 
 /**
- * The snap spacing as typed. While the field has focus it shows the draft,
- * so a value on its way to valid ("", "0.", "0.0") stays in the field: the
- * committed value written back over each refused keystroke turned "0.5"
- * typed over 1 into 1.5. Only a value in range is committed, and leaving
- * the field shows the committed value again.
+ * How much height the flyouts have over the model panel a phone's lane shows
+ * (quiet-stage.css, .panel-lane-float), as `--sketch-flyout-room`: it stands
+ * over their foot, and their last rows (a reference's Delete) could never be
+ * scrolled out from under it.
  */
-function SnapSpacingField({
-  value,
-  onCommit
-}: {
-  value: number;
-  onCommit(value: number): void;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
-  return (
-    <input
-      type="number"
-      min="0.001"
-      max="10000"
-      step="0.1"
-      value={draft ?? String(value)}
-      aria-label="Sketch snap spacing"
-      onChange={(event) => {
-        const text = event.currentTarget.value;
-        setDraft(text);
-        const next = Number(text);
-        if (
-          text.trim() !== '' &&
-          Number.isFinite(next) &&
-          next >= 0.001 &&
-          next <= 10_000
-        ) {
-          onCommit(next);
-        }
-      }}
-      onBlur={() => setDraft(null)}
-    />
-  );
+function useRoomOverPanelLane(
+  ref: RefObject<HTMLDivElement | null>,
+  open: boolean
+) {
+  useLayoutEffect(() => {
+    const flyouts = ref.current;
+    const stage = flyouts?.closest('.viewer-area');
+    const lane = stage?.querySelector('.stage-right');
+    if (
+      !open ||
+      !flyouts ||
+      !stage ||
+      !lane ||
+      typeof ResizeObserver === 'undefined'
+    )
+      return;
+    const measure = () => {
+      const panel = lane
+        .querySelector(':scope > .panel-lane-float')
+        ?.getBoundingClientRect();
+      const own = flyouts.getBoundingClientRect();
+      if (
+        panel &&
+        panel.top > own.top &&
+        panel.left < own.right &&
+        panel.right > own.left
+      )
+        flyouts.style.setProperty(
+          '--sketch-flyout-room',
+          `${Math.floor(panel.top - own.top)}px`
+        );
+      else flyouts.style.removeProperty('--sketch-flyout-room');
+    };
+    measure();
+    // The lane is as tall as the panel in it, and empty without one; the
+    // rail's float is what the flyouts hang from.
+    const observer = new ResizeObserver(measure);
+    observer.observe(lane);
+    if (flyouts.parentElement) observer.observe(flyouts.parentElement);
+    // A status that wraps, or a command's bar, moves the lane up without
+    // resizing it: each publishes its height on the stage.
+    const moved = new MutationObserver(measure);
+    moved.observe(stage, {
+      attributes: true,
+      attributeFilter: ['style', 'class']
+    });
+    return () => {
+      observer.disconnect();
+      moved.disconnect();
+    };
+  }, [ref, open]);
 }
 
 /** The sketch rail: the sketch's tools as one icon column, plus its flyouts. */
@@ -749,6 +790,7 @@ export function SketchToolRail({
   onTogglePalette,
   canConstrain,
   pendingEdit,
+  valueTool = null,
   modifyOptions = DEFAULT_SKETCH_OFFSET_OPTIONS,
   onModifyOptions,
   constraints,
@@ -785,6 +827,8 @@ export function SketchToolRail({
   const togglePalette = () =>
     onTogglePalette ? onTogglePalette() : setPaletteOpenState((open) => !open);
   const constraintGroupRef = useRef<HTMLFieldSetElement>(null);
+  const flyoutsRef = useRef<HTMLDivElement>(null);
+  useRoomOverPanelLane(flyoutsRef, paletteOpen || Boolean(entityEditor));
   // A tool's type strip is for choosing before drawing. The first press on
   // the canvas folds it away, so it never sits over the drawing and takes
   // the next click (I37); the tool's rail button or a new type brings it
@@ -850,6 +894,7 @@ export function SketchToolRail({
 
   // Icon-only, like the verb rail: the name and key ride the tooltip, and
   // the accessible name is the tool's name alone.
+  const litEditTool = pendingEdit?.kind ?? valueTool;
   const drawTool = ({
     id,
     label,
@@ -859,7 +904,7 @@ export function SketchToolRail({
     // An armed modify tool picks through Select's hit-testing, so the
     // machine parks the tool there; the rail lights the modify tool alone
     // rather than Select beside it as a second live tool.
-    const on = tool === id && !(id === 'select' && pendingEdit);
+    const on = tool === id && !(id === 'select' && litEditTool);
     return (
       <Tooltip key={id} label={label} shortcut={keymap.label(command)}>
         <button
@@ -928,7 +973,10 @@ export function SketchToolRail({
           // The type rides beside the rail while the circle tool is live:
           // one click to any type, and the strip leaves with the tool.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Circle type"
             data-rail-flyout=""
@@ -1018,7 +1066,10 @@ export function SketchToolRail({
           // Like the circle's strip: the types ride beside the rail while a
           // shape tool is live, and leave with it.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Shape type"
             data-rail-flyout=""
@@ -1114,7 +1165,10 @@ export function SketchToolRail({
           // Like the shape slot: the types ride beside the rail while the
           // ellipse or spline tool is live, and leave with it.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Curve type"
             data-rail-flyout=""
@@ -1192,7 +1246,10 @@ export function SketchToolRail({
         </Tooltip>
         {tool === 'project' && stripOpen ? (
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label="Projection link"
             data-rail-flyout=""
@@ -1237,7 +1294,7 @@ export function SketchToolRail({
     inFold: boolean
   ) => {
     const Icon = EDIT_TOOL_ICONS[kind];
-    const active = pendingEdit?.kind === kind;
+    const active = litEditTool === kind;
     return (
       <Tooltip
         key={kind}
@@ -1263,7 +1320,13 @@ export function SketchToolRail({
             // An armed tool whose settings strip the canvas folded away
             // brings the strip back rather than disarming, so a pattern's
             // setting can still change after its first pick.
-            if (active && !stripOpen && STRIP_EDIT_TOOLS.has(kind)) return;
+            if (
+              pendingEdit &&
+              active &&
+              !stripOpen &&
+              STRIP_EDIT_TOOLS.has(kind)
+            )
+              return;
             if (active) onEditTool(null);
             else
               onEditTool(
@@ -1289,8 +1352,7 @@ export function SketchToolRail({
       </Tooltip>
     );
   };
-  const foldArmed =
-    pendingEdit !== null && FOLDED_EDIT_TOOLS.has(pendingEdit.kind);
+  const foldArmed = litEditTool !== null && FOLDED_EDIT_TOOLS.has(litEditTool);
   const modifyTools = (
     <>
       {SKETCH_EDIT_TOOL_SPECS.filter(
@@ -1337,7 +1399,10 @@ export function SketchToolRail({
           // Like the circle's types: Offset's settings ride beside its slot
           // while it is armed, and leave with it. They apply to the next pick.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="group"
             aria-label="Offset options"
             data-rail-flyout=""
@@ -1411,7 +1476,10 @@ export function SketchToolRail({
           // The pattern's setting rides beside its slot while it is armed,
           // like Offset's, and is read when the picks complete.
           <span
-            className="sketch-type-strip"
+            className="sketch-type-strip oz-popover"
+            // A column of its own: help opens beside it, not over the next
+            // choice down.
+            data-tooltip-rail=""
             role="radiogroup"
             aria-label={
               pendingEdit.kind === 'linear-pattern'
@@ -1502,6 +1570,13 @@ export function SketchToolRail({
           role="status"
         >
           {solveStatus?.label ?? ''}
+        </span>
+      )}
+      {!solveStatus && (
+        // Its place, before the first solve: the rail is centred on the
+        // stage, so a chip that arrived later moved every tool above it.
+        <span className="sketch-dof-chip" aria-hidden="true">
+          –
         </span>
       )}
       {solveStatus && (
@@ -1656,7 +1731,7 @@ export function SketchToolRail({
           </>
         )}
       </div>
-      <div className="sketch-flyouts" data-rail-flyouts="">
+      <div ref={flyoutsRef} className="sketch-flyouts" data-rail-flyouts="">
         {warning && (
           <section
             className="sketch-solve-feedback"
@@ -1724,6 +1799,12 @@ export interface SketchPaletteContentProps {
    * is assumed (the compact sheet).
    */
   keyboardHelp?: boolean;
+  /**
+   * The half to draw: display and snapping, or the constraints and the
+   * dimensions they give. Both, by default; the compact sheet has a segment
+   * for each.
+   */
+  part?: 'settings' | 'constraints';
   onSettings(settings: AppSettings['sketching']): void;
   onEditConstraint(
     constraintId: string,
@@ -1752,6 +1833,7 @@ export function SketchPaletteContent({
   inspectedConstraintId: inspectedConstraintIdProp,
   onInspectConstraint,
   keyboardHelp = true,
+  part,
   onSettings,
   onEditConstraint,
   onDeleteConstraint,
@@ -1775,122 +1857,142 @@ export function SketchPaletteContent({
       ? solveStatus.freeEntities
       : undefined;
   const solveExplanation = sketchSolveExplanation(solveStatus, constraints);
+  const snapRefusal = useTypedRefusal();
   const patchSettings = (patch: Partial<AppSettings['sketching']>) =>
     onSettings({ ...settings, ...patch });
+  // The compact sheet's page (the only one that asks for a part) switches its
+  // settings as every other page there does; the desktop palette ticks boxes.
+  const toggle = part ? 'oz-switch' : undefined;
   return (
     <div className="sketch-palette-content">
-      <fieldset>
-        <legend>Display</legend>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.gridVisible}
-            onChange={(event) =>
-              patchSettings({
-                gridVisible: event.currentTarget.checked
-              })
-            }
-          />
-          Show adaptive grid
-        </label>
-        <label className="sketch-palette-number sketch-palette-select">
-          <span>Relation glyphs</span>
-          <select
-            value={settings.relationGlyphs}
-            onChange={(event) =>
-              patchSettings({
-                relationGlyphs: event.currentTarget
-                  .value as AppSettings['sketching']['relationGlyphs']
-              })
-            }
-          >
-            <option value="always">Always</option>
-            <option value="selected">Selected</option>
-            <option value="hidden">Hidden</option>
-          </select>
-        </label>
-        <RelationGlyphFilter
-          hidden={settings.hiddenRelationGlyphs}
-          disabled={settings.relationGlyphs === 'hidden'}
-          onChange={(hiddenRelationGlyphs) =>
-            patchSettings({ hiddenRelationGlyphs })
-          }
-        />
-      </fieldset>
-      <fieldset>
-        <legend>Snapping</legend>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.geometrySnapEnabled}
-            onChange={(event) =>
-              patchSettings({
-                geometrySnapEnabled: event.currentTarget.checked
-              })
-            }
-          />
-          Geometry snaps
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.inferenceEnabled}
-            onChange={(event) =>
-              patchSettings({
-                inferenceEnabled: event.currentTarget.checked
-              })
-            }
-          />
-          Automatic inferencing
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.autoConstrain}
-            onChange={(event) =>
-              patchSettings({
-                autoConstrain: event.currentTarget.checked
-              })
-            }
-          />
-          Auto-constrain
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.snapHints}
-            onChange={(event) =>
-              patchSettings({
-                snapHints: event.currentTarget.checked
-              })
-            }
-          />
-          Snap hints
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={settings.snapEnabled}
-            onChange={(event) =>
-              patchSettings({
-                snapEnabled: event.currentTarget.checked
-              })
-            }
-          />
-          Snap to grid
-        </label>
-        <label className="sketch-palette-number">
-          <span>Snap spacing</span>
-          <span>
-            <SnapSpacingField
-              value={settings.linearSnap}
-              onCommit={(linearSnap) => patchSettings({ linearSnap })}
+      {part === 'constraints' ? null : (
+        <>
+          <fieldset>
+            <legend>Display</legend>
+            <label>
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={settings.gridVisible}
+                onChange={(event) =>
+                  patchSettings({
+                    gridVisible: event.currentTarget.checked
+                  })
+                }
+              />
+              Show adaptive grid
+            </label>
+            <label className="sketch-palette-number sketch-palette-select">
+              <span>Relation glyphs</span>
+              <select
+                value={settings.relationGlyphs}
+                onChange={(event) =>
+                  patchSettings({
+                    relationGlyphs: event.currentTarget
+                      .value as AppSettings['sketching']['relationGlyphs']
+                  })
+                }
+              >
+                <option value="always">Always</option>
+                <option value="selected">Selected</option>
+                <option value="hidden">Hidden</option>
+              </select>
+            </label>
+            <RelationGlyphFilter
+              hidden={settings.hiddenRelationGlyphs}
+              disabled={settings.relationGlyphs === 'hidden'}
+              onChange={(hiddenRelationGlyphs) =>
+                patchSettings({ hiddenRelationGlyphs })
+              }
             />
-            <small>{units}</small>
-          </span>
-        </label>
-      </fieldset>
-      {constraints.length > 0 || solveStatus ? (
+          </fieldset>
+          <fieldset>
+            <legend>Snapping</legend>
+            <label>
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={settings.geometrySnapEnabled}
+                onChange={(event) =>
+                  patchSettings({
+                    geometrySnapEnabled: event.currentTarget.checked
+                  })
+                }
+              />
+              Geometry snaps
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={settings.inferenceEnabled}
+                onChange={(event) =>
+                  patchSettings({
+                    inferenceEnabled: event.currentTarget.checked
+                  })
+                }
+              />
+              Automatic inferencing
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={settings.autoConstrain}
+                onChange={(event) =>
+                  patchSettings({
+                    autoConstrain: event.currentTarget.checked
+                  })
+                }
+              />
+              Auto-constrain
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={settings.snapHints}
+                onChange={(event) =>
+                  patchSettings({
+                    snapHints: event.currentTarget.checked
+                  })
+                }
+              />
+              Snap hints
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                className={toggle}
+                checked={settings.snapEnabled}
+                onChange={(event) =>
+                  patchSettings({
+                    snapEnabled: event.currentTarget.checked
+                  })
+                }
+              />
+              Snap to grid
+            </label>
+            <label className="sketch-palette-number">
+              <span>Snap spacing</span>
+              <span>
+                <LiveNumberInput
+                  min={0.001}
+                  max={10_000}
+                  step={0.1}
+                  value={settings.linearSnap}
+                  aria-label="Sketch snap spacing"
+                  refusal={snapRefusal}
+                  onValue={(linearSnap) => patchSettings({ linearSnap })}
+                />
+                <small>{units}</small>
+              </span>
+              {snapRefusal.note}
+            </label>
+          </fieldset>
+        </>
+      )}
+      {part !== 'settings' && (constraints.length > 0 || solveStatus) ? (
         <fieldset ref={constraintGroupRef} tabIndex={-1}>
           <legend>Constraints</legend>
           {solveStatus && (
@@ -2030,7 +2132,7 @@ export function SketchPaletteContent({
           </ul>
         </fieldset>
       ) : null}
-      {referenceDimensions}
+      {part === 'settings' ? null : referenceDimensions}
       {keyboardHelp && (
         <p className="sketch-palette-help">
           <Magnet size={12} aria-hidden="true" />
@@ -2218,6 +2320,38 @@ export function SketchRelationsRail({
           </div>
         )}
       </span>
+    </div>
+  );
+}
+
+/**
+ * The open sketch over the stage's top: its name, the plane it is on, and
+ * the way out. The rail's tools say what the hand does; this says what it is
+ * done to, and that finishing is a step of its own rather than one more tool.
+ */
+export function SketchHeading({
+  name,
+  place,
+  onFinish
+}: {
+  name: string;
+  /** "Top", "Top at 10 mm", "On a face"; null when the plane has no name. */
+  place: string | null;
+  onFinish(): void;
+}) {
+  return (
+    <div className="sketch-heading">
+      <div className="sketch-heading-card" role="group" aria-label="Sketch">
+        <PenLine size={14} aria-hidden="true" />
+        <span className="sketch-heading-name" title={name}>
+          {name}
+        </span>
+        {place && <span className="sketch-heading-place">{place}</span>}
+        <button type="button" className="primary" onClick={onFinish}>
+          <Check size={14} aria-hidden="true" />
+          Finish sketch
+        </button>
+      </div>
     </div>
   );
 }

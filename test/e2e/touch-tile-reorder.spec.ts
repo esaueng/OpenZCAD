@@ -219,7 +219,7 @@ for (const device of [
       // edge, uncut: a phone's row clipped it and dropped the shadow.
       const dragged = card(page, first);
       await expect(dragged.locator('.start-tile-merge-hint')).toHaveText(
-        'Release to make a folder'
+        'Release to group'
       );
       await expect(dragged).toHaveCSS('overflow-y', 'visible');
       await expect(dragged).not.toHaveCSS('box-shadow', 'none');

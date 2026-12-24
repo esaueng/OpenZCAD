@@ -147,7 +147,7 @@ describe('sketch state chip', () => {
     // border (13 November review recheck, I38).
     const chip = rule(
       sheet('quiet-stage.css'),
-      '.workspace-column .sketch-rail button.sketch-dof-chip'
+      '.workspace-column .sketch-rail .sketch-dof-chip'
     );
     expect(chip).toMatch(/white-space:\s*normal/);
     expect(chip).not.toMatch(/white-space:\s*nowrap/);

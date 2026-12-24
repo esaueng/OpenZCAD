@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type MutableRefObject
+} from 'react';
 import type {
   BodyId,
   FeatureId,
@@ -19,6 +25,7 @@ import {
   extrudeIsToFace,
   extrudeIsToNext,
   extrudeNeedsTarget,
+  extrudeNoTargetText,
   extrudeOffersThroughAll,
   extrudeOffersToNext,
   extrudeShownExtent,
@@ -34,6 +41,7 @@ import {
   type ExtrudeToFacePicking
 } from '../lib/extrudeDraft';
 import type { ExtrudeChoice, ResolvedExtrude } from '../lib/extrudeInference';
+import { NONZERO_DISTANCE } from '../lib/keypad';
 import { formatNumber, paramValueText } from '../lib/model';
 import {
   extrudeShownValues,
@@ -114,6 +122,8 @@ interface ExtrudeCommandProps {
    * to change back or again. The last preview that built stays on screen.
    */
   valueRefusal?: string | null;
+  /** What the preview kept under {@link valueRefusal} shows. */
+  valueRefusalShows?: string | null;
   /** The current draft is replacing the preview still on screen. */
   previewPending?: boolean;
   /** The current draft's accepted exact operation, while Auto is selected. */
@@ -150,6 +160,9 @@ interface ExtrudeCommandProps {
   onRefusedValue?(valueId: ExtrudeValueId | null): void;
   onSubmit(value: ExtrudeFormValue): void;
   onCancel(): void;
+  /** The region's other tools (Revolve, Sweep, Loft), kept under Options. */
+  switches?: ComponentProps<typeof InPlaceCommandBar>['switches'];
+  onSwitch?(id: string): void;
 }
 
 const OPERATIONS: InPlaceOption['choices'] = [
@@ -227,6 +240,7 @@ export function ExtrudeCommand({
   editing = false,
   note = null,
   valueRefusal = null,
+  valueRefusalShows = null,
   previewPending = false,
   resolvedChoice = null,
   onShowFullModel,
@@ -241,7 +255,9 @@ export function ExtrudeCommand({
   onPreview,
   onRefusedValue,
   onSubmit,
-  onCancel
+  onCancel,
+  switches,
+  onSwitch
 }: ExtrudeCommandProps) {
   const [draft, setDraft] = useState<ExtrudeDraft>(() =>
     initialExtrudeDraft(initial, !editing)
@@ -471,7 +487,12 @@ export function ExtrudeCommand({
   }, [commandRef]);
 
   const draftRefusal = extrudeDraftRefusal(draft, ctx, distanceEdited);
-  const ownRefusal = entryRefusal ?? (draftRefusal || null) ?? note;
+  // A sentence of its own is not named for its value ("Distance: Enter a …").
+  const entry =
+    entryRefusal === `${VALUE_LABELS.distance}: ${NONZERO_DISTANCE}.`
+      ? `${NONZERO_DISTANCE}.`
+      : entryRefusal;
+  const ownRefusal = entry ?? (draftRefusal || null) ?? note;
   const refusal = ownRefusal ?? valueRefusal;
   const canFinish = !disabled && !entryRefusal && draftRefusal === null;
   const namedInput =
@@ -509,7 +530,7 @@ export function ExtrudeCommand({
           ? `Through all${regions}`
           : toNext
             ? `Up to the next face${evaluated(draft.distance, 'length') < 0 ? ', reversed' : ''}${from}${regions}`
-            : `Drag the arrows, or tap a value${from}${regions}`;
+            : `Drag the arrows, or click a value${from}${regions}`;
   const checking =
     previewPending &&
     !toFacePicking?.armed &&
@@ -532,7 +553,7 @@ export function ExtrudeCommand({
       : choice.operation === 'new-body'
         ? 'New body'
         : `${OPERATIONS.find((item) => item.value === choice.operation)!.label}${target ? ` · ${target}` : ''}`;
-  const hintLead = `${inferred ? 'Preview: ' : ''}${operation} · `;
+  const hintLead = `${inferred ? 'Auto: ' : ''}${operation} · `;
   const hint = `${hintLead}${checking ? 'Checking preview…' : guidance}`;
   const recovery =
     onShowFullModel && !toFacePicking?.armed
@@ -569,7 +590,8 @@ export function ExtrudeCommand({
       choices: bodies.map((body) => ({
         value: body.bodyId,
         label: body.name
-      }))
+      })),
+      empty: extrudeNoTargetText(draft.choice.operation)
     });
   }
   if (
@@ -821,6 +843,7 @@ export function ExtrudeCommand({
       }
       refusal={toFacePicking?.armed || startPicking?.armed ? null : refusal}
       refusalInput={ownRefusal === null ? refusedInput : null}
+      refusalShows={ownRefusal === null ? valueRefusalShows : null}
       canFinish={canFinish}
       previewPending={checking}
       recovery={recovery}
@@ -846,6 +869,8 @@ export function ExtrudeCommand({
           toFacePicking?.onPick();
         }
       }}
+      switches={switches ?? []}
+      {...(onSwitch ? { onSwitch } : {})}
       onDone={() => {
         submit();
       }}

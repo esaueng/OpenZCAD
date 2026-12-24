@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   IDLE,
+  choosesSketchTool,
   commandSessionFor,
   composingTextDraft,
   editedFeatureIdFor,
@@ -500,6 +501,31 @@ describe('interactionReducer', () => {
       join: 'round',
       chain: false
     });
+  });
+
+  it('tells a tool taken up from one put down, whose value may be opening', () => {
+    const takesUp: InteractionEvent[] = [
+      { type: 'sketch-tool', tool: 'line' },
+      // Chosen again it is still a choice: nothing else is left open.
+      { type: 'sketch-tool', tool: 'select' },
+      { type: 'sketch-circle-mode', mode: 'three-point' },
+      { type: 'sketch-project-mode', mode: 'linked' },
+      { type: 'sketch-edit-tool', kind: 'trim' },
+      { type: 'sketch-constraint-tool', kind: 'parallel' }
+    ];
+    expect(takesUp.map(choosesSketchTool)).toEqual(takesUp.map(() => true));
+    const leaves: InteractionEvent[] = [
+      // How Offset's picks end as its value opens.
+      { type: 'sketch-edit-tool', kind: null },
+      { type: 'sketch-constraint-tool', kind: null },
+      {
+        type: 'sketch-modify-options',
+        options: { join: 'round', chain: true }
+      },
+      { type: 'keypad-close' },
+      { type: 'sketch-select-object', objectId: null }
+    ];
+    expect(leaves.map(choosesSketchTool)).toEqual(leaves.map(() => false));
   });
 
   it('arms Project with its linked or unlinked choice, which outlives the tool (I01)', () => {
@@ -1295,7 +1321,7 @@ describe('toolCardFor', () => {
       const card = toolCardFor(state, mode);
       expect(card?.title).toBe('Resize Hole');
       expect(card?.hint).toBe(
-        `Drag the radial handle or tap the value to set the ${mode}.`
+        `Drag the radial handle or click the value to set the ${mode}.`
       );
     }
   );

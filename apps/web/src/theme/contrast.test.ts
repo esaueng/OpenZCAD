@@ -11,33 +11,6 @@ import { resolve } from 'node:path';
  * in both themes, so a future colour edit cannot quietly reintroduce that.
  */
 const tokens = readFileSync(resolve(__dirname, './tokens.css'), 'utf8');
-const onState = readFileSync(
-  resolve(__dirname, '../styles/components/on-state.css'),
-  'utf8'
-);
-
-/** A selector list split at its top-level commas. */
-function topLevel(selector: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < selector.length; index += 1) {
-    const char = selector[index];
-    if (char === '(') depth += 1;
-    else if (char === ')') depth -= 1;
-    else if (char === ',' && depth === 0) {
-      out.push(selector.slice(start, index).trim());
-      start = index + 1;
-    }
-  }
-  return [...out, selector.slice(start).trim()];
-}
-
-function rules(css: string): { selector: string; body: string }[] {
-  return [
-    ...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)
-  ].map((m) => ({ selector: m[1]!.replace(/\s+/g, ' ').trim(), body: m[2]! }));
-}
 
 function tokenBlock(selector: string): Record<string, string> {
   const start = tokens.indexOf(selector);
@@ -123,6 +96,20 @@ describe.each([
       }
     }
     expect(failures).toEqual([]);
+  });
+
+  it('keeps a label readable while its control is held down', () => {
+    // pressed.css: only ever under the text and muted tones, for a moment,
+    // and a visible step past the hover it follows.
+    const pressed = palette['--color-surface-pressed']!;
+    for (const fg of ['--color-text', '--color-text-muted']) {
+      expect(contrastRatio(palette[fg]!, pressed), fg).toBeGreaterThanOrEqual(
+        4.5
+      );
+    }
+    expect(
+      contrastRatio(pressed, palette['--color-surface-hover']!)
+    ).toBeGreaterThanOrEqual(1.1);
   });
 
   it('keeps the focus ring visible against the surfaces it is drawn on', () => {
@@ -447,6 +434,26 @@ describe.each([
     expect(failures).toEqual([]);
   });
 
+  it('shows an off switch on every surface, and its knob on the track', () => {
+    const failures: string[] = [];
+    const track = theme['--color-switch-off'];
+    expect(track, '--color-switch-off not declared').toBeDefined();
+    for (const ground of SURFACES) {
+      const ratio = contrastRatio(track!, palette[ground]!);
+      if (ratio < 3) failures.push(`${ground}: ${ratio.toFixed(2)}`);
+    }
+    expect(failures).toEqual([]);
+  });
+
+  it("draws a menu's chevron in the theme's own muted ink", () => {
+    // A data URI cannot read a token, so the colour is repeated in it.
+    const start = tokens.indexOf(selectors.at(-1)!);
+    const block = tokens.slice(start, tokens.indexOf('\n}', start));
+    expect(
+      /--select-chevron:[^;]*?stroke='%23([0-9a-f]{6})'/.exec(block)?.[1]
+    ).toBe(palette['--color-text-muted']!.slice(1));
+  });
+
   it('labels the primary action and the tinted selection at WCAG AA', () => {
     expect(
       contrastRatio(palette['--color-on-accent']!, palette['--color-accent']!)
@@ -509,49 +516,8 @@ describe.each([
       contrastRatio(on, mix(on, accent, 0.16)),
       4.5
     );
-    // Under the hover wash a quieter label takes the colour on-state.css
-    // gives it there (the 80% mix read 3.5:1 light, 4.1:1 dark).
-    // The colour of the last rule whose selector, read part by part, meets
-    // a hovered hidden View-rail label in a chosen row as the markup has it.
-    // The app's own colours, not the forced palette's.
-    const hovered = rules(
-      onState.slice(0, onState.indexOf('@media (forced-colors: active)'))
-    )
-      .filter(({ body }) => /(^|;)\s*color\s*:/.test(body))
-      .filter(({ selector }) =>
-        topLevel(selector).some((part) => {
-          const match =
-            /^:is\((.*)\):is\((.*)\)\s*:is\((.*)\):is\((.*)\)\s*:is\((.*)\)$/.exec(
-              part
-            );
-          if (!match) return false;
-          const [hosts, states, controls, open, labels] = match
-            .slice(1)
-            .map(topLevel);
-          return (
-            hosts!.includes('.view-mode-rail-row.selected') &&
-            states!.includes('.hidden-body') &&
-            controls!.includes('button') &&
-            open!.includes(':hover') &&
-            labels!.includes('.view-mode-rail-label')
-          );
-        })
-      )
-      .at(-1);
-    // The last colour declaration is the one the browser uses.
-    const used = [
-      ...(hovered?.body ?? '').matchAll(/(?:^|;)\s*color:\s*([^;]+)/g)
-    ]
-      .at(-1)?.[1]
-      ?.trim();
-    check(
-      'quiet label under the hover wash',
-      used === 'var(--color-on-accent)'
-        ? contrastRatio(on, mix(on, accent, 0.16))
-        : contrastRatio(mix(on, accent, 0.8), mix(on, accent, 0.16)),
-      4.5
-    );
-    // A step out of the build: the quieter on-accent.
+    // A step out of the build: the quieter on-accent. It sits in the row's
+    // name, which takes no hover wash (primitivesContracts.test.ts).
     check(
       'quiet on-accent on the accent',
       contrastRatio(mix(on, accent, 0.8), accent),

@@ -1,7 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ComponentProps } from 'react';
 import { toBodyId, type ParameterNode } from '@openzcad/shared';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DisplayUnitsProvider } from '../lib/displayUnits';
+import { fieldOwnsUndo } from '../lib/exactEntryShortcut';
 import { AddParameterRow, ParameterRow } from './ParameterRows';
 
 function parameter(expression: string): ParameterNode {
@@ -17,16 +20,128 @@ function parameter(expression: string): ParameterNode {
   } as ParameterNode;
 }
 
+// J3: Enter blurred the field, so focus fell to <body> and the next Tab
+// started over from the top of the page.
+describe('ParameterRow Enter', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('commits once and keeps the caret in the field, its text selected', async () => {
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    const { rerender } = render(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    const field = screen.getByLabelText<HTMLInputElement>(
+      'Expression for width'
+    );
+    await user.clear(field);
+    await user.type(field, '95');
+    // Typing is the field's to undo; the committed value is the document's.
+    expect(field).not.toHaveAttribute('data-settled');
+    await user.keyboard('{Enter}');
+    expect(onSet).toHaveBeenCalledExactlyOnceWith('width', '95');
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute('data-settled');
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 2]);
+
+    // The document's own undo reaches the field while the caret is in it.
+    rerender(
+      <ParameterRow parameter={parameter('95')} value={95} onSet={onSet} />
+    );
+    rerender(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    expect(field).toHaveValue('80');
+    await user.tab();
+    expect(onSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps what was typed when the field is left before the model answers', async () => {
+    const user = userEvent.setup();
+    let answer: (refusal: string | null) => void = () => undefined;
+    const onSet = vi.fn(
+      () => new Promise<string | null>((resolve) => (answer = resolve))
+    );
+    render(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    const field = screen.getByLabelText('Expression for width');
+    await user.clear(field);
+    await user.type(field, '95{Enter}');
+    await user.tab();
+    expect(field).toHaveValue('95');
+    expect(onSet).toHaveBeenCalledTimes(1);
+    answer('width must be at most 90 mm.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('at most 90 mm');
+    expect(field).toHaveValue('95');
+  });
+
+  it.each([
+    ['text that does not read', '1,234', null],
+    ['a value the model refuses', '1/0', 'It has no result.']
+  ])('leaves undo with a field that holds %s', async (_, typed, refusal) => {
+    // Undo went to the document: it took back the last modeling step and left
+    // the refused text standing.
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => refusal);
+    render(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    const field = screen.getByLabelText<HTMLInputElement>(
+      'Expression for width'
+    );
+    await user.clear(field);
+    await user.type(field, `${typed}{Enter}`);
+    await screen.findByRole('alert');
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue(typed);
+    expect(fieldOwnsUndo(field)).toBe(true);
+    // Enter again on the same text changes nothing about that.
+    await user.keyboard('{Enter}');
+    expect(field).toHaveValue(typed);
+    expect(fieldOwnsUndo(field)).toBe(true);
+    // Given up, it holds the committed value again.
+    await user.keyboard('{Escape}{Enter}');
+    expect(field).toHaveValue('80');
+    expect(fieldOwnsUndo(field)).toBe(false);
+  });
+
+  it('still lets go of the field under a finger, whose keyboard covers the model', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query === '(hover: none) and (pointer: coarse)',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      }))
+    );
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    render(
+      <ParameterRow parameter={parameter('80')} value={80} onSet={onSet} />
+    );
+    const field = screen.getByLabelText('Expression for width');
+    await user.clear(field);
+    await user.type(field, '95{Enter}');
+    expect(onSet).toHaveBeenCalledExactlyOnceWith('width', '95');
+    expect(field).not.toHaveFocus();
+  });
+});
+
 describe('ParameterRow evaluated value', () => {
   it('shows the expression identifier when it adds information to the readable label', () => {
     const props = {
       readableName: true,
       parameter: parameter('80'),
       value: 80,
-      onSet: vi.fn()
+      onSet: vi.fn(),
+      onDelete: vi.fn()
     };
     const { container, rerender } = render(<ParameterRow {...props} />);
     expect(screen.getByText('width')).toBeVisible();
+    // Where nothing is named or removed it is a label, in sentence case.
+    rerender(<ParameterRow {...props} onDelete={undefined} />);
+    expect(screen.getByText('Width')).toBeVisible();
     rerender(
       <ParameterRow
         {...props}
@@ -249,9 +364,7 @@ describe('on/off parameter controls', () => {
         bodies={[{ bodyId: 'body_text' as never, name: 'Text' }]}
       />
     );
-    fireEvent.change(screen.getByLabelText('New parameter type'), {
-      target: { value: 'toggle' }
-    });
+    fireEvent.click(screen.getByRole('radio', { name: 'On/off' }));
     fireEvent.change(screen.getByLabelText('New parameter name'), {
       target: { value: 'show_text' }
     });
@@ -391,6 +504,72 @@ describe('ParameterRow type picker (F05)', () => {
     expect(screen.queryByText('Superseded by a newer edit.')).toBeNull();
   });
 
+  it('puts the stored value back when the type changes under text it cannot read', async () => {
+    // The reason went with the choice and the text stayed: 1,234 stood in the
+    // field as if the model held it.
+    const onSetQuantity = vi.fn().mockResolvedValue(null);
+    render(
+      <ParameterRow
+        parameter={parameter('80')}
+        value={80}
+        onSet={vi.fn()}
+        onSetQuantity={onSetQuantity}
+      />
+    );
+    const field = screen.getByLabelText('Expression for width');
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '1,234' } });
+    fireEvent.blur(field);
+    expect(screen.getByRole('alert')).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Type of width'), {
+      target: { value: 'length' }
+    });
+    expect(onSetQuantity).toHaveBeenLastCalledWith('width', 'length');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(field).toHaveValue('80');
+    expect(field).not.toHaveAttribute('aria-invalid');
+  });
+
+  it('carries a refused value into the type that may take it', async () => {
+    const onSetQuantity = vi
+      .fn()
+      .mockResolvedValueOnce('expected a length')
+      .mockResolvedValueOnce(null);
+    render(
+      <ParameterRow
+        parameter={{ ...parameter('80'), quantity: 'number' }}
+        value={80}
+        onSet={vi.fn(async () => 'expected a number without units')}
+        onSetQuantity={onSetQuantity}
+      />
+    );
+    const field = screen.getByLabelText('Expression for width');
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '32,5 deg' } });
+    fireEvent.blur(field);
+    expect(await screen.findByRole('alert')).toHaveTextContent('without units');
+    // Refused by this type too, it still says so beside what it refuses.
+    const picker = screen.getByLabelText('Type of width');
+    fireEvent.change(picker, { target: { value: 'length' } });
+    expect(onSetQuantity).toHaveBeenLastCalledWith(
+      'width',
+      'length',
+      '32.5 deg'
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'expected a length'
+    );
+    expect(field).toHaveValue('32,5 deg');
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.change(picker, { target: { value: 'angle' } });
+    expect(onSetQuantity).toHaveBeenLastCalledWith(
+      'width',
+      'angle',
+      '32.5 deg'
+    );
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+
   it('renders a stored type it does not know without crashing', () => {
     render(
       <ParameterRow
@@ -455,6 +634,97 @@ describe('ParameterRow type picker (F05)', () => {
       );
       expect(picker).toHaveAttribute('aria-description', description);
     }
+  });
+
+  it('calls an untyped parameter used only as a length Automatic', () => {
+    // It read "10 mm" beside "Type: Unitless", with Length not chosen.
+    render(
+      <ParameterRow
+        parameter={parameter('80')}
+        value={80}
+        units="mm"
+        measuresLength
+        onSet={vi.fn()}
+        onSetQuantity={vi.fn()}
+      />
+    );
+    const picker = screen.getByLabelText('Type of width');
+    expect(picker).toHaveDisplayValue('Automatic (used as a length)');
+    expect(picker).toHaveAttribute(
+      'aria-description',
+      'Automatic. Used as a length. Choose Length to have its uses checked as one.'
+    );
+    expect(screen.queryByText(/Unitless/)).toBeNull();
+  });
+
+  it('says what a number is in, beside the field and never in it', () => {
+    const row = (props: Partial<ComponentProps<typeof ParameterRow>>) => (
+      <ParameterRow
+        parameter={parameter('80')}
+        value={80}
+        units="inch"
+        onSet={vi.fn()}
+        {...props}
+      />
+    );
+    const { container, rerender } = render(row({}));
+    const cell = () => container.querySelector('.param-value')!.textContent;
+    // Not known to be a length: a count would be mislabelled.
+    expect(cell()).toBe('');
+    rerender(row({ measuresLength: true }));
+    expect(cell()).toBe('in');
+    expect(screen.getByRole('textbox')).toHaveValue('80');
+    rerender(row({ parameter: { ...parameter('80'), quantity: 'length' } }));
+    expect(cell()).toBe('in');
+    rerender(row({ parameter: { ...parameter('90'), quantity: 'angle' } }));
+    expect(cell()).toBe('80°');
+    rerender(row({ parameter: parameter('gap * 2'), measuresLength: true }));
+    expect(cell()).toBe('80 in');
+    // Beside a type picker the unit is the picker's own label.
+    rerender(row({ measuresLength: true, onSetQuantity: vi.fn() }));
+    expect(container.querySelector('.param-quantity-glyph')).toHaveTextContent(
+      /^in$/
+    );
+  });
+
+  it('says the stored unit beside the field when values are shown in another', () => {
+    // Typing 4 under "3.15 in" stored 4 mm, with nothing to say so.
+    const row = (props: Partial<ComponentProps<typeof ParameterRow>>) => (
+      <DisplayUnitsProvider units="inch">
+        <ParameterRow
+          parameter={{ ...parameter('80'), quantity: 'length' }}
+          value={80}
+          units="mm"
+          onSet={vi.fn()}
+          {...props}
+        />
+      </DisplayUnitsProvider>
+    );
+    const inOwnUnit = { ...parameter('5 cm'), quantity: 'length' as const };
+    const { container, rerender } = render(row({}));
+    const text = (selector: string) =>
+      container.querySelector(selector)!.textContent;
+    expect(text('.param-value')).toBe('mm = 3.15 in');
+    // Text that names its unit is not in millimeters.
+    rerender(row({ parameter: inOwnUnit, value: 50 }));
+    expect(text('.param-value')).toBe('1.969 in');
+    rerender(row({ value: undefined }));
+    expect(text('.param-value')).toBe('err');
+
+    // Beside a picker the unit is its label, next to the field, and the
+    // converted value follows: "80 mm 3.15 in", never "3.15 in mm".
+    rerender(row({ onSetQuantity: vi.fn() }));
+    const chip = container.querySelector('.param-quantity-chip')!;
+    expect(text('.param-quantity-glyph')).toBe('mm');
+    expect(chip.previousSibling?.textContent ?? '').toBe('');
+    expect(chip.nextSibling).toHaveTextContent(/^3\.15 in$/);
+    rerender(row({ parameter: inOwnUnit, value: 50, onSetQuantity: vi.fn() }));
+    expect(text('.param-quantity-glyph')).toBe('len');
+
+    // A touch row keeps the unit beside the field, the value under it.
+    rerender(row({ frame: ({ children }) => <>{children(vi.fn())}</> }));
+    expect(text('.param-unit')).toBe('mm');
+    expect(text('.param-value-text')).toBe('3.15 in');
   });
 
   it('offers a suggestion on a unitless parameter without applying it', () => {
@@ -532,5 +802,35 @@ describe('ParameterRow type picker (F05)', () => {
     expect(onSetQuantity).toHaveBeenLastCalledWith('width', null);
     rerender(<ParameterRow parameter={typed} value={80} onSet={vi.fn()} />);
     expect(screen.queryByLabelText('Type of width')).toBeNull();
+  });
+});
+
+describe('new parameter form', () => {
+  it('moves on from the name to the value it still needs', async () => {
+    const user = userEvent.setup();
+    const onSet = vi.fn(async () => null);
+    render(<AddParameterRow onSet={onSet} onConfigureToggle={vi.fn()} />);
+    const name = screen.getByLabelText('New parameter name');
+    // What the keyboard's key says is what it does.
+    expect(name).toHaveAttribute('enterkeyhint', 'next');
+    await user.type(name, 'width{Enter}');
+    const expression = screen.getByLabelText('New parameter expression');
+    expect(expression).toHaveFocus();
+    expect(onSet).not.toHaveBeenCalled();
+    await user.type(expression, '30');
+    expect(name).toHaveAttribute('enterkeyhint', 'done');
+    await user.type(name, '{Enter}');
+    expect(onSet).toHaveBeenCalledExactlyOnceWith('width', '30');
+  });
+
+  it('adds an on/off parameter from its name, which is all it needs', async () => {
+    const user = userEvent.setup();
+    const configure = vi.fn();
+    render(<AddParameterRow onSet={vi.fn()} onConfigureToggle={configure} />);
+    await user.click(screen.getByRole('radio', { name: 'On/off' }));
+    const name = screen.getByLabelText('New parameter name');
+    expect(name).toHaveAttribute('enterkeyhint', 'done');
+    await user.type(name, 'show_text{Enter}');
+    expect(configure).toHaveBeenCalledExactlyOnceWith('show_text', []);
   });
 });

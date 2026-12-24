@@ -1,7 +1,12 @@
+import { ownEntry } from '@openzcad/shared';
+import { COMMAND_ALIASES } from './commandAliases';
+
 /**
- * How the command bar finds and orders commands (U05, research audit
- * ZC-203): typed words match a command's name, its initials ("lp" finds
- * Linear Pattern) or its keywords; an empty search lists what was run
+ * How the command bar and the Tools drawer find and order commands (U05,
+ * research audit ZC-203): typed words match a command's name, its initials
+ * ("lp" finds Linear Pattern), its keywords or the other names it is known
+ * by ("round" finds Fillet), and a name one slip away when nothing else
+ * does ("filet"); an empty search lists what was run
  * recently, then what can run now on the current pick.
  *
  * Recent commands are a device convenience kept beside the other workspace
@@ -16,6 +21,8 @@ export interface SearchableCommand {
   label: string;
   group: string;
   keywords?: string[];
+  /** A sentence about the command: matched last, and only at a word's start. */
+  description?: string;
   /** Non-null: the command cannot run now, and says why. */
   disabledReason?: string | null;
   /** Cross-mode tools appear only in an intentional typed search. */
@@ -98,8 +105,27 @@ function matchesInitials(label: string, token: string): boolean {
     .startsWith(token);
 }
 
+/**
+ * "log in" typed whole is Account's own alias, not the Activity log that
+ * happens to hold both words: a name that begins with the whole query is
+ * worth another word start.
+ */
+function phraseScore(command: SearchableCommand, phrase: string): number {
+  return [
+    command.label,
+    ...(command.keywords ?? []),
+    ...(ownEntry(COMMAND_ALIASES, command.id) ?? [])
+  ].some((name) => name.toLowerCase().startsWith(phrase))
+    ? 3
+    : 0;
+}
+
 export function tokenScore(command: SearchableCommand, token: string): number {
   const label = command.label.toLowerCase();
+  // The whole name: "history" is the panel, before "History as text".
+  if (label === token) {
+    return 5;
+  }
   if (label.startsWith(token)) {
     return 4;
   }
@@ -112,11 +138,81 @@ export function tokenScore(command: SearchableCommand, token: string): number {
   // Declared on commands long before anything read them: "laser" never
   // found the DXF outline export its keywords name.
   if (
-    command.keywords?.some((keyword) => keyword.toLowerCase().startsWith(token))
+    [
+      ...(command.keywords ?? []),
+      ...(ownEntry(COMMAND_ALIASES, command.id) ?? [])
+    ].some((name) => {
+      const lower = name.toLowerCase();
+      return lower.startsWith(token) || wordStartsWith(lower, token);
+    })
   ) {
     return 2;
   }
-  return wordStartsWith(command.group.toLowerCase(), token) ? 1 : 0;
+  if (wordStartsWith(command.group.toLowerCase(), token)) return 1;
+  return command.description &&
+    wordStartsWith(command.description.toLowerCase(), token)
+    ? 0.5
+    : 0;
+}
+
+/**
+ * Whether `typed` is `word`, or the start of it, with one slip: a letter
+ * missed, doubled, wrong or swapped with its neighbour.
+ */
+function oneSlipFrom(typed: string, word: string): boolean {
+  let at = 0;
+  while (at < typed.length && at < word.length && typed[at] === word[at])
+    at += 1;
+  const rest = typed.slice(at);
+  const target = word.slice(at);
+  return (
+    // Missed, extra, wrong, swapped.
+    target.slice(1).startsWith(rest) ||
+    target.startsWith(rest.slice(1)) ||
+    target.slice(1).startsWith(rest.slice(1)) ||
+    (rest.length > 1 &&
+      rest[0] === target[1] &&
+      rest[1] === target[0] &&
+      target.slice(2).startsWith(rest.slice(2)))
+  );
+}
+
+/** Shorter words are one slip from too many others. */
+const MIN_SLIP_LENGTH = 4;
+
+/**
+ * From this many letters on, the start of a name may hold the slip too
+ * ("exturd" for Extrude); a shorter word must be about as long as the name.
+ * Five letters are one slip from the start of half the list: "color" was
+ * taken for a coordinate system, "share" for the shaded display.
+ */
+const MIN_SLIP_START_LENGTH = 6;
+
+/** What a name says in brackets is its state now ("(now Shaded)"). */
+const STATE_IN_BRACKETS = /\([^)]*\)/g;
+
+function slipScore(command: SearchableCommand, token: string): number {
+  if (token.length < MIN_SLIP_LENGTH) return 0;
+  return words(
+    command.label.toLowerCase().replace(STATE_IN_BRACKETS, ' ')
+  ).some(
+    (word) =>
+      word.length >= MIN_SLIP_LENGTH - 1 &&
+      (token.length >= MIN_SLIP_START_LENGTH ||
+        Math.abs(word.length - token.length) <= 1) &&
+      oneSlipFrom(token, word)
+  )
+    ? 0.25
+    : 0;
+}
+
+export interface CommandSearch<T> {
+  commands: T[];
+  /**
+   * Nothing matched as typed: these are names one slip away. A guess, so
+   * the bar says so and leaves the choice to the hand.
+   */
+  guessed: boolean;
 }
 
 /**
@@ -125,47 +221,72 @@ export function tokenScore(command: SearchableCommand, token: string): number {
  * host's order. When any command matches by name, commands matched only by
  * their group drop out.
  */
-export function rankedCommands<T extends SearchableCommand>(
+export function searchCommands<T extends SearchableCommand>(
   commands: readonly T[],
   query: string,
   recentIds: readonly string[] = []
-): T[] {
+): CommandSearch<T> {
   const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) {
-    return [...commands];
+    return { commands: [...commands], guessed: false };
   }
   const recency = (id: string) => {
     const index = recentIds.indexOf(id);
     return index < 0 ? recentIds.length : index;
   };
 
-  const ranked = commands.flatMap((command, sourceIndex) => {
-    const scores = tokens.map((token) => tokenScore(command, token));
-    return scores.every((score) => score > 0)
-      ? [
-          {
-            command,
-            hasLabelMatch: scores.some((score) => score > 1),
-            score: scores.reduce((sum, score) => sum + score, 0),
-            offPick: command.offPick ? 1 : 0,
-            recency: recency(command.id),
-            sourceIndex
-          }
-        ]
-      : [];
-  });
+  const rank = (score: typeof tokenScore) =>
+    commands.flatMap((command, sourceIndex) => {
+      const scores = tokens.map((token) => score(command, token));
+      return scores.every((score) => score > 0)
+        ? [
+            {
+              command,
+              hasLabelMatch: scores.some((score) => score > 1),
+              score: scores.reduce(
+                (sum, score) => sum + score,
+                tokens.length > 1 ? phraseScore(command, tokens.join(' ')) : 0
+              ),
+              offPick: command.offPick ? 1 : 0,
+              recency: recency(command.id),
+              sourceIndex
+            }
+          ]
+        : [];
+    });
+  // A slip is only looked for when the words as typed found nothing.
+  const exact = rank(tokenScore);
+  const ranked =
+    exact.length > 0
+      ? exact
+      : rank(
+          (command, token) =>
+            tokenScore(command, token) || slipScore(command, token)
+        );
   const hasLabelMatch = ranked.some((entry) => entry.hasLabelMatch);
 
-  return ranked
-    .filter((entry) => !hasLabelMatch || entry.hasLabelMatch)
-    .sort(
-      (left, right) =>
-        right.score - left.score ||
-        left.offPick - right.offPick ||
-        left.recency - right.recency ||
-        left.sourceIndex - right.sourceIndex
-    )
-    .map(({ command }) => command);
+  return {
+    commands: ranked
+      .filter((entry) => !hasLabelMatch || entry.hasLabelMatch)
+      .sort(
+        (left, right) =>
+          right.score - left.score ||
+          left.offPick - right.offPick ||
+          left.recency - right.recency ||
+          left.sourceIndex - right.sourceIndex
+      )
+      .map(({ command }) => command),
+    guessed: exact.length === 0 && ranked.length > 0
+  };
+}
+
+/** `searchCommands` where a guess is listed like any other match. */
+export function rankedCommands<T extends SearchableCommand>(
+  commands: readonly T[],
+  query: string,
+  recentIds: readonly string[] = []
+): T[] {
+  return searchCommands(commands, query, recentIds).commands;
 }
 
 export interface BrowseEntry<T> {

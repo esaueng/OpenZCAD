@@ -4,10 +4,12 @@ import {
   DEFAULT_PINNED_TOOLS,
   drawerGroups,
   MAX_RECENT_TOOLS,
+  MAX_SUGGESTED_TOOLS,
   normalizeToolList,
   pinTool,
   railSections,
   recordRecentTool,
+  settleSuggestions,
   shiftPinnedTool,
   suggestedTools,
   unpinTool
@@ -116,14 +118,18 @@ describe('tool rail suggestions', () => {
     ]);
     // Pinned tools are already on the rail.
     expect(suggestedTools(IDLE, READY, DEFAULT_PINNED_TOOLS)).toEqual([
-      'sphere'
+      'sphere',
+      'cone',
+      'torus'
     ]);
   });
 
   it('follows what the document is ready for with nothing picked', () => {
     const profile = { ...READY, sketchCount: 1, closedProfileSketchCount: 1 };
     expect(suggestedTools(IDLE, profile, DEFAULT_PINNED_TOOLS)).toEqual([
-      'revolve'
+      'revolve',
+      'sphere',
+      'cone'
     ]);
     const twoBodies = { ...READY, liveBodyCount: 2 };
     expect(suggestedTools(IDLE, twoBodies, DEFAULT_PINNED_TOOLS)).toEqual([
@@ -131,6 +137,33 @@ describe('tool rail suggestions', () => {
       'chamfer',
       'shell'
     ]);
+  });
+
+  it('fills every place the rail holds for them, with nothing picked', () => {
+    // The rail keeps room for three. With one body only Chamfer and Shell
+    // were left past the pins, and the empty third looked like a missing
+    // icon above More.
+    for (const document of [
+      READY,
+      { ...READY, sketchCount: 1, closedProfileSketchCount: 0 },
+      { ...READY, sketchCount: 1, closedProfileSketchCount: 1 },
+      { ...READY, liveBodyCount: 1 },
+      {
+        ...READY,
+        liveBodyCount: 1,
+        sketchCount: 1,
+        closedProfileSketchCount: 1
+      },
+      { ...READY, liveBodyCount: 2 }
+    ]) {
+      expect(
+        suggestedTools(IDLE, document, DEFAULT_PINNED_TOOLS),
+        JSON.stringify(document)
+      ).toHaveLength(MAX_SUGGESTED_TOOLS);
+    }
+    expect(
+      suggestedTools(IDLE, { ...READY, liveBodyCount: 1 }, DEFAULT_PINNED_TOOLS)
+    ).toEqual(['chamfer', 'shell', 'mirror']);
   });
 
   it('never suggests a tool that cannot run', () => {
@@ -158,6 +191,35 @@ describe('tool rail suggestions', () => {
     expect(suggestedTools(edges, body, [], ['gear', 'chamfer'])).toEqual([
       'chamfer',
       'fillet'
+    ]);
+  });
+});
+
+describe('suggestions already on the rail', () => {
+  it('keeps each tool in its place while it is still suggested', () => {
+    // Shell was just used, so it now ranks first: it stays third.
+    expect(
+      settleSuggestions(
+        ['fillet', 'chamfer', 'shell'],
+        ['shell', 'fillet', 'chamfer']
+      )
+    ).toEqual(['fillet', 'chamfer', 'shell']);
+  });
+
+  it('puts a new tool where one went, and closes up a gap', () => {
+    expect(
+      settleSuggestions(
+        ['fillet', 'chamfer', 'shell'],
+        ['gear', 'fillet', 'chamfer']
+      )
+    ).toEqual(['fillet', 'chamfer', 'gear']);
+    expect(
+      settleSuggestions(['fillet', 'chamfer', 'shell'], ['shell'])
+    ).toEqual(['shell']);
+    expect(settleSuggestions([], ['box', 'sphere'])).toEqual(['box', 'sphere']);
+    expect(settleSuggestions(['revolve'], ['box', 'sphere'])).toEqual([
+      'box',
+      'sphere'
     ]);
   });
 });
@@ -198,5 +260,15 @@ describe('the tool drawer', () => {
       }
     ]);
     expect(drawerGroups(IDLE, READY, 'all', 'no such tool')).toEqual([]);
+  });
+
+  it('finds a tool by another name or a slip, its hint last', () => {
+    const search = (query: string) =>
+      drawerGroups(IDLE, READY, 'fits', query).flatMap((group) => group.tools);
+    expect(search('round')).toEqual(['fillet']);
+    expect(search('filet')).toEqual(['fillet']);
+    expect(search('drill')).toEqual(['hole']);
+    // Names first: "cut" used to list every tool whose hint mentions one.
+    expect(search('cut')).toEqual(['subtract']);
   });
 });

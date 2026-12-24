@@ -29,6 +29,9 @@ import { sectionSliderStep, snapSectionOffset } from '../lib/sectionAxisRange';
 // cut on it without pulling these controls into the entry chunk.
 export { sectionSliderStep, snapSectionOffset };
 import { formatMeasuredQuantity } from '../lib/model';
+import { readTypedNumber } from '../lib/typedNumber';
+import { NumberInput } from './forms/NumberInput';
+import { useTypedRefusal } from './typedRefusal';
 
 /** Each plane's swatch takes the colour of the axis it cuts across. */
 const PLANES = [
@@ -305,6 +308,7 @@ export function SectionToolbox({
   // Set by typing in the field: a value typed back to what it shows is
   // still an edit, and is committed exactly.
   const edited = useRef(false);
+  const refusal = useTypedRefusal();
   const pendingSliderOffset = useRef<number | null>(null);
   // A drag reports a position on every pointer move, and each one re-cuts
   // every body on screen. The thumb follows the pointer from this
@@ -355,6 +359,7 @@ export function SectionToolbox({
   if (sourceOffset !== section.offset) {
     setSourceOffset(section.offset);
     setDraft(formatSectionOffset(section.offset));
+    refusal.refuse(null);
   }
   const status = describeSectionOutline(outline, units);
   const overlapText = describeSectionOverlap(overlap, units);
@@ -558,11 +563,17 @@ export function SectionToolbox({
       if (confirmed && sectionGone) onCommit();
       return;
     }
+    // Emptied, the field goes back to where the cut is. One it cannot read
+    // stays, with the reason, and the cut stays with it.
+    const parsed = draft.trim() === '' ? null : readTypedNumber(draft);
+    if (parsed && !parsed.ok) {
+      refusal.refuse(parsed.reason);
+      return;
+    }
     edited.current = false;
-    const parsed = draft.trim() === '' ? NaN : Number(draft);
-    const typed = Number.isFinite(parsed);
-    const next = typed
-      ? Math.min(range.max, Math.max(range.min, parsed))
+    const typed = parsed !== null;
+    const next = parsed
+      ? Math.min(range.max, Math.max(range.min, parsed.value))
       : section.offset;
     setDraft(formatSectionOffset(next));
     if (next !== section.offset) {
@@ -635,7 +646,7 @@ export function SectionToolbox({
     <div
       ref={panelRef}
       id={id}
-      className={`rail-section-panel${active ? '' : ' is-off'}${
+      className={`rail-section-panel oz-popover${active ? '' : ' is-off'}${
         inline ? ' is-inline' : ''
       }`}
       {...(inline ? {} : { 'data-rail-flyout': '' })}
@@ -665,18 +676,16 @@ export function SectionToolbox({
           <button
             type="button"
             role="switch"
-            className="rail-section-switch"
+            className="rail-section-switch oz-switch"
             aria-checked={active}
             aria-label="Section cut"
             onClick={onSwitch}
-          >
-            <span aria-hidden="true" />
-          </button>
+          />
         </Tooltip>
       </div>
       <div className="rail-section-planes-row">
         <div
-          className="rail-section-planes"
+          className="rail-section-planes oz-segmented"
           role="group"
           aria-label="Section plane"
         >
@@ -684,7 +693,7 @@ export function SectionToolbox({
             <button
               key={id}
               type="button"
-              className="rail-section-plane"
+              className="rail-section-plane oz-segment"
               data-axis={axis}
               aria-label={`${name} (${id} plane)`}
               aria-pressed={
@@ -699,7 +708,7 @@ export function SectionToolbox({
             >
               <span className="rail-section-swatch" aria-hidden="true" />
               <span>{name}</span>
-              <small>{id}</small>
+              <small className="oz-segment-detail">{id}</small>
             </button>
           ))}
         </div>
@@ -786,17 +795,17 @@ export function SectionToolbox({
           </button>
         </Tooltip>
         <div className="rail-section-value">
-          <input
+          <NumberInput
+            {...refusal.inputProps}
             id={positionId}
-            type="number"
             min={range.min}
             max={range.max}
-            step="any"
             disabled={!active}
             value={draft}
-            onChange={(event) => {
+            onText={(text) => {
               edited.current = true;
-              setDraft(event.target.value);
+              refusal.refuse(null);
+              setDraft(text);
             }}
             onBlur={commitPosition}
             onKeyDown={(event) => {
@@ -808,6 +817,7 @@ export function SectionToolbox({
               if (event.key === 'Escape') {
                 event.preventDefault();
                 cancelEdit.current = true;
+                refusal.refuse(null);
                 setDraft(formatSectionOffset(section.offset));
                 event.currentTarget.blur();
               }
@@ -817,6 +827,7 @@ export function SectionToolbox({
           <span>{units}</span>
         </div>
       </div>
+      {refusal.note}
       <div className="rail-section-track">
         <input
           type="range"

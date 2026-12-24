@@ -59,6 +59,7 @@ import {
 } from '../lib/drawing/toolActions';
 import { ANNOTATION_TOOL_LABELS } from '../lib/drawing/annotationPicking';
 import { DrawingProjectionClient } from '../lib/drawing/projectionClient';
+import { viewPageBox, viewPlacementIssue } from '../lib/drawing/sheetPage';
 import { WHEEL_DEVICE_STORAGE_KEY } from '../lib/wheelDeviceMemory';
 import {
   ACTIVE_SHEET_STORAGE_KEY,
@@ -248,9 +249,13 @@ function setup(
     onToolBridge?: Parameters<typeof DrawingWorkspace>[0]['onToolBridge'];
     /** Inside the compact workspace, whose tray holds Draw's actions. */
     compact?: boolean;
+    projectName?: string;
   } = {}
 ) {
-  const base = createProjectDocument('Bracket', toUserId('test'));
+  const base = createProjectDocument(
+    options.projectName ?? 'Bracket',
+    toUserId('test')
+  );
   const document: ProjectDocument = {
     ...base,
     bodyOrder: [bodyId],
@@ -664,7 +669,8 @@ describe('DrawingWorkspace', () => {
     );
     expect(onCommand).not.toHaveBeenCalled();
     expect(onStatus).toHaveBeenCalledWith(
-      'Show at least one body to make a drawing of it.'
+      'Show at least one body to make a drawing of it.',
+      { tone: 'warning' }
     );
   });
 
@@ -1197,9 +1203,9 @@ describe('DrawingWorkspace', () => {
         'true'
       );
       await userEvent.click(screen.getByRole('button', { name: 'Front view' }));
-      expect(screen.getByLabelText('Centre X (mm)')).toBeInTheDocument();
+      expect(screen.getByLabelText('Center X (mm)')).toBeInTheDocument();
       await userEvent.keyboard('{Escape}');
-      expect(screen.queryByLabelText('Centre X (mm)')).toBeNull();
+      expect(screen.queryByLabelText('Center X (mm)')).toBeNull();
       await userEvent.type(screen.getByLabelText('Name'), 'h');
       expect(horizontal).toHaveAttribute('aria-pressed', 'false');
     } finally {
@@ -1249,7 +1255,9 @@ describe('DrawingWorkspace', () => {
     const image = latest().status['drawing-image'];
     expect(image?.disabledReason).toMatch(/Add a picture/);
     act(() => latest().run('drawing-image'));
-    expect(onStatus).toHaveBeenLastCalledWith(image?.disabledReason);
+    expect(onStatus).toHaveBeenLastCalledWith(image?.disabledReason, {
+      tone: 'warning'
+    });
     expect(screen.getByRole('button', { name: 'Image' })).toHaveAttribute(
       'aria-pressed',
       'false'
@@ -1272,7 +1280,9 @@ describe('DrawingWorkspace', () => {
       });
     }
     act(() => bridge.run('drawing-note'));
-    expect(onStatus).toHaveBeenLastCalledWith(DRAWING_NO_SHEET_REASON);
+    expect(onStatus).toHaveBeenLastCalledWith(DRAWING_NO_SHEET_REASON, {
+      tone: 'warning'
+    });
   });
 
   it('sets the sheet’s drawing properties as one format, leaving defaults out (v70)', async () => {
@@ -1419,7 +1429,7 @@ describe('DrawingWorkspace', () => {
     await userEvent.click(off);
     expect(
       screen.getByRole<HTMLInputElement>('spinbutton', {
-        name: 'Centre X (mm)'
+        name: 'Center X (mm)'
       }).value
     ).toBe('900.0');
   });
@@ -2802,7 +2812,7 @@ describe('DrawingWorkspace', () => {
       await type('upper', '0.0008');
       expect(updates()).toHaveLength(0);
       expect(screen.getByRole('alert')).toHaveTextContent(
-        '0.0008 mm would round in inches, the units this tolerance is in, and its other bound would round in millimetres.'
+        '0.0008 mm would round in inches, the units this tolerance is in, and its other bound would round in millimeters.'
       );
     });
 
@@ -3031,6 +3041,49 @@ describe('DrawingWorkspace', () => {
         tolerance: { kind: 'symmetric', value: 0.1 }
       });
       expect(annotation).not.toHaveProperty('threadClass');
+    });
+
+    it('starts each dimension’s Count on its own, past an entry refused on the last', async () => {
+      const sheet = dimensioned();
+      const { viewId } = sheet.annotations![0] as DrawingLinearDimension;
+      const diameter = (id: string, count?: number): DrawingAnnotation => ({
+        annotationId: id as DrawingAnnotationId,
+        kind: 'diameter',
+        viewId,
+        edge: { bodyId, hash: 210 },
+        ...(count ? { count } : {}),
+        placementMm: { x: 0, y: -15 }
+      });
+      sheet.annotations = [
+        diameter('dann_a'),
+        diameter('dann_b', 4),
+        diameter('dann_c')
+      ];
+      const { onCommand } = setup({ sheet });
+      const options = await screen.findAllByRole('option', {
+        name: /^(4× )?Diameter dimension/
+      });
+      const count = () =>
+        screen.getByRole('spinbutton', {
+          name: 'How many like features this states'
+        });
+      await userEvent.click(options[0]!);
+      await userEvent.clear(count());
+      await userEvent.type(count(), '2.5');
+      await userEvent.click(options[1]!);
+      expect(count()).toHaveValue('4');
+      expect(count()).not.toHaveAttribute('aria-invalid');
+      onCommand.mockClear();
+      await userEvent.click(count());
+      await userEvent.tab();
+      expect(onCommand).not.toHaveBeenCalled();
+      // One with the count the first began at is another dimension too.
+      await userEvent.click(options[0]!);
+      await userEvent.clear(count());
+      await userEvent.type(count(), '2.5');
+      await userEvent.click(options[2]!);
+      expect(count()).toHaveValue('1');
+      expect(screen.queryByText('Enter a whole number.')).toBeNull();
     });
 
     it('keeps a broken dimension in place, refuses export and offers a re-pick', async () => {
@@ -3444,10 +3497,14 @@ describe('DrawingWorkspace QA fixes', () => {
     expect(pdf.title).toBe(
       'The Isometric view runs off the paper. Fit views to sheet, or move it onto the page, to export.'
     );
-    expect(screen.getByRole('status').textContent).toBe(pdf.title);
+    const banner = screen.getByRole('status');
+    expect(banner.querySelector('span')!.textContent).toBe(pdf.title);
+    // The status beside the sheet agrees: it no longer says "up to date".
+    expect(screen.getByText('Views off the paper')).toBeTruthy();
 
+    // The banner that names the way out offers it (J13).
     await userEvent.click(
-      screen.getByRole('button', { name: 'Fit views to sheet' })
+      within(banner).getByRole('button', { name: 'Fit views' })
     );
     // One command, so one undo puts the layout back.
     expect(onCommand).toHaveBeenCalledTimes(1);
@@ -3471,6 +3528,58 @@ describe('DrawingWorkspace QA fixes', () => {
       ).getByRole('option', { name: 'Isometric' })
     ).toBeTruthy();
     expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('fits a view too large at its own scale by returning it to the sheet’s', async () => {
+    // Isometric at 20:1 fits no paper at any sheet scale, so Fit views, the
+    // way out the banner offers, only said to pick a larger paper.
+    const sheet = starter(fingerprint());
+    const iso = sheet.views.find((view) => view.orientation === 'iso')!;
+    iso.scale = { numerator: 20, denominator: 1 };
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    const onStatus = vi.fn();
+    const before = withSheets([sheet]);
+    const shared = {
+      bodies: { [bodyId]: cube() },
+      geometryPending: false,
+      defaultBodyIds: [bodyId],
+      requestTessellation: displayTessellation({ [bodyId]: cube() }),
+      editDisabledReason: null,
+      onCommand,
+      onStatus
+    };
+    render(<DrawingWorkspace document={before} {...shared} />);
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await waitFor(() =>
+      expect(
+        canvas.querySelectorAll('.drawing-view.is-placeholder')
+      ).toHaveLength(0)
+    );
+    // A smaller paper names the view; its scale is the person's to give up.
+    await userEvent.selectOptions(screen.getByLabelText('Paper'), 'A4');
+    expect(onStatus).toHaveBeenLastCalledWith(
+      'Changed the paper to A4 landscape. The Isometric view is too large for it at its own scale; Fit views returns it to the sheet’s.'
+    );
+    onCommand.mockClear();
+
+    await userEvent.click(
+      within(screen.getByRole('status')).getByRole('button', {
+        name: 'Fit views'
+      })
+    );
+    // One command, so one undo gives the view its scale back.
+    expect(onCommand).toHaveBeenCalledTimes(1);
+    const command = onCommand.mock.calls[0]![0];
+    command.validate(before);
+    const fitted = command.apply(before).drawings!.sheets[0]!;
+    expect(
+      fitted.views.find((view) => view.viewId === iso.viewId)!.scale
+    ).toBeUndefined();
+    expect(onStatus).toHaveBeenLastCalledWith(
+      expect.stringMatching(
+        /^The Isometric view is back at the sheet’s scale, \d+:\d+, to fit the paper\.$/
+      )
+    );
   });
 
   it('warns, without blocking export, when a detail prints over a neighbour (#2105)', async () => {
@@ -3513,6 +3622,106 @@ describe('DrawingWorkspace QA fixes', () => {
       screen.getByRole<HTMLButtonElement>('button', { name: 'Export PDF' })
         .disabled
     ).toBe(false);
+  });
+
+  // Sizes whose edges fall between tenths of a millimetre on the paper too:
+  // rounded to the nearest, the view went back over the edge it had stopped
+  // at, and the sheet was not exported.
+  it.each([
+    [10, '900'],
+    [10.03, '900'],
+    [10.09, '-900']
+  ])(
+    'stops a %s mm view at the edge of the sheet, with the views it carries (J13), moved to %s',
+    async (size, to) => {
+      // Centre X 900 became 420, half the view off the paper, and the status
+      // said only "Moved drawing view.".
+      const sheet = starter(fingerprint());
+      const front = sheet.views.find((view) => view.orientation === 'front')!;
+      const { onCommand, onStatus } = setup({ sheet, size });
+      const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front view' })
+      );
+      const x = screen.getByLabelText('Center X (mm)');
+      await userEvent.clear(x);
+      await userEvent.type(x, `${to}{Enter}`);
+      const { centerMm } = onCommand.mock.calls[0]![0].payload as {
+        centerMm: { x: number; y: number };
+      };
+      expect(centerMm.y).toBeCloseTo(front.centerMm.y, 1);
+      // A3 landscape: 420 mm across.
+      const before = withSheets([sheet]);
+      const after = onCommand.mock.calls[0]![0].apply(before);
+      const boxes = after.drawings!.sheets[0]!.views.map((view) =>
+        viewPageBox(
+          view,
+          estimateViewExtent(
+            { [bodyId]: cube(size) },
+            [bodyId],
+            view.orientation
+          )!,
+          sheet,
+          'mm'
+        )
+      );
+      for (const box of boxes)
+        expect(['off-page', 'partly-off-page']).not.toContain(
+          viewPlacementIssue(box, sheet)
+        );
+      // Stopped at it, not well short of it.
+      const gap =
+        to === '900'
+          ? 420 - Math.max(...boxes.map((box) => box.x + box.width))
+          : Math.min(...boxes.map((box) => box.x));
+      expect(gap).toBeLessThan(0.11);
+      expect(Math.sign(centerMm.x - front.centerMm.x)).toBe(
+        Math.sign(Number(to))
+      );
+      expect(onStatus).toHaveBeenLastCalledWith(
+        `Moved to ${centerMm.x} mm, the edge of the sheet.`
+      );
+    }
+  );
+
+  it('hands focus on where a delete or a new sheet takes its button (J3)', async () => {
+    const onCommand = vi.fn((_command: AnyCommand) => true);
+    const shared = {
+      bodies: { [bodyId]: cube() },
+      geometryPending: false,
+      defaultBodyIds: [bodyId],
+      requestTessellation: displayTessellation({ [bodyId]: cube() }),
+      editDisabledReason: null,
+      onCommand,
+      onStatus: vi.fn()
+    };
+    const base = withSheets([]);
+    const { rerender } = render(
+      <DrawingWorkspace document={base} {...shared} />
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'New drawing sheet' })
+    );
+    const made = onCommand.mock.calls[0]![0].apply(base);
+    rerender(<DrawingWorkspace document={made} {...shared} />);
+    expect(document.activeElement).toBe(
+      screen.getByRole('tab', { name: made.drawings!.sheets[0]!.name })
+    );
+
+    // Deleting a view: the next of the views left.
+    const views = screen.getByRole('listbox', { name: 'Views on this sheet' });
+    await userEvent.click(
+      within(views).getByRole('option', { name: 'Isometric' })
+    );
+    onCommand.mockClear();
+    await userEvent.click(screen.getByRole('button', { name: 'Delete view' }));
+    const deleted = onCommand.mock.calls[0]![0].apply(made);
+    rerender(<DrawingWorkspace document={deleted} {...shared} />);
+    expect(document.activeElement).toBe(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getAllByRole('option')[0]
+    );
   });
 
   it('refits the views to a new paper in the same undo step (I64)', async () => {
@@ -3614,6 +3823,20 @@ describe('DrawingWorkspace QA fixes', () => {
       ).toBe(true);
   });
 
+  it('titles an example’s sheet with the name the top bar shows', () => {
+    // The seeded name carries "Demo ·", which the sheet and its files kept.
+    setup({
+      sheet: starter(fingerprint()),
+      projectName: 'Demo · Mounting Bracket'
+    });
+    expect(screen.getByRole('textbox', { name: 'Title' })).toHaveAttribute(
+      'placeholder',
+      'Mounting Bracket'
+    );
+    expect(document.body.textContent).toContain('Mounting Bracket');
+    expect(document.body.textContent).not.toContain('Demo ·');
+  });
+
   it('warns, without refusing, about sheet text the PDF font prints as "?"', () => {
     // QA F008: U+2300 prints as Ø; a star has no stand-in and becomes "?".
     setup({ sheet: starter(fingerprint()) });
@@ -3650,6 +3873,43 @@ describe('DrawingWorkspace QA fixes', () => {
       await userEvent.click(button('Fit sheet'));
       expect(viewBox()).toEqual([0, 0, 420, 297]);
       expect(button('Fit sheet').disabled).toBe(true);
+    });
+
+    it('keeps its zoom and the picked view through another mode', async () => {
+      const sheet = starter(fingerprint());
+      const model = withSheets([sheet]);
+      const onViewPickedChange = vi.fn();
+      const open = () =>
+        render(
+          <DrawingWorkspace
+            document={model}
+            bodies={{ [bodyId]: cube() }}
+            geometryPending={false}
+            defaultBodyIds={[bodyId]}
+            requestTessellation={displayTessellation({ [bodyId]: cube() })}
+            editDisabledReason={null}
+            onCommand={vi.fn(() => true)}
+            onStatus={vi.fn()}
+            onViewPickedChange={onViewPickedChange}
+          />
+        );
+      const first = open();
+      await userEvent.click(screen.getByRole('button', { name: 'Zoom in' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Top view' }));
+      expect(onViewPickedChange).toHaveBeenLastCalledWith(true);
+      // Draw unmounts in every other mode.
+      first.unmount();
+      expect(onViewPickedChange).toHaveBeenLastCalledWith(false);
+      open();
+      expect(
+        screen.getByRole('toolbar', { name: 'Sheet zoom' }).textContent
+      ).toContain('125%');
+      expect(
+        screen
+          .getByRole('button', { name: 'Top view' })
+          .getAttribute('aria-pressed')
+      ).toBe('true');
+      expect(onViewPickedChange).toHaveBeenLastCalledWith(true);
     });
 
     it('zooms about the pointer on a plain wheel, as Build does, and pans on a swipe (I66)', () => {
@@ -3933,8 +4193,10 @@ describe('DrawingWorkspace section views (D03)', () => {
     ).toBeTruthy();
     // Every one visible, so it neither measures hidden lines nor asks for
     // another section.
-    expect(within(preview).queryByText(/hidden lines/)).toBeNull();
-    expect(within(preview).queryByText(/Add a section/)).toBeNull();
+    expect(
+      screen.queryByRole('group', { name: 'Auto-dimension notes' })
+    ).toBeNull();
+    expect(screen.queryByText(/hidden lines/)).toBeNull();
     await userEvent.click(
       within(preview).getByRole('button', { name: 'Apply' })
     );
@@ -4070,7 +4332,7 @@ describe('DrawingWorkspace section views (D03)', () => {
     ]);
   });
 
-  it('keeps the on-screen name of a section clear of its printed caption (#2479)', async () => {
+  it('names a drawn section once, by its printed caption (#2479, J58)', async () => {
     resetRetainedProjections();
     const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
       bodyId
@@ -4078,7 +4340,7 @@ describe('DrawingWorkspace section views (D03)', () => {
     const plain = withSection(fingerprint);
     const front = plain.views.find((view) => !view.section)!;
     // A vertical section through the Front view, placed to its right: its
-    // caption prints over it, where the name would otherwise go.
+    // caption prints over it, where the editor's own name used to repeat it.
     const sheet: DrawingSheet = {
       ...plain,
       views: plain.views.map((view) =>
@@ -4097,24 +4359,17 @@ describe('DrawingWorkspace section views (D03)', () => {
         canvas.querySelectorAll('.drawing-strokes.is-hatch polyline').length
       ).toBeGreaterThan(0)
     );
-    const caption = within(canvas).getByText('SECTION A-A');
-    const name = [...canvas.querySelectorAll('.drawing-view-label')].find(
-      (label) => label.textContent === 'Section A-A'
-    )!;
-    // Both in SVG y (down): the caption's capitals stand its printed size
-    // (its font size times the cap height) over its baseline, and the name
-    // reaches a quarter of its size under its own.
-    const captionTop =
-      Number(caption.getAttribute('y')) -
-      Number(caption.getAttribute('font-size')) * 0.718;
-    const nameBaseline = Number(name.getAttribute('y'));
-    const nameSize = Number(name.getAttribute('font-size'));
-    const nameBottom = nameBaseline + 0.25 * nameSize;
-    const nameTop = nameBaseline - 0.8 * nameSize;
-    const captionBottom =
-      Number(caption.getAttribute('y')) +
-      0.25 * Number(caption.getAttribute('font-size')) * 0.718;
-    expect(nameBottom < captionTop || nameTop > captionBottom).toBe(true);
+    expect(within(canvas).getAllByText('SECTION A-A')).toHaveLength(1);
+    const names = [...canvas.querySelectorAll('.drawing-view-label')].map(
+      (label) => label.textContent
+    );
+    // The other views print no name, so the editor still gives them theirs.
+    expect(names).toContain('Front');
+    expect(names).not.toContain('Section A-A');
+    // Its name still finds it.
+    expect(
+      within(canvas).getByRole('button', { name: 'Section A-A view' })
+    ).toBeTruthy();
   });
 
   it('commits a value typed for one section to it when the canvas selects another first (review of #2462)', async () => {
@@ -4456,7 +4711,7 @@ describe('DrawingWorkspace section views (D03)', () => {
     expect(onStatus).not.toHaveBeenCalledWith(expect.stringMatching(/^Saved/));
   });
 
-  it('keeps a view’s name on screen clear of its section’s approximation note (#2439)', async () => {
+  it('puts no name over a section’s approximation note (#2439)', async () => {
     const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
       bodyId
     ])!;
@@ -4468,8 +4723,8 @@ describe('DrawingWorkspace section views (D03)', () => {
           approximate: 'The kernel could not cut it exactly.'
         }
       });
-    // A phone-wide sheet: 390 px across the A3 paper, so the view's 11 px
-    // name is a dozen millimetres of it, over the caption and the note.
+    // A phone-wide sheet: 390 px across the A3 paper, where the view's 11 px
+    // name was a dozen millimetres of it, over the caption and the note.
     const rect = vi
       .spyOn(Element.prototype, 'getBoundingClientRect')
       .mockReturnValue(new DOMRect(0, 0, 390, 276));
@@ -4485,22 +4740,12 @@ describe('DrawingWorkspace section views (D03)', () => {
       const group = canvas.querySelector<HTMLElement>(
         '[data-view="section-A"]'
       )!;
-      const label = within(group).getByText('Section A-A');
       const hit = group.querySelector('.drawing-view-hit')!;
       const top = Number(hit.getAttribute('y')) + 3;
-      const noteY = Number(note.getAttribute('y'));
-      // Over the view, by its caption, as the export prints it.
-      expect(noteY).toBeLessThan(top);
-      const size = Number(label.getAttribute('font-size'));
-      expect(size).toBeGreaterThan(10);
-      const labelY = Number(label.getAttribute('y'));
-      // The name's glyphs and the note's, top to bottom on screen: apart.
-      const [labelTop, labelBottom] = [
-        labelY - 0.8 * size,
-        labelY + 0.25 * size
-      ];
-      const [noteTop, noteBottom] = [noteY - 2.5, noteY + 0.25 * 2.5];
-      expect(labelBottom <= noteTop || labelTop >= noteBottom).toBe(true);
+      // Over the view, by its caption, as the export prints it; and nothing
+      // of the editor's there with them.
+      expect(Number(note.getAttribute('y'))).toBeLessThan(top);
+      expect(group.querySelector('.drawing-view-label')).toBeNull();
     } finally {
       rect.mockRestore();
     }
@@ -5135,7 +5380,7 @@ describe('DrawingWorkspace geometry annotations (D02 v73)', () => {
     expect(
       screen.getByRole('button', { name: 'Intersection mark' })
     ).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Centre mark' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Center mark' })).toBeTruthy();
     await userEvent.keyboard('x');
     expect(screen.getByText(/Intersection mark: pick the first/)).toBeTruthy();
     const surface = canvas.querySelector('.drawing-pick-surface')!;
@@ -5854,6 +6099,44 @@ describe('DrawingWorkspace dimension check (D06)', () => {
     expect(onCommand).not.toHaveBeenCalled();
   });
 
+  it('drops the Auto-dimension preview when a tool starts, so one Escape ends the tool', async () => {
+    setup({ sheet: sheetWith([]), exactFaces: true });
+    const auto = await screen.findByRole('button', { name: 'Auto-dimension' });
+    await waitFor(() => expect(auto).toBeEnabled());
+    await userEvent.click(auto);
+    // Focus follows the button it took away to the decision it offers.
+    const preview = screen.getByRole('group', {
+      name: 'Auto-dimension preview'
+    });
+    expect(document.activeElement).toBe(
+      within(preview).getByRole('button', { name: 'Apply' })
+    );
+    for (const name of ['Horizontal', 'Section view', 'Detail view']) {
+      const tool = screen.getByRole('button', { name });
+      await userEvent.click(tool);
+      expect(tool.getAttribute('aria-pressed'), name).toBe('true');
+      expect(
+        screen.queryByRole('group', { name: 'Auto-dimension preview' }),
+        name
+      ).toBeNull();
+      await userEvent.keyboard('{Escape}');
+      expect(tool.getAttribute('aria-pressed'), name).toBe('false');
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Auto-dimension' })
+      );
+    }
+    // And the preview ends a tool that was running.
+    await userEvent.click(screen.getByRole('button', { name: 'Section view' }));
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Auto-dimension' })
+    );
+    expect(
+      screen
+        .getByRole('button', { name: 'Section view' })
+        .getAttribute('aria-pressed')
+    ).toBe('false');
+  });
+
   it('offers Auto-dimension only while the sheet can be edited', async () => {
     setup({
       sheet: sheetWith([]),
@@ -6060,8 +6343,10 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
       'Point 1'
     );
     expect(screen.queryByRole('toolbar', { name: 'Draw tools' })).toBeNull();
-    fireEvent.click(within(run).getByRole('button', { name: 'Done' }));
-    expect(onStatus).toHaveBeenLastCalledWith('Placement finished.', {
+    // Nothing placed yet: Done would finish nothing, and Cancel leaves.
+    expect(within(run).getByRole('button', { name: 'Done' })).toBeDisabled();
+    fireEvent.click(within(run).getByRole('button', { name: 'Cancel' }));
+    expect(onStatus).toHaveBeenLastCalledWith('Placement canceled.', {
       immediate: true
     });
     expect(await tray()).toBeTruthy();
@@ -6309,7 +6594,7 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
     expect(onStatus).not.toHaveBeenCalledWith(
       expect.stringMatching(/broken annotation/)
     );
-    fireEvent.click(page.getByRole('button', { name: 'Back' }));
+    fireEvent.click(page.getByRole('button', { name: 'Close sheet' }));
     page = await openPage('Views');
     fireEvent.click(
       within(
@@ -6319,7 +6604,7 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
     fireEvent.click(await page.findByRole('button', { name: 'Delete view' }));
     expect(onCommand.mock.calls.at(-1)![0].kind).toBe('drawing.view.delete');
     expect(onAnnounceUndoable).toHaveBeenCalledTimes(2);
-    fireEvent.click(page.getByRole('button', { name: 'Back' }));
+    fireEvent.click(page.getByRole('button', { name: 'Close sheet' }));
     page = await openPage('Sheets');
     fireEvent.click(page.getByRole('button', { name: 'Delete Sheet 2' }));
     expect(onCommand.mock.calls.at(-1)![0].kind).toBe('drawing.sheet.delete');
@@ -6347,7 +6632,7 @@ describe('DrawingWorkspace in the compact workspace (U12 slice 9)', () => {
     compactSetup({ sheet: starter(fingerprint()) });
     const page = await openPage('Annotate');
     expect(page.getByText(/^Pick a dimension tool above\. /)).toBeTruthy();
-    expect(page.queryByText(/sheet's left/)).toBeNull();
+    expect(page.queryByText(/tool rail/)).toBeNull();
   });
 
   it('words a running tool for a finger: tap, not click', async () => {

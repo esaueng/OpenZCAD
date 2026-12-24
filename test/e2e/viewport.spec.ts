@@ -2355,9 +2355,12 @@ test('the selection callout follows the body it names through a move', async ({
   await overlay.getByLabel('Rotate Y in degrees').fill('90');
   await expect.poll(placement).not.toBe(moved);
 
-  // Cancelling is one Escape back to nothing selected, so the callout goes
-  // with the Move. Moving the body again finds it at its resting pose: the
-  // cancel restored the callout's anchor, not just the mesh.
+  // The open Options take the first Escape. Cancelling is then one Escape
+  // back to nothing selected, so the callout goes with the Move. Moving the
+  // body again finds it at its resting pose: the cancel restored the
+  // callout's anchor, not just the mesh.
+  await page.keyboard.press('Escape');
+  await expect(overlay.getByLabel('Rotate Y in degrees')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(overlay).toBeHidden();
   await expect(callout).toHaveCount(0);
@@ -2382,9 +2385,9 @@ test('the sketch status does not promise an exit Escape will not make', async ({
   await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
   await page.getByRole('button', { name: 'Top (XY)' }).click();
   // Exact: the status message now names this control, so the activity-log
-  // button that echoes the status matches a loose "Finish Sketch" too.
+  // button that echoes the status matches a loose "Finish sketch" too.
   const finish = page.getByRole('button', {
-    name: 'Finish Sketch',
+    name: 'Finish sketch',
     exact: true
   });
   await expect(finish).toBeVisible();
@@ -2405,7 +2408,7 @@ test('the sketch status does not promise an exit Escape will not make', async ({
   // out of the sketch.
   await page.keyboard.press('Escape');
   await expect(finish).toBeVisible();
-  await expect(status).toContainText('Press Esc again to leave the sketch');
+  await expect(status).toContainText('Esc again leaves the sketch');
 
   // The confirming press leaves, and says so rather than leaving the
   // "Sketching on" message standing over a workspace already left.
@@ -2439,7 +2442,7 @@ test(
     await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
     await page.getByRole('button', { name: 'Top (XY)' }).click();
     await expect(
-      page.getByRole('button', { name: 'Finish Sketch', exact: true })
+      page.getByRole('button', { name: 'Finish sketch', exact: true })
     ).toBeVisible();
     // Off the armed Line tool, so the drags below are navigation gestures.
     await page.keyboard.press('Escape');
@@ -2746,6 +2749,9 @@ test('the frozen shadow map thaws for a moving body but not for the camera', asy
   // And cancelling puts it back: nothing about the document changed, so no
   // rebuild would otherwise refresh it.
   const moved = await refreshes();
+  // The open Options, then the Move.
+  await page.keyboard.press('Escape');
+  await expect(move.getByLabel('Move X in mm')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(move).toBeHidden();
   await expect.poll(refreshes).toBeGreaterThan(moved);

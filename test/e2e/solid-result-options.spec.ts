@@ -17,7 +17,8 @@ import {
   chooseBarOption,
   editExtrudeFromHistory,
   expectFeatureMeasurement,
-  pressTool
+  pressTool,
+  waitForStillViewport
 } from './openzcad-fixtures';
 
 /**
@@ -88,11 +89,38 @@ for (const [operation, key, volume] of [
       timeout: 30_000
     });
 
+    // Over the fitted model: one of its faces lights on its own.
+    const stage = (await canvas.boundingBox())!;
+    const over = {
+      x: stage.x + stage.width / 2,
+      y: stage.y + stage.height / 2
+    };
+    const rest = (target: RegExp) =>
+      expect
+        .poll(async () => {
+          await page.mouse.move(over.x - 4, over.y);
+          await page.mouse.move(over.x, over.y);
+          // Long enough for the hover's dwell to settle.
+          await page.waitForTimeout(150);
+          return (await canvas.getAttribute('data-e2e-hover-target')) ?? '';
+        })
+        .toMatch(target);
+    await waitForStillViewport(page);
+    await rest(/^face:/);
+
     await pressTool(page, new RegExp(`^${operation} \\(${key}\\)`));
+    // The click takes the whole body, so the whole body is what lights.
+    await rest(/^body:/);
     await pickObjectsBody(page, 'Left');
     await pickObjectsBody(page, 'Right');
     const bar = page.getByRole('group', { name: `${operation} command` });
-    await expect(bar.getByRole('status')).toContainText('Keep originals: None');
+    // The bar says what the pair makes, by name; the default for the
+    // originals is Options' to show.
+    await expect(bar.getByRole('status')).toContainText(
+      operation === 'Subtract'
+        ? 'Cut Right Body from Left Body'
+        : 'Join Left Body and Right Body'
+    );
     const options = bar.getByLabel(`${operation} options`);
     await options.click();
     const operands = bar.getByRole('list', { name: 'Boolean operands' });

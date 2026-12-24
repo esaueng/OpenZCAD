@@ -40,9 +40,9 @@ const UNIT_NAMES: Record<
   Exclude<SketchReferenceDisplayUnit, 'document'>,
   string
 > = {
-  mm: 'Millimetres (mm)',
-  cm: 'Centimetres (cm)',
-  m: 'Metres (m)',
+  mm: 'Millimeters (mm)',
+  cm: 'Centimeters (cm)',
+  m: 'Meters (m)',
   inch: 'Inches (in)'
 };
 
@@ -111,7 +111,7 @@ export function SketchReferenceDimensions({
       })),
       {
         key: JSON.stringify(createSketchCompositeCenterTarget(composite)),
-        label: `${nameOfComposite(composite.compositeId)} · Centre`
+        label: `${nameOfComposite(composite.compositeId)} · Center`
       }
     ])
   );
@@ -151,7 +151,7 @@ export function SketchReferenceDimensions({
       });
     points.push({
       key: JSON.stringify(targets.center),
-      label: `${object.label} (parametric) · Centre`
+      label: `${object.label} (parametric) · Center`
     });
   }
   const entities = namedObjects

@@ -43,7 +43,7 @@ describe('previewExpression undefined parameters (G5)', () => {
     const preview = previewExpression('width', {});
     expect(preview).toMatchObject({
       ok: false,
-      text: 'Unknown identifier "width" in expression.',
+      text: 'No parameter called width.',
       undefinedParameter: 'width'
     });
   });

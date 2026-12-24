@@ -4,6 +4,8 @@ import {
   ownEntry,
   type UnitSystem
 } from '@openzcad/shared';
+import { readTypedExpression, typedExpressionText } from './typedNumber';
+import { plainExpressionReason } from './valueRefusal';
 
 /**
  * Pure math for the floating numeric keypad: on-screen placement and value
@@ -342,6 +344,37 @@ export function evaluateKeypadInput(
   scope: Record<string, number>,
   dimensionMode?: DimensionMode
 ): KeypadEvaluation {
+  // Read once, here: every branch below takes a point as the decimal mark.
+  // After Ø or R, which would read as the start of a name.
+  const mark =
+    entryUnit !== 'count' && dimensionModeForInput(raw, scope)
+      ? (raw.trim().match(DIMENSION_PREFIX)?.[0] ?? '')
+      : '';
+  const reading = readTypedExpression(raw.trim().slice(mark.length));
+  if (!reading.ok) {
+    return {
+      ok: false,
+      isExpression: false,
+      error: reading.reason,
+      refused: true
+    };
+  }
+  return evaluateRead(
+    `${mark}${reading.text}`,
+    entryUnit,
+    documentUnits,
+    scope,
+    dimensionMode
+  );
+}
+
+function evaluateRead(
+  raw: string,
+  entryUnit: KeypadUnit,
+  documentUnits: UnitSystem,
+  scope: Record<string, number>,
+  dimensionMode: DimensionMode | undefined
+): KeypadEvaluation {
   // A count has no radial notation: Ø or R is not stripped (and halved),
   // so it reads as the invalid input it is.
   const count = entryUnit === 'count';
@@ -416,7 +449,10 @@ export function evaluateKeypadInput(
     return {
       ok: false,
       isExpression: true,
-      error: error instanceof Error ? error.message : 'invalid expression'
+      error: plainExpressionReason(
+        error instanceof Error ? error.message : 'Not a number or expression.',
+        Object.keys(scope)
+      )
     };
   }
 }
@@ -445,6 +481,12 @@ function stripDimensionPrefix(
 }
 
 /**
+ * What an Extrude's distance of zero is told, on the keypad and in the bar:
+ * it is no solid, whichever way it was entered.
+ */
+export const NONZERO_DISTANCE = 'Enter a distance other than 0';
+
+/**
  * The refusal of a radial size that is not a size: a Diameter or Radius of
  * zero or less. A wall's size is measured across it, so −12 is no diameter
  * (and the commit path refused it without a word, after the field had shown
@@ -470,7 +512,7 @@ export function convertDimensionInput(
   to: DimensionMode,
   scope: Record<string, number> = {}
 ): string {
-  const value = stripDimensionPrefix(raw, scope);
+  const value = typedExpressionText(stripDimensionPrefix(raw, scope));
   if (!value || from === to) {
     return value;
   }

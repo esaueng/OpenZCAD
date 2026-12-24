@@ -1366,6 +1366,20 @@ describe('an assistant with no provider', () => {
     );
   });
 
+  it('offers no Sign in where the server has none', async () => {
+    vi.stubEnv('DEV', false);
+    const unavailable =
+      'The assistant is not available on this server. Verified recipes still work.';
+    const props = { effectiveAssistant: unconfigured, onSignIn: vi.fn() };
+    await renderPanel({ ...props, signInOffered: false });
+    expect(screen.getByText(unavailable)).toBeVisible();
+    expect(screen.queryByText(/sign in/i)).toBeNull();
+    cleanup();
+    await renderPanel(props);
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    expect(screen.queryByText(unavailable)).toBeNull();
+  });
+
   it('tells a signed-in user the deployment has no provider', async () => {
     vi.stubEnv('DEV', false);
     await renderPanel({ effectiveAssistant: unconfigured, signedIn: true });
@@ -1688,6 +1702,68 @@ describe('the stream as a record', () => {
       )
     ).toBeInTheDocument();
     expect(screen.queryByText(/offline/)).toBeNull();
+  });
+
+  it('does not blame the network where the server has no sign-in', async () => {
+    window.localStorage.clear();
+    // Signed out, the Worker answers the status check with a 401.
+    render(
+      <AssistantPanel
+        document={doc}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive
+        signInOffered={false}
+        onSignIn={vi.fn()}
+      />
+    );
+    expect(
+      await screen.findByText(
+        'The assistant is not available on this server. Verified recipes still work.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/can't be reached|sign in/i)).toBeNull();
+    // What is offered works: nothing under it is dimmed.
+    expect(screen.getByText('Works without the assistant')).toBeVisible();
+    const openers = window.document.querySelectorAll<HTMLButtonElement>(
+      '.assistant-suggestion'
+    );
+    expect(openers.length).toBeGreaterThan(0);
+    expect([...openers].every((opener) => !opener.disabled)).toBe(true);
+  });
+
+  it('offers signing in, and only what works without it, to a signed-out ask', async () => {
+    window.localStorage.clear();
+    const onSignIn = vi.fn();
+    render(
+      <AssistantPanel
+        document={doc}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive
+        onSignIn={onSignIn}
+      />
+    );
+    const signIn = await screen.findByRole('button', { name: 'Sign in' });
+    expect(screen.getByText('Sign in to use the assistant.')).toBeVisible();
+    expect(screen.queryByText(/can't be reached/)).toBeNull();
+    expect(screen.getByText('Works without signing in')).toBeVisible();
+    // Nothing offered is dead: each opener runs on this device.
+    const openers = Array.from(
+      window.document.querySelectorAll<HTMLButtonElement>(
+        '.assistant-suggestion'
+      )
+    );
+    expect(openers.length).toBeGreaterThan(0);
+    expect(openers.every((opener) => !opener.disabled)).toBe(true);
+    fireEvent.click(signIn);
+    expect(onSignIn).toHaveBeenCalledOnce();
   });
 
   it('announces a reply once it lands, from a region that was already there', async () => {

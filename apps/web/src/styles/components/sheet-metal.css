@@ -153,10 +153,6 @@
   min-height: 26px;
   /* Its natural width shows its longest choice and its arrow whole. */
   max-width: 100%;
-  color: var(--color-text);
-  background: var(--color-surface-hover);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
   font: inherit;
 }
 

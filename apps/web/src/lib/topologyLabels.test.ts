@@ -9,6 +9,7 @@ import {
   faceNameRank,
   labelSegmentsText,
   ownedTopologyName,
+  splitOwnedTopologyName,
   labelWithDiameter,
   resizedFaceNameDiameter,
   sizingFaceName,
@@ -428,5 +429,22 @@ describe('sizingFaceName', () => {
   it('leaves a name without a diameter alone', () => {
     const plain = textLabelSegments('Box 1 · Top face ');
     expect(sizingFaceName(plain)).toBe(plain);
+  });
+});
+
+describe('splitOwnedTopologyName', () => {
+  it('gives back the two parts a name was made of', () => {
+    const name = ownedTopologyName('Mounting Bracket', 'Top face');
+    expect(splitOwnedTopologyName(name)).toEqual({
+      owner: 'Mounting Bracket',
+      entity: 'Top face'
+    });
+  });
+
+  it('leaves a name with no owner whole', () => {
+    expect(splitOwnedTopologyName('XY plane')).toEqual({
+      owner: null,
+      entity: 'XY plane'
+    });
   });
 });

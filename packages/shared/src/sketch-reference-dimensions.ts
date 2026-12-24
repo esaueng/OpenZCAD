@@ -1208,9 +1208,9 @@ export function describeSketchReferenceDimension(
         : isSketchShapeCornerTarget(target)
           ? `${nameOf(target.objectId)} (parametric) · Corner ${target.index + 1}`
           : isSketchShapeCenterTarget(target)
-            ? `${nameOf(target.objectId)} (parametric) · Centre`
+            ? `${nameOf(target.objectId)} (parametric) · Center`
             : isSketchCompositeCenterTarget(target)
-              ? `${nameOfComposite(target.compositeId)} · Centre`
+              ? `${nameOfComposite(target.compositeId)} · Center`
               : `${nameOfComposite(target.compositeId)} · Corner ${target.index + 1}`;
   const curveName = (target: SketchReferenceCurveTarget) =>
     typeof target === 'string'

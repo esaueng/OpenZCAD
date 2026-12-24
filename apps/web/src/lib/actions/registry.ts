@@ -102,6 +102,11 @@ export const COMPACT_ENTRIES: Readonly<
   'command-palette': 'command-search',
   'app-settings': 'overflow-menu',
   'app-help': 'overflow-menu',
+  'app-about': 'overflow-menu',
+  'project-share': 'overflow-menu',
+  'project-properties': 'overflow-menu',
+  'project-history-text': 'overflow-menu',
+  'project-convert-units': 'overflow-menu',
   'shortcut-reference': 'overflow-menu',
   'file-save': 'overflow-menu',
   'file-save-named': 'overflow-menu',
@@ -114,7 +119,7 @@ export const COMPACT_ENTRIES: Readonly<
   'file-export-mesh': 'overflow-menu',
   'file-export-image': 'overflow-menu',
   'file-export-cnc-layout': 'overflow-menu',
-  // Slice 5, panels: the segmented panel sheet (More › Panels, the command
+  // Slice 5, panels: the segmented panel sheet (the panel bar, the command
   // bar's panel rows, Ctrl+\, the header's warning count) and History as a
   // touch list: a tap edits a step, a swipe suppresses, deletes or rolls
   // back. `compact-panels.spec.ts` reaches each of these by taps.
@@ -294,12 +299,18 @@ const COMMAND_BAR_ONLY: readonly (readonly [id: string, label: string])[] = [
   ['agent-connect-code', 'Connect an agent with a code'],
   ['project-rename', 'Rename project'],
   ['project-duplicate', 'Duplicate project'],
+  ['project-share', 'Share project…'],
+  ['project-properties', 'Project properties…'],
+  ['project-history-text', 'History as text'],
+  ['project-convert-units', 'Convert stored units…'],
+  ['app-about', 'About OpenZCAD'],
   // The model panels and Comments by name (U12 slice 5).
   ['panel-history', 'Open History'],
   ['panel-objects', 'Open Objects'],
   ['panel-parameters', 'Open Parameters'],
   ['panel-revisions', 'Open Revisions'],
   ['panel-diagnostics', 'Open Diagnostics'],
+  ['body-color', 'Body color…'],
   ['panel-comments', 'Open Comments']
 ];
 
@@ -332,9 +343,9 @@ export const DISPLAY_UNIT_ROWS: readonly (readonly [
   unit: string,
   label: string
 ])[] = [
-  ['mm', 'Show lengths in millimetres'],
-  ['cm', 'Show lengths in centimetres'],
-  ['m', 'Show lengths in metres'],
+  ['mm', 'Show lengths in millimeters'],
+  ['cm', 'Show lengths in centimeters'],
+  ['m', 'Show lengths in meters'],
   ['inch', 'Show lengths in inches']
 ];
 

@@ -15,11 +15,11 @@ import {
 } from './openzcad-fixtures';
 
 /*
-  A picked region's Extrude card opens at the head of the right lane, which
-  stands over the stage's right third. A production review at 1512 x 861
-  found the card drawn straight over the region it edits: the arrow at the
-  card's left edge and the preview behind it. The view now glides sideways
-  until the region and its arrow are in the stage the panels leave clear.
+  A production review at 1512 x 861 found a picked region's Extrude card
+  drawn straight over the region it edits: the arrow at the card's left edge
+  and the preview behind it. The command is its bar's alone now, with no card
+  over the stage, and what is docked at the right still pushes the view aside
+  until the region and its arrow are in the stage it leaves clear.
 */
 
 /** Serves `document` as the project the start screen's Create returns. */
@@ -71,7 +71,7 @@ for (const size of [
   { width: 1280, height: 800 },
   { width: 1512, height: 861 }
 ]) {
-  test(`a picked region and its arrow stay clear of the Extrude card at ${size.width}x${size.height}`, async ({
+  test(`a picked region and its arrow stay in the open during an Extrude at ${size.width}x${size.height}`, async ({
     page
   }) => {
     test.setTimeout(90_000);
@@ -79,7 +79,7 @@ for (const size of [
     await stubApi(page);
     await page.setViewportSize(size);
     let project = createProjectDocument(
-      'Region beside the card',
+      'Region in the open',
       toUserId('user_e2e')
     );
     project = addPrimitiveFeature(project, {
@@ -88,7 +88,7 @@ for (const size of [
       dimensions: { width: 120, height: 60, depth: 10 }
     });
     // A disk on the top face, at the plate's far end: on the stage's right,
-    // where the card opens.
+    // where the card used to open.
     const centroid: [number, number, number] = [105, 30, 10];
     project = addSketchFeature(project, {
       name: 'Boss',
@@ -102,7 +102,6 @@ for (const size of [
       timeout: 30_000
     });
     await waitForStillViewport(page);
-    const before = await projected(canvas, centroid);
 
     await canvas.evaluate((element) =>
       element.dispatchEvent(
@@ -111,23 +110,15 @@ for (const size of [
         })
       )
     );
-    const card = page.locator('.stage-right > .command-float');
-    await expect(
-      card.getByRole('region', { name: 'Extrude operation' })
-    ).toBeVisible();
-    // This clearance journey tests the card beside the dock, which stays
-    // visible throughout the Extrude command.
+    const bar = page.getByRole('group', { name: 'Extrude command' });
+    await expect(bar).toBeVisible();
+    // Said once, in the bar: no card opens over the stage.
+    await expect(page.locator('.stage-right > .command-float')).toHaveCount(0);
     await revealModelPanel(page, 'History');
     await waitForStillViewport(page);
-    const cardBox = (await card.boundingBox())!;
-    const under = (x: number) =>
-      x >= cardBox.x && x <= cardBox.x + cardBox.width;
-    // Premise: the region opened where the card now stands.
-    expect(under(before.x)).toBe(true);
-
+    const lane = (await page.locator('.instrument-rail').boundingBox())!;
     const after = await projected(canvas, centroid);
-    expect(under(after.x)).toBe(false);
-    expect(after.x).toBeLessThan(cardBox.x);
+    expect(after.x).toBeLessThan(lane.x);
     const canvasBox = (await canvas.boundingBox())!;
     const handles = await canvas.evaluate(
       (element) =>
@@ -141,7 +132,7 @@ for (const size of [
       x: canvasBox.x + handles[0]!.x,
       y: canvasBox.y + handles[0]!.y
     };
-    expect(under(arrow.x)).toBe(false);
+    expect(arrow.x).toBeLessThan(lane.x);
     // Nothing else is drawn over the arrow or the centroid either.
     for (const point of [arrow, after]) {
       expect(
@@ -151,11 +142,14 @@ for (const size of [
         )
       ).toBe('CANVAS');
     }
-    // The value chip reads beside the arrow, not under the card or the fold.
+    // The value chip reads beside the arrow, not under the rail or the bar.
     const chip = page.getByTestId('direct-manipulation-value');
     await expect(chip).toBeVisible();
     const chipBox = (await chip.boundingBox())!;
-    expect(chipBox.x + chipBox.width).toBeLessThan(cardBox.x);
+    expect(chipBox.x + chipBox.width).toBeLessThan(lane.x);
+    expect(chipBox.y + chipBox.height).toBeLessThan(
+      (await bar.boundingBox())!.y
+    );
     expect(
       await page.evaluate(
         ({ x, y }) =>
@@ -176,7 +170,6 @@ for (const size of [
     const layout = await page.evaluate(() =>
       localStorage.getItem('openzcad-panel-layout:v1')
     );
-    const bar = page.getByRole('group', { name: 'Extrude command' });
     const action = size.width === 1280 ? 'Cancel' : 'Done';
     await bar.getByRole('button', { name: action, exact: true }).click();
     await expect(bar).toHaveCount(0);

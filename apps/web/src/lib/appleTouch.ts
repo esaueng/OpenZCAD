@@ -4,6 +4,8 @@
  * per event by `pointerType`; this is only for the file picker and storage.
  */
 
+import { IOS_SHELL_PROTOCOL } from './nativeShell';
+
 interface NavigatorLike {
   userAgent: string;
   maxTouchPoints?: number;
@@ -78,10 +80,15 @@ export const CAD_IMPORT_ACCEPT = [
   ...CAD_IMPORT_FORMATS.flatMap((format) => format.extensions)
 ].join(',');
 
-/** The menu's one-line format list: "STEP · IGES · STL · …". */
-export const CAD_IMPORT_FORMAT_LINE = CAD_IMPORT_FORMATS.map(
-  (format) => format.label
-).join(' · ');
+/**
+ * The menu's one-line format list, as much as its row holds: the common ones,
+ * and that there are more. All eight ran past it and ended "OBJ · G…"; the
+ * tooltip (`cadImportTitle`) names every one.
+ */
+export const CAD_IMPORT_FORMAT_LINE = [
+  ...CAD_IMPORT_FORMATS.slice(0, 4).map((format) => format.label),
+  'more'
+].join(' · ');
 
 const MESH_IMPORT_LABELS = ['STL', '3MF', 'OBJ', 'GLB', 'PLY'];
 
@@ -111,14 +118,17 @@ export function isStandaloneApp(win: Window = window): boolean {
 
 /**
  * Asks the browser to keep this origin's storage (the local projects in
- * IndexedDB) under pressure. Only for an installed app: Firefox would ask a
- * desktop visitor in a permission prompt, and a Home Screen app is where a
- * person has said they mean to keep using this.
+ * IndexedDB) under pressure. Only for an installed app, from the Home Screen
+ * or the App Store: Firefox would ask a desktop visitor in a permission
+ * prompt, and an installed app is where a person has said they mean to keep
+ * using this. The iPhone and iPad app is WebKit storage too, and never asked.
  */
 export async function persistStorageForInstalledApp(
   win: Window = window
 ): Promise<boolean> {
-  if (!isStandaloneApp(win)) return false;
+  if (!isStandaloneApp(win) && win.location?.protocol !== IOS_SHELL_PROTOCOL) {
+    return false;
+  }
   const storage = win.navigator.storage;
   if (!storage?.persist) return false;
   try {

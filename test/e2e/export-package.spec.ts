@@ -77,3 +77,39 @@ test(
     ).toBeChecked();
   }
 );
+
+/**
+ * Export mesh holds more than a laptop's window. Its actions were under the
+ * fold with nothing to say so; they are pinned, and the cue over them goes
+ * once there is nothing further to read.
+ */
+test('keeps the mesh export’s actions in a short window, and marks what is below', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Short window');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 1);
+  const fileMenu = page.locator('details.file-menu');
+  await fileMenu.locator('summary').click();
+  await fileMenu.getByRole('button', { name: /Export mesh/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Export mesh' });
+  const submit = dialog.getByRole('button', { name: /^Export 3MF$/ });
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  expect(
+    await dialog.evaluate((card) => card.scrollHeight - card.clientHeight)
+  ).toBeGreaterThan(100);
+  const cue = () =>
+    dialog
+      .locator('.oz-dialog-footer')
+      .evaluate((footer) =>
+        Number(getComputedStyle(footer, '::before').opacity)
+      );
+  await expect.poll(cue).toBe(1);
+  await dialog.evaluate((card) => card.scrollTo(0, card.scrollHeight));
+  await expect.poll(cue).toBe(0);
+  await expect(submit).toBeInViewport({ ratio: 1 });
+});

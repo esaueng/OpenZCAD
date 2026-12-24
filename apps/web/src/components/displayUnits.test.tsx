@@ -379,7 +379,7 @@ describe('the File menu Units row', () => {
     render(<DisplayUnitsRow shown="inch" stored="mm" onChange={onChange} />);
     const group = screen.getByRole('radiogroup', { name: 'Units' });
     expect(group).toHaveAccessibleDescription(
-      'Shown in in, stored in mm. Sizes stay exact.'
+      'Shown in inches, stored in millimeters. Sizes stay exact.'
     );
     expect(screen.getByRole('radio', { name: 'Inches (in)' })).toHaveAttribute(
       'aria-checked',
@@ -401,6 +401,25 @@ describe('the File menu Units row', () => {
     ).toHaveAttribute('tabindex', '-1');
     fireEvent.keyDown(inch, { key: 'ArrowRight' });
     expect(onChange).toHaveBeenLastCalledWith('mm');
+    fireEvent.keyDown(inch, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenLastCalledWith('m');
+  });
+
+  it('in a menu leaves up and down to the menu, and stops at its ends', () => {
+    const onChange = vi.fn();
+    const onKeyDown = vi.fn();
+    render(
+      <div onKeyDown={onKeyDown}>
+        <DisplayUnitsRow shown="inch" stored="mm" inMenu onChange={onChange} />
+      </div>
+    );
+    const inch = screen.getByRole('radio', { name: 'Inches (in)' });
+    fireEvent.keyDown(inch, { key: 'ArrowDown' });
+    fireEvent.keyDown(inch, { key: 'ArrowUp' });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(inch, { key: 'ArrowRight' });
+    expect(onChange).not.toHaveBeenCalled();
     fireEvent.keyDown(inch, { key: 'ArrowLeft' });
     expect(onChange).toHaveBeenLastCalledWith('m');
   });
@@ -449,7 +468,7 @@ describe('the File menu Units row', () => {
     const item = screen.getByRole('button', {
       name: /^Convert stored units…/
     });
-    expect(item).toHaveTextContent('rare · rewrites the model’s numbers');
+    expect(item).toHaveTextContent('rewrites every stored length');
     fireEvent.click(item);
     expect(onConvertStored).toHaveBeenCalledTimes(1);
     rerender(

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,7 +9,8 @@ import { STATUS_MIN_DWELL_MS } from '../hooks/usePacedStatus';
 import { EditRefusal } from './EditRefusal';
 import {
   STATUS_CLOCK_STEP_MS,
-  STATUS_LIFETIME_MS
+  STATUS_LIFETIME_MS,
+  TOUCH_STATUS_LIFETIME_MS
 } from '../lib/statusLifetime';
 import {
   keepMessage,
@@ -240,7 +241,7 @@ describe('WorkspaceReadout', () => {
           0,
           0,
           0,
-          this.classList.contains('workspace-toast-body') ? 80.2 : 0
+          this.classList.contains('workspace-toast-pill') ? 80.2 : 0
         );
       });
     const host = document.createElement('div');
@@ -272,7 +273,7 @@ describe('WorkspaceReadout', () => {
       );
       expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe('');
       expect(observed.at(-1)).toBe(
-        viewer.querySelector('.workspace-toast-body')
+        viewer.querySelector('.workspace-toast-pill')
       );
       // The full sheet draws the line on the host: a new node, and the
       // stage it left keeps no stale height.
@@ -938,6 +939,33 @@ describe('WorkspaceReadout', () => {
     expect(hint.querySelector('.oz-step-chip')).toBeNull();
   });
 
+  it('offers the ⓘ only where it says more than the bar does', () => {
+    // At rest it opened a note with the bar's own words over the bar.
+    const view = (props: Partial<Parameters<typeof WorkspaceReadout>[0]>) => (
+      <WorkspaceReadout
+        status=""
+        tone="ready"
+        onOpenLog={vi.fn()}
+        {...SUMMARY}
+        prompt="Search commands · ? shortcuts"
+        promptResting
+        {...props}
+      />
+    );
+    const { rerender } = render(view({}));
+    expect(screen.queryByLabelText('Operation instructions')).toBeNull();
+    rerender(view({ instructionDetails: 'Offset is how far it moves.' }));
+    expect(screen.getByLabelText('Operation instructions')).toBeTruthy();
+    rerender(
+      view({
+        prompt: 'Pick a plane or a flat face to sketch on',
+        promptResting: false,
+        step: 'Pick a plane'
+      })
+    );
+    expect(screen.getByLabelText('Operation instructions')).toBeTruthy();
+  });
+
   it('folds the bar to its resting width only when it has nothing to say', () => {
     const lane = (container: HTMLElement) =>
       container.querySelector('.command-bar-lane');
@@ -1093,7 +1121,9 @@ describe('WorkspaceReadout', () => {
     expect(shown?.parentElement).toHaveClass('has-guidance');
   });
 
-  it('shows the live status as a toast that opens the activity log', async () => {
+  it('shows the live status as text a press puts away, never a way to Settings', async () => {
+    // I22: the message was the activity log's button, so a stray press just
+    // over the search bar replaced the workspace with a page of Settings.
     const user = userEvent.setup();
     const onOpenLog = vi.fn();
     render(
@@ -1106,8 +1136,12 @@ describe('WorkspaceReadout', () => {
       />
     );
     expect(screen.getByRole('status')).toHaveTextContent('Fillet added');
-    await user.click(screen.getByRole('button', { name: /Open activity log/ }));
-    expect(onOpenLog).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole('button', { name: /Open activity log/ })
+    ).toBeNull();
+    await user.click(screen.getByRole('status'));
+    expect(onOpenLog).not.toHaveBeenCalled();
+    expect(screen.getByRole('contentinfo')).toHaveClass('hidden');
     // The summary the status bar carried for assistive tech is still there.
     expect(
       screen.getByRole('group', { name: 'Workspace status' })
@@ -1121,8 +1155,7 @@ describe('WorkspaceReadout', () => {
   });
 
   it('offers Undo beside the outcome of a commit, named without a trailing period', async () => {
-    // 13 November review I22 and I9: "Added box." had no Undo, and the
-    // toast's name read "Open activity log." with a trailing period.
+    // 13 November review I22 and I9: "Added box." had no Undo.
     const user = userEvent.setup();
     const onUndo = vi.fn();
     const { rerender } = render(
@@ -1135,11 +1168,6 @@ describe('WorkspaceReadout', () => {
         {...SUMMARY}
       />
     );
-    expect(
-      screen.getByRole('button', {
-        name: 'Open activity log — current status: Added box.'
-      })
-    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Undo: Added box.' }));
     expect(onUndo).toHaveBeenCalledOnce();
 
@@ -1195,6 +1223,56 @@ describe('WorkspaceReadout', () => {
       screen.getByRole('group', { name: 'Workspace status' })
     ).toHaveTextContent('sync');
   });
+
+  it.each([
+    ['its words alone go sooner', undefined, null],
+    ['with an Undo it keeps its full time', vi.fn(), null],
+    [
+      'with a remedy it keeps its full time',
+      undefined,
+      { id: 'take-over', label: 'Take over', run: vi.fn() }
+    ]
+  ])(
+    'clears a compact status off the model in time: %s',
+    (_, onUndo, action) => {
+      // Cut to four seconds with its Undo on it, the line left while the Tab
+      // key was still on its way there.
+      vi.useFakeTimers();
+      try {
+        render(
+          <CompactCommandRowContext.Provider
+            value={{ host: null, report() {} }}
+          >
+            <WorkspaceReadout
+              status="Added box."
+              statusAt={Date.now()}
+              tone="ready"
+              onOpenLog={vi.fn()}
+              onUndo={onUndo}
+              statusAction={action}
+              {...SUMMARY}
+              prompt={null}
+              searchBar={null}
+            />
+          </CompactCommandRowContext.Provider>
+        );
+        const line = screen.getByRole('contentinfo');
+        act(() => {
+          vi.advanceTimersByTime(
+            TOUCH_STATUS_LIFETIME_MS + STATUS_CLOCK_STEP_MS
+          );
+        });
+        if (onUndo || action) expect(line).not.toHaveClass('hidden');
+        else expect(line).toHaveClass('hidden');
+        act(() => {
+          vi.advanceTimersByTime(STATUS_LIFETIME_MS);
+        });
+        expect(line).toHaveClass('hidden');
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it("keeps the compact status as text on the sheet's layer at full height", async () => {
     // #2299 draws the footer on the notice host while the sheet is at full;
@@ -1324,36 +1402,6 @@ describe('WorkspaceReadout', () => {
     );
     expect(screen.getByRole('contentinfo')).toHaveClass('hidden');
   });
-
-  it('takes its log button out of the tab order while hidden', () => {
-    // Faded to nothing, it was still a tab stop: focus vanished onto it and
-    // Enter opened the log. The rail's log button is the keyboard path.
-    const { rerender } = render(
-      <WorkspaceReadout
-        status="Fillet added"
-        statusAt={Date.now()}
-        tone="ready"
-        onOpenLog={vi.fn()}
-        {...SUMMARY}
-      />
-    );
-    const body = () => screen.getByRole('button', { name: /activity log/ });
-    expect(screen.getByRole('contentinfo')).not.toHaveClass('hidden');
-    expect(body().tabIndex).toBe(0);
-
-    rerender(
-      <WorkspaceReadout
-        status=""
-        tone="ready"
-        onOpenLog={vi.fn()}
-        {...SUMMARY}
-      />
-    );
-    expect(screen.getByRole('contentinfo')).toHaveClass('hidden');
-    expect(body().tabIndex).toBe(-1);
-    // Still in the tree with its live region, as the comment above it asks.
-    expect(screen.getByRole('status')).toBeInTheDocument();
-  });
 });
 
 describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
@@ -1476,13 +1524,6 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     const toast = screen.getByRole('contentinfo');
     const card = toast.querySelector('.workspace-toast-pill')!;
     expect(card).toHaveClass('oz-toast');
-    // The landmark and its log button keep their names (decision 8 keeps
-    // the accessible names the specs use).
-    expect(
-      screen.getByRole('button', {
-        name: 'Open activity log — current status: Added box.'
-      })
-    ).toBeInTheDocument();
     const undo = screen.getByRole('button', { name: 'Undo: Added box.' });
     expect(card).toContainElement(undo);
     expect(undo).toHaveClass('oz-toast-action');
@@ -1508,11 +1549,7 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     const before = screen.getByRole('button', { name: 'Before' });
     before.focus();
     act(() => {
-      screen
-        .getByRole('button', {
-          name: 'Open activity log — current status: Exported Bracket.step'
-        })
-        .focus();
+      screen.getByRole('button', { name: 'Dismiss' }).focus();
     });
     expect(screen.getByRole('contentinfo')).toContainElement(
       document.activeElement as HTMLElement
@@ -1831,14 +1868,12 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Why?' }));
     const shown = screen.getByText(reason);
-    const log = screen.getByRole('button', {
-      name: /^Open activity log — current status:/
-    });
-    expect(log).not.toContainElement(shown);
+    const line = document.querySelector('.workspace-toast-body')!;
+    expect(line).not.toContainElement(shown);
     expect(screen.getByRole('contentinfo')).toContainElement(shown);
     // Next after the line in the reading order.
     expect(
-      log.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING
+      line.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Why?' })).toHaveAttribute(
       'aria-controls',
@@ -2121,7 +2156,7 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
   });
 
-  it('keeps the phone row as it was', () => {
+  it('draws the same card on a touch workspace, without its close or log', () => {
     render(
       <CompactCommandRowContext.Provider value={COMPACT}>
         <WorkspaceReadout
@@ -2135,19 +2170,68 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
       </CompactCommandRowContext.Provider>
     );
     const toast = screen.getByRole('contentinfo');
-    expect(toast.querySelector('.workspace-toast-pill')).toBeNull();
+    expect(toast.querySelectorAll('.workspace-toast-pill')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Why?' })).toBeNull();
+  });
+
+  it('keeps a touch workspace’s news and its Undo in the one card', () => {
+    const onUndo = vi.fn();
+    render(
+      <CompactCommandRowContext.Provider value={COMPACT}>
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Added box."
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          onOpenLog={vi.fn()}
+          onUndo={onUndo}
+        />
+      </CompactCommandRowContext.Provider>
+    );
+    const pill = screen
+      .getByRole('contentinfo')
+      .querySelector<HTMLElement>('.workspace-toast-pill')!;
+    expect(pill).toHaveTextContent('Added box.');
+    const undo = within(pill).getByRole('button', { name: 'Undo: Added box.' });
+    expect(undo).toHaveClass('oz-toast-action');
+    fireEvent.click(undo);
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a touch workspace the news alone, and says the rest', () => {
+    render(
+      <CompactCommandRowContext.Provider value={COMPACT}>
+        <WorkspaceReadout
+          {...SUMMARY}
+          status="Demo ready · Try Tweak to change a value"
+          statusAt={Date.now()}
+          statusImmediate
+          tone="ready"
+          onOpenLog={vi.fn()}
+        />
+      </CompactCommandRowContext.Provider>
+    );
+    const line = screen
+      .getByRole('contentinfo')
+      .querySelector('.workspace-toast-pill')!;
+    // Every word stays for a screen reader; one short line is drawn.
+    expect(line).toHaveTextContent('Demo ready · Try Tweak to change a value');
+    expect(line.querySelector('.visually-hidden')).toHaveTextContent(
+      'Try Tweak to change a value'
+    );
   });
 });
 
 describe('WorkspaceReadout pacing', () => {
+  const onOpenLog = vi.fn();
   const readout = (status: string, tone: 'ready' | 'warning' = 'ready') => (
     <WorkspaceReadout
       status={status}
       statusAt={Date.now()}
       tone={tone}
-      onOpenLog={vi.fn()}
+      onOpenLog={onOpenLog}
       {...SUMMARY}
     />
   );
@@ -2171,17 +2255,12 @@ describe('WorkspaceReadout pacing', () => {
       // Progress passed over is routine: no "3 more in log" for a model that
       // simply rebuilt.
       expect(container.querySelector('.workspace-toast-more')).toBeNull();
-      expect(
-        screen.getByRole('button', {
-          name: 'Open activity log — current status: Reopened Bracket.'
-        })
-      ).toHaveAttribute('title', 'Reopened Bracket. — View activity log');
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('counts a warning or refusal the burst passed over', () => {
+  it('counts a warning or refusal the burst passed over, and opens the log on them', () => {
     vi.useFakeTimers();
     try {
       const { container, rerender } = render(readout('Opening Bracket'));
@@ -2200,14 +2279,12 @@ describe('WorkspaceReadout pacing', () => {
       expect(
         container.querySelector('.workspace-toast-more')
       ).toHaveTextContent(/^2 warnings in log$/);
-      expect(
-        screen.getByRole('button', {
-          name: 'Open activity log — current status: Reopened Bracket.'
-        })
-      ).toHaveAttribute(
-        'title',
-        'Reopened Bracket. — 2 warnings in the activity log'
-      );
+      const log = screen.getByRole('button', {
+        name: 'Open activity log — current status: Reopened Bracket.'
+      });
+      expect(log).toHaveAttribute('title', '2 warnings in the activity log');
+      log.click();
+      expect(onOpenLog).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }
@@ -2615,11 +2692,6 @@ describe('WorkspaceReadout message lifetime', () => {
       expect(screen.getByRole('status')).toHaveTextContent(
         `${REFUSAL} · Starting geometry worker`
       );
-      expect(
-        screen.getByRole('button', {
-          name: `Open activity log — current status: ${REFUSAL} · Starting geometry worker`
-        })
-      ).toBeInTheDocument();
 
       // A refusal stays (U13 owner decision 8): past its lifetime it still
       // leads the boot line, a state that stays up on its own.
@@ -2837,9 +2909,10 @@ describe('WorkspaceReadout section line', () => {
       'Section · XY plane · overlap in this cut'
     );
     expect(screen.getByRole('note')).toHaveTextContent(note);
-    expect(
-      screen.getByRole('button', { name: /^Open activity log/ })
-    ).toHaveAttribute('title', expect.stringContaining(note));
+    expect(document.querySelector('.workspace-toast-body')).toHaveAttribute(
+      'title',
+      expect.stringContaining(note)
+    );
   });
 });
 

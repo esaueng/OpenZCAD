@@ -7,7 +7,7 @@ import type {
   SelectionCalloutVerb,
   SelectionCalloutVerbId
 } from '../../lib/selectionCallout';
-import type { ToolAvailability } from '../../lib/tools';
+import { TOOL_META, type ToolAvailability } from '../../lib/tools';
 import type { CompactBuildProps } from './compactSlots';
 import { ContextTray, TRAY_REASON_MS } from './ContextTray';
 
@@ -59,7 +59,8 @@ describe("Build's context tray", () => {
       'Sketch',
       'Box',
       'Cylinder',
-      'Sphere'
+      'Sphere',
+      'Tools'
     ]);
     for (const word of words) {
       expect(word).toHaveAttribute('aria-hidden', 'true');
@@ -127,6 +128,38 @@ describe("Build's context tray", () => {
     expect(screen.queryByRole('status')).toBeNull();
     expect(onReason).toHaveBeenLastCalledWith(false);
     expect(onReason).toHaveBeenCalledTimes(2);
+  });
+
+  it("draws a face's Fillet and Chamfer as those tools", () => {
+    // One word, one picture: the rail's outline glyphs under "Fillet" and
+    // "Chamfer" read as two more tools (iphone-23).
+    const verbs = (['fillet', 'chamfer'] as const).map(
+      (kind): SelectionCalloutVerb => ({
+        id: `action:${kind}-face-edges`,
+        label: `${kind} edges`,
+        title: `${kind} edges`,
+        disabled: false,
+        pressed: false
+      })
+    );
+    render(
+      <ContextTray
+        build={build({
+          pick: { verbs, enabled: () => true, onVerb: vi.fn() }
+        })}
+        allToolsOpen={false}
+        onAllTools={vi.fn()}
+      />
+    );
+    for (const kind of ['fillet', 'chamfer'] as const) {
+      const tool = render(<>{TOOL_META[kind].icon}</>);
+      expect(
+        screen
+          .getByRole('button', { name: `Selection: ${kind} edges` })
+          .querySelector('svg')
+      ).toEqual(tool.container.querySelector('svg'));
+      tool.unmount();
+    }
   });
 
   it("opens every action it is the compact entry of, by taps only: a pick's verbs", async () => {

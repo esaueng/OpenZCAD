@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronLeft, X } from 'lucide-react';
+import { ChevronLeft, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -25,30 +25,27 @@ import {
   type SheetState
 } from './sheetState';
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
+import { isTextField, revealInside } from '../../lib/fieldReveal';
 import { SHEET_INERT_ATTRIBUTE, SHEET_OVERLAY_ATTRIBUTE } from './compactSlots';
 import { SheetHeadActionHost } from './sheetHeadAction';
 import { useLiftTaps } from './liftTaps';
+import { useSheetHug } from './sheetHug';
 
-/** What a press on the sheet's surface leaves to itself, not to a drag. */
+/**
+ * What a press on the sheet's surface leaves to itself, not to a drag. A
+ * card's More actions is a `summary`, and the menu it opens hangs from the
+ * card's heading.
+ */
 const SURFACE_DRAG_EXCLUDED =
-  'button, a, input, select, textarea, label, [role="slider"], [role="button"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+  'button, a, input, select, textarea, label, summary, .panel-overflow, [role="slider"], [role="button"], [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
-/** Room left around a field scrolled into view in the sheet, in CSS px. */
-const REVEAL_MARGIN = 12;
-
-/** Scrolls `scroller` just enough to show `element` whole, if it can. */
-export function revealInside(scroller: HTMLElement, element: HTMLElement) {
-  const box = scroller.getBoundingClientRect();
-  const rect = element.getBoundingClientRect();
-  if (rect.bottom > box.bottom - REVEAL_MARGIN) {
-    scroller.scrollTop += Math.min(
-      rect.bottom - box.bottom + REVEAL_MARGIN,
-      rect.top - box.top - REVEAL_MARGIN
-    );
-  } else if (rect.top < box.top + REVEAL_MARGIN) {
-    scroller.scrollTop -= box.top + REVEAL_MARGIN - rect.top;
-  }
-}
+/**
+ * The rows a raised root keeps at the sheet's top: a running tool's, the
+ * mode's tray, a card's own heading. Between their controls they drag the
+ * sheet, as a page's head does (touch-action in compact-shell.css).
+ */
+const ROOT_HEADS =
+  '.compact-tray, .compact-tray-row, .panel-header, .measurement-dock-head, .sketch-plane-head';
 
 /** Holds the sheet's state; `hasRoot` is whether the workspace fills it. */
 export function useSheet(hasRoot: boolean) {
@@ -103,31 +100,12 @@ function focusables(root: HTMLElement): HTMLElement[] {
 
 export { SHEET_OVERLAY_ATTRIBUTE };
 
-const TEXT_INPUT_TYPES = new Set([
-  'text',
-  'search',
-  'email',
-  'number',
-  'password',
-  'tel',
-  'url'
-]);
-
-function isTextField(element: HTMLElement): boolean {
-  return (
-    element instanceof HTMLTextAreaElement ||
-    (element instanceof HTMLInputElement &&
-      TEXT_INPUT_TYPES.has(element.type)) ||
-    element.isContentEditable
-  );
-}
-
-/** Whether focus is in a field on a sheet page, which the keyboard serves. */
+/** Whether focus is in a field in the sheet, which the keyboard serves. */
 function typingInActive(): boolean {
   const active = document.activeElement;
   return (
     active instanceof HTMLElement &&
-    active.closest('.compact-sheet-body[data-page]') !== null &&
+    active.closest('.compact-sheet-body') !== null &&
     isTextField(active) &&
     active.inputMode !== 'none'
   );
@@ -137,12 +115,6 @@ function typingInActive(): boolean {
 export interface SheetPageView {
   title: string;
   content: ReactNode;
-  /**
-   * Opened on its own (a panel from the bottom bar), not drilled into from
-   * the sheet: alone over the root it leads with its title and has Close
-   * only, as an iOS sheet does. Over another page it keeps Back.
-   */
-  topLevel?: boolean;
 }
 
 /** What opened a page, to give focus back to when the page goes. */
@@ -193,6 +165,12 @@ interface BottomSheetProps {
   companions?(): readonly (Element | null | undefined)[];
   /** The sheet's drawn height in CSS pixels, as it changes. */
   onHeight?(px: number): void;
+  /**
+   * What stands at the sheet's foot under any page, always mounted: the
+   * keypad's host, so a page's list shortens over it rather than going
+   * under it.
+   */
+  foot?: ReactNode;
   /**
    * The workspace's row raised from peek (dragged, or the slider's keys):
    * answering true, the workspace shows something there itself (Build's
@@ -261,6 +239,7 @@ export function BottomSheet({
   background,
   companions,
   onHeight,
+  foot,
   onRowRaise,
   rowRaisePreview,
   canRowRaise,
@@ -276,9 +255,8 @@ export function BottomSheet({
     touchStart: number | null;
     moved: boolean;
     /**
-     * A tap (no drag) is nothing: started on the row's surface, or on the
-     * grabber at peek, where a tap would raise a sheet that holds only its
-     * row into blank space.
+     * A tap (no drag) is nothing: on a sheet that holds only its row, where
+     * it would open that row's page, or raise it into blank space.
      */
     tapIsNothing?: boolean;
     /**
@@ -298,17 +276,25 @@ export function BottomSheet({
     active: boolean;
   } | null>(null);
   const [swipeX, setSwipeX] = useState<number | null>(null);
-  // Back runs on a finger's lift: the tap right after a flick (of the
-  // grabber, or off a row's swipe) makes no click on Linux and ChromeOS
-  // (#3064). An edge swipe begun on it takes its press over.
-  const backTap = useLiftTaps<'back'>();
+  // Back and Close run on a finger's lift: the tap right after a flick (of
+  // the grabber, or off a row's swipe) makes no click on Linux and ChromeOS
+  // (#3064). An edge swipe begun on Back takes its press over.
+  const headTap = useLiftTaps<'back' | 'close'>();
   const backRef = useRef<HTMLButtonElement | null>(null);
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  // A field on the page commits as it blurs (Draw's title block). A click's
+  // mousedown gives the button the focus first; a finger's lift makes none,
+  // so it takes it here, before the page and its field go.
   const goBack = () => {
-    // A field on the page commits as it blurs (Draw's title block). A
-    // click's mousedown gives Back the focus first; a finger's lift makes
-    // none, so Back takes it here, before the page and its field go.
     backRef.current?.focus({ preventScroll: true });
     dispatch({ type: 'pop' });
+  };
+  // Alone over the root, Close brings the root back at the height it stood
+  // at: a form at half stays at half (review of #3322). Over another page it
+  // closes them all.
+  const close = () => {
+    closeRef.current?.focus({ preventScroll: true });
+    dispatch({ type: hasBack ? 'close' : 'pop' });
   };
   const [dragHeight, setDragHeight] = useState<number | null>(null);
   const [dragMorph, setDragMorph] = useState<'raise' | 'lower' | null>(null);
@@ -323,10 +309,10 @@ export function BottomSheet({
   const { detent, stack } = state;
   const page = stack.length > 0 ? stack[stack.length - 1]! : null;
   const drawn = page ? renderPage(page.key) : null;
-  // A top-level page alone over the root has one way out, Close: Back
-  // went to the same tray at nearly the same height (the iPhone polish
-  // review). Over another page it keeps Back to that page.
-  const topLevel = drawn?.topLevel === true && stack.length === 1;
+  // Every page leads with its title and ends with Close, as an iOS sheet
+  // does. Back stands only where a page is under this one: alone over the
+  // root it went to the same place as Close.
+  const hasBack = stack.length > 1;
   // The open page's slot beside Close (SheetHeadAction).
   const [headActionHost, setHeadActionHost] = useState<HTMLElement | null>(
     null
@@ -446,6 +432,14 @@ export function BottomSheet({
     previousStackRef.current = current;
     const sheet = sheetRef.current;
     if (!sheet) return;
+    // A page gone from under the one on show: that one neither comes in
+    // again nor gives its focus up.
+    if (current.length > 0 && current.at(-1) === previous.at(-1)) {
+      for (const key of previous) {
+        if (!current.includes(key)) openersRef.current.delete(key);
+      }
+      return;
+    }
     // The entrance of what now shows: a page pushed slides in from the
     // trailing edge, one popped back to from the leading edge, and one a
     // drag already drew stays as it is.
@@ -561,6 +555,8 @@ export function BottomSheet({
     return () => observer.disconnect();
   }, [detent]);
 
+  useSheetHug(sheetRef, page?.key ?? '', detent !== 'closed');
+
   const canClose = !hasRoot && stack.length === 0;
   // The workspace's own content at peek is one row (a tray, or a running
   // tool's row): the sheet is that row and a grip. Its Close would do
@@ -569,6 +565,9 @@ export function BottomSheet({
   // a grip above it. A press on the row that is not one of its controls
   // drags the sheet too (its surface).
   const asRow = detent === 'peek' && page === null && hasRoot;
+  // Raised, that content leads with a row or a heading of its own, with its
+  // own way out: a head over it was a second bar holding only a chevron.
+  const bare = page === null && hasRoot;
   /** The row raised to `next`: the workspace's to answer, if it will. */
   const rowRaised = (next: SheetDetent, dragged = false) => {
     if (!asRow || (next !== 'half' && next !== 'full')) return false;
@@ -600,6 +599,14 @@ export function BottomSheet({
           .getPropertyValue('--compact-side-sheet')
           .trim() === '1'
       : false;
+  // An iPad's inspector beside the model has the one size: its grip is not
+  // drawn (touch-workspace.css), and a drag there moves nothing.
+  const isFixed = () =>
+    sheetRef.current
+      ? getComputedStyle(sheetRef.current)
+          .getPropertyValue('--compact-sheet-fixed')
+          .trim() === '1'
+      : false;
   /** The row holds at peek: its content fits there, with nothing under it. */
   const rowHolds = () => {
     if (!asRow || !holdFittingRow) return false;
@@ -609,6 +616,13 @@ export function BottomSheet({
     );
     return Boolean(body && body.scrollHeight <= body.clientHeight + 2);
   };
+  /**
+   * The sheet is a tool's or a tray's row, not a card: a tap on it at peek,
+   * the grip's too, does nothing, and nor does one on the row once raised (a
+   * keypad or Options under it), as no tap would bring those back. A card
+   * lowered to its heading comes back up by a tap, as a tap put it down.
+   */
+  const rowLed = onRowRaise !== undefined || holdFittingRow;
   /** A drag's morph from where it starts: up from the row, down from a page. */
   const morphFrom = (): 'raise' | 'lower' | null =>
     asRow && onRowRaise && rowRaisePreview
@@ -626,13 +640,14 @@ export function BottomSheet({
 
   const onGrabberPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || dragRef.current || !sheetRef.current) return;
+    if (isFixed()) return;
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
       touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheetRef.current.getBoundingClientRect().height,
       moved: false,
-      tapIsNothing: asRow,
+      tapIsNothing: asRow && rowLed,
       morph: morphFrom(),
       hold: rowHolds()
     };
@@ -665,7 +680,15 @@ export function BottomSheet({
       setDragMorph(null);
       if (drag.hold) return;
       const side = isSideSheet();
-      const nearest = nearestDetent(height, hostHeight(), canClose, side);
+      const nearest = nearestDetent(
+        height,
+        hostHeight(),
+        canClose,
+        side,
+        // A short page stands under half the stage at half: a small pull
+        // on it is measured from there.
+        detent === 'half' && !side ? drag.startHeight : undefined
+      );
       const next =
         drag.touchStart === null
           ? nearest
@@ -695,19 +718,27 @@ export function BottomSheet({
   };
   // At peek the sheet is its one row (`asRow`): its grabber is a thin grip,
   // so the row's own surface drags it too, between and around its controls.
-  // A tap there is nothing; only a drag moves the sheet.
+  // Raised, the row or heading at its top still does; the rest scrolls.
+  // A tap on a card's heading toggles the height as one on the grip does: the
+  // grip alone is 12px of it, and the heading's cross ends the edit, so
+  // without it a card could not be lowered by tapping (Switch Control, a
+  // tremor).
   const onSurfacePointerDown = (event: PointerEvent) => {
     const sheet = sheetRef.current;
-    if (!asRow || event.button !== 0 || dragRef.current || !sheet) return;
+    if (!bare || event.button !== 0 || dragRef.current || !sheet) return;
     const target = event.target as Element | null;
     if (target?.closest(SURFACE_DRAG_EXCLUDED)) return;
+    const onHead = Boolean(target?.closest(ROOT_HEADS));
+    if (!asRow && !onHead) return;
+    if (isFixed()) return;
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
       touchStart: event.pointerType === 'touch' ? event.timeStamp : null,
       startHeight: sheet.getBoundingClientRect().height,
       moved: false,
-      tapIsNothing: true,
+      // While typing, a tap off the field puts the keyboard away.
+      tapIsNothing: !onHead || rowLed || typingInActive(),
       morph: morphFrom(),
       hold: rowHolds()
     };
@@ -760,7 +791,7 @@ export function BottomSheet({
       swipe.active = true;
       // Begun on Back, the swipe is the gesture: Back's lift pops nothing,
       // even back where it started.
-      backTap.cancel(event.pointerId);
+      headTap.cancel(event.pointerId);
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
     setSwipeX(Math.max(0, dx));
@@ -796,27 +827,29 @@ export function BottomSheet({
     return () => sheet.removeEventListener('focusin', onFocus);
   }, [detent, dispatch]);
 
-  // Typing on a page (`is-typing`): the shell gives the tabs' row to the
+  // Typing in the sheet (`is-typing`): the shell gives the tabs' row to the
   // keyboard while a field there has focus (compact-shell.css). It holds
   // through a tap on the sheet's own controls (a name's Save, Back) until
   // that tap is done: Chromium focuses the button as it is pressed, and
   // the tabs coming back then moved the sheet 58px under the finger, so
   // the tap missed it. iOS leaves focus in the field.
   const [typing, setTyping] = useState(false);
+  const tapHolds = useRef(false);
   useEffect(() => {
     const sheet = sheetRef.current;
     if (!sheet) return;
-    const onPage = (node: unknown): node is HTMLElement =>
+    const inBody = (node: unknown): node is HTMLElement =>
       node instanceof HTMLElement &&
       sheet.contains(node) &&
-      node.closest('.compact-sheet-body[data-page]') !== null;
+      node.closest('.compact-sheet-body') !== null;
     let frame = 0;
     const settle = () => {
+      tapHolds.current = false;
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setTyping(typingInActive()));
     };
     const onIn = (event: FocusEvent) => {
-      if (onPage(event.target) && typingInActive()) setTyping(true);
+      if (inBody(event.target) && typingInActive()) setTyping(true);
     };
     const onOut = (event: FocusEvent) => {
       const next = event.relatedTarget;
@@ -824,6 +857,7 @@ export function BottomSheet({
         setTyping(false);
         return;
       }
+      tapHolds.current = true;
       document.addEventListener('click', settle, { once: true });
       document.addEventListener('keyup', settle, { once: true });
     };
@@ -841,6 +875,18 @@ export function BottomSheet({
   useEffect(() => {
     setTyping(typingInActive());
   }, [stackKeys]);
+  // So does a form applied or closed over the root, which leaves the stack
+  // as it was. Done tapped on iOS, the field still has focus as it goes, and
+  // a removed field sends no focusout: its going is watched for.
+  useEffect(() => {
+    const sheet = sheetRef.current;
+    if (!typing || !sheet) return;
+    const observer = new MutationObserver(() => {
+      if (!tapHolds.current && !typingInActive()) setTyping(false);
+    });
+    observer.observe(sheet, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [typing]);
 
   const onGrabberKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = (next: SheetDetent) => {
@@ -966,8 +1012,8 @@ export function BottomSheet({
         ref={sheetRef}
         className={`compact-sheet${dragHeight !== null ? ' is-dragging' : ''}${
           reducedMotion ? ' is-reduced-motion' : ''
-        }${fadeTurn ? ' fade-a' : ' fade-b'}${asRow ? ' is-row' : ''}${
-          typing && page !== null ? ' is-typing' : ''
+        }${fadeTurn ? ' fade-a' : ' fade-b'}${bare ? ' is-bare' : ''}${asRow ? ' is-row' : ''}${
+          typing ? ' is-typing' : ''
         }${
           morph === 'raise'
             ? ' is-raising'
@@ -1008,7 +1054,7 @@ export function BottomSheet({
         {/* The sheet's own controls and pages keep their Enter; the
           workspace's content under them keeps the workspace's keys. */}
         <div
-          className={`compact-sheet-head${topLevel ? ' is-top-level' : ''}`}
+          className={`compact-sheet-head${hasBack ? ' has-back' : ''}`}
           {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
           // The leading edge beside the title swipes back as the page's does.
           onPointerDown={page ? onPagePointerDown : undefined}
@@ -1016,19 +1062,17 @@ export function BottomSheet({
           onPointerUp={page ? onPagePointerUp : undefined}
           onPointerCancel={page ? onPagePointerCancel : undefined}
         >
-          {page && !topLevel ? (
+          {hasBack ? (
             <button
               type="button"
               className="compact-icon-button"
               ref={backRef}
               aria-label="Back"
-              {...backTap('back', goBack)}
+              {...headTap('back', goBack)}
             >
               <ChevronLeft size={22} aria-hidden="true" />
             </button>
-          ) : asRow || topLevel ? null : (
-            <span className="compact-sheet-head-spacer" aria-hidden="true" />
-          )}
+          ) : null}
           <div
             ref={grabberRef}
             className="compact-sheet-grabber"
@@ -1057,27 +1101,17 @@ export function BottomSheet({
               className="compact-sheet-head-actions"
             />
           ) : null}
-          {asRow ? null : (
+          {page ? (
             <button
               type="button"
               className="compact-icon-button compact-sheet-close"
+              ref={closeRef}
               aria-label="Close sheet"
-              // A top-level page's Close stands in for the Back it lost:
-              // the root comes back at the height it stood at, a form
-              // at half stays at half (review of #3322).
-              onClick={() => dispatch({ type: topLevel ? 'pop' : 'close' })}
+              {...headTap('close', close)}
             >
-              {/* Over the workspace's own content the button only lowers
-                  the sheet to its row: a chevron says so, where an X stood
-                  over a running tool's Cancel, the same X meaning
-                  something else (the iPhone review). */}
-              {hasRoot && page === null ? (
-                <ChevronDown size={18} aria-hidden="true" />
-              ) : (
-                <X size={18} aria-hidden="true" />
-              )}
+              <X size={18} aria-hidden="true" />
             </button>
-          )}
+          ) : null}
         </div>
         {/* The workspace's content stays mounted under a pushed page, so a
           form mid-edit keeps what was typed when the page is popped. */}
@@ -1125,23 +1159,19 @@ export function BottomSheet({
               </div>
             );
           })}
+        {foot}
         {/* The page the row opens when let go, drawn as it will stand
           (its head, then its body) and uncovered as the sheet is pulled
           up: a picture only, which the finger never reaches. */}
         {morph === 'raise' && rowRaisePreview ? (
           <div className="compact-sheet-raise" aria-hidden="true" inert>
-            <div className="compact-sheet-raise-head">
-              <span className="compact-sheet-raise-icon">
-                <ChevronLeft size={22} />
+            <div className="compact-sheet-head">
+              <span className="compact-sheet-grip" />
+              <span className="compact-sheet-title">
+                {rowRaisePreview.title}
               </span>
-              <span className="compact-sheet-raise-title">
-                <span className="compact-sheet-grip" />
-                <span className="compact-sheet-title">
-                  {rowRaisePreview.title}
-                </span>
-              </span>
-              <span className="compact-sheet-raise-icon">
-                <X size={20} />
+              <span className="compact-icon-button compact-sheet-close">
+                <X size={18} />
               </span>
             </div>
             <div className="compact-sheet-raise-body">

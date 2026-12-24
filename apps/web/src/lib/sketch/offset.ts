@@ -48,6 +48,7 @@ import type {
   SketchOffsetJoin,
   SketchOffsetOptions
 } from '../interaction/machine';
+import { formatDocumentLength } from '../displayUnits';
 import {
   curveCrossings,
   curveObject,
@@ -846,7 +847,7 @@ export function planSketchOffset(
     return {
       status: 'commands',
       label: 'Offset',
-      message: `Offset added a circle of radius ${fmt(radius)}.`,
+      message: `Offset added a circle of radius ${formatDocumentLength(document, radius)}.`,
       commands: [
         commandFactories.addSketchObjects(
           {
@@ -974,7 +975,7 @@ export function planSketchOffset(
   return {
     status: 'commands',
     label: 'Offset',
-    message: `Offset added ${count} ${count === 1 ? 'curve' : 'curves'} at ${fmt(Math.abs(distance))}.`,
+    message: `Offset added ${count} ${count === 1 ? 'curve' : 'curves'} at ${formatDocumentLength(document, Math.abs(distance))}.`,
     commands,
     optional
   };

@@ -100,7 +100,10 @@ import {
   type AssistantPromptFilesDetail,
   type AssistantPromptKeyDetail
 } from '../../lib/assistant/promptKeys';
-import { unconfiguredAssistantMessage } from '../../lib/assistant/unconfigured';
+import {
+  ASSISTANT_NOT_ON_SERVER,
+  unconfiguredAssistantMessage
+} from '../../lib/assistant/unconfigured';
 import {
   failureParts,
   isPreflightFailure,
@@ -203,12 +206,22 @@ export interface AssistantActivity {
   latest?: AssistantLatest | null;
 }
 
+const ASSISTANT_SIGN_IN_REQUIRED = 'Sign in to use the assistant.';
+
 interface AssistantPanelProps {
   document: ProjectDocument;
   /** Server-confirmed settings, refreshed after account saves and credential changes. */
   effectiveAssistant?: AssistantStatus;
   /** Decides what an unconfigured assistant tells the user to do about it. */
   signedIn?: boolean;
+  /** False where the server has said it has no sign-in (`signInOffered`). */
+  signInOffered?: boolean;
+  /**
+   * Opens the account's sign-in, for a device where nobody is signed in and
+   * the server answers only accounts. Null or absent where signing in would
+   * not help: a session is there, or the server did not answer about one.
+   */
+  onSignIn?: (() => void) | null;
   selection: CadSelectionContext;
   /**
    * D06 slice E: the Draw sheet the user is on, read when a request is sent;
@@ -470,6 +483,8 @@ export function AssistantPanel({
   document: sourceDoc,
   effectiveAssistant,
   signedIn = false,
+  signInOffered = true,
+  onSignIn = null,
   selection,
   drawingDigest,
   onApply,
@@ -635,6 +650,17 @@ export function AssistantPanel({
     Boolean(disabledReason) ||
     optInRequired ||
     (status ? !status.configured : statusError !== null);
+  // The Worker turns a signed-out status check away, which is not the
+  // network failing: say what gets an answer, and offer it. Where the server
+  // has no sign-in nothing does, so it says that instead.
+  const unanswered =
+    !disabledReason &&
+    !optInRequired &&
+    (status ? !status.configured : statusError !== null);
+  const signInRequired = unanswered && signInOffered && onSignIn !== null;
+  const notOnServer = unanswered && !signInOffered && !signedIn;
+  /** Only the openers that need no model are offered then; none is dead. */
+  const recipesOnly = signInRequired || notOnServer;
   // Worded at render: signing in changes what the user can do about it.
   const statusNotice = disabledReason
     ? disabledReason
@@ -642,13 +668,18 @@ export function AssistantPanel({
       ? optIn?.loading
         ? ASSISTANT_OPT_IN_CHECKING
         : ASSISTANT_OPT_IN_PENDING
-      : status && !status.configured
-        ? unconfiguredAssistantMessage({
-            provider: status.provider,
-            signedIn,
-            dev: import.meta.env.DEV
-          })
-        : statusError;
+      : signInRequired
+        ? ASSISTANT_SIGN_IN_REQUIRED
+        : status && !status.configured
+          ? unconfiguredAssistantMessage({
+              provider: status.provider,
+              signedIn,
+              signInOffered,
+              dev: import.meta.env.DEV
+            })
+          : notOnServer
+            ? ASSISTANT_NOT_ON_SERVER
+            : statusError;
   const entries = conversation.entries;
   const autoParameterizeProposal =
     autoParameterizeResult?.document === doc &&
@@ -1920,7 +1951,9 @@ export function AssistantPanel({
 
   const modelLabel = status?.configured
     ? `${status.model.slice(status.model.lastIndexOf('/') + 1)} · ${status.reasoningEffort}`
-    : 'Unavailable';
+    : signInRequired
+      ? 'Signed out'
+      : 'Unavailable';
   const modelDescription = status?.configured
     ? `${status.model} · ${status.reasoningEffort} reasoning`
     : 'Assistant unavailable';
@@ -2010,35 +2043,45 @@ export function AssistantPanel({
           setAtBottom(distance < 48);
         }}
       >
-        {entries.length === 0 && (
-          <div className="assistant-empty">
-            <p className="assistant-empty-lead">
-              Ask for a part, or drop in a drawing. You approve every change.
-            </p>
-            <ul className="assistant-suggestions">
-              {suggestions.map((suggestion) => (
-                <li key={suggestion.id}>
-                  <button
-                    type="button"
-                    className="assistant-suggestion"
-                    disabled={!configured && !suggestion.proposal}
-                    onClick={() => applySuggestion(suggestion)}
-                  >
-                    <span className="assistant-turn-mark" aria-hidden="true">
-                      ›
-                    </span>
-                    <span>{suggestion.label}</span>
-                    {suggestion.proposal && (
-                      <span className="assistant-suggestion-badge">
-                        {suggestion.previewOnly ? 'Preview' : 'Verified'}
-                      </span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {entries.length === 0 &&
+          (!recipesOnly || verifiedSuggestions.length > 0) && (
+            <div className="assistant-empty">
+              <p className="assistant-empty-lead">
+                {signInRequired
+                  ? 'Works without signing in'
+                  : notOnServer
+                    ? 'Works without the assistant'
+                    : 'Ask for a part, or drop in a drawing. You approve every change.'}
+              </p>
+              <ul className="assistant-suggestions">
+                {(recipesOnly ? verifiedSuggestions : suggestions).map(
+                  (suggestion) => (
+                    <li key={suggestion.id}>
+                      <button
+                        type="button"
+                        className="assistant-suggestion"
+                        disabled={!configured && !suggestion.proposal}
+                        onClick={() => applySuggestion(suggestion)}
+                      >
+                        <span
+                          className="assistant-turn-mark"
+                          aria-hidden="true"
+                        >
+                          ›
+                        </span>
+                        <span>{suggestion.label}</span>
+                        {suggestion.proposal && (
+                          <span className="assistant-suggestion-badge">
+                            {suggestion.previewOnly ? 'Preview' : 'Verified'}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  )
+                )}
+              </ul>
+            </div>
+          )}
 
         {groups.map((group) => (
           <div className="assistant-day" key={group.key}>
@@ -2080,7 +2123,7 @@ export function AssistantPanel({
                 aria-label="Stop the assistant"
                 title="Stop"
               >
-                stop
+                Stop
               </button>
             </div>
           </div>
@@ -2124,9 +2167,22 @@ export function AssistantPanel({
             onRetry={optIn?.onRetry}
             onReload={optIn?.onReload}
           />
+        ) : signInRequired ? (
+          <div className="assistant-optin assistant-sign-in">
+            <p role="status">{ASSISTANT_SIGN_IN_REQUIRED}</p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => onSignIn?.()}
+            >
+              Sign in
+            </button>
+          </div>
         ) : (
           !configured &&
-          statusNotice && (
+          statusNotice &&
+          // The notice above says this too when it hands a question back.
+          !notice?.startsWith(statusNotice) && (
             <p className="assistant-notice" role="status">
               {statusNotice}
             </p>

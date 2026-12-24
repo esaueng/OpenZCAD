@@ -228,7 +228,7 @@ test('a datum plane drives a sketch, a Split and a Mirror, and an edit moves the
     .poll(async () => (await liveSketch(canvas)).objects.length)
     .toBe(4);
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(
     page.locator('.feature-row-main', { hasText: /^Sketch/ })

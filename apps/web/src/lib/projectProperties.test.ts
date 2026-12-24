@@ -1,4 +1,6 @@
 import {
+  addPrimitiveFeature,
+  booleanBodies,
   createProjectDocument,
   importStepBody,
   withoutDerivedProjection
@@ -53,6 +55,33 @@ describe('project properties', () => {
       persistedDocumentBytes(doc)
     );
     expect(JSON.stringify(doc)).toBe(before);
+  });
+
+  it('counts the bodies the history leaves, not the ones it used up', () => {
+    let doc = document();
+    for (const name of ['Plate', 'Boss', 'Pin']) {
+      doc = addPrimitiveFeature(doc, {
+        name,
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      });
+    }
+    const [plate, boss] = doc.bodyOrder;
+    doc = booleanBodies(doc, {
+      name: 'Union',
+      operation: 'union',
+      targetBodyIds: [plate!, boss!]
+    }).document;
+    expect(doc.bodyOrder).toHaveLength(4);
+    // The union and the pin, as the viewport shows and an export writes.
+    expect(describeProject(doc, 'device').bodies).toBe(2);
+
+    // Rolled back, the union builds nothing and its inputs stand again.
+    const union = Object.values(doc.nodes).find(
+      (node) => node.kind === 'feature' && node.name === 'Union'
+    )!;
+    union.metadata = { ...union.metadata, rollbackSuppressed: true };
+    expect(describeProject(doc, 'device').bodies).toBe(3);
   });
 
   it('counts shared external import sources once without reading their bytes', () => {

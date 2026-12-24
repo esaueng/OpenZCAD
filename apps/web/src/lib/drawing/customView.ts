@@ -8,6 +8,7 @@ import {
   drawingCustomFrameFromCamera,
   type DrawingCustomFrame
 } from '@openzcad/shared';
+import { readTypedNumber } from '../typedNumber';
 
 /**
  * D01 (v171): typed custom-view angles in degrees, or why they are refused.
@@ -18,10 +19,11 @@ export function parseCustomViewAngles(input: {
   elevation: string | number;
   roll?: string | number;
 }): { azimuth: number; elevation: number; roll: number } | string {
-  const read = (value: string | number | undefined) =>
-    value === undefined || (typeof value === 'string' && value.trim() === '')
-      ? Number.NaN
-      : Number(value);
+  const read = (value: string | number) => {
+    if (typeof value === 'number') return value;
+    const typed = readTypedNumber(value);
+    return typed.ok ? typed.value : Number.NaN;
+  };
   const azimuth = read(input.azimuth);
   const elevation = read(input.elevation);
   const roll = input.roll === undefined ? 0 : read(input.roll);

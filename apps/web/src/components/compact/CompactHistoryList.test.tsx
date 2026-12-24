@@ -85,6 +85,30 @@ describe('CompactHistoryList', () => {
     ).toHaveClass('compact-row-name');
   });
 
+  it('says what a Boolean added or cut, not a sentence a phone cuts off', () => {
+    // "Base plate Body + W…" lost the operand that tells the row from the
+    // next one (v-system-4).
+    const union = {
+      ...feature(1),
+      featureKind: 'boolean',
+      data: {
+        featureKind: 'boolean',
+        operation: 'union',
+        targetBodyIds: ['base', 'wall']
+      }
+    } as unknown as FeatureNode;
+    const { container } = list({
+      features: [union],
+      representations: {
+        base: { name: 'Base plate Body' },
+        wall: { name: 'Wall plate Body' }
+      } as unknown as CompactHistoryListProps['representations']
+    });
+    expect(container.querySelector('.compact-row-value')).toHaveTextContent(
+      /^\+ Wall plate$/
+    );
+  });
+
   it('opens a step’s edit on a tap', () => {
     const { container, props } = list();
     fireEvent.click(row(container, 1).querySelector('.compact-row-main')!);

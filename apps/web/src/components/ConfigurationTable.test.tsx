@@ -179,7 +179,80 @@ describe('ConfigurationTable', () => {
     ).toHaveLength(1);
   });
 
-  it('reverts a refused cell and says why', async () => {
+  it('hands a new configuration’s name field the focus, its name selected', async () => {
+    const table = (configurations: ConfigurationSet) => (
+      <ConfigurationTable
+        configurations={configurations}
+        parameters={[width]}
+        features={[lug]}
+        bodies={[lugBody]}
+        actions={run}
+      />
+    );
+    const run = actions();
+    const { rerender } = render(table(set));
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Add configuration' })
+      );
+    });
+    rerender(
+      table({
+        ...set,
+        rows: [...set.rows, { ...set.rows[0]!, id: 'third', name: 'Third' }]
+      })
+    );
+    const field = screen.getByLabelText<HTMLInputElement>('Name of Third');
+    expect(field).toHaveFocus();
+    expect(field.value.slice(field.selectionStart!, field.selectionEnd!)).toBe(
+      'Third'
+    );
+  });
+
+  it.each([
+    ['Add configuration', set],
+    ['Add configurations', undefined]
+  ])(
+    'leaves the focus alone when a row arrives after a refused “%s”',
+    async (name, before) => {
+      const run = actions();
+      const refusal = vi.fn().mockReturnValue('The model is still updating.');
+      run.addRow = refusal;
+      run.create = refusal;
+      const page = (configurations: ConfigurationSet | undefined) => (
+        <>
+          <input aria-label="Elsewhere" />
+          <ConfigurationTable
+            configurations={configurations}
+            parameters={[width]}
+            features={[lug]}
+            bodies={[lugBody]}
+            actions={run}
+          />
+        </>
+      );
+      const { rerender } = render(page(before));
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name }));
+      });
+      expect(refusal).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('alert')).toHaveTextContent('still updating');
+
+      const elsewhere = screen.getByLabelText('Elsewhere');
+      elsewhere.focus();
+      // A redo, or someone else's row.
+      rerender(
+        page({
+          ...set,
+          rows: [...set.rows, { ...set.rows[0]!, id: 'third', name: 'Third' }]
+        })
+      );
+      expect(screen.getByLabelText('Name of Third')).toBeInTheDocument();
+      expect(elsewhere).toHaveFocus();
+    }
+  );
+
+  it('keeps a refused value to be corrected, marked, and says why', async () => {
     const run = actions();
     run.setCell = vi.fn().mockReturnValue('Configuration "Large": bad value');
     renderTable(set, run);
@@ -189,7 +262,63 @@ describe('ConfigurationTable', () => {
       fireEvent.blur(cell);
     });
     expect(screen.getByRole('alert')).toHaveTextContent('bad value');
+    expect(cell).toHaveValue('oops');
+    expect(cell).toHaveAttribute('aria-invalid', 'true');
+    // Leaving it again asks nothing; correcting it takes the mark off.
+    await act(async () => {
+      fireEvent.blur(cell);
+    });
+    expect(run.setCell).toHaveBeenCalledTimes(1);
+    fireEvent.change(cell, { target: { value: 'oop' } });
+    expect(cell).not.toHaveAttribute('aria-invalid');
+    // Escape gives the value back, and the reason goes.
+    fireEvent.keyDown(cell, { key: 'Escape' });
     expect(cell).toHaveValue('45');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('gives back one refused value without taking another cell’s reason', async () => {
+    renderTable(set, actions());
+    const [large, small] = ['width, Large', 'width, Small'].map((label) =>
+      screen.getByLabelText(label)
+    );
+    const before = (large as HTMLInputElement).value;
+    for (const [cell, value] of [
+      [large!, '1,234'],
+      [small!, '5,678']
+    ] as const) {
+      await act(async () => {
+        fireEvent.change(cell, { target: { value } });
+        fireEvent.blur(cell);
+      });
+    }
+    fireEvent.keyDown(large!, { key: 'Escape' });
+    expect(large).toHaveValue(before);
+    expect(small).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent('5,678');
+    fireEvent.keyDown(small!, { key: 'Escape' });
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps a number it cannot read, and reverts a refused name', async () => {
+    const run = actions();
+    run.renameRow = vi.fn().mockReturnValue('That name is taken.');
+    renderTable(set, run);
+    const cell = screen.getByLabelText('width, Large');
+    await act(async () => {
+      fireEvent.change(cell, { target: { value: '1,234' } });
+      fireEvent.blur(cell);
+    });
+    expect(run.setCell).not.toHaveBeenCalled();
+    expect(cell).toHaveValue('1,234');
+    expect(cell).toHaveAttribute('aria-invalid', 'true');
+    const name = screen.getByLabelText('Name of Large');
+    await act(async () => {
+      fireEvent.change(name, { target: { value: 'Small' } });
+      fireEvent.blur(name);
+    });
+    expect(name).toHaveValue('Large');
+    expect(name).not.toHaveAttribute('aria-invalid');
   });
 
   it('is read-only without actions', () => {

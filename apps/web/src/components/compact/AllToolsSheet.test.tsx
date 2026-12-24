@@ -65,7 +65,11 @@ describe('the All tools sheet', () => {
     }
     // The word is part of the name, so speech input finds what it shows.
     const csys = screen.getByRole('button', { name: 'Coordinate system' });
-    expect(csys).toHaveTextContent(/^Coordinate$/);
+    expect(csys).toHaveTextContent(/^Coord$/);
+    // Two lines hold the name one word of it does not say.
+    expect(
+      screen.getByRole('button', { name: 'Standard part' })
+    ).toHaveTextContent(/^Standard part$/);
     const points = screen.getByRole('button', { name: 'Point pattern' });
     expect(points).toHaveTextContent(/^Pattern$/);
   });
@@ -120,7 +124,7 @@ describe('the All tools sheet', () => {
         <AllToolsSheet
           build={build({
             availability: { ...READY, liveBodyCount: 0 },
-            recentTools: ['union']
+            recentTools: ['intersect']
           })}
           onLaunch={vi.fn()}
         />
@@ -140,11 +144,14 @@ describe('the All tools sheet', () => {
       const shown = within(bodies).getByRole('status');
       expect(scrolled).toHaveBeenCalledTimes(1);
       expect(scrolled.mock.contexts[0]).toBe(shown);
-      // The same tool tapped in the recent row says so there instead.
+      // A tool tapped in the recent row, its one place, says so there.
       const recent = screen.getByRole('region', { name: 'Recent' });
-      await tap(within(recent).getByRole('button', { name: 'Union' }));
+      expect(
+        within(bodies).queryByRole('button', { name: 'Intersect' })
+      ).toBeNull();
+      await tap(within(recent).getByRole('button', { name: 'Intersect' }));
       expect(within(recent).getByRole('status')).toHaveTextContent(
-        'Union: Needs at least two bodies'
+        'Intersect: Needs at least two bodies'
       );
       expect(within(bodies).queryByRole('status')).toBeNull();
       expect(scrolled).toHaveBeenCalledTimes(2);

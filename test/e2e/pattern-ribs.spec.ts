@@ -227,7 +227,7 @@ test(
     await bar.getByRole('radio', { name: 'Z', exact: true }).click();
     await options.click();
     await expect.poll(() => pickGusset(canvas), { timeout: 30_000 }).toBe(true);
-    await expect(bar).toContainText('tap a copy to skip it');
+    await expect(bar).toContainText('click a copy to skip it');
 
     // The arrow drags the spacing from 20 back toward the gusset.
     await page.mouse.move(0, 0);

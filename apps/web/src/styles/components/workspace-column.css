@@ -83,24 +83,6 @@
   white-space: nowrap;
 }
 
-.workspace-column-finish {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 9px 0 7px;
-  color: var(--color-on-accent);
-  background: var(--color-accent);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-}
-
-.workspace-column-finish:hover {
-  background: var(--color-accent-hi);
-}
-
 .workspace-column-tools {
   /* The tools never take more than half the column: with every group open
      they ran to ~600px and left the model browser a 130px keyhole on a
@@ -249,7 +231,7 @@
 }
 
 /* Undo for the commit the toast reports ("Added box."), a pill of its own
-   beside it: the toast's body is the activity log's button. */
+   beside it. */
 .workspace-toast-undo {
   height: 28px;
   margin-left: 6px;
@@ -308,8 +290,7 @@
    names: on one line the toast cut that off ("…already replaced…") at any
    desktop width (#2334). It wraps and is read whole, as every status already
    is on a phone (quiet-stage.css); the row above it lifts by its real height
-   (WorkspaceReadout). The body is a button here, so its lines start together
-   rather than centring. */
+   (WorkspaceReadout). */
 .workspace-toast.is-refusal .workspace-toast-body {
   box-sizing: border-box;
   height: auto;
@@ -348,11 +329,18 @@
   background: var(--color-accent);
 }
 
+/* Nothing happened ("Nothing to undo."), so not the green of a success. */
+.workspace-toast.ready.is-neutral .workspace-toast-body > i {
+  background: var(--color-text-muted);
+}
+
 /* The regular stage's toast is one card (primitives.css, .oz-toast; U13
    owner decision 8): the line, then its actions as quiet links, and a close
    on a one-off message. The body and the actions drop their own pills. The
    phone draws its row as before (compact-shell.css). */
 .workspace-toast-pill {
+  /* Its close stands on its corner (primitives.css). */
+  position: relative;
   max-width: min(max(calc(var(--command-bar-w, 520px) + 40px), 440px), 100%);
   animation: oz-fade var(--dur-fast) var(--ease-out);
 }
@@ -377,6 +365,32 @@
   pointer-events: auto;
 }
 
+/* Beside a running command the line stands over the model, by the arrow a
+   drag starts from: a thread's, at the foot of its boss, had "Selecting
+   face" on it, and the press meant for it selected the line's words. The
+   model takes the press, as on a phone; the line's own buttons keep theirs,
+   and its close shows for a pointer over it. */
+.viewer-area:has(.in-place-command)
+  .workspace-toast
+  :is(.workspace-toast-pill, .workspace-toast-body) {
+  pointer-events: none;
+}
+
+.viewer-area:has(.in-place-command)
+  .workspace-toast:not(.hidden)
+  .workspace-toast-pill
+  > :is(.oz-toast-action, .oz-toast-close) {
+  pointer-events: auto;
+}
+
+/* The card takes no hover there to bring it up with. */
+.viewer-area:has(.in-place-command)
+  .workspace-toast
+  .workspace-toast-pill
+  > .oz-toast-close {
+  opacity: 1;
+}
+
 .workspace-toast .workspace-toast-pill .workspace-toast-body {
   min-width: 0;
   height: auto;
@@ -391,7 +405,17 @@
   animation: none;
 }
 
-.workspace-toast .workspace-toast-pill .workspace-toast-body:hover {
+/* The counter is the way to the messages it counts. */
+.workspace-toast-pill .workspace-toast-more {
+  min-height: 24px;
+  margin-block: -4px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+}
+
+.workspace-toast-pill .workspace-toast-more:hover {
+  color: var(--color-text);
   text-decoration: underline;
 }
 
@@ -413,9 +437,9 @@
   text-decoration: underline;
 }
 
-/* The card reads on one line at every width, a phone's included (U13 owner
-   decision 8): wrapped, a status stood taller than the lane's 28px row and
-   crossed the instrument rail's foot at 360 × 640. The activity log the
+/* The card reads on one line, a phone's included (U13 owner decision 8):
+   wrapped, a status stood taller than the lane's 28px row and crossed the
+   instrument rail's foot at 360 × 640. The activity log the
    line opens holds every message whole, the status summary reads it to
    assistive tech, and a refusal's Why? opens the whole of it. */
 .workspace-toast:not(.is-expanded)
@@ -426,10 +450,35 @@
   overflow-wrap: normal;
 }
 
+/* Past 960px the lane ends at the cube, 312px wide at 1280px between two
+   docks: a line longer than that wraps rather than lose its last words
+   ("Click the piece to remove, up to i…"). It still reads on one line
+   wherever the lane holds it, and the rows above lift by its real height
+   (WorkspaceReadout). A refusal keeps its one line, its Why? opening the
+   whole of it (U13 owner decision 8), unless Why? opens a reason instead:
+   then nothing else would say what was refused ("Parameter Depth was…"). */
+@media (min-width: 961px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace-toast:is(:not(.is-refusal), .has-reason)
+    .workspace-toast-pill
+    .workspace-toast-body
+    > span:not(.workspace-toast-more) {
+    padding-block: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+}
+
 .workspace-toast.is-expanded .workspace-toast-pill {
-  align-items: flex-start;
-  padding-block: 4px;
+  padding-block: 1px 6px;
   white-space: normal;
+}
+
+/* The line, Why? and the close keep their one row: the line gives way to
+   them rather than send them to a row of their own. */
+.workspace-toast.is-expanded .workspace-toast-pill > .workspace-toast-body {
+  flex: 1 1 0;
 }
 
 /* Opened, a refusal grows up its lane, and on a phone the Parameters sheet
@@ -452,7 +501,8 @@
   flex: 1 1 100%;
   min-width: 0;
   margin: 0;
-  padding: 0 0 2px;
+  /* Under the words, past the glyph. */
+  padding-inline-start: 22px;
   color: var(--color-text-muted);
   white-space: normal;
   overflow-wrap: anywhere;
@@ -530,20 +580,22 @@
   content: 'Enter places · Backspace edits · Esc cancels';
 }
 
-/* ── Narrow windows ── */
-
-/* The dock outgrows its lane below ~1000px and left-anchors at the column
-   edge, so its right end (about 848px in from the left) runs under the cube
-   once the window is narrower than that plus the 132px widget. Step the cube
-   up above the dock there, the way the phone layout already does. */
-@media (max-width: 960px) {
-  .workspace.column-layout .viewer-rail-stack,
-  .workspace.column-layout .viewer-area.has-inspector .viewer-rail-stack {
-    bottom: 52px;
-  }
+.workspace.column-layout
+  .sketch-dim-label[data-editing='true'][data-tabs]::after {
+  content: 'Tab next · Enter places · Esc cancels';
 }
 
-/* A command's card stands in the same lane over the search bar, centred on
+.sketch-dim-label > .is-active {
+  text-decoration: underline 2px;
+  text-decoration-color: var(--color-accent);
+  text-underline-offset: 3px;
+}
+
+/* ── Narrow windows ── */
+
+/* At 960px and narrower the search bar runs under the cube, which stands
+   over the bar's rows there (quiet-stage.css). A command's card stands in
+   the same lane over the search bar, centred on
    it, and at 768px with the panels docked it covered the cube completely
    (I7). While one is up the cube steps above it, and above the status row
    that stands on it too. */

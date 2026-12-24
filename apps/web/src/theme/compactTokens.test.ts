@@ -300,14 +300,13 @@ describe('token reach', () => {
     // in capitals for its content, with the reason, or makes a sentence
     // start with one.
     const ALLOWED: Record<string, string> = {
-      'color-picker.css: .color-picker-hex': 'a hex value',
       'topbar.css: .channel-tag': 'the Dev build tag',
       'modals.css: .sharing-avatar': "a member's initials",
       'view-mode.css: .measurement-quality, .measurement-status':
         'a status tag on a reading (its words come lower case from the model)',
       'viewer.css: .topology-pick-list-row small':
         'a face, edge or vertex tag, lower case in the model',
-      'direct-manipulation.css: .sketch-entity-editor header > div > strong::first-letter':
+      'direct-manipulation.css: .sketch-entity-editor header strong::first-letter':
         "starts the entity's kind with a capital"
     };
     const seen = new Set<string>();
@@ -363,11 +362,9 @@ describe('token reach', () => {
       'viewer.css: .selection-callout.measurement-callout.selected': STAGE,
       'viewer.css: .direct-edit-hud': STAGE,
       'viewer.css: .move-gizmo-hud': STAGE,
-      'viewer.css: .move-gizmo-hud.is-active': STAGE,
       'workspace-column.css: .workspace.column-layout .sketch-dim-label': STAGE,
       "workspace-column.css: .workspace.column-layout .sketch-dim-label[data-editing='true']":
-        STAGE,
-      'settings.css: .settings-toggle span::after': "a switch's thumb"
+        STAGE
     };
     const seen = new Set<string>();
     const literal = stylesheets.flatMap(({ name, css }) =>
@@ -410,10 +407,7 @@ describe('token reach', () => {
     // A card, popover, menu or dialog that lifts with an elevation token
     // keeps the hairline (--border-thin), as the islands do; the strong
     // edge is a control's (a field, a pressed button, a hover).
-    const ALLOWED: Record<string, string> = {
-      "viewer.css: .rail-section-plane[aria-pressed='true']":
-        'a pressed control, not a surface'
-    };
+    const ALLOWED: Record<string, string> = {};
     const seen = new Set<string>();
     const lifts = /box-shadow:[^;]*var\(--shadow-(1|2|3|popover)\)/;
     const strong =

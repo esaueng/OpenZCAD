@@ -82,6 +82,26 @@ enum WorkspaceIdiom: Equatable {
         """#
     }
 
+    /// The page's own background in each appearance (`--color-bg` in
+    /// theme/tokens.css), which the launch screen is drawn in too
+    /// (`UILaunchScreen` in Info.plist): launch to workspace is one colour.
+    static var launchBackground: UIColor { UIColor(named: "LaunchBackground") ?? .systemBackground }
+
+    /// Status bar ink that reads on `background`: dark on a light page, light
+    /// on a dark one. The system's choice until the page has named its colour.
+    static func statusBarStyle(over background: UIColor?) -> UIStatusBarStyle {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+        guard let background, background.getRed(&red, green: &green, blue: &blue, alpha: nil) else { return .default }
+        return 0.299 * red + 0.587 * green + 0.114 * blue > 0.5 ? .darkContent : .lightContent
+    }
+
+    /// A navigation that ended on purpose: superseded by another, or handed
+    /// to a download or the link policy (WebKit's "frame load interrupted").
+    static func isInterruptedLoad(_ error: NSError) -> Bool {
+        (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled)
+            || (error.domain == "WebKitErrorDomain" && error.code == 102)
+    }
+
     static let defaultBodyPointSize: CGFloat = 17
     static let minimumPageWidth: CGFloat = 320
     static let maximumPageZoom: CGFloat = 1.5

@@ -225,7 +225,7 @@ for (const [units, initial, changed] of [
       contentType: 'image/png'
     });
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READ_TIMEOUT);
     await page.reload();
@@ -422,7 +422,7 @@ for (const [units, distance] of [
     await undo.click();
     await undo.click();
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READ_TIMEOUT);
     await page.reload();
@@ -556,7 +556,7 @@ test('unresolved saved targets remain explicit and removable across reopen', asy
     contentType: 'image/png'
   });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(page.locator('.save-state')).toHaveClass(SAVED, READ_TIMEOUT);
   await page.reload();

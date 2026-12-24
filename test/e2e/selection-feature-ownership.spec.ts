@@ -178,7 +178,7 @@ for (const filter of ['Face', 'Any'] as const) {
     if (filter === 'Face')
       await expect(canvas).toHaveAttribute('data-e2e-selected-face', /.+/);
     await openOwner(1);
-    await expect(radiusChip).toHaveText('R 3 mm');
+    await expect(radiusChip).toHaveText('Radius 3 mm');
     await expect(page.locator('.feature-row').nth(1)).toHaveClass(/selected/);
     await page.screenshot({
       path: `/tmp/openzcad-selection-top-${filter}.png`
@@ -192,7 +192,7 @@ for (const filter of ['Face', 'Any'] as const) {
     expect((await blend(canvas, 4))?.producingFeatureId).toBe(bottomOwner);
     await clickBlend(4);
     await openOwner(2);
-    await expect(radiusChip).toHaveText('R 4 mm');
+    await expect(radiusChip).toHaveText('Radius 4 mm');
     await expect(page.locator('.feature-row').nth(2)).toHaveClass(/selected/);
     await editRadius('5');
     await expect
@@ -211,7 +211,7 @@ for (const filter of ['Face', 'Any'] as const) {
       .toBe(bottomOwner);
     await clickBlend(2);
     await openOwner(1);
-    await expect(radiusChip).toHaveText('R 2 mm');
+    await expect(radiusChip).toHaveText('Radius 2 mm');
     await page.screenshot({ path: '/tmp/openzcad-selection-top-fillet.png' });
     // The armed edit owns the model's clicks and shows its preview: leave it
     // before aiming at the other blend.
@@ -224,7 +224,7 @@ for (const filter of ['Face', 'Any'] as const) {
       page.getByRole('menuitem', { name: /^Delete Fillet edges/ })
     ).toHaveCount(1);
     await page.getByRole('menuitem', { name: /Edit Fillet edges/ }).click();
-    await expect(radiusChip).toHaveText('R 5 mm');
+    await expect(radiusChip).toHaveText('Radius 5 mm');
     // The armed edit has no card; its pinned row's menu deletes it.
     await deleteFeatureFromHistory(
       page,

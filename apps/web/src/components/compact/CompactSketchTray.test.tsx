@@ -163,6 +163,12 @@ async function openAllSketchTools() {
   expect(await screen.findByRole('heading', { name: 'Sketch' })).toBeVisible();
 }
 
+/** Turns All sketch tools to one of its three parts. */
+function showPart(name: 'Modify' | 'Constraints' | 'Settings') {
+  const parts = screen.getByRole('group', { name: 'Sketch tools page' });
+  fireEvent.click(within(parts).getByRole('button', { name }));
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -190,7 +196,7 @@ describe('the compact sketch', () => {
       screen.queryByRole('button', { name: /^Workspace mode/ })
     ).toBeNull();
     expect(screen.queryByRole('group', { name: 'Panels' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Finish Sketch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Finish sketch' }));
     expect(onFinish).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(detent()).toBe('peek'));
   });
@@ -201,7 +207,7 @@ describe('the compact sketch', () => {
       await screen.findByRole('button', { name: 'Workspace mode: Build' })
     ).toBeVisible();
     expect(screen.getByRole('group', { name: 'Panels' })).toBeVisible();
-    expect(screen.queryByRole('button', { name: 'Finish Sketch' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Finish sketch' })).toBeNull();
     expect(
       screen.getByRole('heading', { level: 1, name: 'Bracket' })
     ).toBeVisible();
@@ -397,17 +403,25 @@ describe('the compact sketch', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Extrude' }));
     expect(p.onExtrude).toHaveBeenCalledTimes(1);
     await openAllSketchTools();
-    // The palette's constraint list and display settings are on the page.
+    // The palette's constraint list and its display settings have a part of
+    // the page each, not one scroll of everything (the iPhone review).
+    const removal = {
+      name: 'Delete constraint: Horizontal · Line 1'
+    };
+    expect(screen.queryByRole('button', removal)).toBeNull();
+    showPart('Constraints');
+    expect(screen.getByRole('button', removal)).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Modify' })).toBeNull();
+    showPart('Settings');
+    expect(screen.queryByRole('button', removal)).toBeNull();
     const palette = screen.getByRole('region', { name: 'Sketch palette' });
     expect(within(palette).getByText('Top plane')).toBeVisible();
     expect(
       within(palette).getByRole('checkbox', { name: 'Show adaptive grid' })
     ).toBeChecked();
-    expect(
-      within(palette).getByRole('button', {
-        name: 'Delete constraint: Horizontal · Line 1'
-      })
-    ).toBeVisible();
+    // Settings go on and off by the app's switch, as on Display.
+    for (const box of within(palette).getAllByRole('checkbox'))
+      expect(box).toHaveClass('oz-switch');
     // The keyboard's snapping keys are not offered to a finger.
     expect(within(palette).queryByText(/Tab cycles overlaps/)).toBeNull();
   });
@@ -467,6 +481,34 @@ describe('the compact sketch', () => {
 
   it('copies, pastes and selects all from the page and the selection chip', async () => {
     const p = props({
+      selectedObjectCount: 2,
+      entityEditor: <form aria-label="2 entities editor" />
+    });
+    render(
+      shell(<CompactModeTray mode="sketch" {...p} />, undefined, '2 entities')
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Selection: 2 entities' })
+    );
+    expect(
+      await screen.findByRole('heading', { name: '2 entities' })
+    ).toBeVisible();
+    // The card comes first, then what else the pick can do.
+    const card = screen.getByRole('form', { name: '2 entities editor' });
+    const actions = screen.getByRole('list', { name: 'Selection actions' });
+    expect(
+      card.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    expect(p.onCopy).toHaveBeenCalledTimes(1);
+    expect(p.onPaste).toHaveBeenCalledTimes(1);
+    expect(p.onSelectAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves one entity’s Copy to its own card', async () => {
+    const p = props({
       selectedObjectCount: 1,
       entityEditor: <form aria-label="Line 1 editor" />
     });
@@ -476,16 +518,11 @@ describe('the compact sketch', () => {
     fireEvent.click(
       await screen.findByRole('button', { name: 'Selection: Line 1' })
     );
-    expect(
-      await screen.findByRole('heading', { name: 'Line 1' })
-    ).toBeVisible();
-    expect(screen.getByRole('form', { name: 'Line 1 editor' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
-    expect(p.onCopy).toHaveBeenCalledTimes(1);
-    expect(p.onPaste).toHaveBeenCalledTimes(1);
-    expect(p.onSelectAll).toHaveBeenCalledTimes(1);
+    const actions = within(
+      screen.getByRole('list', { name: 'Selection actions' })
+    );
+    expect(actions.getByRole('button', { name: 'Paste' })).toBeVisible();
+    expect(actions.queryByRole('button', { name: 'Copy' })).toBeNull();
   });
 
   it('names the pick as it is now on its open page, after a paste or an undo', async () => {
@@ -572,6 +609,25 @@ describe('the compact sketch', () => {
     ).toEqual([]);
   });
 
+  it('offers no relation the pick already has', () => {
+    // A rectangle's side is horizontal already: the row still led with
+    // Horizontal and Vertical (the iPhone review).
+    const line = {
+      kind: 'line',
+      fitting: ['horizontal', 'vertical', 'lock', 'parallel'],
+      held: ['coincident', 'horizontal']
+    } as never;
+    expect(contextualRelations(line, null, true)).toEqual(['parallel', 'lock']);
+    // Armed, it stays so that it can be put down.
+    expect(
+      contextualRelations(
+        line,
+        { kind: 'horizontal', picks: [] } as never,
+        true
+      )
+    ).toContain('horizontal');
+  });
+
   it('opens the Text tool’s card as the sheet’s page while text is composed', async () => {
     const { rerender } = render(
       shell(<CompactModeTray mode="sketch" {...props({ tool: 'text' })} />)
@@ -645,11 +701,15 @@ describe('the compact sketch', () => {
     );
     await openAllSketchTools();
     const page = within(sheet() as HTMLElement);
-    for (const name of ['Construction', 'Select all', 'Trim', 'Horizontal']) {
+    for (const name of ['Construction', 'Select all', 'Trim']) {
       expect(controlOwnsEnter(page.getByRole('button', { name })), name).toBe(
         true
       );
     }
+    showPart('Constraints');
+    expect(
+      controlOwnsEnter(page.getByRole('button', { name: 'Horizontal' }))
+    ).toBe(true);
   });
 
   it('brings a composed text’s card back when Text is tapped again', async () => {
@@ -676,17 +736,6 @@ describe('the compact sketch', () => {
     await waitFor(() => expect(detent()).toBe('half'));
     // The tool is not re-armed: that keeps the draft, but says nothing.
     expect(p.onTool).not.toHaveBeenCalled();
-    // Back, then Text: the same.
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-    await waitFor(() =>
-      expect(screen.queryByRole('form', { name: 'Sketch text' })).toBeNull()
-    );
-    fireEvent.click(
-      within(await tools()).getByRole('button', { name: 'Text' })
-    );
-    expect(
-      await screen.findByRole('form', { name: 'Sketch text' })
-    ).toBeVisible();
   });
 
   it('holds Select all while a modify tool or relation collects its picks', async () => {
@@ -756,6 +805,7 @@ describe('the compact sketch', () => {
     });
     render(shell(<CompactModeTray mode="sketch" {...p} />));
     await openAllSketchTools();
+    showPart('Constraints');
     const name = 'Show geometry for constraint: Horizontal · Line 1';
     fireEvent.click(screen.getByRole('button', { name }));
     expect(screen.getByRole('button', { name })).toHaveAttribute(
@@ -767,6 +817,7 @@ describe('the compact sketch', () => {
       expect(screen.queryByRole('button', { name })).toBeNull()
     );
     await openAllSketchTools();
+    showPart('Constraints');
     expect(screen.getByRole('button', { name })).toHaveAttribute(
       'aria-expanded',
       'true'

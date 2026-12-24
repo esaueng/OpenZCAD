@@ -5,26 +5,23 @@ final class WorkspaceSmokeTests: XCTestCase {
     private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private var device: String { phone ? "iPhone" : "iPad" }
 
-    /// The full layout's header sits under the phone's status bar until the
-    /// compact header honours the safe area (U12 slice 2), and the status bar
-    /// takes taps there. The phone reaches header actions through the
-    /// command bar instead.
+    /// The phone's compact header has no File menu: a command is run from the
+    /// command bar its search button opens. The button's own name changes while
+    /// the bar is up, so whatever is named "Search commands" then is the field.
     private func runCommand(_ title: String, in app: XCUIApplication) {
-        let search = app.textFields["Search commands"].firstMatch
+        let search = app.buttons["Search commands"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 30), app.debugDescription)
         search.tap()
-        search.typeText(title + "\n")
+        XCTAssertTrue(app.buttons["Close the command bar"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Search commands")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+        field.tap()
+        field.typeText(title + "\n")
     }
 
     private func openProjects(_ app: XCUIApplication) {
-        if phone {
-            if app.textFields["Search commands"].firstMatch.waitForExistence(timeout: 10) {
-                runCommand("Back to projects", in: app)
-            }
-        } else {
-            let home = app.buttons["OpenZCAD"].firstMatch
-            if home.waitForExistence(timeout: 10) { home.tap() }
-        }
+        let home = app.buttons[phone ? "Back to projects" : "OpenZCAD"].firstMatch
+        if home.waitForExistence(timeout: 10) { home.tap() }
     }
 
     override func setUp() {
@@ -82,7 +79,6 @@ final class WorkspaceSmokeTests: XCTestCase {
         app.buttons["New project"].tap()
         let sketch = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Sketch (S)")).firstMatch
         XCTAssertTrue(sketch.waitForExistence(timeout: 30))
-        if app.buttons["Skip the tour"].exists { app.buttons["Skip the tour"].tap() }
         sketch.tap()
         app.buttons["Top (XY)"].tap()
         let rectangle = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Rectangle")).firstMatch
@@ -92,8 +88,7 @@ final class WorkspaceSmokeTests: XCTestCase {
         let start = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.34, dy: 0.42))
         let end = canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.56, dy: 0.56))
         start.press(forDuration: 0.05, thenDragTo: end)
-        app.buttons["Finish Sketch"].tap()
-        if app.buttons["Skip the tour"].exists { app.buttons["Skip the tour"].tap() }
+        app.buttons["Finish sketch"].tap()
         let extrude = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Extrude (E)")).firstMatch
         XCTAssertTrue(extrude.isEnabled)
         extrude.tap()
@@ -122,19 +117,27 @@ final class WorkspaceSmokeTests: XCTestCase {
     }
 
     func testBundledWorkspaceLoads() {
-        let projectName = "\(device) Prototype Smoke \(UUID().uuidString.prefix(8))"
+        var projectName = "\(device) Prototype Smoke \(UUID().uuidString.prefix(8))"
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing"]
         app.launch()
         openProjects(app)
         let newProject = app.buttons["New project"]
         XCTAssertTrue(newProject.waitForExistence(timeout: 30), app.debugDescription)
-        let name = app.textFields["Project name"]
-        name.tap()
-        let oldValue = name.value as? String ?? ""
-        name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: oldValue.count) + projectName)
-        newProject.tap()
-        let box = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Box (B)")).firstMatch
+        let box: XCUIElement
+        if phone {
+            // The phone's library has no name field: a new project opens at once
+            // under a name of its own, and its tools are plain buttons.
+            newProject.tap()
+            box = app.buttons["Box"].firstMatch
+        } else {
+            let name = app.textFields["Project name"]
+            name.tap()
+            let oldValue = name.value as? String ?? ""
+            name.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: oldValue.count) + projectName)
+            newProject.tap()
+            box = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", "Box (B)")).firstMatch
+        }
         XCTAssertTrue(box.waitForExistence(timeout: 30), app.debugDescription)
         box.tap()
         let done = app.buttons["Done"].firstMatch
@@ -142,9 +145,12 @@ final class WorkspaceSmokeTests: XCTestCase {
         done.tap()
         let solid = app.otherElements.matching(NSPredicate(format: "label CONTAINS %@", "1 body. Sync Local only.")).firstMatch
         XCTAssertTrue(solid.waitForExistence(timeout: 30), app.debugDescription)
+        // "Name · 1 feature · 1 body. Sync Local only."
+        if phone { projectName = solid.label.components(separatedBy: " · ")[0] }
+        let project = app.buttons[phone ? projectName : "Rename project \(projectName)"].firstMatch
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.buttons["Rename project \(projectName)"].waitForExistence(timeout: 30))
+        XCTAssertTrue(project.waitForExistence(timeout: 30))
         XCTAssertTrue(solid.waitForExistence(timeout: 30), "The saved model must survive process termination.")
         if phone {
             runCommand("Export STEP", in: app)
@@ -154,13 +160,17 @@ final class WorkspaceSmokeTests: XCTestCase {
             XCTAssertTrue(export.waitForExistence(timeout: 10), app.debugDescription)
             export.tap()
         }
+        // The share sheet first, then Save to Files' own picker.
+        let toFiles = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Save to Files")).firstMatch
+        XCTAssertTrue(toFiles.waitForExistence(timeout: 30), app.debugDescription)
+        toFiles.tap()
         let picker = app.navigationBars.firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.buttons["Save"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
         app.buttons["Save"].firstMatch.tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["Save"].firstMatch)
         waitForExpectations(timeout: 15)
-        XCTAssertTrue(app.buttons["Rename project \(projectName)"].isHittable, app.debugDescription)
+        XCTAssertTrue(project.isHittable, app.debugDescription)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "\(device) native CAD workspace"
         screenshot.lifetime = .keepAlways

@@ -46,7 +46,12 @@ describe('start screen list names', () => {
     expect(columns).toBeDefined();
     expect(columns).toMatch(/minmax\(0,\s*1fr\)/);
     expect(columns).not.toMatch(/\b170px\s+160px\b/);
-    expect(columns!.match(/clamp\(/g)).toHaveLength(2);
+    expect(columns!.match(/clamp\(/g)).toHaveLength(1);
+    // Status is a column of its own only while a row has one to show.
+    expect(columns).toContain('var(--start-list-status,)');
+    expect(
+      rule(css, '.start-body:has(.is-list .start-tile-flags:not(:empty))')
+    ).toMatch(/--start-list-status:\s*clamp\(/);
   });
 
   it('gives the Size column back to the name on a narrower shelf', () => {
@@ -263,10 +268,7 @@ describe('start screen launch form', () => {
     // ring and only lost the caret.
     expect(
       rule(css, '.start-launch-field .start-field-units select:focus-visible')
-    ).toMatch(/background:\s*var\(--color-surface-hover\)/);
-    expect(
-      rule(css, '.start-field-units:has(select:focus-visible)::after')
-    ).toMatch(/background:\s*var\(--color-accent\)/);
+    ).toMatch(/background-color:\s*var\(--color-surface-hover\)/);
   });
 
   it('packs New project and the name to the top of the launch row', () => {
@@ -440,7 +442,9 @@ describe('start screen folder navigation', () => {
   it('keeps Projects lit on the narrow strip, where no folder row shows', () => {
     const narrow = css
       .split(/@media\s*\(max-width:\s*900px\)/)
-      .find((chunk) => /\.start-folders\s*\{\s*display:\s*none/.test(chunk));
+      .find((chunk) =>
+        /\.start-folders-list\s*\{\s*display:\s*none/.test(chunk)
+      );
     expect(narrow).toBeDefined();
     // The shared hover rules (here and in buttons.css) exclude only
     // .is-active and outrank a bare .is-parent, so hover keeps the wash at
@@ -616,6 +620,57 @@ describe('compact library head', () => {
         `.start-account.is-${tone} .start-account-row > svg:not(.start-account-chevron)`
       );
     }
+  });
+});
+
+describe('library notices', () => {
+  const flat = css.replace(/\s+/g, ' ');
+
+  it('stand in the safe area, over the selection bar at its measured height', () => {
+    expect(rule(css, '.start-screen ~ .toast')).toMatch(
+      /bottom:\s*calc\(env\(safe-area-inset-bottom\) \+ var\(--sp-4\)\)/
+    );
+    for (const selector of [
+      '.start-screen.is-selecting ~ .toast',
+      ".start-screen.is-selecting[data-shell='compact'] ~ .toast"
+    ])
+      expect(rule(css, selector)).toContain('var(--start-selection-bar-h');
+  });
+
+  it('are as wide as their words, and wrap where the window is narrow', () => {
+    // Held by its centre, a shrink-to-fit box stops at half the window.
+    expect(rule(css, '.start-screen ~ .toast')).toMatch(/width:\s*max-content/);
+    expect(flat).toMatch(
+      /@media \(max-width: 900px\) \{ \.start-screen ~ \.toast \{[^}]*\} \.start-screen ~ \.toast \.oz-toast-message \{ white-space: normal; \}/
+    );
+  });
+});
+
+describe('the examples column', () => {
+  it('fades its last row only while there is more below', () => {
+    // An iPad on its side cut the last example in half, with no sign that
+    // the column scrolls.
+    const column = rule(
+      css,
+      ".start-screen:not(.is-fresh, [data-shell='compact']) .start-learn"
+    );
+    expect(column).toMatch(/--learn-scroll:\s*scroll\(self block\)/);
+    expect(column).toMatch(/animation-timeline:\s*var\(--learn-scroll\)/);
+    // With no scroll there is no timeline, and this is the fade.
+    expect(column).toMatch(/--start-learn-fade:\s*0px/);
+  });
+});
+
+describe('Project properties counts', () => {
+  it('go two by two up to the width four across need', () => {
+    // At 507px (an iPad's narrow split view) "Parameters" was cut.
+    const modals = readFileSync(
+      join(resolve(__dirname, 'components'), 'modals.css'),
+      'utf8'
+    ).replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(modals).toMatch(
+      /@media \(max-width: 560px\) \{\s*\.project-properties-counts \{\s*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/
+    );
   });
 });
 

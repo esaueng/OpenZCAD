@@ -1,5 +1,12 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, GitBranch, GitCompare, History, Pencil } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  Ellipsis,
+  Eye,
+  GitBranch,
+  GitCompare,
+  History,
+  Pencil
+} from 'lucide-react';
 import {
   MAX_CHECKPOINT_NAME_LENGTH,
   checkpointLabel,
@@ -13,6 +20,9 @@ import {
   loadCheckpointThumbnails,
   onCheckpointThumbnailsChanged
 } from '../../lib/checkpointThumbnails';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useInCompactShell } from '../compact/compactSlots';
+import { useRowMenu, type RowMenuItem } from '../useRowMenu';
 import type { ModelPanelSource } from './modelPanelProps';
 
 /**
@@ -208,7 +218,8 @@ export type RevisionsPanelProps = Pick<
    * Where every save point is stored, said once above the list when all of
    * them are stored alike, instead of on each row (the compact sheet's
    * timeline: "This device" on every row, owner design review N9). A row
-   * stored elsewhere still says so on its own row.
+   * stored elsewhere still says so on its own row. Without it, a list stored
+   * only here says nothing while signed out: there is nowhere else.
    */
   syncOnce?: boolean;
 };
@@ -282,7 +293,18 @@ export function RevisionsPanel({
   // The row a press opened: its details and labelled actions show without
   // hover (design review I82, I87).
   const [openId, setOpenId] = useState<string | null>(null);
+  const openRowRef = useRef<HTMLDivElement>(null);
+  // Opened near the foot of the list, a row grew past it.
+  useEffect(() => {
+    if (openId) openRowRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [openId]);
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const rowMenu = useRowMenu();
+  // Under a finger in the regular layout a row has one More button; the
+  // sheet opens its rows instead.
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
+  const inCompactShell = useInCompactShell();
+  const actionsInMenu = coarsePointer && !inCompactShell;
   if (visibleCheckpoints.length === 0) {
     return (
       <p className="muted sidebar-hint">
@@ -301,6 +323,9 @@ export function RevisionsPanel({
   // Said once above the list only where it is the same for every row.
   const sharedSync = syncOnce && syncs.size === 1 ? [...syncs][0]! : null;
   const syncNote = sharedSync === null ? null : revisionSyncNote(sharedSync);
+  // Signed in, it is news: these saves are not in the account.
+  const onlyHere =
+    !currentUserId && syncs.size === 1 && syncs.has('This device');
   const list = (
     <div className="revision-list">
       {[...visibleCheckpoints].reverse().map((checkpoint, index) => {
@@ -332,20 +357,72 @@ export function RevisionsPanel({
         const meta = [
           editor ? { className: 'revision-editor', text: editor } : null,
           device ? { className: 'revision-device', text: device } : null,
-          syncNote === null
+          syncNote === null && !onlyHere
             ? {
                 className: 'revision-sync',
                 text: revisionSync(onDevice, inAccount)
               }
             : null
         ].filter((part) => part !== null);
+        const canPreview =
+          stored && !isCurrent && !!onPreviewCheckpoint && !previewing;
+        const canCompare = stored && canonical && !!onCompareCheckpoint;
+        const canRename = canonical && !!onRenameCheckpoint && !renaming;
+        const menuItems: RowMenuItem[] = [];
+        if (canPreview)
+          menuItems.push({
+            id: 'preview',
+            label: 'Preview',
+            icon: <Eye size={14} />,
+            run: () => onPreviewCheckpoint(checkpoint)
+          });
+        if (stored && !isCurrent)
+          menuItems.push({
+            id: 'restore',
+            label: 'Restore',
+            icon: <History size={14} />,
+            run: () => onRestoreCheckpoint(checkpoint)
+          });
+        if (stored)
+          menuItems.push({
+            id: 'branch',
+            label: 'Branch into a new project',
+            icon: <GitBranch size={14} />,
+            run: () => onBranchCheckpoint(checkpoint)
+          });
+        if (canCompare)
+          menuItems.push({
+            id: 'compare',
+            label: 'Compare…',
+            icon: <GitCompare size={14} />,
+            run: () => onCompareCheckpoint(checkpoint)
+          });
+        if (canRename)
+          menuItems.push({
+            id: 'rename',
+            label: 'Rename',
+            icon: <Pencil size={14} />,
+            section: true,
+            run: () => setRenamingId(checkpoint.checkpointId)
+          });
+        const menu = {
+          id: checkpoint.checkpointId,
+          heading: label,
+          items: menuItems
+        };
         return (
           <div
             key={checkpoint.checkpointId}
+            ref={open ? openRowRef : null}
+            onContextMenu={(event) => rowMenu.openAt(event, menu)}
             className={`revision-row${index === 0 ? ' latest' : ''}${open ? ' is-open' : ''}${previewing ? ' is-previewing' : ''}`}
             onClick={(event) => {
               // A press anywhere on the row opens it; its own buttons act.
-              if ((event.target as HTMLElement).closest('.revision-action'))
+              if (
+                (event.target as HTMLElement).closest(
+                  '.revision-action, .row-more'
+                )
+              )
                 return;
               setOpenId(open ? null : checkpoint.checkpointId);
             }}
@@ -370,40 +447,56 @@ export function RevisionsPanel({
             <small className="revision-time mono">
               {revisionTime(checkpoint.createdAt)}
             </small>
+            {actionsInMenu && menuItems.length > 0 && (
+              <button
+                type="button"
+                className="row-more"
+                aria-label={`More actions for ${label}`}
+                aria-haspopup="menu"
+                aria-expanded={rowMenu.openId === checkpoint.checkpointId}
+                onClick={(event) =>
+                  rowMenu.openBelow(event.currentTarget, menu)
+                }
+              >
+                <Ellipsis size={16} aria-hidden="true" />
+              </button>
+            )}
             {stored ? (
-              <span className="revision-actions">
-                {!isCurrent && onPreviewCheckpoint && !previewing && (
+              actionsInMenu ? null : (
+                <span className="revision-actions">
+                  {canPreview && (
+                    <button
+                      type="button"
+                      className="revision-action"
+                      aria-label={`Preview ${label}`}
+                      onClick={() => onPreviewCheckpoint(checkpoint)}
+                    >
+                      <Eye size={12} aria-hidden="true" />
+                      <span>Preview</span>
+                    </button>
+                  )}
+                  {!isCurrent && (
+                    <button
+                      type="button"
+                      className="revision-action"
+                      aria-label={`Restore ${label}`}
+                      onClick={() => onRestoreCheckpoint(checkpoint)}
+                    >
+                      <History size={12} aria-hidden="true" />
+                      <span>Restore</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="revision-action"
-                    aria-label={`Preview ${label}`}
-                    onClick={() => onPreviewCheckpoint(checkpoint)}
+                    aria-label={`Branch ${label} into a new project`}
+                    onClick={() => onBranchCheckpoint(checkpoint)}
                   >
-                    <Eye size={12} aria-hidden="true" />
-                    <span>Preview</span>
+                    <GitBranch size={12} aria-hidden="true" />
+                    <span>Branch</span>
                   </button>
-                )}
-                {!isCurrent && (
-                  <button
-                    type="button"
-                    className="revision-action"
-                    aria-label={`Restore ${label}`}
-                    onClick={() => onRestoreCheckpoint(checkpoint)}
-                  >
-                    <History size={12} aria-hidden="true" />
-                    <span>Restore</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="revision-action"
-                  aria-label={`Branch ${label} into a new project`}
-                  onClick={() => onBranchCheckpoint(checkpoint)}
-                >
-                  <GitBranch size={12} aria-hidden="true" />
-                  <span>Branch</span>
-                </button>
-              </span>
+                </span>
+              )
             ) : (
               // Retention drops stored documents while the checkpoints
               // naming them stay in the document, so some rows are a
@@ -448,7 +541,7 @@ export function RevisionsPanel({
                     : '. Model no longer stored, so it can’t be restored or branched.'}
                 </p>
                 <span className="revision-detail-actions">
-                  {stored && canonical && onCompareCheckpoint ? (
+                  {canCompare ? (
                     <button
                       type="button"
                       className="revision-action"
@@ -459,7 +552,7 @@ export function RevisionsPanel({
                       <span>Compare</span>
                     </button>
                   ) : null}
-                  {canonical && onRenameCheckpoint && !renaming ? (
+                  {canRename ? (
                     <button
                       type="button"
                       className="revision-action"
@@ -487,6 +580,7 @@ export function RevisionsPanel({
         <p className="revision-sync-note">{syncNote}</p>
       )}
       {list}
+      {rowMenu.menu}
     </>
   );
 }

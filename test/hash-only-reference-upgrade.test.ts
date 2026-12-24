@@ -173,7 +173,12 @@ describe('hash-only picks are upgraded to lineage references', () => {
       const stored = hashOnlySelections(pick.data);
       expect(stored).toHaveLength(1);
       expect(fragileSelectionSteps(document)).toEqual([
-        { featureId: pick.featureId, featureName: 'Pick', count: 1 }
+        {
+          featureId: pick.featureId,
+          nodeId: pick.id,
+          featureName: 'Pick',
+          count: 1
+        }
       ]);
 
       // The hash-only pick does not survive the resize: this is the defect.

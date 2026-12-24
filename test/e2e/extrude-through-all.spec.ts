@@ -187,8 +187,32 @@ test(
     await page.keyboard.press('e');
     const bar = extrudeBar(page);
     await chooseInPlaceOption(page, 'Extrude', 'Operation', 'Cut');
+    // Both extents preview before Done. The preview used to refuse them as
+    // "available for a cut or an add only", with Cut chosen, while Done built
+    // the very same cut.
+    const state = bar.locator('.in-place-command-state');
+    const options = bar.locator('details.in-place-command-options summary');
+    await chooseInPlaceOption(page, 'Extrude', 'Extent', 'Up to next');
+    await options.first().click();
+    await bar.getByRole('button', { name: 'Reverse direction' }).click();
+    await expect(state).toHaveText('Preview', { timeout: 30_000 });
+    await options.first().click();
     await chooseInPlaceOption(page, 'Extrude', 'Extent', 'Through all');
+    // The wrong way is refused in plain words. Why? opens over Options, which
+    // it closes: under them it was pressed and nothing showed.
+    await options.first().click();
+    const why = bar.locator('.in-place-command-why');
+    await expect(bar).toContainText(
+      'There is no body to go through on this side of the sketch. Try the other direction.',
+      { timeout: 30_000 }
+    );
+    await bar.getByText('Why?', { exact: true }).click();
+    await expect(why).toContainText('Technical details');
+    await expect(why).toContainText('Through-all has no target');
+    await expect(bar.getByRole('radiogroup', { name: 'Extent' })).toBeHidden();
     await chooseInPlaceOption(page, 'Extrude', 'Direction', 'Reverse');
+    await expect(why).toHaveCount(0);
+    await expect(state).toHaveText('Preview', { timeout: 30_000 });
     // No distance was typed: through all needs none.
     await bar.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByRole('contentinfo')).toContainText(

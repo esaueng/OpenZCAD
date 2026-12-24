@@ -96,6 +96,21 @@ const SEGMENTED = [
     track: 'tool-card-submode',
     item: '.tool-card-submode'
   },
+  {
+    file: 'components/SectionToolbox.tsx',
+    track: 'rail-section-planes',
+    item: '.rail-section-plane'
+  },
+  {
+    file: 'components/ExportDialog.tsx',
+    track: 'export-dialog-presets',
+    item: '.export-dialog-presets'
+  },
+  {
+    file: 'components/ImageExportDialog.tsx',
+    track: 'export-dialog-presets',
+    item: '.export-dialog-presets'
+  },
   // The File menu's and the phone project sheet's Units: an outline stood
   // for the chosen unit (N6).
   {
@@ -129,6 +144,122 @@ const COMPACT_ON = [
   ".compact-menu-row[aria-pressed='true']"
 ] as const;
 
+/** Each host of an on/off switch, and the class it was painted under. */
+const SWITCHES = [
+  ['components/settingsControls.tsx', '.settings-toggle'],
+  ['components/SectionToolbox.tsx', '.rail-section-switch'],
+  ['components/ParameterRows.tsx', '.param-toggle'],
+  ['components/compact/CompactTweakTray.tsx', '.compact-tweak-switch'],
+  ['components/ShareLinkCard.tsx', '.share-link-switch']
+] as const;
+
+describe('shared switch, fields and menus', () => {
+  const css = readFileSync(join(components, 'primitives.css'), 'utf8');
+
+  it.each(SWITCHES)('%s renders the shared switch', (file, host) => {
+    // Five switches had five tracks: one an outline with its knob drawn by a
+    // border, one the accent-dim tint, one with the words On and Off.
+    expect(readFileSync(resolve(src, file), 'utf8')).toMatch(/\boz-switch\b/);
+    const painted = sheets.flatMap(({ name, css: sheet }) =>
+      name === 'primitives.css'
+        ? []
+        : rules(sheet)
+            .filter(
+              ({ selector, body }) =>
+                new RegExp(`\\${host}(?![\\w-])`).test(selector) &&
+                /(^|;)\s*(background|border-radius)/.test(body)
+            )
+            .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(painted).toEqual([]);
+  });
+
+  it('rings and dims the switch from its own rule', () => {
+    const body = (selector: string) =>
+      rules(css).find((rule) => rule.selector === selector)?.body ?? '';
+    expect(
+      body('.oz-switch:focus-visible, input:focus-visible + .oz-switch')
+    ).toMatch(/outline:\s*2px solid var\(--color-accent\)/);
+    expect(body('.oz-switch:disabled, input:disabled + .oz-switch')).toMatch(
+      /opacity:\s*var\(--opacity-disabled\)/
+    );
+  });
+
+  it('takes the field edge whole, which is a border and not a colour', () => {
+    // `1px solid var(--field-border)` is invalid: the field lost its edge.
+    const broken = sheets.flatMap(({ name, css }) =>
+      [
+        ...css.matchAll(
+          /(?:solid|dashed|border(?:-\w+)?-color:)\s*var\(--field-border\)/g
+        )
+      ].map(([found]) => `${name}: ${found}`)
+    );
+    expect(broken).toEqual([]);
+    // The two boxes that spelled their own look: a value in a tool's
+    // options, and the section's cut position.
+    for (const host of [
+      '.in-place-params-grid.is-compact > .in-place-param-value:not(.is-vector)',
+      '.rail-section-value'
+    ]) {
+      const body = sheets
+        .flatMap(({ css }) => rules(css))
+        .find(({ selector }) => selector === host)?.body;
+      expect(body).toMatch(/background:\s*var\(--field-bg\)/);
+      expect(body).toMatch(/border:\s*var\(--field-border\)/);
+    }
+  });
+
+  it('never lets a host paint over a menu’s chevron', () => {
+    // The chevron is a background image: a host's `background` shorthand
+    // drops it (the phone's section plane read as a plain button). A host
+    // tints with `background-color`.
+    const menus = new Set(
+      walk(components.replace(/styles.components$/, 'components')).flatMap(
+        (path) =>
+          [
+            ...readFileSync(path, 'utf8').matchAll(
+              /<select\b[^>]*?className="([\w-]+)"/g
+            )
+          ].map((match) => match[1]!)
+      )
+    );
+    expect(menus).toContain('inspect-section-plane');
+    const covered = sheets.flatMap(({ name, css: sheet }) =>
+      name === 'primitives.css'
+        ? []
+        : rules(sheet)
+            .filter(
+              ({ selector, body }) =>
+                selector
+                  .split(',')
+                  .some(
+                    (part) =>
+                      /(^|[\s>])select(?![\w-])[^\s>]*$/.test(part.trim()) ||
+                      [...menus].some((menu) =>
+                        new RegExp(`\\.${menu}(?![\\w-])[^\\s>]*$`).test(
+                          part.trim()
+                        )
+                      )
+                  ) && /(^|;)\s*background\s*:/.test(body)
+            )
+            .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(covered).toEqual([]);
+  });
+
+  it('draws the chevron of every menu once', () => {
+    const drawn = sheets.flatMap(({ name, css: sheet }) =>
+      rules(sheet)
+        .filter(({ body }) => /--select-chevron|appearance:\s*auto/.test(body))
+        .map(({ selector }) => `${name}: ${selector}`)
+    );
+    expect(drawn.every((entry) => entry.startsWith('primitives.css'))).toBe(
+      true
+    );
+    expect(drawn.length).toBeGreaterThan(0);
+  });
+});
+
 describe('shared segmented control', () => {
   it.each(SEGMENTED)('$file renders the shared track and items', (host) => {
     const source = readFileSync(join(src, host.file), 'utf8');
@@ -142,7 +273,7 @@ describe('shared segmented control', () => {
     // (the sources are Prettier-formatted).
     const lines = source.split('\n');
     const at = lines.findIndex((line) =>
-      new RegExp(`\\b${host.track}\\b`).test(line)
+      new RegExp(`\\b${host.track}(?![\\w-])`).test(line)
     );
     let open = at;
     while (open > 0 && !/<(div|span)\b/.test(lines[open]!)) open -= 1;
@@ -168,13 +299,17 @@ describe('shared segmented control', () => {
     const selected =
       /(\[aria-(pressed|selected|checked)='true'\]|:checked|\.(is-)?active\b)/;
     const repainted = sheets
-      .filter(({ name }) => name !== 'primitives.css')
+      // pressed.css names the selected states only to leave them alone.
+      .filter(({ name }) => !['primitives.css', 'pressed.css'].includes(name))
       .flatMap(({ name, css }) =>
         rules(css)
           .filter(
             ({ selector, body }) =>
               SEGMENTED.some((host) => selector.includes(host.item)) &&
               selected.test(selector) &&
+              // An axis swatch keeps its own colour on a chosen plane, so
+              // it is ringed off the accent.
+              !selector.endsWith(' .rail-section-swatch') &&
               // Custom properties too: a host that reset the fill token
               // would erase the tint without naming a colour property.
               /(^|;)\s*(color|background(-color)?|box-shadow|border-color|--[\w-]+)\s*:/.test(
@@ -1164,6 +1299,37 @@ describe('selected list rows', () => {
     expect(edge?.body).toMatch(/box-shadow:\s*none/);
   });
 
+  it('draws a kept reading’s actions in the on-accent where they lose their card', () => {
+    // The strip keeps the panel's ground on a chosen row, so the accent's
+    // rules leave it out. Touch lays it flat on the row: panel-grey icons on
+    // the accent read 1.1:1 in both themes.
+    const ruleOf = (name: string, selector: RegExp) =>
+      sheets
+        .filter((entry) => entry.name === name)
+        .flatMap(({ css }) => rules(css))
+        .filter((entry) => selector.test(entry.selector));
+    for (const name of ['compact-shell.css', 'touch-targets.css']) {
+      const flat = ruleOf(name, /(?:^|\s)\.measurement-row-actions$/);
+      expect(flat.some(({ body }) => /background:\s*none/.test(body))).toBe(
+        true
+      );
+      expect(
+        flat.find(({ selector }) =>
+          selector.includes('.measurement-row.active')
+        )?.body
+      ).toMatch(/color:\s*var\(--color-on-accent\)/);
+      expect(
+        ruleOf(
+          name,
+          /\.measurement-row\.active \.measurement-row-actions button:focus-visible$/
+        )[0]?.body
+      ).toMatch(/outline-color:\s*currentcolor/);
+    }
+    expect(
+      ruleOf('view-mode.css', /^\.measurement-row-actions button$/)[0]?.body
+    ).toMatch(/color:\s*inherit/);
+  });
+
   it('rings an inverted toggle in the accent, inside it', () => {
     // An on-accent ring on the on-accent ground read 1:1.
     const ring = onRule((selector) =>
@@ -1198,60 +1364,30 @@ describe('selected list rows', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('gives a quieter label the full on-accent under a hover wash', () => {
-    // 80% on-accent on the 16% wash read 3.5:1 (light) and 4.1:1 (dark).
-    const dim = onRule((selector) =>
-      /:is\(\.consumed, \.suppressed, \.paused, \.hidden-body, \.is-sketch\)\s*:is\(\.feature-name/.test(
-        selector
-      )
-    )!;
-    // Each part read as the markup meets it: the chosen row, its
-    // out-of-build state, the hovered or open control, the label. An extra
-    // class on any of them would stop it matching the real rows.
-    const HOVERED =
-      /^:is\((.*)\):is\((.*)\)\s*:is\((.*)\):is\((.*)\)\s*:is\((.*)\)$/;
-    const restore = onRules.find(
-      ({ selector }) =>
-        HOVERED.test(parts(selector)[0]!) &&
-        /\.view-mode-rail-label/.test(selector)
+  it('washes the controls in a chosen row, never its name', () => {
+    // The name is the row: washed under the pointer, or while the row it
+    // opens was open, it was a second, paler box ending part way across.
+    const wash = onRule((selector) =>
+      /:is\(:hover, \[aria-expanded='true'\]\)$/.test(selector)
     );
-    expect(restore?.body).toMatch(/color:\s*var\(--color-on-accent\)/);
-    const [regular, compact, ...rest] = parts(restore!.selector);
-    expect(rest).toEqual([]);
-    const [hosts, states, controls, open, labels] = HOVERED.exec(regular!)!
-      .slice(1)
-      .map((list) => parts(list).sort());
-    expect(hosts).toEqual(
-      [
-        '.feature-row.selected',
-        '.object-row.selected',
-        '.body-row.selected',
-        '.history-timeline .feature-row.selected',
-        '.history-timeline .feature-row.in-batch',
-        '.view-mode-rail-row.selected',
-        '.start-tile-grid.is-list .start-tile-project.is-selected'
-      ].sort()
+    expect(wash?.body).toMatch(
+      /background:\s*color-mix\(in srgb, var\(--color-on-accent\) 16%/
     );
-    expect(states).toEqual(
-      [
-        '.consumed',
-        '.suppressed',
-        '.paused',
-        '.hidden-body',
-        '.is-sketch'
-      ].sort()
-    );
-    expect(controls).toEqual(["[role='button']", 'button', 'summary']);
-    expect(open).toEqual([':hover', "[aria-expanded='true']"]);
-    expect(labels).toEqual(
-      ['.feature-name', '.history-row-value', '.view-mode-rail-label'].sort()
-    );
-    expect(compact).toBe(
-      ".compact-row:is(.is-suppressed, .is-paused) :is(.compact-row.is-selected .compact-row-face) :is(button, summary, [role='button']):is(:hover, [aria-expanded='true']) :is(.compact-row-name, .compact-row-value)"
-    );
-    expect(
-      compare(specificity(regular!), specificity(parts(dim.selector)[0]!))
-    ).toBeGreaterThan(0);
+    const left = parts(/:not\((.*)\):is\(:hover/.exec(wash!.selector)![1]!);
+    // Each is the button that holds its row's label, so the quieter
+    // on-accent of a step out of the build (80%) never sits on the wash,
+    // where it read 3.5:1 (light) and 4.1:1 (dark).
+    for (const name of [
+      '.feature-row-main',
+      '.body-row-main',
+      '.assembly-row-main',
+      '.measurement-row-main',
+      '.view-mode-rail-name',
+      '.assembly-study-select',
+      '.motion-track-name',
+      '.compact-row-main'
+    ])
+      expect(left).toContain(name);
   });
 
   it('shows a chosen History step at full strength at once', () => {
@@ -1300,8 +1436,8 @@ describe('selected list rows', () => {
   });
 
   it('marks a rolled-back step on the phone in shape, not colour alone', () => {
-    // Its status is spoken only; on a chosen row's hover the dim colour is
-    // gone, so the lean has to carry it, as a suppressed step's strike does.
+    // Its status is spoken only, so the lean has to carry it, as a
+    // suppressed step's strike does.
     const css = rules(
       readFileSync(join(components, 'compact-shell.css'), 'utf8')
     );
@@ -1477,7 +1613,6 @@ describe('selected list rows', () => {
         ".plane-chip[aria-pressed='true']",
         "[aria-pressed='true']"
       ],
-      ['modals.css', '.export-dialog-presets button.active', '.active'],
       // A class, not `:has(input:checked)` (W01 has-invalidation scope);
       // `label` keeps the weight the `:has()` gave it.
       [
@@ -1761,9 +1896,8 @@ describe('selected list rows', () => {
                     (part) =>
                       /\.secondary(?![\w-])/.test(part) &&
                       !part.includes("[aria-pressed='true']") &&
-                      // A dialog holds no pressed secondary: its toggles
-                      // (export presets, the link mode) are other controls.
-                      !part.startsWith('.modal-backdrop') &&
+                      // A dialog's footer holds no pressed secondary.
+                      !part.startsWith('.oz-dialog-footer') &&
                       compare(specificity(part), limit) >= 0
                   )
                   .map((part) => `${name}: ${part}`)
@@ -2386,7 +2520,7 @@ describe('step chip (U13 owner decision 7)', () => {
       readFileSync(join(components, 'compact-shell.css'), 'utf8')
     ).find(({ selector }) => selector === '.compact-step-chip');
     expect(phone?.body).toMatch(/padding:\s*6px 12px/);
-    expect(phone?.body).toMatch(/font-size:\s*15px/);
+    expect(phone?.body).toMatch(/font-size:\s*var\(--fs-sm\)/);
   });
 });
 
@@ -2467,7 +2601,43 @@ describe('toast (U13 owner decision 8)', () => {
     expect(undo).toMatch(/box-shadow:\s*none/);
   });
 
-  it('keeps the stage card to one line at every width until Why? opens it', () => {
+  it('takes the unseen close out of the line where a pointer hovers', () => {
+    // At rest it kept 30px of every line for a button nobody saw, and a card
+    // without one stood off-centre in its padding.
+    expect(body('.oz-toast')).toMatch(/padding:\s*0 10px/);
+    const hover = primCss.slice(
+      primCss.indexOf(
+        '@media (hover: hover) and (pointer: fine) {\n  .oz-toast-close:where('
+      )
+    );
+    const block = hover.slice(0, hover.indexOf('\n}\n'));
+    expect(block).toMatch(
+      /\.oz-toast-close:where\(:not\(\[data-shell='compact'\] \*\)\) \{[^}]*position:\s*absolute/
+    );
+    const column = rules(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    expect(
+      column.find(({ selector }) => selector === '.workspace-toast-pill')?.body
+    ).toMatch(/position:\s*relative/);
+  });
+
+  it('wraps a line its lane cannot hold past 960px, a refusal that Why? opens aside, and lifts the rows above', () => {
+    const css = strip(
+      readFileSync(join(components, 'workspace-column.css'), 'utf8')
+    );
+    expect(css).toMatch(
+      /@media \(min-width: 961px\) \{\s*\.app-shell:not\(\[data-shell='compact'\]\)\s+\.workspace-toast:is\(:not\(\.is-refusal\), \.has-reason\)\s+\.workspace-toast-pill\s+\.workspace-toast-body\s*> span:not\(\.workspace-toast-more\) \{[^}]*white-space:\s*normal/
+    );
+    const stage = strip(
+      readFileSync(join(components, 'quiet-stage.css'), 'utf8')
+    );
+    expect(stage).toMatch(
+      /\.viewer-area:has\(\.workspace-toast:not\(\.hidden\)\) \.toast \{\s*--lane-status:\s*max\(\s*40px,\s*calc\(var\(--workspace-status-live-h, 28px\) \+ 12px\)\s*\)/
+    );
+  });
+
+  it('keeps the stage card to one line up to 960px until Why? opens it', () => {
     // A phone wraps a bare status line (quiet-stage.css, max-width 720px);
     // wrapped in the card at 360 × 640 it stood over the instrument rail's
     // foot. The card's own rule is top level and outranks that one.

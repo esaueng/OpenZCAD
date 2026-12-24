@@ -16,6 +16,12 @@ import {
 import type { ReferenceImageUpdateInput } from '@openzcad/document-core';
 import { CardHeader } from '../CardHeader';
 import { PanelOverflow } from '../PanelOverflow';
+import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  readTypedExpression,
+  readTypedNumber
+} from '../../lib/typedNumber';
 import { PLANE_LABELS } from '../../lib/model';
 import {
   contentInsetsOf,
@@ -106,12 +112,8 @@ function persistedPlacementKey(image: ReferenceImage): string {
 }
 
 function finite(text: string, bound = MAX_REFERENCE_IMAGE_EXTENT) {
-  const value = Number(text.trim());
-  return text.trim() !== '' &&
-    Number.isFinite(value) &&
-    Math.abs(value) <= bound
-    ? value
-    : null;
+  const typed = readTypedNumber(text);
+  return typed.ok && Math.abs(typed.value) <= bound ? typed.value : null;
 }
 
 export function ReferenceImageWorkspaceCard({
@@ -149,22 +151,34 @@ export function ReferenceImageWorkspaceCard({
   const offset = finite(text.offset);
   const rotation = finite(text.rotation, 360);
   const width = finite(text.width);
+  // A comma that could be read two ways says so itself.
+  const unclear = [
+    text.u,
+    text.v,
+    ...(plane.type === 'canonical' ? [text.offset] : []),
+    text.rotation,
+    text.width
+  ]
+    .map(readTypedExpression)
+    .find((reading) => !reading.ok);
   const problem =
     name.length === 0
       ? 'Name the image.'
       : name.length > MAX_REFERENCE_IMAGE_NAME_LENGTH
         ? `Use at most ${MAX_REFERENCE_IMAGE_NAME_LENGTH} characters.`
-        : u === null || v === null
-          ? 'Position needs two numbers.'
-          : // Only a principal plane has an offset: a hidden field left
-            // invalid there must not block an image on a datum or face.
-            plane.type === 'canonical' && offset === null
-            ? 'Offset needs a number.'
-            : rotation === null
-              ? 'Rotation must be between −360° and 360°.'
-              : width === null || width <= 0
-                ? 'Width must be a positive number.'
-                : null;
+        : unclear && !unclear.ok
+          ? unclear.reason
+          : u === null || v === null
+            ? 'Position needs two numbers.'
+            : // Only a principal plane has an offset: a hidden field left
+              // invalid there must not block an image on a datum or face.
+              plane.type === 'canonical' && offset === null
+              ? 'Offset needs a number.'
+              : rotation === null
+                ? 'Rotation must be between −360° and 360°.'
+                : width === null || width <= 0
+                  ? 'Width must be a positive number.'
+                  : null;
 
   const placed: ReferenceImagePlane =
     plane.type === 'canonical' && offset !== null
@@ -350,7 +364,8 @@ export function ReferenceImageWorkspaceCard({
             <label className="field">
               <span>{`Offset (${units})`}</span>
               <input
-                inputMode="decimal"
+                inputMode={numberKeyboard({})}
+                {...EXPRESSION_FIELD_PROPS}
                 value={text.offset}
                 onChange={(event) =>
                   setText({ ...text, offset: event.target.value })
@@ -361,7 +376,8 @@ export function ReferenceImageWorkspaceCard({
           <label className="field">
             <span>{`Position U (${units})`}</span>
             <input
-              inputMode="decimal"
+              inputMode={numberKeyboard({})}
+              {...EXPRESSION_FIELD_PROPS}
               value={text.u}
               onChange={(event) => setText({ ...text, u: event.target.value })}
             />
@@ -369,7 +385,8 @@ export function ReferenceImageWorkspaceCard({
           <label className="field">
             <span>{`Position V (${units})`}</span>
             <input
-              inputMode="decimal"
+              inputMode={numberKeyboard({})}
+              {...EXPRESSION_FIELD_PROPS}
               value={text.v}
               onChange={(event) => setText({ ...text, v: event.target.value })}
             />
@@ -377,7 +394,8 @@ export function ReferenceImageWorkspaceCard({
           <label className="field">
             <span>Rotation (°)</span>
             <input
-              inputMode="decimal"
+              inputMode={numberKeyboard({})}
+              {...EXPRESSION_FIELD_PROPS}
               value={text.rotation}
               onChange={(event) =>
                 setText({ ...text, rotation: event.target.value })
@@ -387,7 +405,8 @@ export function ReferenceImageWorkspaceCard({
           <label className="field">
             <span>{`Width (${units})`}</span>
             <input
-              inputMode="decimal"
+              inputMode={numberKeyboard({ min: 0 })}
+              {...EXPRESSION_FIELD_PROPS}
               value={text.width}
               onChange={(event) =>
                 setText({ ...text, width: event.target.value })
@@ -519,7 +538,8 @@ function TwoPointScale({
     };
   }, [open, location]);
 
-  const known = Number(distance.trim());
+  const typed = readTypedNumber(distance);
+  const known = typed.ok ? typed.value : Number.NaN;
   const width =
     points.length === 2 && distance.trim() !== ''
       ? calibratedReferenceImageWidth(image, points[0]!, points[1]!, known)
@@ -606,7 +626,8 @@ function TwoPointScale({
           <label className="field">
             <span>{`Known distance (${units})`}</span>
             <input
-              inputMode="decimal"
+              inputMode={numberKeyboard({ min: 0 })}
+              {...EXPRESSION_FIELD_PROPS}
               value={distance}
               disabled={points.length < 2}
               onChange={(event) => setDistance(event.target.value)}

@@ -104,6 +104,19 @@ describe('SelectionRail', () => {
     expect(onVerb).toHaveBeenCalledWith('tool:hole');
   });
 
+  it('lights the running command’s verb alone, the others stepped back', () => {
+    render(
+      <SelectionRail summary="1 face" content={content()} running="tool:hole" />
+    );
+    const hole = screen.getByRole('button', { name: 'Selection: Hole' });
+    const offset = screen.getByRole('button', { name: 'Selection: Offset' });
+    expect(hole).toHaveAttribute('aria-pressed', 'true');
+    expect(offset).toHaveAttribute('aria-pressed', 'false');
+    expect(offset).toHaveClass('is-dim');
+    // Still there to change to.
+    expect(offset).toHaveAttribute('aria-disabled', 'false');
+  });
+
   it('shows every verb, with no fold to open', () => {
     const verbs = (
       [

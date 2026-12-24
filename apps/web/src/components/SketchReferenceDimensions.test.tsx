@@ -493,7 +493,7 @@ describe('S02-D shape centre and legacy shape targets', () => {
       target: { value: JSON.stringify(corner) }
     });
     expect(
-      screen.getAllByRole('option', { name: 'Rectangle 1 · Centre' })
+      screen.getAllByRole('option', { name: 'Rectangle 1 · Center' })
     ).toHaveLength(2);
     expect(screen.getByRole('status').textContent).toBe(
       `Measured: ${Math.hypot(10, 6).toFixed(3).replace(/0+$/, '')} mm`

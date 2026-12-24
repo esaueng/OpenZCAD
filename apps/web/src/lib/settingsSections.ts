@@ -26,6 +26,24 @@ export const REMAPPABLE_REFERENCE_SEARCH_TERMS =
   );
 
 /**
+ * What the key editor under Controls is found by: every remappable command by
+ * name, so "fillet" finds where to give Fillet a key, and the words people
+ * use for remapping.
+ */
+const KEYBOARD_EDITOR_SEARCH_TERMS = [
+  'shortcuts',
+  'keyboard',
+  ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
+  ...KEYMAP_COMMANDS.map((command) => command.label),
+  'remap',
+  'keymap',
+  'key binding',
+  'hotkey',
+  'customize shortcuts',
+  'Reset all shortcuts'
+];
+
+/**
  * The rest of the reference: the fixed keys and the pointer, which Settings
  * folds under Controls' "3D mouse and key reference". With
  * `REMAPPABLE_REFERENCE_SEARCH_TERMS` it covers every
@@ -100,6 +118,11 @@ export interface SettingsFoldMeta {
    * fixed keys). They find the section like its own `searchTerms` do.
    */
   searchTerms?: readonly string[];
+  /**
+   * For a group that folds only on some pages: drawn closed when this holds.
+   * What it holds is then only here, so its words win over the section's.
+   */
+  foldedWhen?(context: SettingRowContext): boolean;
 }
 
 /** Where a search lands inside a closed group: the group, and its row. */
@@ -130,6 +153,13 @@ export interface SettingRowContext {
    * leaves the row out. Left out, a device that can.
    */
   pencilAvailable?: boolean;
+  /**
+   * Whether this device has a touch screen (Controls' "Undo with two
+   * fingers" and the Pencil row). Left out, a device that has one.
+   */
+  touchAvailable?: boolean;
+  /** Controls folds its key editor (the touch-first phone page). */
+  keyboardFolded?: boolean;
 }
 
 type AssistantRowChoice = SettingRowContext['assistant'];
@@ -265,12 +295,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     ],
     // No iPhone takes an Apple Pencil: the phone page draws no row for it.
     shownWhen: {
-      'Only Apple Pencil draws': ({ pencilAvailable }) =>
-        pencilAvailable !== false
+      'Only Apple Pencil draws': ({ pencilAvailable, touchAvailable }) =>
+        pencilAvailable !== false && touchAvailable !== false,
+      'Undo with two fingers': ({ touchAvailable }) => touchAvailable !== false
     },
     searchTerms: [
-      'shortcuts',
-      'keyboard',
       'mouse',
       'trackpad',
       'navigation',
@@ -279,18 +308,15 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'free orbit',
       'rotate',
       'upside down',
-      ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
-      // Every remappable command by name, so "fillet" finds where to give
-      // Fillet a key, and the words people use for remapping.
-      ...KEYMAP_COMMANDS.map((command) => command.label),
-      'remap',
-      'keymap',
-      'key binding',
-      'hotkey',
-      'customize shortcuts',
-      'Reset all shortcuts'
+      ...KEYBOARD_EDITOR_SEARCH_TERMS
     ],
     folds: [
+      {
+        title: 'Keyboard shortcuts',
+        settings: [],
+        searchTerms: KEYBOARD_EDITOR_SEARCH_TERMS,
+        foldedWhen: ({ keyboardFolded }) => keyboardFolded === true
+      },
       {
         title: '3D mouse and key reference',
         settings: [
@@ -682,7 +708,9 @@ function drawnFolds(
   section: SettingsSectionMeta,
   context?: SettingRowContext
 ): readonly SettingsFoldMeta[] {
-  const folds = section.folds ?? [];
+  const folds = (section.folds ?? []).filter(
+    (fold) => !fold.foldedWhen || (context && fold.foldedWhen(context))
+  );
   if (!context) return folds;
   const shown = shownSettingTitles(section, context);
   return folds.filter(
@@ -736,6 +764,10 @@ export function settingsFoldForQuery(
   const titles = shownSettingTitles(section, context).filter(has);
   const first = titles[0];
   if (first === undefined) {
+    const closed = drawnFolds(section, context).find(
+      (fold) => fold.foldedWhen && foldSearchTerms(fold).some(has)
+    );
+    if (closed) return { fold: closed.title, title: null };
     const own = [section.label, section.detail, ...(section.searchTerms ?? [])];
     if (own.some(has)) return null;
     const fold = drawnFolds(section, context).find((candidate) =>
@@ -802,5 +834,72 @@ export function compactSettingMatches(
   return found.flatMap(({ section, rows, byName, byWords }) => {
     if (rows.length > 0) return rows;
     return byName || (byWords && !anyRow) ? [{ section, title: null }] : [];
+  });
+}
+
+/** Words that only name a key or the command it runs, not a setting. */
+const KEY_REFERENCE_WORDS = new Set<string>([
+  ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
+  ...FIXED_REFERENCE_SEARCH_TERMS,
+  ...KEYMAP_COMMANDS.map((command) => command.label)
+]);
+
+/** How many of a section's matches the desktop column lists under it. */
+const LISTED_MATCHES = 5;
+
+/** What a desktop search found in one section. */
+export interface SettingsSearchMatch {
+  id: SettingsSectionId;
+  /**
+   * How well the section answers: 2 by its own name or a row's or a closed
+   * group's, 1 by its other words, 0 only by the key reference it holds.
+   */
+  rank: 0 | 1 | 2;
+  /**
+   * The rows to list under the section: settings by name, or, in Controls
+   * when no setting's name matches, the commands whose keys it edits.
+   */
+  titles: string[];
+}
+
+/**
+ * Desktop search results, one per section in the page's own order. Every
+ * section that matches stays in the column; the rank says which one to open:
+ * "snap" leads to Sketching's five snap settings, not to Controls for the
+ * snap key in its reference.
+ */
+export function settingsSearchMatches(
+  sections: readonly SettingsSectionMeta[],
+  query: string,
+  context: SettingRowContext
+): SettingsSearchMatch[] {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted) return [];
+  const has = (text: string) => text.toLowerCase().includes(wanted);
+  return sections.map((section) => {
+    // A row in plain view before one a closed group holds.
+    const folded = (title: string) =>
+      Number(settingsFoldOfSetting(section, title) !== null);
+    const rows = shownSettingTitles(section, context)
+      .filter(has)
+      .sort((left, right) => folded(left) - folded(right));
+    const byName =
+      has(section.label) ||
+      rows.length > 0 ||
+      drawnFolds(section, context).some((fold) => has(fold.title));
+    const byWords =
+      has(section.detail) ||
+      allSearchTerms(section, context).some(
+        (term) => has(term) && !KEY_REFERENCE_WORDS.has(term)
+      );
+    const titles =
+      rows.length > 0 || section.id !== 'controls'
+        ? rows
+        : KEYMAP_COMMANDS.map((command) => command.label).filter(has);
+    return {
+      id: section.id,
+      rank: byName ? 2 : byWords ? 1 : 0,
+      titles: titles.slice(0, LISTED_MATCHES)
+    };
   });
 }

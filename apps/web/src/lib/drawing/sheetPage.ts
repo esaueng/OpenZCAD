@@ -696,9 +696,9 @@ function titleBlock(
   });
   // The units dimensions print in (v70), else the document's.
   const unitLabel = {
-    mm: 'Millimetres',
-    cm: 'Centimetres',
-    m: 'Metres',
+    mm: 'Millimeters',
+    cm: 'Centimeters',
+    m: 'Meters',
     inch: 'Inches'
   }[sheet.format?.units ?? context.units];
   const projection =
@@ -2865,6 +2865,13 @@ const SECTION_ARROW_MM = 8;
 const SECTION_ARROW_HEAD_MM = 3;
 const SECTION_ARROW_HALF_WIDTH_MM = 0.9;
 export const SECTION_LABEL_MM = 5;
+/**
+ * From an arrow's line to the middle of the letter beside it: half the
+ * letter, the arrowhead's half width and a millimetre of paper. At 2 mm the
+ * arrow ran through the letter and read as struck through it.
+ */
+const SECTION_LETTER_OFFSET_MM =
+  SECTION_LABEL_MM / 2 + SECTION_ARROW_HALF_WIDTH_MM + 1;
 /** From a section view's footprint to its caption's far side. */
 const SECTION_CAPTION_GAP_MM = 7;
 
@@ -3329,10 +3336,13 @@ export function composeSectionMarks(
         strokes.push(...sectionArrow([point[0], point[1]], sight));
         // The letter beside the arrow, on the side away from the view.
         texts.push({
-          x: point[0] - inward[0] * 2 + sight[0] * (SECTION_ARROW_MM * 0.6),
+          x:
+            point[0] -
+            inward[0] * SECTION_LETTER_OFFSET_MM +
+            sight[0] * (SECTION_ARROW_MM * 0.6),
           y:
             point[1] -
-            inward[1] * 2 +
+            inward[1] * SECTION_LETTER_OFFSET_MM +
             sight[1] * (SECTION_ARROW_MM * 0.6) -
             SECTION_LABEL_MM / 2,
           sizeMm: SECTION_LABEL_MM,
@@ -3920,6 +3930,42 @@ export function fitViewsToSheet(
       }
     }))
   };
+}
+
+/**
+ * Views whose own scale keeps a layout from fitting at any sheet scale: laid
+ * out by `fit` with one more of them at the sheet's scale each time, the
+ * most enlarged first, until it fits. The sheet with those views returned to
+ * its scale, the views, and their fit; null when that is not what is wrong.
+ */
+export function fitAtSheetScale<Fit>(
+  sheet: DrawingSheet,
+  units: UnitSystem,
+  fit: (sheet: DrawingSheet) => Fit | null
+): { sheet: DrawingSheet; returned: DrawingView[]; fitted: Fit } | null {
+  // A detail's scale is its own: it has no sheet scale to return to.
+  const own = sheet.views
+    .filter((view) => view.scale !== undefined && !view.detail)
+    .sort(
+      (a, b) =>
+        viewPaperPerModelUnit(b, sheet, units) -
+        viewPaperPerModelUnit(a, sheet, units)
+    );
+  const returned: DrawingView[] = [];
+  for (const view of own) {
+    returned.push(view);
+    const next: DrawingSheet = {
+      ...sheet,
+      views: sheet.views.map((entry) => {
+        if (!returned.includes(entry)) return entry;
+        const { scale: _own, ...rest } = entry;
+        return rest;
+      })
+    };
+    const fitted = fit(next);
+    if (fitted) return { sheet: next, returned, fitted };
+  }
+  return null;
 }
 
 /**

@@ -50,6 +50,29 @@ it('announces progress, prevents double downloads, reports failure and retries',
   expect(download).toHaveBeenCalledTimes(2);
 });
 
+it('says a dismissed save saved nothing, rather than that it is ready', async () => {
+  vi.spyOn(exporter, 'downloadAllData').mockResolvedValue(null);
+  render(
+    <DataDownload
+      settings={DEFAULT_APP_SETTINGS}
+      session={null}
+      cloudFunctionsEnabled={false}
+      busy={false}
+    />
+  );
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Download all data' })
+  );
+  await waitFor(() =>
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Download cancelled. Nothing was saved.'
+    )
+  );
+  expect(
+    screen.getByRole('button', { name: 'Download all data' })
+  ).toBeEnabled();
+});
+
 it('shows every excluded project, its copy, ID and reason after a partial download', async () => {
   vi.spyOn(exporter, 'downloadAllData').mockResolvedValue({
     includedProjects: 0,

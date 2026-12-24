@@ -1,9 +1,17 @@
 import {
+  addDatumAxis,
+  addDatumPlane,
   addPrimitiveFeature,
+  addReferenceImage,
   addSketchFeature,
   createProjectDocument
 } from '@openzcad/document-core';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toUserId,
+  type ArtifactId,
+  type ProjectDocument,
+  type ReferenceImageId
+} from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
   chooseCompactMode,
@@ -208,13 +216,14 @@ async function holdRow(page: Page, row: Locator) {
 /** The action sheet's fade at rest, so its box is where it stays. */
 function settledSheet(page: Page) {
   return page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every(
-        (animation) =>
-          animation.playState !== 'running' ||
-          animation.effect?.getComputedTiming().iterations === Infinity
-      )
+    document.getAnimations().every(
+      (animation) =>
+        animation.playState !== 'running' ||
+        // Tied to a scroll, not the clock (a dialog's more-below cue): it
+        // stands where the reader scrolled and never finishes.
+        !(animation.timeline instanceof DocumentTimeline) ||
+        animation.effect?.getComputedTiming().iterations === Infinity
+    )
   );
 }
 
@@ -328,10 +337,9 @@ const panelBar = (page: Page) => page.getByRole('group', { name: 'Panels' });
 const panelButton = (page: Page, name: string) =>
   panelBar(page).getByRole('button', { name, exact: true });
 
-/** More › Panels: the first panel, History, opens in the sheet. */
-async function openPanelsFromMore(page: Page) {
-  await page.getByRole('button', { name: 'More', exact: true }).tap();
-  await sheet(page).getByRole('button', { name: 'Panels', exact: true }).tap();
+/** The panel bar's first panel, History, opens in the sheet. */
+async function openHistory(page: Page) {
+  await panelButton(page, 'History').tap();
   await expect(
     sheet(page).getByRole('tabpanel', { name: 'History' })
   ).toBeVisible();
@@ -420,10 +428,10 @@ test.describe('the compact workspace panels', () => {
         );
         await placeBox(page);
 
-        // More › Panels opens the sheet on History; the bottom panel bar
-        // switches between the panels (Diagnostics is the header's warning
+        // History opens the sheet; the bottom panel bar switches between
+        // the panels (Diagnostics is the header's warning
         // count's and the command bar's, below).
-        await openPanelsFromMore(page);
+        await openHistory(page);
         const tabs = panelBar(page);
         await expect(tabs.getByRole('button')).toHaveCount(BAR_PANELS.length);
         for (const title of BAR_PANELS) {
@@ -508,7 +516,7 @@ test.describe('the compact workspace panels', () => {
       await placeBox(page);
       await placeBox(page);
       await placeBox(page);
-      await openPanelsFromMore(page);
+      await openHistory(page);
       const rows = sheet(page).locator('.compact-row');
       await expect(rows).toHaveCount(3);
       // Scrolled to their end, the rows stay in the sheet: none shows
@@ -653,7 +661,7 @@ test.describe('the compact workspace panels', () => {
     await openCompactProject(page);
     const steps = 9;
     for (let step = 0; step < steps; step += 1) await placeBox(page);
-    await openPanelsFromMore(page);
+    await openHistory(page);
     const rows = sheet(page).locator('.compact-row');
     await expect(rows).toHaveCount(steps);
     // Scrolled by input, as a hand would (review of #2712): the list, not
@@ -761,7 +769,7 @@ test.describe('the compact workspace panels', () => {
     await page.setViewportSize({ width: 360, height: 640 });
     await openCompactProject(page);
     await placeBox(page);
-    await openPanelsFromMore(page);
+    await openHistory(page);
     await panelButton(page, 'Parameters').tap();
     const panel = sheet(page).getByRole('tabpanel', { name: 'Parameters' });
     for (const [name, expression] of [
@@ -864,7 +872,7 @@ test.describe('the compact workspace panels', () => {
     await page.setViewportSize({ width: 844, height: 390 });
     await openCompactProject(page);
     await placeBox(page);
-    await openPanelsFromMore(page);
+    await openHistory(page);
     const actions = await holdRow(
       page,
       sheet(page).locator('.compact-row').first()
@@ -889,6 +897,113 @@ test.describe('the compact workspace panels', () => {
     await remove.tap();
     await expect(actions).toHaveCount(0);
     await expect(sheet(page).locator('.compact-row')).toHaveCount(0);
+  });
+
+  test('keeps a card’s ways out on the row it is lowered to', async ({
+    page
+  }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: 320, height: 568 });
+    let document = createProjectDocument('Lowered', toUserId('user_e2e'));
+    document = addPrimitiveFeature(document, {
+      name: 'Cube',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 40, depth: 40 }
+    });
+    document = addDatumPlane(document, {
+      name: 'Mid plane',
+      definition: {
+        kind: 'offset',
+        source: { type: 'canonical', plane: 'XY', offset: 0 },
+        offset: 20
+      }
+    }).document;
+    document = addDatumAxis(document, {
+      name: 'Cube axis',
+      definition: {
+        kind: 'two-point',
+        points: [
+          { type: 'point', point: { x: 0, y: 0, z: 0 } },
+          { type: 'point', point: { x: 0, y: 0, z: 40 } }
+        ]
+      }
+    }).document;
+    document = addReferenceImage(document, {
+      image: {
+        imageId: 'rimg_plan' as ReferenceImageId,
+        name: 'Site plan',
+        contentType: 'image/png',
+        source: {
+          marker: 'openzcad-source-ref',
+          version: 1,
+          hashAlgorithm: 'sha256',
+          checksumSha256: 'c'.repeat(64),
+          logicalBytes: 10
+        },
+        artifactId: 'artifact_plan' as ArtifactId,
+        pixelWidth: 200,
+        pixelHeight: 100,
+        plane: { type: 'canonical', plane: 'XY', offset: 0 },
+        center: { u: 0, v: 0 },
+        rotationDeg: 0,
+        width: 40,
+        opacity: 0.8
+      }
+    });
+    await openCompactProject(page, document);
+    // A plane's, an axis's and a picture's actions stand in a footer with
+    // the message that answers them, a box's in the form alone: the first
+    // three were a bare title on the row.
+    for (const [panel, name, primary] of [
+      ['History', 'Mid plane', 'Apply'],
+      ['History', 'Cube axis', 'Apply'],
+      ['Objects', 'Site plan', 'Done'],
+      ['History', 'Cube', 'Apply']
+    ] as const) {
+      await panelButton(page, panel).tap();
+      await sheet(page)
+        .getByRole('tabpanel', { name: panel })
+        .getByText(name, { exact: true })
+        .tap();
+      const heading = sheet(page).getByRole('heading', { name, exact: true });
+      await expect(heading).toBeVisible();
+      await settledSheet(page);
+      // More actions in the heading is its own: a tap there opens its menu
+      // over a card that stays up. It lowered the card, and Delete could not
+      // be reached.
+      const more = sheet(page).getByLabel('More actions', { exact: true });
+      await more.tap();
+      await settledSheet(page);
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+      await expectReachable(
+        sheet(page).getByRole('button', { name: /^Delete (feature|image)$/ })
+      );
+      await more.tap();
+      // A tap on the heading lowers the card, as one on the grip does.
+      await heading.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+      await settledSheet(page);
+      const cancel = sheet(page).getByRole('button', {
+        name: 'Cancel',
+        exact: true
+      });
+      await expectReachable(cancel);
+      await expectReachable(
+        sheet(page).getByRole('button', { name: primary, exact: true })
+      );
+      // And another brings it back.
+      await heading.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+      await heading.tap();
+      await settledSheet(page);
+      await cancel.tap();
+      await expect(heading).toHaveCount(0);
+      // The panel the card was opened from comes back.
+      await expect(
+        sheet(page).getByRole('tabpanel', { name: panel })
+      ).toBeVisible();
+      await closeSheet(page);
+    }
   });
 
   test('cuts the section on a sketch’s plane from its row’s long press', async ({
@@ -916,7 +1031,7 @@ test.describe('the compact workspace panels', () => {
       '1',
       { timeout: 60_000 }
     );
-    await openPanelsFromMore(page);
+    await openHistory(page);
     const row = sheet(page).locator('.compact-row', { hasText: 'Rib sketch' });
     const actions = await holdRow(page, row);
     const item = actions.getByRole('menuitem', {
@@ -1000,7 +1115,7 @@ test.describe('the compact workspace panels', () => {
     reached('selection-filter');
 
     // A face pick: Select body takes its whole body, as a double-click does.
-    await sheet(page).getByRole('button', { name: 'Back' }).tap();
+    await sheet(page).getByRole('button', { name: 'Close sheet' }).tap();
     // The first pick's handles are up now: the tap keeps clear of them.
     center = await modelPoint(page);
     await page.touchscreen.tap(center.x, center.y);
@@ -1014,12 +1129,13 @@ test.describe('the compact workspace panels', () => {
 
     // A hold on the model: the selection's menu.
     const held = await holdFace(page, center);
-    center = held.point;
     let actions = held.actions;
     await actions.getByRole('menuitem', { name: 'Look at face' }).tap();
     await expect(actions).toHaveCount(0);
     reached('view-normal-to-face');
 
+    // The view has turned and framed the face: hold where it stands now.
+    center = await modelPoint(page);
     actions = await holdModel(page, center.x, center.y);
     await actions.getByRole('menuitem', { name: 'Isolate body' }).tap();
     await expect(actions).toHaveCount(0);

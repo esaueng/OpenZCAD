@@ -43,7 +43,48 @@ function touchBlock(css: string): string {
   return css.slice(open + 1, index - 1);
 }
 
+describe('row actions without a pointer', () => {
+  it('stand in the row, and lie over the name only where a pointer hovers', () => {
+    // Positioned for every pointer, a touch row's always-shown icons sat on
+    // the swatch and 10px above the name, which wrapped under them.
+    const css = sheet('viewport-overlays.css');
+    const hover = css.indexOf('@media (hover: hover)');
+    const resting = rule(css.slice(0, hover), '\n.row-hover-actions');
+    expect(resting).toMatch(/display:\s*flex/);
+    expect(resting).not.toMatch(/position|top|right|margin/);
+    expect(rule(css.slice(hover), '\n  .row-hover-actions')).toMatch(
+      /position:\s*absolute/
+    );
+    // And no sheet has to take the overlay back for touch.
+    expect(touchBlock(sheet('sidebar.css'))).not.toContain('row-hover-actions');
+  });
+
+  it('stay on a picked body, whose name gives way to them', () => {
+    const css = sheet('viewport-overlays.css');
+    const inUse = '.body-row:is(:hover, :has(:focus-visible), .selected)';
+    expect(css).toContain(`${inUse} .row-visibility,`);
+    expect(rule(css, `${inUse} > .body-row-main`)).toMatch(
+      /padding-inline-end:\s*78px/
+    );
+  });
+});
+
 describe('revision list', () => {
+  it('stands the mark and the rail on the middle of the name, however tall', () => {
+    // Fixed at the desktop line, the dot stood 11px above a touch name.
+    const css = sheet('revisions.css');
+    expect(rule(css, '\n.revision-row')).toMatch(/--revision-mark:\s*11px/);
+    expect(rule(css, '\n.revision-dot')).toMatch(
+      /top:\s*calc\(var\(--revision-mark\) - 3px\)/
+    );
+    expect(rule(css, '\n.revision-row:first-child::before')).toMatch(
+      /top:\s*var\(--revision-mark\)/
+    );
+    expect(sheet('compact-shell.css')).toMatch(
+      /\.revision-row \{\s*--revision-mark:\s*calc\(2px \+ var\(--compact-target\) \/ 2\)/
+    );
+  });
+
   it('gives the rows one shrinkable track, so a long name cannot widen them all', () => {
     // An implicit `auto` track sized itself to the longest nowrap reason and
     // carried every row's date and Restore/Branch out of the drawer.
@@ -52,23 +93,32 @@ describe('revision list', () => {
     );
   });
 
-  it('wraps the actions rather than drawing them over the date', () => {
+  it('keeps the date whole, and lays the actions where the text gives way to them', () => {
     // An `auto` actions track squeezed the nowrap date in a narrow panel.
     const css = sheet('revisions.css');
     expect(rule(css, '\n.revision-row')).toMatch(
-      /grid-template-columns:\s*max-content minmax\(0, 1fr\)/
+      /grid-template-columns:\s*max-content minmax\(0, 1fr\) max-content/
     );
-    expect(rule(css, '\n.revision-actions')).toMatch(/flex-wrap:\s*wrap/);
-    // Level with the first action at the compact, finger-sized height too.
-    expect(
-      rule(sheet('compact-shell.css'), '\n.compact-panel-list .revision-time')
-    ).toMatch(/line-height:\s*var\(--compact-target\)/);
+    expect(rule(css, '\n.revision-actions')).toMatch(/position:\s*absolute/);
+    // Shown over the editor and device, never drawn through them.
+    expect(css).toMatch(
+      /:is\(:hover, :focus-within\):has\(> \.revision-actions\)\s*> \.revision-meta \{\s*opacity:\s*0;/
+    );
   });
 
-  it('shows Restore and Branch on touch screens, where nothing hovers', () => {
-    expect(touchBlock(sheet('revisions.css'))).toMatch(
-      /\.revision-actions\s*\{\s*opacity:\s*1;/
+  it('gives a finger a More button of its own, where nothing hovers', () => {
+    // Restore and Branch showed on hover alone; RevisionsPanel draws one
+    // button for them all under a coarse pointer, beside both lines.
+    const css = sheet('revisions.css');
+    expect(rule(css, '\n.revision-row > .row-more')).toMatch(
+      /grid-row:\s*1 \/ 3/
     );
+    // Across the button's column, the name fell to a third line, under its
+    // own time.
+    expect(rule(css, '\n.revision-reason')).toMatch(/grid-row:\s*1;/);
+    expect(
+      rule(css, '\n.revision-row:has(> .row-more) > .revision-reason')
+    ).toMatch(/grid-column:\s*1 \/ 3/);
   });
 });
 
@@ -117,8 +167,21 @@ describe('model panels', () => {
       /overflow-y:\s*auto/
     );
     // Not scrolling, the column clips; the panels themselves scroll inside.
-    expect(rule(stage, '\n.panel-column')).toMatch(/overflow:\s*hidden/);
+    // The clip stands off the edge, so a panel's shadow is not cut to a
+    // hard line at the column's sides.
+    expect(rule(stage, '\n.panel-column')).toMatch(
+      /overflow:\s*clip;\s*overflow-clip-margin:\s*24px/
+    );
     expect(rule(stage, '\n.model-panel-body')).toMatch(/overflow-y:\s*auto/);
+  });
+
+  it('lets a floating panel cast its whole shadow', () => {
+    // Clipped 24px out, the dark theme's wide shadow ended in a visible
+    // rectangle round the panel, on the model.
+    expect(rule(stage, '\n.panel-float-body')).not.toMatch(/overflow/);
+    expect(rule(stage, '\n.panel-float-body.is-scrolling')).toMatch(
+      /overflow-y:\s*auto/
+    );
   });
 
   it('keeps touch scrolling off the gaps and headers', () => {
@@ -147,7 +210,7 @@ describe('model panels', () => {
 
   it('moves the rail to the dock’s inner edge and the lanes past both', () => {
     expect(rule(stage, '\n.instrument-rail')).toMatch(
-      /right:\s*calc\(var\(--island-gap\) \+ var\(--right-dock-w, 0px\)\)/
+      /right:\s*calc\(\s*var\(--island-gap\) \+ var\(--right-dock-w, 0px\) \+ var\(--right-rail-slide, 0px\)\s*\)/
     );
     // Every definition of the lane's end counts the dock and the unpinned
     // panel, so the inspector and the overlays that keep clear of the lane
@@ -164,8 +227,13 @@ describe('model panels', () => {
 
   it('stands the verb rail on the left dock’s inner edge and starts the bottom lanes past it', () => {
     expect(rule(stage, '\n.workspace-column-float')).toMatch(
-      /left:\s*calc\(var\(--island-gap\) \+ var\(--left-dock-w, 0px\)\)/
+      /left:\s*calc\(\s*var\(--island-gap\) \+ var\(--left-dock-w, 0px\) \+ var\(--left-rail-slide, 0px\)\s*\)/
     );
+    // A dragged panel's new column moves that rail alone: no lane reads the
+    // slide, or the bar, the notices and the cube would leave with it.
+    expect([
+      ...stage.matchAll(/var\(--(?:left|right)-rail-slide/g)
+    ]).toHaveLength(2);
     expect(stage).toMatch(
       /--lane-inset:\s*calc\(var\(--lane-start\) \+ var\(--left-dock-w, 0px\)\);/
     );

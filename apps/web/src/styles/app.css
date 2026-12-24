@@ -81,5 +81,9 @@
 /* An on button's paint, after every layout's own rules so it wins each
    tie (U13 owner decision 6). */
 @import './components/on-state.css';
+/* Switches and the section's plane in a contrast theme. */
+@import './components/forced-colors.css';
+/* What a control does while it is held down, over every paint above. */
+@import './components/pressed.css';
 /* Touch-only browser behaviour; it sizes nothing. */
 @import './components/touch.css';

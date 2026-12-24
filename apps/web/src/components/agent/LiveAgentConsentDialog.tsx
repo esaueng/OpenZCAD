@@ -38,7 +38,7 @@ export function LiveAgentConsentDialog({
     <div className="modal-backdrop confirm-backdrop" data-live-agent-consent="">
       <div
         ref={ref}
-        className="assistant-consent-dialog"
+        className="assistant-consent-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -80,7 +80,7 @@ export function LiveAgentConsentDialog({
             {error}
           </p>
         ) : null}
-        <div className="assistant-consent-actions">
+        <div className="assistant-consent-actions oz-dialog-footer">
           <button
             type="button"
             className="secondary"

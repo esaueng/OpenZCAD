@@ -62,7 +62,7 @@ export function SaveRevisionDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="save-revision-dialog"
+        className="save-revision-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="save-revision-dialog-title"
@@ -97,7 +97,7 @@ export function SaveRevisionDialog({
               onChange={(event) => setName(event.target.value)}
             />
           </label>
-          <div className="save-revision-actions">
+          <div className="oz-dialog-footer">
             <button type="button" className="secondary" onClick={onCancel}>
               Cancel
             </button>

@@ -15,6 +15,9 @@ import {
   type ReferenceImage,
   type ReferenceImageId
 } from '@openzcad/shared';
+import CompactPanelBody, {
+  type CompactPanelBodyProps
+} from '../compact/CompactPanels';
 import { ObjectsPanel, objectCount } from './ObjectsPanel';
 import { useObjectsView } from './panelViews';
 
@@ -94,6 +97,29 @@ describe('Objects image rows', () => {
     expect(panel.onHiddenReferenceImageIdsChange).toHaveBeenLastCalledWith(
       new Set()
     );
+  });
+
+  it("leaves a phone's panel for the picture's card, but not to hide it", () => {
+    // The card opened in the sheet behind the panel that asked for it.
+    const onLeave = vi.fn();
+    const panel = props();
+    function Phone() {
+      const source = {
+        ...panel,
+        id: 'bodies',
+        views: { objects: useObjectsView() },
+        onLeave
+      } as unknown as CompactPanelBodyProps;
+      return <CompactPanelBody {...source} />;
+    }
+    render(<Phone />);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Hide image Front photo' })
+    );
+    expect(onLeave).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /^Front photo/ }));
+    expect(panel.onSelectReferenceImage).toHaveBeenCalledWith('rimg_a');
+    expect(onLeave).toHaveBeenCalledOnce();
   });
 
   it('filters to images and by name', () => {

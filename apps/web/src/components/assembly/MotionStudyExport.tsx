@@ -6,7 +6,7 @@ import type {
   AnimationFormat,
   AnimationSize
 } from '../../lib/motionExport/animationExport';
-import { downloadBlob } from '../../lib/saveFile';
+import { saveFile } from '../../lib/saveFile';
 
 import type * as ExportModule from '../../lib/motionExport/animationExport';
 
@@ -112,11 +112,14 @@ function MotionExportDialog({
         (done, total) => setProgress({ done, total })
       );
       run.signal.throwIfAborted();
-      downloadBlob(
+      // Dismissing an iPad's share sheet leaves the dialog up, its choices
+      // as they were: nothing was saved, and Export offers it again.
+      const saved = await saveFile(
         encoder.animationFileName(target.projectName, study.name, format),
         file
       );
-      close();
+      if (saved !== 'cancelled') close();
+      else setProgress(null);
     } catch (cause) {
       if (!run.signal.aborted) {
         setError(
@@ -134,7 +137,7 @@ function MotionExportDialog({
   return (
     <dialog
       ref={dialog}
-      className="save-revision-dialog motion-export-dialog"
+      className="save-revision-dialog motion-export-dialog oz-dialog"
       aria-labelledby={title}
       onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
@@ -210,7 +213,7 @@ function MotionExportDialog({
           <progress value={progress.done} max={progress.total} />
         </label>
       )}
-      <div className="save-revision-actions">
+      <div className="oz-dialog-footer">
         <button className="secondary" type="button" onClick={cancel}>
           Cancel
         </button>

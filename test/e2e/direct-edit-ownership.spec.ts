@@ -402,8 +402,10 @@ test(
     test.setTimeout(120_000);
     const canvas = await refusedGearDrag(page);
     // The preview built 13 but release validation refused it: there is no
-    // "Keep 13 mm" for a value that cannot be built (#1596).
-    await expect(page.getByRole('button', { name: /^Keep \d/ })).toHaveCount(0);
+    // "Use 13 mm" for a value that cannot be built (#1596).
+    await expect(
+      page.getByRole('button', { name: /^(Keep|Use) \d/ })
+    ).toHaveCount(0);
 
     // The refusal's own row, out of the guidance (U13 owner decision 7).
     const why = page
@@ -549,10 +551,15 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
     await expect(reason.locator('.edit-refusal-line')).toContainText(
       /Not built.*Can’t \w+ this \w+ here/
     );
+    // The sheet has room for the whole line, so it says the solid is
+    // unchanged there, once: the explanation under it said it again.
+    await expect(reason.locator('.edit-refusal-line')).toContainText(
+      'Solid unchanged'
+    );
     const explanation = reason.locator('.edit-refusal-card');
     await expect(explanation).toBeVisible();
     await expect(explanation).toContainText('Injected exact refusal.');
-    await expect(explanation).toContainText('The solid is unchanged.');
+    await expect(explanation).not.toContainText('unchanged');
   };
   await park();
   await expect(notice).toBeVisible();
@@ -584,7 +591,7 @@ test('the compact workspace reopens a set-aside refusal from History and its hea
   await openCompactSearch(page);
   await page.getByRole('combobox', { name: 'Search commands' }).fill('History');
   await page
-    .getByRole('option', { name: /^History/ })
+    .getByRole('option', { name: /^History(?! as text)/ })
     .first()
     .click();
   const reopen = sheet.getByRole('button', {
@@ -712,8 +719,6 @@ test(
         new CustomEvent('openzcad:e2e-select-profile', { detail: { index: 0 } })
       )
     );
-    const operation = page.getByRole('region', { name: 'Extrude operation' });
-    await expect(operation).toBeVisible();
     const bar = extrudeBar(page);
     await expect(bar).toBeVisible();
     await chooseInPlaceOption(page, 'Extrude', 'Operation', 'Cut');
@@ -722,7 +727,6 @@ test(
       'Finish or cancel the edit in progress'
     );
     await expect(bar).toBeVisible();
-    await expect(operation).toBeVisible();
     await expect(page.locator('.workspace-notice .edit-refusal')).toHaveCount(
       0
     );

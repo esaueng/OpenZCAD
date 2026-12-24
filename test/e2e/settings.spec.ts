@@ -426,9 +426,10 @@ test('collapses the top-bar actions at 959px without overflow or lost labels', a
   // Exercise both sides of the exact collapse point, then narrower layouts.
   // Signed in the row carries three controls, so every direct child must own
   // exactly its content width without overlapping a neighbour or escaping the
-  // bar. At 959px and below, all three become 28px icon squares at once,
-  // with the mode switch's labels.
-  for (const width of [960, 959, 820, 600]) {
+  // bar. At 959px and below, all three become 28px icon squares at once.
+  // The mode names stay while they fit beside the project name, down to
+  // 721px (view-mode.css), and never touch the groups on either side.
+  for (const width of [960, 959, 820, 721, 720, 600]) {
     await page.setViewportSize({ width, height: 800 });
     await expect
       .poll(
@@ -467,8 +468,23 @@ test('collapses the top-bar actions at 959px without overflow or lost labels', a
         compact: width <= 959
       });
     await expect(topbar.locator('.mode-switch-label').first()).toBeVisible({
-      visible: width > 959
+      visible: width > 720
     });
+    // Icons alone still name each mode.
+    await expect(
+      topbar.getByRole('button', { name: /^Build\b/ })
+    ).toBeVisible();
+    const modes = topbar.locator('.mode-switch-option');
+    await expect(modes).toHaveCount(5);
+    const firstMode = (await modes.first().boundingBox())!;
+    const lastMode = (await modes.last().boundingBox())!;
+    const actionsBox = (await actions.boundingBox())!;
+    const nameBox = (await topbar
+      .getByText('Narrow Bar Part', { exact: true })
+      .first()
+      .boundingBox())!;
+    expect(firstMode.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width);
+    expect(lastMode.x + lastMode.width).toBeLessThanOrEqual(actionsBox.x);
   }
 });
 
@@ -641,14 +657,10 @@ test('refuses an invalid project name instead of working locally', async ({
   await page.getByLabel('Project name').fill('Rejected Part');
   await page.getByRole('button', { name: 'New project' }).click();
 
-  await expect(page.locator('.start-status')).toContainText(
-    'at most 200 characters'
-  );
+  await expect(page.locator('.toast')).toContainText('at most 200 characters');
   // Still on the start screen: no workspace, and nothing persisted locally.
   await expect(page.getByLabel('Project name')).toBeVisible();
-  await expect(page.locator('.start-status')).not.toContainText(
-    'Working locally'
-  );
+  await expect(page.locator('.toast')).not.toContainText('Working locally');
 });
 
 // PR #2716 re-check: a search from another section opened the closed group
@@ -861,6 +873,45 @@ test('System follows a light OS on the start screen and in the workspace alike',
   await page.emulateMedia({ colorScheme: 'light' });
   expect(await surface()).toBe(LIGHT_SURFACE);
   expect(await stage()).toBe(LIGHT_STAGE);
+});
+
+test('a chosen theme is painted before the app runs, and colours the browser bars', async ({
+  page
+}) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await stubApi(page);
+  await page.goto('/');
+  const barColors = () =>
+    page
+      .locator('meta[name="theme-color"]')
+      .evaluateAll((metas) =>
+        metas.map((meta) => meta.getAttribute('content'))
+      );
+  expect(await barColors()).toEqual(['#18191c', '#f3f2ef']);
+  await page.getByRole('button', { name: 'Open settings' }).click();
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  const theme = page.getByRole('radiogroup', { name: 'Theme' });
+  await theme.getByRole('radio', { name: 'Light' }).check();
+  expect(await barColors()).toEqual(['#f3f2ef', '#f3f2ef']);
+
+  // The app's own bundle held back: this is what a launch shows before it.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(/\/assets\/index-[^/]+\.js$/, async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: 'commit' });
+  await expect(page.locator('#root')).toBeAttached();
+  await expect(page.locator('#root > *')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('body')).toHaveCSS(
+    'background-color',
+    'rgb(243, 242, 239)'
+  );
+  expect(await barColors()).toEqual(['#f3f2ef', '#f3f2ef']);
+  release();
+  await expect(page.locator('#root > *').first()).toBeAttached();
 });
 
 test('turns project sharing off without disabling cloud saves', async ({
@@ -1230,6 +1281,13 @@ test('a direct mode hides the assistant without ending the conversation', async 
   await openAssistant(page);
 
   const panel = page.locator('.assistant-panel');
+  // Its key put the caret in the composer. Escape hides the proposal's
+  // preview, then hands the keys back to the workspace; the stream stays up.
+  await expect(promptField(page)).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(promptField(page)).not.toBeFocused();
+  await expect(panel).toBeVisible();
   await page.keyboard.press('m');
   await expect(page.getByRole('form', { name: 'Move controls' })).toBeVisible();
   // Hidden, not unmounted: the panel owns the conversation, so entering a

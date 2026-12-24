@@ -1822,7 +1822,15 @@ export class CameraController {
     if (!tween) {
       return false;
     }
-    const t = Math.min((now - tween.startTime) / tween.duration, 1);
+    // A frame's own time is when it was due, which on a busy main thread is
+    // before a glide started from an event just ahead of it. Read as less
+    // than nothing, the ease threw the camera the other way: for one drawn
+    // frame an opened panel showed the model at twice its size.
+    const t = THREE.MathUtils.clamp(
+      (now - tween.startTime) / tween.duration,
+      0,
+      1
+    );
     const eased = tween.ease(t);
     const quaternion = tween.fromQuaternion
       .clone()

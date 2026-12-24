@@ -64,6 +64,23 @@ function reachable(control: Locator) {
   });
 }
 
+/**
+ * Whether the notice is on top at its centre. Beside a running command it
+ * takes no press (the model under it does), so the press is asked for first.
+ */
+function drawnOnTop(notice: Locator) {
+  return notice.evaluate((element: HTMLElement) => {
+    element.style.pointerEvents = 'auto';
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2
+    );
+    element.style.pointerEvents = '';
+    return hit !== null && element.contains(hit);
+  });
+}
+
 async function shot(page: Page, name: string) {
   await test.info().attach(name, {
     body: await page.screenshot(),
@@ -642,14 +659,25 @@ for (const { width, height } of [
     // stage, shows on the stage rather than under the top bar's mode
     // switch (preview review).
     const box = page.getByRole('group', { name: 'Box command' });
-    await box.getByRole('button', { name: /^Cancel/ }).tap();
-    await page.keyboard.press('b');
+    // B follows at once: a command started later retires the notice instead.
+    await box.getByRole('button', { name: /^Cancel/ }).evaluate(
+      (cancel: HTMLElement) =>
+        new Promise<void>((resolve) => {
+          cancel.click();
+          requestAnimationFrame(() => {
+            document.body.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'b', bubbles: true })
+            );
+            resolve();
+          });
+        })
+    );
     await expect(box).toBeVisible();
     const said = page.locator(
       '.workspace-toast:not(.hidden) .workspace-toast-body'
     );
     await expect(said).toContainText('Box canceled');
-    await expect.poll(() => reachable(said)).toBe(true);
+    await expect.poll(() => drawnOnTop(said)).toBe(true);
     const top = (await page.locator('.topbar').boundingBox())!;
     expect((await said.boundingBox())!.y).toBeGreaterThanOrEqual(
       top.y + top.height
@@ -778,6 +806,43 @@ test('the animation timeline keeps its own band under the Assemble sidebar (UX-0
   await expect(
     timeline.getByRole('button', { name: 'Pause', exact: true })
   ).toBeVisible();
+});
+
+test('the player and the timeline stand clear of the tool rail on a short phone', async ({
+  page
+}) => {
+  // Safari with its bars up: the rail reached the player's Loop and the
+  // timeline's Close, and took their taps.
+  test.setTimeout(120_000);
+  await stubApi(page, { commandFoldClosed: true });
+  await page.setViewportSize({ width: 393, height: 660 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+  await page.getByRole('button', { name: 'View', exact: true }).tap();
+  const player = page.getByRole('group', { name: 'Motion player' });
+  await expect(player).toBeVisible({ timeout: 60_000 });
+  for (const name of ['Play', 'Loop'])
+    await expect
+      .poll(() => reachable(player.getByRole('button', { name, exact: true })))
+      .toBe(true);
+  // And the view cube clear of the player.
+  const bar = (await player.boundingBox())!;
+  const cube = (await page.locator('.orientation-widget').boundingBox())!;
+  expect(cube.y + cube.height).toBeLessThanOrEqual(bar.y);
+
+  await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
+  const sidebar = page.getByRole('complementary', { name: 'Assembly' });
+  await expect(sidebar).toBeVisible();
+  // The sidebar's foot stood across the scale bar.
+  await expect(page.getByTestId('viewport-scale-indicator')).toBeHidden();
+  await sidebar.getByRole('button', { name: 'Add animation' }).tap();
+  const timeline = page.locator('.motion-timeline-floating');
+  await expect(timeline).toBeVisible();
+  await expect
+    .poll(() =>
+      reachable(timeline.getByRole('button', { name: 'Close animation' }))
+    )
+    .toBe(true);
 });
 
 test('opened view tools stand over the measurement workbench and close from their toggle (UX-011)', async ({
@@ -1467,7 +1532,7 @@ test(
     // History asked for by touch (the Options cover its rail button here).
     await page.getByRole('combobox', { name: 'Search commands' }).tap();
     await page.keyboard.type('History');
-    await page.getByRole('option', { name: /^History/ }).tap();
+    await page.getByRole('option', { name: /^History(?! as text)/ }).tap();
     await expect(rail).toHaveAttribute('aria-pressed', 'true');
     await expect(history).toBeVisible();
     await expect(options).not.toHaveAttribute('open', '');

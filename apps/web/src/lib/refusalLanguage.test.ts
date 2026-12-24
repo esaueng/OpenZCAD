@@ -31,6 +31,17 @@ import {
   withFaceSweepReading
 } from './refusalLanguage';
 
+describe('a profile its own axis crosses', () => {
+  it('says what to change, keeping the kernel’s words as detail', () => {
+    const raw =
+      'invalid input: the profile crosses the axis of a full revolution';
+    expect(plainRefusal(raw)).toMatchObject({
+      message: 'The axis crosses the profile. Pick an axis outside it.',
+      detail: raw
+    });
+  });
+});
+
 describe('stepImportRefusal', () => {
   it('offers a fresh export while retaining the complete STEP parser diagnostic', () => {
     const raw =
@@ -351,8 +362,7 @@ describe('plainRefusal with the kernel category', () => {
       "This operation went past the exact kernel's budget for this kind of work."
     );
     expect(plainRefusal(raw, 'quality_refused').message).toBe(
-      'The exact kernel could not build this exactly, and an approximate ' +
-        'result was declined.'
+      "An exact result can't be built here. Try a slightly different size or position."
     );
   });
 
@@ -528,7 +538,7 @@ describe('exact-only typed refusals', () => {
         code: 'exact_only_unattainable'
       }).message
     ).toBe(
-      'The exact kernel could not build this exactly, and an approximate result was declined.'
+      "An exact result can't be built here. Try a slightly different size or position."
     );
   });
 
@@ -872,7 +882,7 @@ describe('kernel refusals named in the 2026-11-14 production QA', () => {
         'quality_refused'
       ).message
     ).toBe(
-      'The exact kernel could not build this exactly, and an approximate result was declined.'
+      "An exact result can't be built here. Try a slightly different size or position."
     );
   });
 
@@ -1439,7 +1449,7 @@ describe('a refusal for a sealed internal cavity', () => {
         { category: 'quality_refused', code: 'exact_only_unattainable' }
       ).message
     ).toBe(
-      'The exact kernel could not build this exactly, and an approximate result was declined.'
+      "An exact result can't be built here. Try a slightly different size or position."
     );
   });
 });
@@ -1497,7 +1507,7 @@ describe('a refused boolean whose cause the adapter established (issues #2333, #
 
   it('keeps the category sentence for a cause it has no words for', () => {
     expect(plainRefusal(cases[0]![1], typed('not_a_cause')).message).toBe(
-      'The exact kernel could not build this exactly, and an approximate result was declined.'
+      "An exact result can't be built here. Try a slightly different size or position."
     );
     // `sealed_cavity` keeps its own sentence beside the new ones.
     expect(plainRefusal(cases[0]![1], typed('sealed_cavity')).message).toBe(

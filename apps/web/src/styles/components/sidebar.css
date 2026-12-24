@@ -34,31 +34,36 @@
 }
 
 .object-filter {
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
   padding: 0 8px;
   color: var(--color-text-muted);
-  background: var(--color-surface-2);
-  border: var(--border-thin);
-  border-radius: var(--radius-sm);
 }
 
 .object-filter select,
 .object-filter input {
+  height: 28px;
+  padding-block: 0;
+  background-color: transparent;
   flex: 1;
   min-width: 0;
-  min-height: 32px;
-  padding: 4px 0;
   border: 0;
-  background: transparent;
   color: inherit;
   font-size: var(--fs-sm);
 }
 
-.object-filter input:focus {
-  box-shadow: none;
+.object-filter input {
+  padding-inline: 0;
+}
+
+.object-filter select {
+  padding-inline: 0 18px;
+  background-position-x: right 2px;
 }
 
 /* Find and the type filter on one row: the search takes what the type
@@ -85,25 +90,24 @@
   max-width: 55%;
 }
 
-.object-toolbar .object-filter :is(select, input) {
-  min-height: 28px;
-  padding-block: 2px;
-}
-
 .param-list {
   display: grid;
   gap: 5px;
 }
 
 .param-row,
+.param-clearance,
 .param-add {
   display: grid;
-  /* name · expression · value · curation toggle · delete. The expression
-     track is 64px: at 76px a 290px column left an auto-parameterized
+  /* name · expression · value · shown in Tweak. The expression track is
+     64px: at 76px a 290px column left an auto-parameterized
      `root_fillet_1_radius` 9px short, while the values it holds (87, 15.5)
-     used a third of the box. A longer expression scrolls in place. */
-  /* The two icon columns are 24 px: the 24 px minimum pointer target. */
-  grid-template-columns: minmax(0, 1fr) 64px minmax(0, max-content) 24px 24px;
+     used a third of the box. A longer expression scrolls in place. The icon
+     column is 24 px, the minimum pointer target; Delete has none of its own
+     (it lies over the end of the name while the row is in use), so every
+     row ends at the panel's edge. A name keeps 72px: any narrower it broke
+     inside its words. */
+  grid-template-columns: minmax(72px, 1fr) 64px minmax(0, max-content) 24px;
   align-items: center;
   gap: 6px;
 }
@@ -113,13 +117,14 @@
    read "width /" in the cell beside a parameter's value. Only where the
    field can size to its content; elsewhere it scrolls in place as before. */
 @supports (field-sizing: content) {
-  .param-row {
+  :is(.param-row, .param-clearance) {
     grid-template-columns:
-      minmax(0, 1fr) minmax(64px, max-content) minmax(0, max-content)
-      24px 24px;
+      minmax(72px, 1fr) minmax(64px, max-content) minmax(0, max-content)
+      24px;
   }
 
   /* Tweak's own row gives the field a whole track to fill. */
+  .param-clearance .param-expression,
   .param-row .param-expression:not(.tweak-panel *) {
     field-sizing: content;
     min-width: 64px;
@@ -131,31 +136,154 @@
    clipped its own "expression" placeholder to "expressio"; a fixed 96px one
    squeezed the name to "na" in a phone-width column. */
 .param-add {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 28px;
-  margin-top: 4px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+/* An on/off parameter is a name alone: it always starts on. */
+.param-add.is-toggle {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .param-row .param-expression {
   font-variant-numeric: tabular-nums;
 }
 
-.param-row .param-expression:not(:focus, :hover, [aria-invalid='true']) {
-  background: color-mix(in srgb, var(--color-bg) 45%, transparent);
-  border-color: transparent;
+/* Kept as typed after a refusal: the reason is under the row. */
+.param-row .param-expression[aria-invalid='true'],
+.param-add input[aria-invalid='true'] {
+  border-color: var(--color-warning);
 }
 
 .param-row input,
+.param-clearance input,
 .param-add input {
+  padding-inline: 6px;
   height: 26px;
-  padding: 2px 6px;
   font-size: var(--fs-xs);
   min-width: 0;
 }
 
 /* The add row's fields stand beside its 28px add button, not the 24px row
    icons, so they take its height. */
-.param-add input {
+.param-add :is(input, button) {
   height: 28px;
+  min-height: 28px;
+}
+
+.param-create-field {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-mini);
+}
+
+/* What the panel holds under its list: a new parameter's form, the print
+   clearance and the configurations. Each is a group of its own, under a
+   hairline and its name, on the same edges as the rows above. */
+.param-section,
+.param-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border);
+}
+
+/* With no parameter yet the form is the first thing in the panel. */
+.param-create:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.param-section-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-normal);
+}
+
+.param-section .sidebar-hint,
+.param-section .parameter-feedback,
+.param-create .parameter-feedback {
+  margin: 0;
+}
+
+.param-create-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+}
+
+.param-create-head > .param-section-title {
+  flex: 1 1 auto;
+}
+
+.param-create-type > .oz-segment {
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--fs-xs);
+}
+
+.param-create-close {
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--color-text-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.param-create-close:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+/* The quiet row that adds to a list: "+ Add parameter" under the
+   parameters, "+ Add configurations" under what they are. Its glyph starts
+   on the names' edge; the hover fill reaches past it on both sides. */
+.param-add-open {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-inline: -4px;
+  padding: 0 4px;
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+
+.param-add-open:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+/* One line, whatever is laid over a cell of it. */
+:is(.param-row, .param-clearance) > * {
+  grid-row: 1;
+}
+
+:is(.param-row, .param-clearance) > :first-child {
+  grid-column: 1;
+}
+
+:is(.param-row, .param-clearance) > .row-more {
+  grid-column: 4;
+}
+
+/* Its unit stands where the rows above have theirs. */
+.param-clearance > .param-value {
+  justify-content: flex-start;
+  min-width: 40px;
+  padding-left: 7px;
 }
 
 .param-name {
@@ -238,7 +366,7 @@
   /* The 24 px minimum pointer target; the row's inputs are 26 px. One width
      for every glyph, so the rows' expression fields stay in one line. */
   height: 24px;
-  min-width: 34px;
+  min-width: 40px;
   padding: 0 3px;
   display: inline-flex;
   align-items: center;
@@ -308,8 +436,16 @@
   grid-column: 4;
 }
 
+/* At the end of the name, in room of its own: over the name, it deleted the
+   parameter on a press meant to rename it, and taking the room on hover
+   wrapped a name that only just fitted and moved every row below. */
 .param-row .row-delete {
-  grid-column: 5;
+  grid-column: 1;
+  justify-self: end;
+}
+
+.param-row:has(> .row-delete) > :is(.param-name-button, .param-name-editor) {
+  margin-right: 26px;
 }
 
 /* An exposed parameter and the gloss beneath it read as one entry, so the
@@ -339,29 +475,24 @@
 }
 
 /* Curation toggle: which parameters a Tweak workspace or share link offers.
-   Unlike `.row-delete` it stays visible when it is on, because "this one is
-   published" is state worth seeing without hovering every row. */
+   Unlike `.row-delete` it is always there, on and off alike, because "this
+   one is published" is state worth reading down the column. A state, not a
+   selection, so it is drawn in greys: the accent is what is selected. */
 .param-expose {
   width: 24px;
   height: 24px;
   display: inline-grid;
   place-items: center;
-  color: var(--color-text-subtle);
+  color: var(--color-text-dim);
   border-radius: var(--radius-sm);
-  opacity: 0;
-}
-
-.param-row:hover .param-expose,
-.param-expose:focus-visible,
-.param-expose.on {
-  opacity: 1;
 }
 
 .param-expose.on {
-  color: var(--color-accent);
+  color: var(--color-text-muted);
 }
 
 .param-expose:hover {
+  color: var(--color-text);
   background: var(--color-surface-hover);
 }
 
@@ -376,6 +507,7 @@
 }
 
 .param-row:hover .row-delete,
+.param-row:focus-within .row-delete,
 .row-delete:focus-visible {
   opacity: 1;
 }
@@ -559,7 +691,7 @@
   overflow-y: auto;
 }
 
-.diagnostic-row {
+:is(.diagnostic-row, .diagnostic-note) {
   display: flex;
   gap: 7px;
   align-items: flex-start;
@@ -569,9 +701,46 @@
   line-height: 1.45;
 }
 
-.diagnostic-row svg {
+:is(.diagnostic-row, .diagnostic-note) svg {
   flex: 0 0 auto;
   margin-top: 2px;
+}
+
+/* Nothing wrong, and what is only worth knowing: in the panel's own greys,
+   beside a warning's amber. */
+.diagnostic-note {
+  color: var(--color-text-muted);
+}
+
+.diagnostic-note.is-clear > svg {
+  color: var(--color-success);
+}
+
+.diagnostic-note strong {
+  color: var(--color-text);
+  font-weight: var(--fw-medium);
+}
+
+:is(.diagnostic-row, .diagnostic-note) > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The row's own height is its text's; the button is centred on its first
+   line. */
+.diagnostic-note > button {
+  flex: 0 0 auto;
+  min-height: 24px;
+  margin: -4px 0;
+  padding: 0 6px;
+  color: var(--color-accent);
+  font-size: var(--fs-xs);
+  border-radius: var(--radius-sm);
+}
+
+.diagnostic-note > button:hover {
+  background: var(--color-surface-hover);
 }
 
 /* ── History drag-to-reorder ─────────────────────────────── */
@@ -610,8 +779,7 @@
  * modals.css. History rows follow the rule below, in their own section.
  */
 @media (hover: none) {
-  .row-delete,
-  .param-expose {
+  .row-delete {
     opacity: 1;
   }
 
@@ -798,7 +966,7 @@
 
 /* Held while an exact check runs, Resume's own included. */
 .history-resume:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: progress;
 }
 
@@ -841,19 +1009,32 @@
   white-space: nowrap;
 }
 
-/* The chips wrap under the field when the panel is too narrow for both;
-   the field keeps a readable minimum rather than shrinking to nothing. */
+/* The field, its count inside its end, then the filters that apply under it:
+   always two rows, so a narrow panel does not leave one filter alone. */
 .history-find {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  animation: oz-rise var(--dur-fast) var(--ease-out);
+}
+
+.history-find-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  color: var(--color-text-subtle);
+  background: var(--field-bg);
+  border: var(--field-border);
+  border-radius: var(--radius-md);
+}
+
+.history-find-filters {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  min-width: 0;
-  padding: 3px 8px;
-  color: var(--color-text-subtle);
-  background: var(--color-surface-2);
-  border-radius: var(--radius-md);
-  animation: oz-rise var(--dur-fast) var(--ease-out);
+  gap: 4px;
 }
 
 .history-find input {
@@ -865,10 +1046,6 @@
   border: 0;
   background: transparent;
   font-size: var(--fs-xs);
-}
-
-.history-find input:focus {
-  box-shadow: none;
 }
 
 /* The browser's own clear button is a small accent-blue glyph in no theme;
@@ -887,13 +1064,19 @@
 .history-find-related,
 .history-find-problems {
   flex: 0 0 auto;
-  height: 20px;
-  padding: 0 7px;
+  height: 24px;
+  padding: 0 10px;
   color: var(--color-text-muted);
   background: transparent;
-  border: var(--border-thin);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 999px;
   font-size: var(--fs-mini);
+}
+
+.history-find-related:not([aria-pressed='true']):hover,
+.history-find-problems:not([aria-pressed='true']):hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
 }
 
 .history-find-related[aria-pressed='true'],
@@ -901,12 +1084,6 @@
   color: var(--color-on-accent);
   background: var(--color-accent);
   border-color: var(--color-accent);
-}
-
-.history-find-related:disabled,
-.history-find-problems:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .history-match {
@@ -918,6 +1095,14 @@
 .history-timeline .feature-list {
   position: relative;
   gap: 0;
+  padding-bottom: 6px;
+}
+
+/* The foot the end-of-history knob stands in at rest: half of it below the
+   last row, so it never lies over one, and the rest under it, so a panel
+   that hugs its list does not clip it (placeTimeline reads it). */
+.history-timeline .feature-list:has(> .history-handle) {
+  padding-bottom: 22px;
 }
 
 .history-timeline .feature-row {
@@ -1254,6 +1439,31 @@
   gap: 6px;
 }
 
+/* With no value to share it with, the name has the row, up to where the
+   actions open while the row is in use. */
+@media (hover: hover) {
+  .history-timeline
+    .feature-row:not(
+      :hover,
+      :has(:focus-visible),
+      :has(.history-row-value:not(:empty)),
+      .hidden-body
+    )
+    .feature-row-main {
+    max-width: calc(100% - 24px);
+  }
+
+  .history-timeline
+    .feature-row:not(
+      :hover,
+      :has(:focus-visible),
+      :has(.history-row-value:not(:empty))
+    )
+    .history-row-tail {
+    min-width: 0;
+  }
+}
+
 /* A hidden step's Show button takes its own 24px at the row's end. */
 .history-timeline .feature-row.hidden-body .feature-row-main {
   max-width: calc(100% - 48px - var(--history-actions-w));
@@ -1263,14 +1473,6 @@
   flex: 0 1 auto;
   white-space: nowrap;
   font-size: var(--fs-sm);
-}
-
-.parameter-feedback .activity-log-link {
-  display: block;
-  margin: 6px 0 0;
-  padding: 0;
-  min-height: 24px;
-  text-align: left;
 }
 
 /* At least as wide as the actions that open over it, so the name's button
@@ -1358,11 +1560,6 @@ button.history-pending-row:hover {
   background: color-mix(in srgb, var(--color-error) 14%, transparent);
 }
 
-button.history-pending-row:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .history-pending-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -1405,11 +1602,6 @@ button.history-row-refused.is-reopen:hover {
   background: color-mix(in srgb, var(--color-error) 14%, transparent);
 }
 
-button.history-row-refused.is-reopen:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 /* A failed pick an earlier failure on the same body explains: the badge
    names that step and goes to it. Quieter than a failure of its own, since
    fixing the step it names is the repair. */
@@ -1432,11 +1624,6 @@ button.history-row-blocked {
 button.history-row-blocked:hover {
   color: var(--color-error-text);
   background: color-mix(in srgb, var(--color-error) 10%, transparent);
-}
-
-button.history-row-blocked:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 /* The row's actions open over the value's end on hover or keyboard focus
@@ -1536,6 +1723,22 @@ button.history-row-blocked:focus-visible {
   transition:
     box-shadow var(--dur-fast) var(--ease-out),
     transform var(--dur-fast) var(--ease-out);
+}
+
+/* Rolled back to a row that is selected, or beside one: the solid knob and
+   its surface ring would bite a hole in the row's own accent, so it turns
+   inside out, an accent outline and grip on the panel's surface. */
+.feature-list:has(> .feature-row:is(.selected, .in-batch))
+  > .history-handle:not(.is-at-end)::before {
+  box-sizing: border-box;
+  border: 1.5px solid var(--color-accent);
+  background:
+    linear-gradient(var(--color-accent) 0 0) center calc(50% - 2px) / 6px 1.5px
+      no-repeat,
+    linear-gradient(var(--color-accent) 0 0) center calc(50% + 2px) / 6px 1.5px
+      no-repeat,
+    var(--color-surface);
+  box-shadow: none;
 }
 
 .history-handle:hover,
@@ -1711,81 +1914,132 @@ button.history-row-blocked:focus-visible {
 }
 
 /* A rule above the details, not below: the History section's own
-   border-bottom sits just under it and the two read as a double line. The
-   margin clears the end-of-history handle, which hangs 10px below the list. */
+   border-bottom sits just under it and the two read as a double line. */
 .feature-history-panel {
-  margin-top: 12px;
-  padding: 10px 2px 0;
+  padding: 10px 0 0;
   border-top: var(--border-thin);
   font-size: var(--fs-xs);
   display: grid;
   gap: 10px;
 }
+
 .feature-history-panel p {
-  margin: 5px 0;
+  margin: 5px 6px;
   overflow-wrap: anywhere;
 }
+
+.feature-history-panel details + p {
+  margin-top: 6px;
+}
+
+/* The disclosure the lists above use ("10 source bodies"), not the
+   browser's solid triangle. */
+.feature-history-panel summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 6px;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  list-style: none;
+}
+
+.feature-history-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+.feature-history-panel summary:hover {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+.feature-history-panel details + details,
+.feature-history-panel p + details {
+  margin-top: 4px;
+}
+
+.feature-history-panel details[open] > summary > .disclosure-chevron {
+  transform: rotate(90deg);
+}
+
 .feature-history-panel ul {
-  margin: 5px 0;
-  padding-left: 15px;
-  max-height: 120px;
-  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
-.feature-history-panel button {
-  font-size: inherit;
-  padding: 4px 6px;
+
+.feature-history-panel li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A step these name is a row of History: its glyph, its name, one line. */
+.history-link {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 6px;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
   text-align: left;
-}
-/* The inputs and dependents are links to those features; the global button
-   reset left them looking like plain bullet text. */
-.feature-history-panel li button {
-  color: var(--color-accent);
   border-radius: var(--radius-sm);
 }
-.feature-history-panel li button:hover {
+
+.history-link:hover {
+  color: var(--color-text);
   background: var(--color-surface-hover);
-  text-decoration: underline;
 }
+
+.history-link svg {
+  width: 14px;
+  height: 14px;
+}
+
+.history-link-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-link-state {
+  flex: 0 0 auto;
+  padding-right: 6px;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
+}
+
+/* On the names' edge, past their glyphs. */
+.history-links-more {
+  min-height: 24px;
+  margin-left: 22px;
+  padding: 0 6px;
+  color: var(--color-accent);
+  font-size: var(--fs-xs);
+  border-radius: var(--radius-sm);
+}
+
+.history-links-more:hover {
+  background: var(--color-surface-hover);
+}
+
 .feature-history-failure .secondary {
   min-height: 28px;
   margin: 4px 6px 0 0;
 }
-.feature-history-panel summary {
-  cursor: pointer;
-  margin-top: 8px;
-}
+
 .feature-history-failure {
   background: var(--warning-wash);
   border-radius: var(--radius-sm);
   padding-left: 8px;
 }
 
-.param-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 26px;
-  font-size: var(--fs-xs);
-}
-.param-toggle > span {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-text-muted);
-}
-.param-toggle[aria-checked='true'] > span {
-  background: var(--color-accent);
-}
-.param-toggle[aria-checked='true'] {
-  color: var(--color-accent);
-}
-.param-create > select {
-  width: 100%;
-  margin-top: 6px;
-  padding: 3px 6px;
-  font-size: var(--fs-xs);
-}
 .param-bindings {
   padding: 3px 0 5px;
   font-size: var(--fs-xs);
@@ -1794,12 +2048,20 @@ button.history-row-blocked:focus-visible {
 .param-bindings > summary {
   cursor: pointer;
 }
+/* A titled group on the panel's own edges, not the browser's box with the
+   title cut into its border: the look of the export dialogs' groups. */
 .param-body-choices {
   margin: 6px 0;
-  padding: 6px;
+  padding: 0;
   min-width: 0;
-  border: 1px solid var(--color-border);
+  border: 0;
   font-size: var(--fs-xs);
+}
+.param-body-choices legend {
+  padding: 0 0 2px;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
 }
 .param-body-choices label {
   display: flex;
@@ -1812,6 +2074,7 @@ button.history-row-blocked:focus-visible {
 }
 .param-body-choices input {
   flex: 0 0 auto;
+  margin: 0;
 }
 .param-body-choices p {
   color: var(--color-text-muted);
@@ -1826,12 +2089,32 @@ button.history-row-blocked:focus-visible {
   color: var(--color-text-subtle);
 }
 
+/* A refused value is not a failure: nothing broke and nothing was lost. It
+   takes the warning tone the status line gives the same refusal. */
 .parameter-feedback.error {
-  color: var(--color-error);
+  color: var(--color-warning);
+}
+
+/* What there is to do about it, on one line under the reason. */
+.parameter-feedback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--sp-1);
 }
 
 .parameter-feedback .activity-log-link {
-  margin-left: 6px;
+  min-height: 24px;
+  padding: 0;
+  text-align: left;
+}
+
+.parameter-feedback-actions > .activity-log-link + .activity-log-link::before {
+  content: '·';
+  display: inline-block;
+  margin-right: var(--sp-1);
+  color: var(--color-text-subtle);
+  text-decoration: none;
 }
 
 /* Rename in place, from the row's menu: the name becomes a field the size
@@ -1924,9 +2207,10 @@ button.history-row-blocked:focus-visible {
 .object-color-swatch {
   display: grid;
   place-items: center;
-  flex: 0 0 28px;
-  width: 28px;
-  height: 28px;
+  /* The last column of the list, as wide as the icons above and below. */
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border-radius: var(--radius-sm);
 }
@@ -1966,10 +2250,61 @@ button.history-row-blocked:focus-visible {
   display: grid;
   gap: 10px;
   padding: 12px;
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-popover);
+}
+
+/* On a phone: the foot of the screen, over the tabs, at a finger's size. */
+.object-appearance.is-sheet {
+  inset: auto 0 0;
+  width: auto;
+  max-height: 70dvh;
+  gap: var(--sp-3);
+  padding: var(--sp-3) max(var(--sp-4), env(safe-area-inset-right))
+    max(var(--sp-3), env(safe-area-inset-bottom))
+    max(var(--sp-4), env(safe-area-inset-left));
+  border-width: 1px 0 0;
+  border-radius: 16px 16px 0 0;
+  box-shadow: var(--shadow-3);
+}
+
+.object-appearance.is-sheet .object-appearance-heading {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+}
+
+.object-appearance.is-sheet .object-appearance-heading small {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+}
+
+.object-appearance.is-sheet .color-picker {
+  gap: var(--sp-3);
+}
+
+.object-appearance.is-sheet .appearance-inputs,
+.object-appearance.is-sheet .appearance-inputs input[type='range'] {
+  flex: 1;
+}
+
+.object-appearance.is-sheet .color-picker-sv {
+  height: 160px;
+}
+
+.object-appearance.is-sheet .color-picker-hue {
+  height: 20px;
+}
+
+.object-appearance.is-sheet .color-picker-hue .color-picker-cursor {
+  width: 24px;
+  height: 24px;
+}
+
+/* Two even rows; filling the width left the last swatch on its own. */
+.object-appearance.is-sheet .color-picker-presets {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.object-appearance:focus {
+  outline: none;
 }
 
 .object-appearance-heading {
@@ -2086,14 +2421,8 @@ button.history-row-blocked:focus-visible {
 }
 
 /* F06: the variant table under the parameters. Rows are configurations,
-   columns what each decides; it scrolls sideways rather than squeezing a
-   narrow sidebar's cells below a usable width. */
-.configuration-table {
-  display: grid;
-  gap: 6px;
-  margin-top: 12px;
-}
-
+   columns what each decides; it scrolls sideways in its own box rather than
+   squeezing a narrow sidebar's cells below a usable width. */
 .configuration-header,
 .configuration-actions {
   display: flex;
@@ -2145,22 +2474,70 @@ button.history-row-blocked:focus-visible {
   gap: 4px;
 }
 
+.configuration-pick {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+}
+
+/* The browser's own margin sits it a pixel low beside the name. */
+.configuration-pick > input {
+  margin: 0 3px 0 5px;
+}
+
 .configuration-cell-input {
+  padding-inline: 6px;
   width: 9ch;
   height: 24px;
-  padding: 2px 6px;
   font-size: var(--fs-xs);
 }
 
+.configuration-cell-input[aria-invalid='true'] {
+  border-color: var(--color-warning);
+}
+
+/* A name, not a value: in the interface's own face, with the room to read
+   "Configuration 2". */
 .configuration-row-name .configuration-cell-input {
-  width: 14ch;
+  width: 16ch;
+  font-family: var(--font-ui);
 }
 
-/* Sized to show "Export…" whole beside the health icon; never shrinks. */
+/* The download glyph shows; the native list lies over it, unseen, as a
+   parameter's type does. It was a select 11.5ch wide on every row, which
+   pushed every column but the name out of a 300px panel. */
 .configuration-export {
+  position: relative;
   flex: none;
-  width: 11.5ch;
-  font-size: var(--fs-xs);
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--color-text-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.configuration-export:is(:hover, :focus-within) {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+}
+
+.configuration-export:has(select:focus-visible) {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.configuration-export > select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  appearance: none;
+  opacity: 0;
+  cursor: pointer;
 }
 
 /* F06 (#2463): a row's health beside its name. Color is on the glyph only:

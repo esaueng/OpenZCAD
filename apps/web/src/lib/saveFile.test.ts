@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DOWNLOAD_URL_LIFETIME_MS, downloadBlob, saveFile } from './saveFile';
+import {
+  DOWNLOAD_URL_LIFETIME_MS,
+  NATIVE_EXPORT_EVENT,
+  NATIVE_EXPORT_WAIT_MS,
+  downloadBlob,
+  saveFile
+} from './saveFile';
 import { downloadText } from './model';
 import { downloadBackupFile } from './projectBackupTransfer';
 
@@ -65,6 +71,26 @@ describe('saveFile', () => {
     };
   }
 
+  /** The iPhone and iPad app's page, and its report about the share sheet. */
+  function nativeWindow() {
+    const target = new EventTarget();
+    const { win, share } = touchWindow();
+    Object.assign(win, {
+      location: { protocol: 'zcad-ipad:' },
+      setTimeout: window.setTimeout.bind(window),
+      clearTimeout: window.clearTimeout.bind(window),
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target)
+    });
+    return {
+      win,
+      share,
+      report: (detail: string) =>
+        win.dispatchEvent(new CustomEvent(NATIVE_EXPORT_EVENT, { detail }))
+    };
+  }
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:openzcad/2');
@@ -92,15 +118,84 @@ describe('saveFile', () => {
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);
-    const { win, share } = touchWindow();
-    Object.defineProperty(win, 'location', {
-      value: { protocol: 'zcad-ipad:' }
-    });
-    expect(await saveFile('part.step', new Blob(['model']), win)).toBe(
-      'downloaded'
-    );
+    const { win, share, report } = nativeWindow();
+    const saved = saveFile('part.step', new Blob(['model']), win);
     expect(click).toHaveBeenCalledOnce();
+    report('presented');
+    // The person may take as long as they like in the sheet.
+    vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS * 10);
+    report('saved');
+    expect(await saved).toBe('shared');
     expect(share).not.toHaveBeenCalled();
+  });
+
+  it('reports a dismissed native sheet as cancelled', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      () => undefined
+    );
+    const { win, report } = nativeWindow();
+    const saved = saveFile('part.step', new Blob(['model']), win);
+    report('presented');
+    report('cancelled');
+    expect(await saved).toBe('cancelled');
+  });
+
+  it('gives two native exports each their own sheet’s answer', async () => {
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const { win, report } = nativeWindow();
+    const first = saveFile('a.step', new Blob(['a']), win);
+    const second = saveFile('b.step', new Blob(['b']), win);
+    // The app's reports name no file: the second waits its turn.
+    expect(click).toHaveBeenCalledTimes(1);
+    report('presented');
+    report('saved');
+    expect(await first).toBe('shared');
+    expect(click).toHaveBeenCalledTimes(2);
+    report('presented');
+    report('cancelled');
+    expect(await second).toBe('cancelled');
+  });
+
+  it('goes on to the next native export when one cannot start', async () => {
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new Error('no download');
+      })
+      .mockImplementation(() => undefined);
+    const { win, report } = nativeWindow();
+    const saves = ['a', 'b', 'c'].map((name) =>
+      saveFile(`${name}.step`, new Blob([name]), win)
+    );
+    const outcomes = Promise.allSettled(saves);
+    report('saved');
+    expect(click).toHaveBeenCalledTimes(3);
+    report('saved');
+    expect((await outcomes).map(({ status }) => status)).toEqual([
+      'fulfilled',
+      'rejected',
+      'fulfilled'
+    ]);
+  });
+
+  it('never waits on the native app for good', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      () => undefined
+    );
+    // An app that shows no sheet, or an older one that reports nothing.
+    const silent = nativeWindow();
+    const unanswered = saveFile('a.step', new Blob(['x']), silent.win);
+    vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS);
+    expect(await unanswered).toBe('downloaded');
+    // A sheet whose end was never reported: the page has the touches again.
+    const lost = nativeWindow();
+    const closed = saveFile('a.step', new Blob(['x']), lost.win);
+    lost.report('presented');
+    lost.win.dispatchEvent(new Event('pointerdown'));
+    expect(await closed).toBe('downloaded');
   });
 
   it('saves nothing when the sheet is dismissed, and downloads when it is refused', async () => {

@@ -39,6 +39,13 @@ export default tseslint.config(
     }
   },
   {
+    // A classic script in the page's <head>, ahead of every module.
+    files: ["apps/web/src/theme/themeBoot.js"],
+    languageOptions: {
+      globals: { document: "readonly", localStorage: "readonly" }
+    }
+  },
+  {
     // Node scripts that also pass closures to the page (window).
     files: ["packages/mls/browser/*.mjs", "packages/crypto/browser/*.mjs"],
     languageOptions: {

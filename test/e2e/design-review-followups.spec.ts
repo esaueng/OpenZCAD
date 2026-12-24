@@ -490,9 +490,18 @@ for (const colorScheme of ['light', 'dark'] as const) {
         ).toBeVisible({ timeout: 10_000 });
         for (const width of [1440, 1280, 1000, 768, 390, 320]) {
           await page.setViewportSize({ width, height: 812 });
-          await reachable(
-            drawing.getByRole('button', { name: 'Export PDF', exact: true })
-          );
+          const exportPdf = drawing.getByRole('button', {
+            name: 'Export PDF',
+            exact: true
+          });
+          // On a phone the tools and the actions are a row each, read
+          // sideways, so the sheet keeps the height they took wrapped
+          // (drawing.css). Any wider, each is in view as laid out.
+          const inReach = async (control: Locator) => {
+            if (width <= 520) await control.scrollIntoViewIfNeeded();
+            await reachable(control);
+          };
+          await inReach(exportPdf);
           await expect
             .poll(async () => {
               const rail = await drawing
@@ -514,9 +523,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
               .click();
             await expect(properties).toBeVisible();
             await capture(page, testInfo, `drawing-properties-${width}`);
-            await reachable(
-              drawing.getByRole('button', { name: 'Export PDF', exact: true })
-            );
+            await inReach(exportPdf);
             await drawing
               .getByRole('button', { name: 'Hide properties', exact: true })
               .click();
@@ -526,8 +533,11 @@ for (const colorScheme of ['light', 'dark'] as const) {
             name: 'Annotation tools'
           });
           for (const tool of await tools.getByRole('button').all()) {
-            await reachable(tool);
+            await inReach(tool);
           }
+          expect(
+            (await drawing.locator('.drawing-canvas').boundingBox())!.height
+          ).toBeGreaterThan(200);
           await tools
             .getByRole('button', { name: 'Note', exact: true })
             .click();
@@ -613,7 +623,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
           if (width === 1440) {
             const units = drawing
               .locator('.drawing-texts text')
-              .filter({ hasText: /^Millimetres$/ });
+              .filter({ hasText: /^Millimeters$/ });
             await expect(units).toHaveCSS('fill', 'rgb(0, 0, 0)');
             await drawing.locator('.drawing-title-hit').screenshot({
               path: testInfo.outputPath('drawing-title-block-1440.png')
@@ -960,11 +970,12 @@ for (const colorScheme of ['light', 'dark'] as const) {
         )
         .toBe(true);
       const descriptions = await list
-        .locator('dd')
+        .locator('.shortcut-row dt')
         .evaluateAll((elements) =>
           elements.map((element) => element.getBoundingClientRect().width)
         );
-      expect(Math.min(...descriptions)).toBeGreaterThan(150);
+      // Its keys share the row; the name keeps over half of it.
+      expect(Math.min(...descriptions)).toBeGreaterThan(110);
       await capture(page, testInfo, '320px-shortcut-descriptions');
       for (const size of [
         { width: 390, height: 844 },
@@ -1460,10 +1471,27 @@ test.describe('touch review followups', () => {
         const railButtons = page.locator(
           'button.command-rail, .instrument-rail .rail-button'
         );
+        const waiting: string[] = [];
         const touchSized = async (controls: Locator[]) => {
           for (const control of controls) {
             if (await railOmits(control, size.height, true)) {
               await expect(control).toBeHidden();
+              continue;
+            }
+            // Upright, the one column has room for two suggestions beside a
+            // command's card; the third waits in Tools (phone-stage.css).
+            if (
+              size.width <= 520 &&
+              (await control.evaluate((element) =>
+                element.matches(
+                  '.command-rail-suggested > button:nth-of-type(3)'
+                )
+              ))
+            ) {
+              await expect(control).toBeHidden();
+              waiting.push(
+                (await control.getAttribute('aria-label'))!.split(' — ')[0]!
+              );
               continue;
             }
             await reachable(control);
@@ -1496,6 +1524,14 @@ test.describe('touch review followups', () => {
           page.getByRole('button', { name: 'Close tools drawer', exact: true })
         );
         await expect(page.locator('.command-tile')).toHaveCount(TOOL_TILES);
+        expect(waiting).toHaveLength(size.width <= 520 ? 1 : 0);
+        for (const name of waiting) {
+          const tile = page
+            .locator('.command-tile')
+            .filter({ has: page.getByText(name, { exact: true }) });
+          await tile.scrollIntoViewIfNeeded();
+          await reachable(tile);
+        }
         const last = page.locator('.command-tile').last();
         await last.scrollIntoViewIfNeeded();
         await reachable(last);

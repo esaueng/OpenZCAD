@@ -1,4 +1,5 @@
-import { useContext, useMemo } from 'react';
+import { useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronRight } from 'lucide-react';
 import {
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
@@ -22,6 +23,7 @@ import {
 import { plainRefusalSentence } from '../lib/refusalLanguage';
 import { withStoredRefusalSource } from '../lib/refusalSource';
 import { HistoryRevealContext } from './historyReveal';
+import { featureIcon } from './HistoryTimeline';
 
 interface Props {
   document: ProjectDocument;
@@ -56,6 +58,97 @@ interface Props {
   failure: FeatureBuildError | null;
   onSelect(id: string): void;
   onDismissFailure(): void;
+}
+
+/** Rows a list shows before the rest fold into "N more". */
+const SHOWN_LINKS = 5;
+
+/**
+ * The steps a feature uses or affects, as rows of History: all of them, or
+ * the first few and a button for the rest. It scrolls with the panel, never
+ * in a box of its own that looks complete while it hides two rows.
+ */
+function FeatureLinks({
+  summary,
+  features,
+  onSelect
+}: {
+  summary: string;
+  features: readonly FeatureNode[];
+  onSelect(id: string): void;
+}) {
+  const [all, setAll] = useState(false);
+  const listRef = useRef<HTMLUListElement>(null);
+  // "1 more" would take the row it saves.
+  const folded = !all && features.length > SHOWN_LINKS + 1;
+  const shown = folded ? features.slice(0, SHOWN_LINKS) : features;
+  return (
+    <HistoryDetails summary={summary}>
+      <ul ref={listRef}>
+        {shown.map((feature) => (
+          <li key={feature.featureId}>
+            <button
+              type="button"
+              className="history-link"
+              aria-label={`Inspect ${feature.name}`}
+              title={feature.name}
+              onClick={() => onSelect(feature.id)}
+            >
+              <span className="feature-icon">{featureIcon(feature)}</span>
+              <span className="history-link-name">{feature.name}</span>
+            </button>
+            {/* The row's own words for the same two states. */}
+            {isFeatureSuppressed(feature) && (
+              <span className="history-link-state">
+                {isFeatureManuallySuppressed(feature)
+                  ? ' (suppressed)'
+                  : ' (paused)'}
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {folded && (
+        <button
+          type="button"
+          className="history-links-more"
+          onClick={() => {
+            setAll(true);
+            // The button goes; its focus goes on to the first row it showed.
+            requestAnimationFrame(() =>
+              listRef.current
+                ?.querySelectorAll<HTMLElement>('.history-link')
+                [SHOWN_LINKS]?.focus()
+            );
+          }}
+        >
+          {features.length - SHOWN_LINKS} more
+        </button>
+      )}
+    </HistoryDetails>
+  );
+}
+
+function HistoryDetails({
+  summary,
+  children
+}: {
+  summary: string;
+  children: ReactNode;
+}) {
+  return (
+    <details open>
+      <summary>
+        <ChevronRight
+          size={12}
+          className="disclosure-chevron"
+          aria-hidden="true"
+        />
+        {summary}
+      </summary>
+      {children}
+    </details>
+  );
 }
 
 export function FeatureHistoryPanel({
@@ -138,23 +231,6 @@ export function FeatureHistoryPanel({
         document
       )
     : null;
-  const link = (feature: FeatureNode) => (
-    <li key={feature.featureId}>
-      <button
-        type="button"
-        aria-label={`Inspect ${feature.name}`}
-        onClick={() => onSelect(feature.id)}
-      >
-        {feature.name}
-      </button>
-      {/* The row's own words for the same two states. */}
-      {isFeatureSuppressed(feature) && (
-        <span>
-          {isFeatureManuallySuppressed(feature) ? ' (suppressed)' : ' (paused)'}
-        </span>
-      )}
-    </li>
-  );
   // The row already names the feature, and an ordinary one that is in the
   // build says nothing here: only a state the row cannot show at a glance.
   const status = !selected
@@ -247,29 +323,27 @@ export function FeatureHistoryPanel({
               edit this feature's references.
             </p>
           )}
-          {showsUses && (
-            <details open>
-              <summary>
-                {parents.length === 0
-                  ? 'Uses missing inputs'
-                  : `Uses ${parents.length} earlier ${parents.length === 1 ? 'feature' : 'features'}`}
-              </summary>
-              {parents.length ? (
-                <ul>{parents.map(link)}</ul>
-              ) : (
+          {showsUses &&
+            (parents.length > 0 ? (
+              <FeatureLinks
+                key={`uses-${selected.id}`}
+                summary={`Uses ${parents.length} earlier ${parents.length === 1 ? 'feature' : 'features'}`}
+                features={parents}
+                onSelect={onSelect}
+              />
+            ) : (
+              <HistoryDetails summary="Uses missing inputs">
                 <p className="muted">Earlier inputs could not be resolved.</p>
-              )}
-            </details>
-          )}
+              </HistoryDetails>
+            ))}
           {downstream.length > 0 && (
             <>
-              <details open>
-                <summary>
-                  Affects {downstream.length} later{' '}
-                  {downstream.length === 1 ? 'feature' : 'features'}
-                </summary>
-                <ul>{downstream.map(link)}</ul>
-              </details>
+              <FeatureLinks
+                key={`affects-${selected.id}`}
+                summary={`Affects ${downstream.length} later ${downstream.length === 1 ? 'feature' : 'features'}`}
+                features={downstream}
+                onSelect={onSelect}
+              />
               <p className="muted">
                 Deleting or suppressing this can break these. Undo restores
                 them.

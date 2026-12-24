@@ -83,6 +83,8 @@ export function jointFromToolState(
 ): { joint: AssemblyJoint } | { error: string } {
   if (!set || !tool.parent || !tool.child)
     return { error: 'Pick the moving part and its target first.' };
+  const refused = tool.refusedLimits?.[0];
+  if (refused) return { error: `Correct “${refused}” first.` };
   const refusal = jointAddError(
     set,
     tool.parent.componentId,
@@ -128,7 +130,7 @@ export function createJointFromTool(
 }
 
 /**
- * Set up motion's Create: fixes the base first when nothing places it (its
+ * Make it move's Create: fixes the base first when nothing places it (its
  * own undo step), adds the as-built joint with the draft's range, and plays
  * it with the draft's cycle and speed. Playback stays transient.
  */

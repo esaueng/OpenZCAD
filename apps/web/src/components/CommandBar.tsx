@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, CircleHelp, Paperclip, X } from 'lucide-react';
+import { Check, CircleHelp, Paperclip, Search, X } from 'lucide-react';
+import { EXPRESSION_FIELD_PROPS } from '../lib/typedNumber';
 import {
   platformShortcutLabel,
   type PlatformShortcutCopy
@@ -13,10 +14,12 @@ import {
   browseCommands,
   loadRecentCommands,
   rankedCommands,
+  searchCommands,
   recordRecentCommand
 } from '../lib/commandSearch';
 import { ShortcutKeys } from './ShortcutKeys';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { useInCompactShell } from './compact/compactSlots';
 
 const LIST_ID = 'command-palette-list';
 const ASK_HINT_ID = 'command-bar-ask-hint';
@@ -86,6 +89,8 @@ interface CommandBarProps {
    * only answer with "Unavailable".
    */
   askUnavailable?: boolean;
+  /** The conversation stands over the bar, which is then its composer. */
+  assistantOpen?: boolean;
   /**
    * The conversation would turn a drawing away right now: its status is
    * still loading, no provider answers, or its tray is full.
@@ -153,8 +158,10 @@ function completionOf(typed: string, command: PaletteCommand | undefined) {
  * What a search that found nothing says: where to look instead, rather than
  * a dead end (I20).
  */
-export function noMatchMessage(typed: string): string {
+export function noMatchMessage(typed: string, touchOnly = false): string {
   const words = typed.trim();
+  if (touchOnly)
+    return `No command matches “${words}”. Clear it to see what you can do, or try “help”.`;
   return `No command matches “${words}”. Clear it and press ↓ to list all, or search “help”.`;
 }
 
@@ -179,6 +186,7 @@ export function CommandBar({
   onOpenChange,
   onAsk,
   askUnavailable = false,
+  assistantOpen = false,
   attachUnavailable = false,
   searchKey,
   busy = false,
@@ -198,6 +206,7 @@ export function CommandBar({
   // match.
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  const inCompactShell = useInCompactShell();
   const keysRun = touchOnly ? TOUCH_RUN : KEYS_RUN;
   // Most recent first; read once, then kept in step with what runs here.
   const [recentIds, setRecentIds] = useState(loadRecentCommands);
@@ -225,16 +234,18 @@ export function CommandBar({
   // The host rebuilds the command list every render; only rank it while
   // the list is up.
   const browsing = typed.trim().length === 0;
-  const entries = useMemo(() => {
+  const { entries, guessed } = useMemo(() => {
     if (!open || !searching) {
-      return [];
+      return { entries: [], guessed: false };
     }
-    return browsing
-      ? browseCommands(commands, recentIds)
-      : rankedCommands(commands, typed, recentIds).map((command) => ({
-          command,
-          recent: false
-        }));
+    if (browsing) {
+      return { entries: browseCommands(commands, recentIds), guessed: false };
+    }
+    const found = searchCommands(commands, typed, recentIds);
+    return {
+      entries: found.commands.map((command) => ({ command, recent: false })),
+      guessed: found.guessed
+    };
   }, [browsing, commands, open, recentIds, searching, typed]);
   const matches = useMemo(
     () => entries.map((entry) => entry.command),
@@ -251,12 +262,18 @@ export function CommandBar({
   // listed with its reason but is not the row Enter or Tab would take
   // (I24: a disabled Extrude was highlighted and ghost-completed).
   const firstEnabled = matches.findIndex((command) => !command.disabledReason);
-  const clampedIndex = Math.min(
-    activeIndex ?? (askRow ? askIndex : Math.max(firstEnabled, 0)),
-    Math.max(rowCount - 1, 0)
-  );
-  const activeCommand =
-    clampedIndex === askIndex ? undefined : matches[clampedIndex];
+  // A guess at a slip is offered, not chosen: "print" and Enter started a
+  // construction point. The first Enter or arrow takes the guess up, and the
+  // next Enter runs it.
+  const offered = guessed && !askRow && activeIndex === null;
+  const clampedIndex = offered
+    ? -1
+    : Math.min(
+        activeIndex ?? (askRow ? askIndex : Math.max(firstEnabled, 0)),
+        Math.max(rowCount - 1, 0)
+      );
+  const askActive = askRow && clampedIndex === askIndex;
+  const activeCommand = askActive ? undefined : matches[clampedIndex];
   const listShown = open && (commandMode || askRow);
   const hasRows = rowCount > 0;
   // Words matching no command list nothing, so "fil" looked like a search
@@ -359,7 +376,7 @@ export function CommandBar({
     if (context) {
       return `Ask about ${context}…`;
     }
-    return 'Search commands or ask';
+    return assistantOpen ? 'Ask, or search commands' : 'Search commands or ask';
   }
 
   const empty = query.length === 0;
@@ -397,14 +414,22 @@ export function CommandBar({
                 mounted with the list so the message lands in a live region
                 that already exists. */}
             <p
-              className={hasRows ? 'visually-hidden' : 'palette-empty'}
+              className={
+                guessed
+                  ? 'palette-guess'
+                  : hasRows
+                    ? 'visually-hidden'
+                    : 'palette-empty'
+              }
               role="status"
             >
-              {hasRows
-                ? ''
-                : browsing
-                  ? 'Nothing runs here now. Type to search every command.'
-                  : noMatchMessage(typed)}
+              {guessed
+                ? `No “${typed.trim()}”. Did you mean`
+                : hasRows
+                  ? ''
+                  : browsing
+                    ? 'Nothing runs here now. Type to search every command.'
+                    : noMatchMessage(typed, touchOnly)}
             </p>
             {hasRows && (
               <div
@@ -470,13 +495,13 @@ export function CommandBar({
                     type="button"
                     id={optionId(askIndex)}
                     role="option"
-                    aria-selected={clampedIndex === askIndex}
+                    aria-selected={askActive}
                     tabIndex={-1}
                     className={`palette-row palette-ask ${
-                      clampedIndex === askIndex ? 'active' : ''
+                      askActive ? 'active' : ''
                     }`}
                     onMouseMove={() => {
-                      if (clampedIndex !== askIndex) {
+                      if (!askActive) {
                         setActiveIndex(askIndex);
                       }
                     }}
@@ -491,7 +516,7 @@ export function CommandBar({
             )}
             {hasRows && (
               <p className="command-bar-keys" aria-hidden="true">
-                {clampedIndex === askIndex
+                {askActive
                   ? touchOnly
                     ? TOUCH_ASK
                     : KEYS_ASK
@@ -516,51 +541,56 @@ export function CommandBar({
         )}
         <span className="command-bar-lead" aria-hidden="true">
           {/* The chevron as a two-line sketch with its three points, so the
-              assistant's working state can redraw it point by point. */}
-          <svg
-            className="command-bar-glyph"
-            viewBox="0 0 16 16"
-            width="16"
-            height="16"
-          >
-            <line
-              className="command-bar-stroke command-bar-stroke-in"
-              pathLength={100}
-              x1="6"
-              y1="4"
-              x2="10"
-              y2="8"
-            />
-            <line
-              className="command-bar-stroke command-bar-stroke-out"
-              pathLength={100}
-              x1="10"
-              y1="8"
-              x2="6"
-              y2="12"
-            />
-            <rect
-              className="command-bar-point command-bar-point-start"
-              x="5"
-              y="3"
-              width="2"
-              height="2"
-            />
-            <rect
-              className="command-bar-point command-bar-point-tip"
-              x="9"
-              y="7"
-              width="2"
-              height="2"
-            />
-            <rect
-              className="command-bar-point command-bar-point-end"
-              x="5"
-              y="11"
-              width="2"
-              height="2"
-            />
-          </svg>
+              assistant's working state can redraw it point by point. The
+              compact shell opens this as a search: a magnifier there. */}
+          {inCompactShell && !busy && !assistantOpen ? (
+            <Search className="command-bar-search" size={18} />
+          ) : (
+            <svg
+              className="command-bar-glyph"
+              viewBox="0 0 16 16"
+              width="16"
+              height="16"
+            >
+              <line
+                className="command-bar-stroke command-bar-stroke-in"
+                pathLength={100}
+                x1="6"
+                y1="4"
+                x2="10"
+                y2="8"
+              />
+              <line
+                className="command-bar-stroke command-bar-stroke-out"
+                pathLength={100}
+                x1="10"
+                y1="8"
+                x2="6"
+                y2="12"
+              />
+              <rect
+                className="command-bar-point command-bar-point-start"
+                x="5"
+                y="3"
+                width="2"
+                height="2"
+              />
+              <rect
+                className="command-bar-point command-bar-point-tip"
+                x="9"
+                y="7"
+                width="2"
+                height="2"
+              />
+              <rect
+                className="command-bar-point command-bar-point-end"
+                x="5"
+                y="11"
+                width="2"
+                height="2"
+              />
+            </svg>
+          )}
         </span>
         <span className="command-bar-field">
           {completion && (
@@ -576,8 +606,8 @@ export function CommandBar({
             className="command-bar-input"
             value={query}
             placeholder={placeholder()}
-            spellCheck={false}
-            autoComplete="off"
+            {...EXPRESSION_FIELD_PROPS}
+            enterKeyHint="search"
             role="combobox"
             aria-label="Search commands"
             // ARIA names the modifiers Meta and Control.
@@ -589,7 +619,9 @@ export function CommandBar({
             aria-describedby={askHintShown ? ASK_HINT_ID : undefined}
             aria-controls={listShown && hasRows ? LIST_ID : undefined}
             aria-activedescendant={
-              listShown && hasRows ? optionId(clampedIndex) : undefined
+              listShown && hasRows && !offered
+                ? optionId(clampedIndex)
+                : undefined
             }
             onFocus={(event) => {
               const from = event.relatedTarget;
@@ -674,6 +706,8 @@ export function CommandBar({
                 event.preventDefault();
                 if (activeCommand) {
                   runCommand(activeCommand);
+                } else if (offered) {
+                  setActiveIndex(Math.max(firstEnabled, 0));
                 } else if (question) {
                   // The ask row; or, with no provider, words that matched no
                   // command, which only the built-in recipes may still take.

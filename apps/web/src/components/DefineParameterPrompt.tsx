@@ -1,3 +1,7 @@
+import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression
+} from '../lib/typedNumber';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { ParameterDefinition } from './forms/parameterDefinition';
 
@@ -46,7 +50,12 @@ export function DefineParameterPrompt({
 
   async function submit() {
     if (pending) return;
-    const expression = value.trim();
+    const reading = readTypedExpression(value);
+    if (!reading.ok) {
+      setError(reading.reason);
+      return;
+    }
+    const expression = reading.text.trim();
     if (!expression) {
       setError(`Enter a value for ${name}.`);
       return;
@@ -82,8 +91,7 @@ export function DefineParameterPrompt({
           id={inputId}
           className="mono"
           value={value}
-          spellCheck={false}
-          autoComplete="off"
+          {...EXPRESSION_FIELD_PROPS}
           aria-label={`Value for new parameter ${name}`}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}

@@ -72,7 +72,7 @@ export function idleSketchStart(pick: IdleSketchPick): IdleSketchStart {
           featureId,
           name,
           plane: { type: 'datum', datumFeatureId: featureId as FeatureId },
-          status: `Sketching on ${name} · Finish Sketch when done.`
+          status: `Sketching on ${name}.`
         }
       : {
           kind: 'wait',

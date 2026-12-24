@@ -391,10 +391,10 @@ describe('settings number fields', () => {
 
     await user.clear(tolerance);
     await user.type(tolerance, '12');
-    expect(tolerance).toHaveValue(12);
+    expect(tolerance).toHaveValue('12');
     expect(latest().sketching.snapTolerancePx).toBe(12);
     await user.tab();
-    expect(tolerance).toHaveValue(12);
+    expect(tolerance).toHaveValue('12');
     expect(latest().sketching.snapTolerancePx).toBe(12);
   });
 
@@ -406,8 +406,32 @@ describe('settings number fields', () => {
     await user.clear(linear);
     await user.type(linear, '0.5');
     await user.tab();
-    expect(linear).toHaveValue(0.5);
+    expect(linear).toHaveValue('0.5');
     expect(latest().sketching.linearSnap).toBe(0.5);
+  });
+
+  it('takes a decimal comma, and keeps an entry it cannot read with the reason', async () => {
+    const user = userEvent.setup();
+    const { latest } = renderStatefulSettings({ initialSection: 'sketching' });
+    const linear = screen.getByLabelText('Linear snap increment');
+
+    await user.clear(linear);
+    await user.type(linear, '2,5');
+    await user.tab();
+    expect(linear).toHaveValue('2.5');
+    expect(latest().sketching.linearSnap).toBe(2.5);
+
+    // 1.234 or 1234: both are in this field's range.
+    await user.clear(linear);
+    await user.type(linear, '1,234');
+    await user.tab();
+    expect(linear).toHaveValue('1,234');
+    expect(linear).toHaveAttribute('aria-invalid', 'true');
+    // Nor is the 1.23 on the way to it kept.
+    expect(latest().sketching.linearSnap).toBe(2.5);
+    expect(
+      screen.getByText('1,234 could mean 1.234 or 1234. Type one of those.')
+    ).toHaveAttribute('role', 'status');
   });
 
   it('clamps an out-of-range tolerance on blur to the value storage keeps', async () => {
@@ -418,11 +442,11 @@ describe('settings number fields', () => {
     await user.clear(tolerance);
     await user.type(tolerance, '500');
     // Still being typed: shown as typed, never committed out of range.
-    expect(tolerance).toHaveValue(500);
+    expect(tolerance).toHaveValue('500');
     expect(latest().sketching.snapTolerancePx).toBeLessThanOrEqual(24);
     await user.tab();
 
-    expect(tolerance).toHaveValue(24);
+    expect(tolerance).toHaveValue('24');
     expect(latest().sketching.snapTolerancePx).toBe(24);
     // What the page shows is what a reload reads back, not the default.
     window.localStorage.clear();
@@ -460,7 +484,7 @@ describe('settings number fields', () => {
     await user.clear(linear);
     await user.type(linear, '0');
     await user.tab();
-    expect(linear).toHaveValue(0.001);
+    expect(linear).toHaveValue('0.001');
     expect(
       screen.getByText('0 is below the minimum, so it is set to 0.001.')
     ).toBeVisible();
@@ -507,7 +531,7 @@ describe('settings number fields', () => {
       await user.type(field, String(value));
       expect(latest().sketching[key]).toBe(value);
       await user.tab();
-      expect(field).toHaveValue(value);
+      expect(field).toHaveValue(String(value));
       expect(latest().sketching[key]).toBe(value);
       window.localStorage.clear();
       saveLocalAppSettings(latest());
@@ -522,25 +546,24 @@ describe('settings number fields', () => {
     const before = latest().sketching.snapTolerancePx;
 
     await user.clear(tolerance);
-    expect(tolerance).toHaveValue(null);
+    expect(tolerance).toHaveValue('');
     await user.tab();
-    expect(tolerance).toHaveValue(before);
+    expect(tolerance).toHaveValue(String(before));
     expect(latest().sketching.snapTolerancePx).toBe(before);
   });
 
-  it('keeps the default output budget on the step grid', () => {
+  it('steps the output budget from the value it holds', () => {
     const personal = defaultAppSettings();
     personal.assistant.credentialSource = 'personal';
     renderSettings(null, { settings: personal, initialSection: 'assistant' });
 
-    // The step grid starts at `min`: a 1024 floor with a 1024 step made the
-    // 32000 default a step mismatch and sent the arrow keys to 32768 (and a
-    // 0.001 floor with a 0.1 step did the same to linear snap's 1).
-    const budget = screen.getByLabelText<HTMLInputElement>(
-      'Output budget (tokens)'
-    );
-    expect(budget).toHaveValue(personal.assistant.maxOutputTokens);
-    expect(budget.validity.stepMismatch).toBe(false);
+    // A number input's step grid starts at `min`: a 1024 floor with a 1024
+    // step sent the arrow keys from the 32000 default to 32768.
+    const budget = screen.getByLabelText('Output budget (tokens)');
+    const held = personal.assistant.maxOutputTokens;
+    expect(budget).toHaveValue(String(held));
+    fireEvent.keyDown(budget, { key: 'ArrowUp' });
+    expect(budget).toHaveValue(String(held + 1000));
   });
 });
 
@@ -1958,7 +1981,9 @@ describe('settings advanced section', () => {
       'aria-current',
       'page'
     );
-    expect(screen.getByText('Kernel version')).toBeInTheDocument();
+    expect(
+      screen.getByText('Kernel version', { selector: '.setting-title' })
+    ).toBeInTheDocument();
   });
 
   /**
@@ -2095,6 +2120,60 @@ describe('settings desktop account section', () => {
       delete (window as Window & { __TAURI_INTERNALS__?: unknown })
         .__TAURI_INTERNALS__;
     }
+  });
+
+  // The refusal stood beside the page's heading, 270px above the form.
+  it('says under the email field that no code was sent', async () => {
+    const user = userEvent.setup();
+    const onRequestLoginCode = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('Authentication required.'), { status: 401 })
+      );
+    renderSettings(null, {
+      initialSection: 'account',
+      authConfigStatus: 'ready',
+      authConfig: {
+        mode: 'email-code',
+        emailCodeEnabled: true,
+        turnstileSiteKey: 'site-key',
+        qaTurnstileBypassEmail: 'qa@esau.bot'
+      },
+      onRequestLoginCode
+    });
+    const email = screen.getByLabelText('Email address');
+    await user.type(email, 'qa@esau.bot');
+    await user.click(screen.getByRole('button', { name: 'Email me a code' }));
+    const alert = await screen.findByText(
+      'We couldn’t send a code. Try again.'
+    );
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(email).toHaveAccessibleDescription(alert.textContent);
+    await user.type(email, 'x');
+    expect(screen.queryByText(/couldn’t send a code/)).toBeNull();
+  });
+
+  it('puts the caret in the email field when a Sign in button opened it', () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: query.includes('pointer: fine'),
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined
+        }) as unknown as MediaQueryList
+    );
+    renderSettings(null, {
+      initialSection: 'account',
+      signInRequested: true,
+      authConfigStatus: 'ready',
+      authConfig: {
+        mode: 'email-code',
+        emailCodeEnabled: true,
+        turnstileSiteKey: 'site-key'
+      }
+    });
+    expect(screen.getByLabelText('Email address')).toHaveFocus();
   });
 
   it('uses the provisioned QA capability only for its email, including resend', async () => {
@@ -3359,8 +3438,76 @@ describe('settings search inside a closed group', () => {
       'page'
     );
     expect(fold('3D mouse and key reference')?.open).toBe(true);
-    const row = screen.getByText('Dead zone').closest('.setting-row');
+    const row = screen
+      .getByText('Dead zone', { selector: '.setting-title' })
+      .closest('.setting-row');
     expect(scrolled).toContain(row);
+    // Marked for as long as the search stands.
+    expect(row).toHaveAttribute('data-found');
+    await user.clear(screen.getByLabelText('Find a setting'));
+    expect(row).not.toHaveAttribute('data-found');
+  });
+
+  it('opens the section that has the setting, not one whose keys name it', async () => {
+    // "snap" stayed on the open Controls page, where a few key references
+    // say it, with Sketching's snap settings never shown.
+    const user = userEvent.setup();
+    renderSettings(null, { initialSection: 'controls' });
+    const search = screen.getByLabelText('Find a setting');
+    await user.type(search, 'snap');
+
+    expect(screen.getByRole('button', { name: 'Sketching' })).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    const found = document.querySelector('[data-found]');
+    expect(found?.querySelector('.setting-title')).toHaveTextContent(/snap/i);
+    // Its rows are listed under the section, each one press away.
+    const nav = screen.getByRole('complementary', {
+      name: 'Settings sections'
+    });
+    const matches = [
+      ...nav.querySelectorAll<HTMLButtonElement>('.settings-nav-match')
+    ];
+    expect(matches.length).toBeGreaterThan(1);
+    const last = matches[matches.length - 1]!;
+    await user.click(last);
+    expect(document.querySelector('[data-found]')?.textContent).toContain(
+      last.title
+    );
+
+    // The arrows walk the results from the field and back to it.
+    search.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(nav.querySelector('nav button')).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(search).toHaveFocus();
+    // Enter goes to the found setting's own control.
+    await user.keyboard('{Enter}');
+    expect(document.querySelector('[data-found]')).toContainElement(
+      document.activeElement as HTMLElement
+    );
+  });
+
+  it('goes to the found button on Enter without pressing it', async () => {
+    // Enter moved the focus onto Sign out during its own keydown, so the
+    // same press activated it and ended the session.
+    const user = userEvent.setup();
+    const onLogout = vi.fn();
+    renderSettings(null, {
+      onLogout,
+      session: {
+        userId: toUserId('user_search_enter'),
+        displayName: 'person',
+        mode: 'email-code'
+      }
+    });
+    await user.type(screen.getByLabelText('Find a setting'), 'sign out{Enter}');
+    expect(screen.getByRole('button', { name: 'Sign out' })).toHaveFocus();
+    expect(onLogout).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('button', { name: 'Remove device keys' })
+    ).toBeNull();
   });
 
   it('opens the fold for its own words, such as the 3D mouse’s maker', async () => {
@@ -3374,16 +3521,19 @@ describe('settings search inside a closed group', () => {
 
   it('leaves the fold shut when the match is in plain view', async () => {
     const user = userEvent.setup();
-    renderSettings();
+    renderSettings(null, { initialSection: 'general' });
 
     // A remappable command: the keymap editor above the fold lists it.
-    await user.type(screen.getByLabelText('Find a setting'), 'fillet');
+    await user.type(screen.getByLabelText('Find a setting'), 'Toggle the grid');
 
     expect(screen.getByRole('button', { name: 'Controls' })).toHaveAttribute(
       'aria-current',
       'page'
     );
     expect(fold('3D mouse and key reference')?.open).toBe(false);
+    expect(
+      document.querySelector('[data-keymap-command="view-grid"]')
+    ).toHaveAttribute('data-found');
   });
 
   it('finds a closed group by its own title, and opens it', async () => {

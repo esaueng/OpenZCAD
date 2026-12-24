@@ -1,4 +1,5 @@
 import {
+  clickWorldPoint,
   createPrimitiveInPlace,
   expect,
   modelPanel,
@@ -34,6 +35,18 @@ test(
     ).toBeVisible();
     await revealModelPanel(page, 'Objects');
     const objects = modelPanel(page, 'Objects');
+
+    // A face Measure reads is clicked, not selected: Objects offers nothing
+    // to add to it, then or once Measure closes.
+    const measure = page.getByRole('button', { name: /^Measure/ }).first();
+    await measure.click();
+    await waitForStillViewport(page);
+    await clickWorldPoint(page, [15, 10, 10]);
+    await expect(page.getByRole('contentinfo')).toContainText('selected');
+    await expect(objects.getByText('Selected face:')).toHaveCount(0);
+    await measure.click();
+    await expect(page.getByRole('contentinfo')).toContainText('Measure off');
+    await expect(objects.getByText('Selected face:')).toHaveCount(0);
 
     // Datum A on the bottom face.
     await expect

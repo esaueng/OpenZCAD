@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { COMPACT_ENTRIES } from '../../apps/web/src/lib/actions/registry';
 import {
+  allToolsTile,
   compactModePill,
   expectCompactWorkspace,
   expectReachable,
@@ -9,7 +10,14 @@ import {
   waitForSheetToSettle,
   newCompactProject
 } from './compactHelpers';
-import { expect, MODEL_ONLY, stubApi, test } from './openzcad-fixtures';
+import {
+  expect,
+  ghostPlanePoint,
+  MODEL_ONLY,
+  stubApi,
+  test,
+  waitForStillViewport
+} from './openzcad-fixtures';
 
 /**
  * The sketch in the compact workspace (U12 slice 6): it takes over the
@@ -46,7 +54,7 @@ function sketchTools(page: Page) {
 }
 
 function finish(page: Page) {
-  return page.getByRole('button', { name: 'Finish Sketch', exact: true });
+  return page.getByRole('button', { name: 'Finish sketch', exact: true });
 }
 
 function status(page: Page) {
@@ -59,10 +67,7 @@ async function sketchOnTop(page: Page) {
     .getByRole('group', { name: 'Build tray' })
     .getByRole('button', { name: 'All tools' })
     .tap();
-  await sheet(page)
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Sketch', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Sketch').tap();
   await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
   await expect(sketchTools(page)).toBeVisible({ timeout: 30_000 });
 }
@@ -111,7 +116,7 @@ async function tapPlane(page: Page, points: [number, number][]) {
   for (const point of screen) {
     const onCanvas = await page.evaluate(
       ({ x, y }) =>
-        document.elementFromPoint(x, y)?.closest('.viewer-host') !== null,
+        Boolean(document.elementFromPoint(x, y)?.closest('.viewer-host')),
       point
     );
     expect(onCanvas, `(${point.x}, ${point.y}) is on the canvas`).toBe(true);
@@ -317,7 +322,7 @@ test.describe('the compact sketch', () => {
         await tapPlane(page, [
           [-25, 0],
           [25, 0],
-          [32, 14]
+          [22, 14]
         ]);
         await tapTool(page, 'Select');
         let count = await expectMoreThan(page, 1);
@@ -394,7 +399,7 @@ test.describe('the compact sketch', () => {
         // Pick the slanted segment: the relations that fit it stand as
         // chips on the stage, and Horizontal holds it.
         await tapTool(page, 'Select');
-        await tapPlane(page, [[28.5, 7]]);
+        await tapPlane(page, [[23.5, 7]]);
         const relations = page.getByRole('toolbar', { name: 'Relations' });
         await expect(relations).toBeVisible({ timeout: 15_000 });
         // Only what applies to a line: no Radius, no Concentric.
@@ -460,7 +465,7 @@ test.describe('the compact sketch', () => {
 
         // The selection chip opens the pick's page with the same actions.
         await sheet(page)
-          .getByRole('button', { name: 'Back', exact: true })
+          .getByRole('button', { name: 'Close sheet', exact: true })
           .tap();
         await page
           .getByRole('button', { name: `Selection: ${all} entities` })
@@ -470,7 +475,7 @@ test.describe('the compact sketch', () => {
         ).toBeVisible();
         await expectLargeTargets(page);
         await sheet(page)
-          .getByRole('button', { name: 'Back', exact: true })
+          .getByRole('button', { name: 'Close sheet', exact: true })
           .tap();
 
         // Finish, then Extrude the circle's region from Build's tray.
@@ -588,12 +593,12 @@ test.describe('the compact sketch', () => {
         return scope.getByRole('button', { name, exact: true });
       };
       const back = async () => {
-        const backButton = sheet(page).getByRole('button', {
-          name: 'Back',
+        const close = sheet(page).getByRole('button', {
+          name: 'Close sheet',
           exact: true
         });
-        if ((await backButton.count()) > 0 && (await backButton.isVisible())) {
-          await backButton.tap();
+        if ((await close.count()) > 0 && (await close.isVisible())) {
+          await close.tap();
         }
         const closeTypes = sketchTools(page).getByRole('button', {
           name: 'Back to the sketch tools'
@@ -660,6 +665,10 @@ test.describe('the compact sketch', () => {
       await tapTool(page, 'Select');
       const drawn = await expectMoreThan(page, 0);
       await openAllSketchTools(page);
+      await sheet(page)
+        .getByRole('group', { name: 'Sketch tools page' })
+        .getByRole('button', { name: 'Settings', exact: true })
+        .tap();
       const issues = sheet(page).locator('.sketch-workflow-problems');
       const summary = issues.locator('summary');
       await summary.scrollIntoViewIfNeeded();
@@ -670,7 +679,7 @@ test.describe('the compact sketch', () => {
       await expect(issues.locator('li button').first()).toBeVisible();
       await expectLargeTargets(page);
       await sheet(page)
-        .getByRole('button', { name: 'Back', exact: true })
+        .getByRole('button', { name: 'Close sheet', exact: true })
         .tap();
 
       // Fit spline, from the Curve tile's types: the row comes back with
@@ -729,6 +738,302 @@ test.describe('the compact sketch', () => {
       await expect(finishSpline).toHaveCount(0);
     });
   }
+
+  // The sheet says to tap a plane of the origin: held landscape it stood over
+  // all but a sliver of them, and upright Top ran off the screen.
+  test('stands the origin’s planes clear of the sheet, and gives the view back', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    const [upright, , landscape] = SIZES;
+    await openCompact(page, landscape);
+    const canvas = page.locator('.viewer-host canvas');
+    const onScreen = (points: [number, number, number][]) =>
+      canvas.evaluate(
+        (element, at) =>
+          new Promise<{ x: number; y: number }[]>((resolve) => {
+            element.dispatchEvent(
+              new CustomEvent('openzcad:e2e-project-points', {
+                detail: {
+                  points: at,
+                  resolve: (state: { points: { x: number; y: number }[] }) =>
+                    resolve(state.points)
+                }
+              })
+            );
+          }),
+        points
+      );
+    const chooser = async () => {
+      await page
+        .getByRole('group', { name: 'Build tray' })
+        .getByRole('button', { name: 'All tools' })
+        .tap();
+      await allToolsTile(page, 'Create', 'Sketch').tap();
+      await expect(
+        sheet(page).getByRole('button', { name: 'Top (XY)' })
+      ).toBeVisible();
+    };
+    /** Each plane's outer corner, where its name is, and what is on top. */
+    const planes = async () => {
+      await waitForSheetToSettle(page);
+      await waitForStillViewport(page);
+      const points = [];
+      for (const plane of ['XY', 'XZ', 'YZ'] as const)
+        points.push(await ghostPlanePoint(page, plane));
+      const at = await onScreen(points);
+      return {
+        at,
+        clear: await page.evaluate(
+          (spots) =>
+            spots.map(({ x, y }) =>
+              Boolean(document.elementFromPoint(x, y)?.closest('.viewer-host'))
+            ),
+          at
+        )
+      };
+    };
+    const [before] = await onScreen([[0, 0, 0]]);
+    await chooser();
+    await expect
+      .poll(async () => (await planes()).clear, { timeout: 20_000 })
+      .toEqual([true, true, true]);
+    await page.setViewportSize(upright);
+    await expect
+      .poll(async () => (await planes()).clear, { timeout: 20_000 })
+      .toEqual([true, true, true]);
+    await page.setViewportSize(landscape);
+    await sheet(page).getByRole('button', { name: 'Cancel sketch' }).tap();
+    await waitForSheetToSettle(page);
+    await expect
+      .poll(async () => {
+        const [after] = await onScreen([[0, 0, 0]]);
+        return Math.hypot(after!.x - before!.x, after!.y - before!.y) < 2;
+      })
+      .toBe(true);
+
+    await chooser();
+    const { at } = await planes();
+    await page.touchscreen.tap(at[1]!.x, at[1]!.y);
+    await expect(sketchTools(page)).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('.app-shell')).toContainText('Front');
+  });
+
+  test('marks its types beside the icon, shows that its row goes on, and covers what scrolls under its page tabs', async ({
+    page
+  }) => {
+    await openCompact(page, SIZES[0]);
+    await sketchOnTop(page);
+    // The corner mark of a tool with types stood on the last letter of
+    // "Circle" and "Curve" once the tray had words (v-iphone-7).
+    const marks = await sketchTools(page).evaluate((row) =>
+      [...row.querySelectorAll<HTMLElement>('.has-types')].map((tool) => {
+        const at = tool.getBoundingClientRect();
+        const mark = getComputedStyle(tool, '::before');
+        const text = document.createRange();
+        text.selectNodeContents(tool.querySelector('.compact-tray-caption')!);
+        return {
+          word: tool.textContent,
+          clear:
+            text.getBoundingClientRect().top -
+            (at.top + parseFloat(mark.top) + parseFloat(mark.height))
+        };
+      })
+    );
+    expect(marks.length).toBeGreaterThanOrEqual(3);
+    for (const { word, clear } of marks)
+      expect(clear, String(word)).toBeGreaterThanOrEqual(0);
+    // Part of a chip shows at the row's end where more follow (iphone-23).
+    const cut = await page.locator('.compact-sketch-tools').evaluate((row) => {
+      const end = row.getBoundingClientRect().right;
+      return [...row.children]
+        .map((chip) => chip.getBoundingClientRect())
+        .filter((chip) => chip.left < end && chip.right > end + 1)
+        .map((chip) => (end - chip.left) / chip.width);
+    });
+    expect(cut).toHaveLength(1);
+    expect(cut[0]).toBeGreaterThan(0.3);
+    expect(cut[0]).toBeLessThan(0.7);
+
+    await openAllSketchTools(page);
+    await sheet(page)
+      .getByRole('group', { name: 'Sketch tools page' })
+      .getByRole('button', { name: 'Constraints' })
+      .tap();
+    await waitForSheetToSettle(page);
+    // Rows scrolled past the tabs showed in a strip above them (v-iphone-8).
+    const over = await page.locator('.compact-sketch-parts').evaluate((bar) => {
+      let body = bar.parentElement!;
+      while (body.scrollHeight <= body.clientHeight) body = body.parentElement!;
+      body.scrollTop = 40;
+      const top = body.getBoundingClientRect().top;
+      const tabs = bar.firstElementChild!.getBoundingClientRect();
+      const seen = [];
+      for (let y = Math.ceil(top) + 0.5; y < tabs.top; y += 1)
+        for (const x of [tabs.left + 2, tabs.left + tabs.width / 2])
+          seen.push(bar.contains(document.elementFromPoint(x, y)));
+      return { scrolled: body.scrollTop, seen };
+    });
+    expect(over.scrolled).toBe(40);
+    expect(over.seen.length).toBeGreaterThan(0);
+    expect(over.seen).not.toContain(false);
+  });
+
+  test('says on screen which relation a refused one fights', async ({
+    page
+  }) => {
+    await openCompact(page, SIZES[0]);
+    await sketchOnTop(page);
+    await tapTool(page, 'Rectangle');
+    await tapPlane(page, [
+      [-10, -6],
+      [10, 6]
+    ]);
+    await expectMoreThan(page, 0);
+    await tapTool(page, 'Select');
+    await tapPlane(page, [[0, 6]]);
+    await page
+      .getByRole('toolbar', { name: 'Relations' })
+      .getByRole('button', { name: 'Parallel', exact: true })
+      .tap();
+    await tapPlane(page, [[10, 0]]);
+    // The card that says it in full is in the pick's page, which is closed.
+    await expect(status(page)).toContainText(
+      /Parallel was not added: it conflicts with (Horizontal|Vertical) · Rectangle 1 side \d\./,
+      { timeout: 30_000 }
+    );
+  });
+
+  test('gives a relation glyph a finger’s target away from the line it holds', async ({
+    page
+  }) => {
+    await openCompact(page, SIZES[0]);
+    await sketchOnTop(page);
+    await tapTool(page, 'Rectangle');
+    await tapPlane(page, [
+      [-10, -6],
+      [10, 6]
+    ]);
+    await expectMoreThan(page, 0);
+    await openAllSketchTools(page);
+    await sheet(page)
+      .getByRole('group', { name: 'Sketch tools page' })
+      .getByRole('button', { name: 'Settings' })
+      .tap();
+    const shown = sheet(page).getByRole('combobox', {
+      name: 'Relation glyphs',
+      exact: true
+    });
+    await shown.selectOption('always');
+    // The keys under it, one per kind of relation, stood against the menu.
+    const menu = (await shown.boundingBox())!;
+    const keys = (await sheet(page)
+      .locator('.relation-glyph-filter')
+      .boundingBox())!;
+    expect(keys.y - (menu.y + menu.height)).toBeGreaterThanOrEqual(4);
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
+    await waitForSheetToSettle(page);
+    const glyphs = page.locator(
+      '.sketch-relation-chip:not([style*="hidden"]) .sketch-relation-glyph'
+    );
+    await expect(glyphs).toHaveCount(8);
+    const reach = await glyphs.evaluateAll((elements) =>
+      elements.map((glyph) => {
+        const box = glyph.getBoundingClientRect();
+        const centre = [box.x + box.width / 2, box.y + box.height / 2] as const;
+        const far = (dx: number, dy: number) => {
+          let last = 0;
+          for (let step = 0.5; step < 40; step += 0.5) {
+            const at = document.elementFromPoint(
+              centre[0] + dx * step,
+              centre[1] + dy * step
+            );
+            if (at !== glyph) break;
+            last = step;
+          }
+          return last;
+        };
+        const away = glyph.parentElement!.dataset.away ?? '';
+        const [up, down, left, right] = [
+          far(0, -1),
+          far(0, 1),
+          far(-1, 0),
+          far(1, 0)
+        ];
+        return {
+          name: glyph.getAttribute('aria-label'),
+          away,
+          wide: left + right,
+          tall: up + down,
+          // Towards the geometry: no more than the chip's standoff.
+          near: Math.max(
+            away.includes('up') ? down : 0,
+            away.includes('down') ? up : 0,
+            away.includes('left') ? right : 0,
+            away.includes('right') ? left : 0
+          )
+        };
+      })
+    );
+    for (const glyph of reach) {
+      expect(glyph.away, String(glyph.name)).not.toBe('');
+      expect(glyph.wide, String(glyph.name)).toBeGreaterThanOrEqual(42);
+      expect(glyph.tall, String(glyph.name)).toBeGreaterThanOrEqual(42);
+      expect(glyph.near, String(glyph.name)).toBeLessThanOrEqual(15);
+    }
+    // And no further: a browser hands a finger's press to a button up to
+    // 10px off, so a tap on a line past that reach took its relation.
+    await page.evaluate(() => {
+      const presses: string[] = [];
+      Object.assign(window, { presses });
+      window.addEventListener(
+        'pointerdown',
+        (event) => presses.push((event.target as Element).tagName),
+        true
+      );
+    });
+    let tapped = 0;
+    for (let index = 0; index < 8; index += 1) {
+      // Found afresh for each: the pick a tap makes can move the glyphs.
+      const spot = await glyphs.nth(index).evaluate((glyph) => {
+        const box = glyph.getBoundingClientRect();
+        for (const [dx, dy] of [
+          [-1, 0],
+          [1, 0],
+          [0, -1],
+          [0, 1]
+        ] as const) {
+          const point = (step: number) => ({
+            x: box.x + box.width / 2 + dx * step,
+            y: box.y + box.height / 2 + dy * step
+          });
+          const at = (step: number) => {
+            const { x, y } = point(step);
+            return document.elementFromPoint(x, y);
+          };
+          let edge = 0;
+          while (edge < 40 && at(edge) === glyph) edge += 0.5;
+          if (
+            at(edge) instanceof HTMLCanvasElement &&
+            at(edge + 5) === at(edge)
+          )
+            return point(edge + 5);
+        }
+        return null;
+      });
+      if (!spot) continue;
+      await page.touchscreen.tap(spot.x, spot.y);
+      tapped += 1;
+    }
+    expect(tapped).toBeGreaterThanOrEqual(4);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { presses: string[] }).presses
+      )
+    ).toEqual(Array.from({ length: tapped }, () => 'CANVAS'));
+  });
 
   test('keeps Undo and Redo inside the sketch, even an empty one (audit #6)', async ({
     page
@@ -851,13 +1156,17 @@ test.describe('the compact sketch', () => {
     await expectEntities(page, drawn * 2);
     const chip = page.getByRole('button', { name: /^Selection: / });
     await expect(chip).toHaveAccessibleName(`Selection: ${drawn} entities`);
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
     await page.getByRole('button', { name: 'Undo', exact: true }).tap();
     await expectEntities(page, drawn);
     await expect(chip).toHaveCount(0);
     await openAllSketchTools(page);
     await expect(await pageControl(page, 'Copy')).toBeDisabled();
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
 
     // Enter on All sketch tools opens its page; it does not finish the
     // spline being placed.
@@ -884,7 +1193,9 @@ test.describe('the compact sketch', () => {
       sheet(page).getByRole('heading', { name: 'Sketch', exact: true })
     ).toBeVisible();
     expect(await entityCount(page)).toBe(drawn);
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
     await expect(finishSpline).toBeVisible();
     await finishSpline.tap();
     await expectEntities(page, drawn + 1);
@@ -938,7 +1249,9 @@ test.describe('the compact sketch', () => {
     await offset.scrollIntoViewIfNeeded();
     await offset.tap();
     await expect(offset).toHaveAttribute('aria-pressed', 'false');
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
 
     // A text draft outlives its card closing, and Text brings it back.
     await tapTool(page, 'Text');

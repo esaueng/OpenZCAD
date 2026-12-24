@@ -551,7 +551,7 @@ describe('DrawingWorkspace: a stale exploded sheet (#2115)', () => {
       ).getByRole('option', { name: /^Front/ })
     );
     await userEvent.click(screen.getByRole('checkbox', { name: 'Exploded' }));
-    expect(onStatus).toHaveBeenCalledWith(message);
+    expect(onStatus).toHaveBeenCalledWith(message, { tone: 'warning' });
     expect(onCommand).not.toHaveBeenCalled();
   });
 

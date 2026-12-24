@@ -1,4 +1,6 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { addDatumPlane, createProjectDocument } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
@@ -54,7 +56,7 @@ describe('SketchPlanePrompt datum planes (R01-C)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sketch on Plane 1' }));
     expect(onEnterSketch).toHaveBeenCalledWith(
       { type: 'datum', datumFeatureId: featureId },
-      'Sketching on Plane 1 · Finish Sketch when done.'
+      'Sketching on Plane 1.'
     );
   });
 
@@ -155,13 +157,123 @@ describe('SketchPlanePrompt on a phone', () => {
     }
   });
 
-  it('keeps Click and the Esc key on the regular workspace', () => {
+  it('leaves the instruction to the step chip on the regular workspace', () => {
     render(<SketchPlanePrompt {...props()} />);
-    expect(
-      screen.getByText('Click a plane or flat face, or choose one here.')
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/flat face/)).toBeNull();
     const cancel = screen.getByRole('button', { name: 'Cancel sketch' });
     expect(cancel).toHaveAttribute('title', 'Cancel sketch (Esc)');
-    expect(cancel.querySelector('kbd')).toHaveTextContent('Esc');
+    expect(cancel.querySelector('svg')).not.toBeNull();
+  });
+
+  it('takes the keys when nothing else holds them, and arrows along the planes', () => {
+    const shown = props();
+    render(<SketchPlanePrompt {...shown} />);
+    const plane = (name: string) => screen.getByRole('button', { name });
+    expect(plane('Top (XY)')).toHaveFocus();
+    fireEvent.keyDown(plane('Top (XY)'), { key: 'ArrowRight' });
+    expect(plane('Front (XZ)')).toHaveFocus();
+    fireEvent.keyDown(plane('Front (XZ)'), { key: 'ArrowLeft' });
+    fireEvent.keyDown(plane('Top (XY)'), { key: 'ArrowLeft' });
+    expect(plane('Right (YZ)')).toHaveFocus();
+  });
+
+  it('gives the focus back to what opened it when canceled', async () => {
+    const shown = props();
+    render(<button type="button">Sketch</button>);
+    const opener = screen.getByRole('button', { name: 'Sketch' });
+    opener.focus();
+    const { unmount } = render(<SketchPlanePrompt {...shown} />);
+    expect(screen.getByRole('button', { name: 'Top (XY)' })).toHaveFocus();
+    unmount();
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+});
+
+describe('SketchPlanePrompt from the keyboard', () => {
+  it('starts on the first plane, and the arrows walk the planes', async () => {
+    const user = userEvent.setup();
+    const onPickPlane = vi.fn();
+    const viewKeys = vi.fn();
+    window.addEventListener('keydown', viewKeys);
+    try {
+      render(
+        <SketchPlanePrompt
+          document={createProjectDocument('Keys', toUserId('user_keys'))}
+          offsetText="0"
+          datumsReady
+          onOffsetTextChange={vi.fn()}
+          onPickPlane={onPickPlane}
+          onEnterSketch={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      );
+      expect(screen.getByText('Top').closest('button')).toHaveFocus();
+      await user.keyboard('{ArrowRight}');
+      expect(screen.getByText('Front').closest('button')).toHaveFocus();
+      await user.keyboard('{ArrowLeft}{ArrowLeft}');
+      expect(screen.getByText('Right').closest('button')).toHaveFocus();
+      // The view keeps its arrows: none of these reached it.
+      expect(viewKeys).not.toHaveBeenCalled();
+      await user.keyboard('{Enter}');
+      expect(onPickPlane).toHaveBeenCalledExactlyOnceWith('YZ');
+    } finally {
+      window.removeEventListener('keydown', viewKeys);
+    }
+  });
+});
+
+describe('SketchPlanePrompt offset', () => {
+  function setup() {
+    const onPickPlane = vi.fn();
+    const offset = { text: '0' };
+    function Prompt() {
+      const [text, setText] = useState('0');
+      offset.text = text;
+      return (
+        <SketchPlanePrompt
+          document={createProjectDocument('Offset', toUserId('user_offset'))}
+          offsetText={text}
+          datumsReady
+          onOffsetTextChange={setText}
+          onPickPlane={onPickPlane}
+          onEnterSketch={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      );
+    }
+    render(<Prompt />);
+    return {
+      onPickPlane,
+      offset,
+      user: userEvent.setup(),
+      field: screen.getByRole('spinbutton', { name: 'Sketch plane offset' }),
+      top: () => screen.getByRole('button', { name: /XY/ })
+    };
+  }
+
+  it('keeps a typed decimal comma', async () => {
+    const { user, field, offset, onPickPlane, top } = setup();
+    await user.clear(field);
+    await user.type(field, '2,5');
+    expect(offset.text).toBe('2,5');
+    await user.click(top());
+    expect(onPickPlane).toHaveBeenCalledWith('XY');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  // It used to start at zero, on another plane than the one asked for.
+  it('starts no sketch at an offset it cannot read, and says why', async () => {
+    const { user, field, onPickPlane, top } = setup();
+    await user.clear(field);
+    await user.type(field, '1,234');
+    await user.click(top());
+    expect(onPickPlane).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('1.234 or 1234');
+    expect(field).toHaveValue('1,234');
+    await user.clear(field);
+    await user.type(field, '1.234');
+    expect(screen.queryByRole('alert')).toBeNull();
+    await user.click(top());
+    expect(onPickPlane).toHaveBeenCalledWith('XY');
   });
 });

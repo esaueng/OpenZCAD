@@ -20,7 +20,9 @@ import {
 } from './build/remusArtifactGate';
 import { remusTranslatorRetry } from './build/remusTranslatorRetry';
 import { lazyChunkPrefetch } from './build/lazyChunkPrefetch';
+import { themeBoot } from './build/themeBoot';
 import { expandIsSelectors } from './build/expandIsSelectors';
+import { guardHover } from './build/guardHover';
 import {
   FONT_ASSET_BASE,
   FONT_FAMILIES
@@ -347,6 +349,8 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
     remusTranslatorRetry(),
     pdfjsAssets(),
     textFontAssets(),
+    // Before the metadata, which lists every emitted script.
+    themeBoot(),
     buildMetadata(appVersion, commit, remus),
     lazyChunkPrefetch(),
     // Last: ties the stamp to the written output (emitted module paths and a
@@ -384,8 +388,10 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
     css: {
       postcss: {
         // Long `:is()` host lists become selectors the browser can index;
-        // matching and specificity stay as written (see the module).
-        plugins: [expandIsSelectors()]
+        // matching and specificity stay as written (see the module). Then
+        // every `:hover` is kept to pointers that hover: a tap leaves it
+        // standing. All builds (web, desktop, iPad) take both.
+        plugins: [expandIsSelectors(), guardHover()]
       }
     },
     define: {
@@ -822,6 +828,16 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
               id.includes('/apps/web/src/lib/interaction/')
             ) {
               return 'sketching';
+            }
+            // The in-place commands' specs, read on every render of App. This
+            // was a preloaded `tools` chunk of rolldown's own making until the
+            // edit seed moved to a lazy chunk, when it folded all 126 kB into
+            // the entry instead. Named, the split no longer turns on who else
+            // imports them. Keep a name that sorts after `model` and
+            // `sketching`: named chunks claim their dependencies in name
+            // order, and as `in-place-tools` it took most of `model` along.
+            if (id.endsWith('/apps/web/src/lib/inPlace/tools.ts')) {
+              return 'tools';
             }
             return undefined;
           }

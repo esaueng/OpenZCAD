@@ -9,43 +9,14 @@
    The body still scrolls as a fallback on shorter screens. */
 .project-properties-dialog {
   width: min(720px, 100%);
-  max-height: calc(100dvh - 12vh - 32px);
-  display: flex;
-  flex-direction: column;
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-  overflow: hidden;
-}
-
-.project-properties-header,
-.project-properties-header h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-
-.project-properties-header {
-  justify-content: space-between;
-}
-
-.project-properties-dialog > .project-properties-header {
-  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
-  border-bottom: var(--border-thin);
-}
-
-.project-properties-header h2 {
-  margin: 0;
-  font-size: var(--fs-lg);
 }
 
 .project-properties-body {
   display: grid;
   gap: var(--sp-3);
   min-height: 0;
-  padding: var(--sp-3) var(--sp-4) var(--sp-4);
+  /* The grid's gap before its scroll fade is the rest of the foot. */
+  padding: var(--sp-3) var(--sp-4) calc(var(--sp-4) - var(--sp-3));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -100,7 +71,9 @@
    count beside its label, one row of four. */
 .project-properties-counts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* Shared out by what each holds: four equal columns cut "Parameters" on a
+     phone while "Bodies" had room to spare. */
+  grid-template-columns: repeat(4, auto);
   gap: var(--sp-2);
   margin: 0;
 }
@@ -267,31 +240,7 @@
   gap: 8px;
 }
 
-.project-properties-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--sp-3);
-  padding: var(--sp-2) var(--sp-4);
-  border-top: var(--border-thin);
-}
-
-/* Close is this dialog's only action, so it is its answer: it keeps the
-   whole button the bare-secondary rule below takes from a Cancel beside a
-   filled primary. It read as stray text in the corner. */
-.modal-backdrop
-  .project-properties-actions
-  > .secondary:not(:hover:not(:disabled), :focus-visible) {
-  background: var(--color-surface-2);
-  border-color: var(--color-border-strong);
-}
-
-.project-properties-actions > .secondary {
-  min-width: 84px;
-}
-
 .project-properties-source {
-  margin-right: auto;
   color: var(--color-text-subtle);
   font-size: var(--fs-xs);
 }
@@ -302,18 +251,12 @@
   }
 }
 
-@media (max-width: 480px) {
-  /* A phone gives the dialog the screen's height, not the 12vh drop the
-     command palette sits under. */
-  .modal-backdrop:has(> .project-properties-dialog) {
-    padding-top: 16px;
-  }
-
-  .project-properties-dialog {
-    max-height: calc(100dvh - 32px);
-  }
-
+/* Up to where four across have room for it: an iPad's narrow split view
+   (507px) cut it as a phone did. */
+@media (max-width: 560px) {
+  /* Two by two: "Parameters" ran past its tile, four across. */
   .project-properties-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
   }
 
@@ -321,31 +264,19 @@
     flex-direction: column-reverse;
     align-items: flex-start;
     gap: 0;
-    padding: 4px var(--sp-2);
+    padding: 4px 6px;
   }
-}
 
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: var(--z-modal);
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 12vh 16px 16px;
-  background: rgba(6, 7, 9, 0.55);
-  backdrop-filter: blur(2px);
+  /* "Parameters" is the longest and the column is a quarter of a phone. */
+  .project-properties-counts dt {
+    font-size: var(--fs-mini);
+  }
 }
 
 /* The shared confirm opens over the start screen and Settings as well as the
    workspace; see --z-confirm. */
 .modal-backdrop.confirm-backdrop {
   z-index: var(--z-confirm);
-}
-
-/* A title that wraps (Delete “a long feature name”?) squeezed its icon. */
-.modal-backdrop h2 > svg {
-  flex: none;
 }
 
 /*
@@ -355,41 +286,6 @@
  */
 .conflict-dialog {
   width: min(520px, 100%);
-  /* Bounded like Export: in a short window the resolutions and "Decide
-     later" sat below the screen, and nothing scrolled to them. */
-  max-height: calc(100dvh - 12vh - 32px);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-}
-
-/* Scrolling the dialog, not squeezing its rows. */
-.conflict-dialog > * {
-  flex-shrink: 0;
-}
-
-/* The flex gap is the only spacing: browser margins on top of it made the
-   gaps 36, 24 and 12px. */
-.conflict-dialog h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0;
-  color: var(--color-text);
-  font-size: var(--fs-md);
-}
-
-.conflict-dialog p {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
 }
 
 .conflict-dialog .conflict-dialog-error {
@@ -399,7 +295,7 @@
 /* Held while a resolution runs: aria-disabled keeps focus on the choice. */
 .conflict-dialog button[aria-disabled='true'] {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
 }
 
 .conflict-dialog-actions {
@@ -488,62 +384,27 @@
 /* "Treat as not encrypted on this device" (EncryptedPinReset.tsx). */
 .pin-reset-dialog {
   width: min(520px, 100%);
-  max-height: calc(100dvh - 12vh - 32px);
-  overflow-y: auto;
-  display: grid;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid color-mix(in srgb, var(--color-warning) 55%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
+  border-color: color-mix(in srgb, var(--color-warning) 55%, transparent);
 }
 
-.pin-reset-dialog > header {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  gap: var(--sp-3);
+/* Settings' confirmation, laid out as the dialog's own lines and footer. */
+.pin-reset-dialog .encryption-reverse-confirm {
+  display: contents;
+}
+
+.pin-reset-dialog h2 > svg {
   color: var(--color-warning);
-}
-
-.pin-reset-dialog h2 {
-  margin: 0;
-  font-size: var(--fs-lg);
 }
 
 .cloud-deletion-dialog {
   width: min(560px, 100%);
-  max-height: calc(100dvh - 12vh - 32px);
-  overflow-y: auto;
-  display: grid;
-  gap: var(--sp-4);
-  padding: var(--sp-4);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid color-mix(in srgb, var(--color-error) 55%, transparent);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
+  border-color: color-mix(in srgb, var(--color-error) 55%, transparent);
 }
 
-.cloud-deletion-dialog > header {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--sp-3);
+.cloud-deletion-dialog h2 > svg {
   color: var(--color-error);
 }
 
-.cloud-deletion-dialog h2,
-.cloud-deletion-dialog p {
-  margin: 0;
-}
-
-.cloud-deletion-dialog h2 {
-  font-size: var(--fs-lg);
-}
-
-.cloud-deletion-dialog header p,
 .cloud-deletion-impact p,
 .cloud-deletion-impact > div,
 .cloud-deletion-impact small,
@@ -607,12 +468,6 @@
   font-size: var(--fs-sm);
 }
 
-.cloud-deletion-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-}
-
 .cloud-deletion-confirm {
   min-height: 32px;
   padding: 6px 11px;
@@ -630,35 +485,14 @@
 
 .cloud-deletion-confirm[aria-disabled='true'] {
   cursor: not-allowed;
-  opacity: 0.45;
+  opacity: var(--opacity-disabled);
 }
 
 /* ── Name this save (checkpoint naming at save time) ── */
 
 /* L03: comparing a save point with the project now or another save. */
 .save-compare-dialog {
-  width: min(480px, 100%);
   max-height: min(80vh, 640px);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(240px, 1fr);
-  grid-auto-rows: auto;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-}
-
-.save-compare-dialog h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0;
-  font-size: var(--fs-lg);
-  overflow-wrap: anywhere;
 }
 
 .save-compare-against {
@@ -671,7 +505,8 @@
 }
 
 .save-compare-result {
-  min-height: 0;
+  flex: 1 1 auto;
+  min-height: 96px;
   overflow-y: auto;
   font-size: var(--fs-sm);
 }
@@ -694,40 +529,13 @@
   overflow-wrap: anywhere;
 }
 
-.save-compare-actions {
-  display: flex;
-  justify-content: flex-end;
+/* Wide enough for its three answers on one line. */
+.shared-copy-dialog {
+  width: min(480px, 100%);
 }
 
 .save-revision-dialog {
   width: min(420px, 100%);
-  display: grid;
-  /* An unbroken project name set the implicit track's width and pushed the
-     field and buttons out of the card. */
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-}
-
-.save-revision-dialog h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0;
-  font-size: var(--fs-lg);
-}
-
-.save-revision-dialog p {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
 }
 
 .save-revision-dialog form {
@@ -746,12 +554,6 @@
   width: 100%;
 }
 
-.save-revision-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-}
-
 /* ── L15 history as text (HistoryTextDialog) ── */
 /* An editor, so it takes the height the backdrop leaves it (88dvh less the
    bottom gutter) instead of sizing to its content: a textarea's content
@@ -765,38 +567,9 @@
    the keyboard. */
 .history-text-dialog {
   width: min(760px, 100%);
-  height: calc(88dvh - 16px - var(--keyboard-inset, 0px));
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--sp-4);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-}
-
-.history-text-dialog > * {
-  flex: none;
-}
-
-.history-text-dialog h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0;
-  font-size: var(--fs-lg);
-}
-
-.history-text-dialog p {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+  height: calc(
+    100dvh - var(--modal-top) - var(--modal-bottom) - var(--keyboard-inset, 0px)
+  );
 }
 
 .history-text-dialog .history-text-error {
@@ -824,6 +597,14 @@
   background: var(--color-bg);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
+}
+
+/* A phone wraps a line rather than hide its end, where the value is. */
+@media (max-width: 480px) {
+  .history-text-body {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }
 
 .history-text-stale {
@@ -873,19 +654,10 @@
 }
 
 /* The status keeps a readable width: when it and the buttons do not fit one
-   row (a phone, five buttons), it takes a row of its own above them instead
-   of shrinking to a column of single words. The buttons wrap as one group
-   (its basis is all of them in a row), so the status never shares a row with
-   only some of them; on a row of its own the group shrinks and wraps its
-   buttons. Empty, the status claims no row. */
-.history-text-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-}
-
+   row (a phone), it takes a row of its own above them instead of shrinking
+   to a column of single words. The buttons wrap as one group (its basis is
+   all of them in a row), so the status never shares a row with only some of
+   them. Empty, the status claims no row. */
 .history-text-status {
   flex: 1 1 14rem;
   min-width: 0;
@@ -907,16 +679,6 @@
   min-width: 0;
 }
 
-@media (max-width: 480px) {
-  .modal-backdrop:has(> .history-text-dialog) {
-    padding-top: 16px;
-  }
-
-  .history-text-dialog {
-    height: calc(100dvh - 32px - var(--keyboard-inset, 0px));
-  }
-}
-
 /* ── Delete or suppress a feature other features build on ── */
 /* The unapplied-card question (F15) and the shared destructive confirm
    (ConfirmDialog: library deletes, resets, clears) are the same small
@@ -926,34 +688,6 @@
 .unapplied-card-dialog,
 .confirm-dialog {
   width: min(420px, 100%);
-  display: grid;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-}
-
-.delete-feature-dialog h2,
-.unapplied-card-dialog h2,
-.confirm-dialog h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0;
-  font-size: var(--fs-lg);
-  overflow-wrap: anywhere;
-}
-
-.delete-feature-dialog p,
-.unapplied-card-dialog p,
-.confirm-dialog p {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
-  line-height: 1.5;
 }
 
 .delete-feature-body,
@@ -968,19 +702,6 @@
   font-size: var(--fs-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
-}
-
-.delete-feature-actions,
-.unapplied-card-actions,
-.confirm-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-}
-
-/* Three choices (#2099): wrap on a phone rather than overflow the card. */
-.import-storage-dialog .confirm-dialog-actions {
-  flex-wrap: wrap;
 }
 
 .delete-feature-confirm,
@@ -1002,42 +723,6 @@
 
 /* ── Mesh export dialog (3MF / STL + quality + printability) ── */
 
-.export-dialog {
-  width: min(480px, 100%);
-  /* Bounded like Project properties: in a short window the Custom field and
-     a printability report pushed Cancel and Export below the screen, and
-     nothing scrolled to them. */
-  max-height: calc(100dvh - 12vh - 32px);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-}
-
-/* Scrolling the dialog, not squeezing its rows. */
-.export-dialog > * {
-  flex-shrink: 0;
-}
-
-.export-dialog h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0;
-  font-size: var(--fs-md);
-}
-
-.export-dialog-scope {
-  margin: 0;
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
-}
-
 /* F06: which configuration the export writes. */
 .export-dialog-configuration {
   display: flex;
@@ -1051,33 +736,42 @@
   min-width: 0;
 }
 
+/* A question of the dialog: its name, then its answers on the dialog's own
+   surface. A box per question nested frames inside the card and took the
+   width the format hints wrap in. */
 .export-dialog-group {
   display: grid;
-  /* A long body name widened the implicit track past the group's border. */
+  /* A long body name widened the implicit track past the group's edge. */
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: var(--sp-2);
-  margin: 0;
-  padding: var(--sp-2) var(--sp-3) var(--sp-3);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
+  margin: var(--sp-1) 0 0;
+  padding: 0;
+  border: 0;
 }
 
 .export-dialog-group legend {
-  padding: 0 var(--sp-1);
-  color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  letter-spacing: var(--ls-eyebrow);
-  text-transform: var(--tt-eyebrow);
+  padding: 0 0 var(--sp-2);
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
 }
 
+/* The glyph, the name and the hint each keep an edge down the list, and a
+   hint that wraps stays in its own column. */
 .export-dialog-option {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
+  display: grid;
+  grid-template-columns: 16px minmax(7em, max-content) minmax(0, 1fr);
+  align-items: start;
+  gap: 0 var(--sp-2);
   font-size: var(--fs-sm);
+  line-height: 20px;
   cursor: pointer;
+}
+
+.export-dialog-option > span:last-child {
+  grid-column: 2 / -1;
+  overflow-wrap: anywhere;
 }
 
 .export-dialog-option small {
@@ -1085,44 +779,58 @@
   font-size: var(--fs-xs);
 }
 
-/* Every option's name in one column, so the hints start at one edge: a
-   name that shrank to fit ("STL (ASCII)" over two lines at 390 px) pushed
-   its hint a little further each row. */
-.export-dialog-option > span {
-  flex: none;
-  min-width: 7em;
-}
-
-.export-dialog-presets {
-  display: flex;
-  gap: var(--sp-2);
-  flex-wrap: wrap;
-}
-
-.export-dialog-presets button {
+/* Two to a row: five one-word choices in a column pushed the printability
+   check below the fold. */
+.export-dialog-extras {
   display: grid;
-  gap: 1px;
-  min-height: 34px;
-  padding: 4px var(--sp-3);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+/* Centred on its label's first line, at any label length. */
+.oz-dialog :is(input[type='checkbox'], input[type='radio']) {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0;
+}
+
+/* The shared segmented control, its options sharing the row. */
+.export-dialog-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.export-dialog-presets > .oz-segment {
+  flex-direction: column;
+  gap: 0;
+  min-height: 40px;
+  padding: 2px 4px;
   font-size: var(--fs-sm);
+  line-height: 1.3;
 }
 
-.export-dialog-presets button:not(.active):hover:not(:disabled) {
-  background: var(--color-surface-hover);
-  border-color: var(--color-border-strong);
-}
-
-.export-dialog-presets button small {
-  color: var(--color-text-subtle);
+.export-dialog-presets small {
   font-size: var(--fs-mini);
+  font-weight: var(--fw-regular);
 }
 
-.export-dialog-presets button.active {
-  color: var(--color-on-accent);
-  background: var(--color-accent);
-  border-color: var(--color-accent);
+@media (max-width: 480px) {
+  .export-dialog-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* One field a line here, so their labels and fields keep two edges. */
+  .export-dialog-group > .export-dialog-fields {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-2) var(--sp-3);
+  }
+
+  .export-dialog-fields > .export-dialog-custom {
+    display: contents;
+  }
 }
 
 .export-dialog-custom {
@@ -1133,7 +841,7 @@
 }
 
 /* The deviation field only: the hidden-body checkbox shares the row style. */
-.export-dialog-custom input[type='number'] {
+.export-dialog-custom input[role='spinbutton'] {
   width: 90px;
 }
 
@@ -1286,7 +994,7 @@
   display: contents;
 }
 
-.export-dialog-size input[type='number'] {
+.export-dialog-size input {
   width: 90px;
 }
 
@@ -1306,8 +1014,10 @@
 
 .export-dialog-quality header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: var(--sp-2);
   font-size: var(--fs-sm);
 }
 
@@ -1450,34 +1160,18 @@
   font-size: var(--fs-sm);
 }
 
+.export-dialog-progress > svg {
+  flex: none;
+}
+
 .export-dialog-status {
   min-height: 20px;
 }
 
-.export-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-}
-
-.export-dialog-actions .primary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-
-/* On a phone, or in a short window, the dialog scrolls: Cancel and Export
-   stay pinned to its foot instead of waiting below the fold with nothing
-   to say they are there. */
-@media (max-width: 480px), (max-height: 720px) {
-  .export-dialog-actions {
-    position: sticky;
-    bottom: calc(-1 * var(--sp-4));
-    margin: 0 calc(-1 * var(--sp-4)) calc(-1 * var(--sp-4));
-    padding: var(--sp-3) var(--sp-4) var(--sp-4);
-    background: var(--color-surface);
-    border-top: var(--border-thin);
-  }
+/* Nothing to say before the first copy or export: an empty line held here
+   read as a gap over the answers. */
+.flat-pattern-dialog > .export-dialog-status:empty {
+  display: none;
 }
 
 /* #2463: an export refused for parts pinned to a configuration that cannot
@@ -1595,6 +1289,13 @@
   color: var(--color-text-muted);
 }
 
+/* On a line of its own it starts where the lines above do. */
+@media (max-width: 480px) {
+  .flat-pattern-size {
+    margin-left: 0;
+  }
+}
+
 .flat-pattern-size strong {
   color: var(--color-text);
   font-variant-numeric: tabular-nums;
@@ -1633,10 +1334,6 @@
   font-size: var(--fs-xs);
 }
 
-.flat-pattern-actions {
-  flex-wrap: wrap;
-}
-
 .flat-pattern-actions button {
   display: inline-flex;
   align-items: center;
@@ -1647,24 +1344,6 @@
 
 .shapr-import-dialog {
   width: min(680px, 100%);
-  max-height: min(760px, 90vh);
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-3);
-  padding: var(--sp-4);
-  overflow: auto;
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-}
-
-.shapr-import-dialog header h2 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  margin: 0;
-  font-size: var(--fs-md);
 }
 
 .shapr-import-dialog header p,
@@ -1796,18 +1475,6 @@
   background: color-mix(in srgb, var(--color-success) 12%, transparent);
 }
 
-.shapr-import-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--sp-2);
-}
-
-.shapr-import-actions .primary {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-
 @media (max-width: 600px) {
   .shapr-import-summary {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1835,6 +1502,15 @@
   text-align: center;
 }
 
+/* Over names one slip from what was typed: a guess, so it is said to be. */
+.palette-guess {
+  flex: none;
+  margin: 0;
+  padding: 8px 12px 2px;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
+}
+
 .palette-row {
   min-height: 32px;
   display: flex;
@@ -1854,8 +1530,14 @@
 }
 
 .palette-row.disabled {
-  opacity: var(--opacity-disabled);
+  opacity: 1;
   cursor: not-allowed;
+}
+
+/* The command fades, not its reason: that line is what says how to get the
+   command back, as in the viewport's context menu. */
+.palette-row.disabled > :not(.palette-reason) {
+  opacity: var(--opacity-disabled);
 }
 
 .palette-icon {
@@ -1874,10 +1556,8 @@
   white-space: nowrap;
 }
 
-.palette-group,
-.palette-reason {
+.palette-group {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
   font-size: var(--fs-mini);
   white-space: nowrap;
 }
@@ -1893,6 +1573,9 @@
 
 .palette-reason {
   min-width: 0;
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-mini);
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -1901,28 +1584,6 @@
   /* Wide enough that two columns each hold a one-line binding beside its
      label; at 640px the Redo pair stacked and half the labels wrapped. */
   width: min(880px, 100%);
-  max-height: 76vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--surface-rim), var(--shadow-3);
-  overflow: hidden;
-}
-
-.shortcuts-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: var(--sp-3) var(--sp-4);
-  border-bottom: var(--border-thin);
-}
-
-.shortcuts-header h2 {
-  margin: 0;
-  font-size: var(--fs-md);
-  font-weight: var(--fw-medium);
 }
 
 /* ── Project sharing popover ───────────────────────────────
@@ -2112,6 +1773,10 @@
   padding: 0 var(--sp-3) var(--sp-3);
 }
 
+.sharing-owner-note:first-child {
+  padding-top: var(--sp-3);
+}
+
 .sharing-local h3 {
   margin: 0;
   font-size: var(--fs-sm);
@@ -2135,10 +1800,6 @@
   background: var(--color-bg);
 }
 
-.sharing-invite:focus-within {
-  border-color: var(--color-accent);
-}
-
 .sharing-invite input {
   flex: 1;
   min-width: 0;
@@ -2150,34 +1811,22 @@
   font-size: var(--fs-sm);
 }
 
-.sharing-invite input:focus {
-  outline: none;
-  box-shadow: none;
-  border: none;
-}
-
-/* Borderless by design, but never without a focus mark: the rule above
-   removed all three, so a keyboard user could not see the field they had
-   tabbed into. */
-.sharing-invite input:focus-visible {
-  box-shadow: inset 0 -2px 0 var(--color-accent);
-}
-
 .sharing-invite select,
 .sharing-role-select {
   height: 26px;
-  padding: 1px 4px;
+  padding-inline: 6px 22px;
   font-size: var(--fs-xs);
-  background: transparent;
-  border-color: transparent;
-  color: var(--color-text-muted);
+  background-position-x: right 6px;
 }
 
-.sharing-invite select:hover,
-.sharing-invite select:focus,
-.sharing-role-select:hover,
-.sharing-role-select:focus {
-  border-color: var(--color-border-strong);
+/* Part of the composer's one box, which draws the edge. */
+.sharing-invite select {
+  color: var(--color-text-muted);
+  background-color: transparent;
+  border-color: transparent;
+}
+
+.sharing-invite select:is(:hover, :focus) {
   color: var(--color-text);
 }
 
@@ -2546,11 +2195,6 @@ label.sharing-link-mode-option.is-checked {
 .sharing-share-url,
 .share-link-name-input {
   min-width: 0;
-  height: 30px;
-  padding: 0 var(--sp-2);
-  border: var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-bg);
   font-size: var(--fs-xs);
 }
 
@@ -2595,7 +2239,11 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .share-link-copy-caret.primary {
-  background: color-mix(in srgb, var(--color-accent-hi) 40%, var(--color-accent));
+  background: color-mix(
+    in srgb,
+    var(--color-accent-hi) 40%,
+    var(--color-accent)
+  );
 }
 
 .share-link-copy-main:hover:not(:disabled),
@@ -2627,11 +2275,6 @@ label.sharing-link-mode-option.is-checked {
   right: 0;
   display: grid;
   min-width: 200px;
-  padding: 4px;
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-raised, var(--color-surface));
-  box-shadow: var(--shadow-2);
 }
 
 .share-link-copy-menu-label {
@@ -2673,7 +2316,8 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .share-link-quick > .sharing-hint {
-  flex: 1 1 140px;
+  /* Narrow enough that a phone keeps Options and Create link beside it. */
+  flex: 1 1 100px;
   margin: 0;
 }
 
@@ -2724,68 +2368,6 @@ label.sharing-link-mode-option.is-checked {
 .share-link-option > .sharing-hint,
 .share-link-option > .more-text {
   grid-column: 1 / -1;
-}
-
-.share-link-switch {
-  appearance: none;
-  position: relative;
-  width: 30px;
-  height: 18px;
-  margin: 0;
-  border-radius: 999px;
-  background: var(--color-border-strong);
-  cursor: pointer;
-  transition: background-color 0.15s;
-}
-
-.share-link-switch::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--color-surface);
-  transition: transform 0.15s;
-}
-
-.share-link-switch:checked {
-  background: var(--color-accent);
-}
-
-.share-link-switch:checked::after {
-  transform: translateX(12px);
-}
-
-.share-link-switch:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-.share-link-switch:disabled {
-  cursor: default;
-  opacity: var(--opacity-disabled);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .share-link-switch,
-  .share-link-switch::after {
-    transition: none;
-  }
-}
-
-/* Contrast themes drop the fill: keep the native checkbox there. */
-@media (forced-colors: active) {
-  .share-link-switch {
-    appearance: auto;
-    width: auto;
-    height: auto;
-  }
-
-  .share-link-switch::after {
-    content: none;
-  }
 }
 
 .share-link-composer-actions {
@@ -2891,7 +2473,7 @@ label.sharing-link-mode-option.is-checked {
 .share-link-card-chevron {
   flex: 0 0 auto;
   color: var(--color-text-dim);
-  transition: transform 0.15s;
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .share-link-card-toggle[aria-expanded='true'] .share-link-card-chevron {
@@ -2984,6 +2566,7 @@ label.sharing-link-mode-option.is-checked {
 }
 
 .sharing-tag {
+  margin: 0;
   color: var(--color-text);
   font-size: var(--fs-xs);
   line-height: 1.5;
@@ -3116,7 +2699,7 @@ label.sharing-link-mode-option.is-checked {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--sp-4) var(--sp-5);
-  padding: var(--sp-4) var(--sp-4) 40px;
+  padding: var(--sp-4) var(--sp-4) var(--sp-5);
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
@@ -3127,23 +2710,50 @@ label.sharing-link-mode-option.is-checked {
   outline-offset: -2px;
 }
 
-/*
- * The key column is as wide as the section's longest binding and every row
- * shares it (subgrid). A fixed 148px column was too narrow for "Ctrl/Cmd+
- * Shift+Z" beside "Ctrl/Cmd+Y": the pair stacked and the label floated
- * between them. Bindings now stay on one line and the label takes the rest.
- */
+/* The sections run down two columns: one put a key 520px from its name. */
+.shortcuts-columns {
+  columns: 340px 2;
+  column-gap: var(--sp-6);
+}
+
+.shortcuts-columns > section {
+  break-inside: avoid;
+  padding-bottom: var(--sp-4);
+}
+
 .shortcuts-grid dl {
   margin: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(180px, 300px);
-  gap: 5px var(--sp-3);
+  gap: 5px;
 }
 
+/* The grid spaces the sections, so both columns start level. */
+.shortcuts-grid .section-title {
+  margin-top: 0;
+}
+
+/* On touch the key and mouse lists fold under one line, laid out as the
+   list itself is once open. */
+.shortcuts-more {
+  grid-column: 1 / -1;
+}
+
+.shortcuts-more > summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+/* The name takes the slack and its keys end the row, so a long pair
+   ("Ctrl+Shift+Z" beside "Ctrl+Y") stays on one line. */
 .shortcut-row {
   display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  gap: var(--sp-3);
   align-items: center;
 }
 
@@ -3156,6 +2766,7 @@ label.sharing-link-mode-option.is-checked {
   display: flex;
   gap: 3px;
   flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .shortcuts-scroll-cue {
@@ -3172,28 +2783,18 @@ label.sharing-link-mode-option.is-checked {
   white-space: nowrap;
 }
 
+/* A gesture is a phrase, not a key: held on one line it left its name 11px
+   of a small phone's row. */
+@media (max-width: 480px) {
+  .shortcut-key-sequence kbd {
+    white-space: normal;
+  }
+}
+
 .shortcut-row dd {
   margin: 0;
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
-}
-
-/* A longest-chord column leaves only 35px for descriptions on a 320px
-   phone. Keep each binding and its description together on separate lines. */
-@media (max-width: 600px) {
-  .shortcuts-grid dl {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: var(--sp-3);
-  }
-
-  .shortcuts-grid .shortcut-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-1);
-  }
-
-  .shortcuts-grid .shortcut-key-sequence {
-    flex-wrap: wrap;
-  }
 }
 
 /* Every dialog card settles in from just under full size, so it lands in
@@ -3214,16 +2815,7 @@ label.sharing-link-mode-option.is-checked {
 
 /* Which part's preview stands for a folder: its parts as small cards. */
 .folder-cover-dialog {
-  display: grid;
-  gap: var(--sp-3);
-  width: min(560px, calc(100vw - 32px));
-  max-height: min(640px, calc(100dvh - 64px));
-  padding: var(--sp-4);
-  overflow-y: auto;
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-popover);
+  width: min(560px, 100%);
 }
 
 .folder-cover-empty {
@@ -3272,15 +2864,18 @@ label.sharing-link-mode-option.is-checked {
 }
 
 /*
- * A dialog's secondary actions (Cancel, Not now, Decide later, Discard,
- * Retry, Verify) rest bare beside its filled primary and become a whole
- * button under the pointer or keyboard focus, like the command bar's and the
- * inspector's Cancel. A destructive secondary (Remove, Leave) is the
- * dialog's answer, so it keeps its fill.
+ * A footer's secondary actions (Cancel, Not now, Decide later) rest bare
+ * beside its filled primary and become a whole button under the pointer or
+ * keyboard focus, like the command bar's and the inspector's Cancel. A
+ * destructive secondary (Remove, Leave) is the dialog's answer, so it keeps
+ * its fill; so does an action in the body or the title row, which has no
+ * primary beside it to say it is a button.
  */
-.modal-backdrop .secondary:not(.danger, :hover:not(:disabled), :focus-visible) {
+.oz-dialog-footer
+  .secondary:not(.danger, :hover:not(:disabled), :focus-visible) {
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
 }
 
 .conflict-choice-name {

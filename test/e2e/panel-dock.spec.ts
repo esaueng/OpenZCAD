@@ -668,7 +668,7 @@ test('a sketch keeps docked and unpinned panels visible and respects manual clos
   });
 
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(sketchTools).toHaveCount(0);
   await expect(docked).toBeVisible();
@@ -687,7 +687,7 @@ test('a sketch keeps docked and unpinned panels visible and respects manual clos
     'false'
   );
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(docked).toHaveCount(0);
   await expect(unpinned).toBeVisible();
@@ -1379,7 +1379,7 @@ test('with a panel open unpinned or in the phone lane, the keypad and the select
     page.locator('.panel-column, .panel-unpinned, .panel-lane-float')
   ).toHaveCount(1);
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(peek).toBeVisible();
   await railPanelButton(page, 'History').click();

@@ -17,7 +17,8 @@ import {
   useRef,
   useState,
   type DragEvent,
-  type KeyboardEvent
+  type KeyboardEvent,
+  type SyntheticEvent
 } from 'react';
 import {
   commandContextFor,
@@ -37,6 +38,7 @@ import {
   pinTool,
   railSections,
   shiftPinnedTool,
+  settleSuggestions,
   suggestedTools,
   TOOL_DRAG_TYPE,
   unpinTool,
@@ -100,6 +102,7 @@ const PICK_KINDS: Partial<Record<CommandContextKind, string>> = {
  * it is on the rail today and may not be tomorrow, and how to keep it.
  */
 const SUGGESTED_HELP = 'Suggested for this step — drag up to pin';
+const SUGGESTED_NOTE = 'Suggested · drag up to pin';
 
 interface CommandCardProps {
   selection: CommandSelection;
@@ -252,9 +255,23 @@ export function CommandCard({
   }, [drawerOpen]);
   useLayoutEffect(() => () => reportDrawerShown.current?.(false), []);
   const pins = pick ? [] : pinnedTools;
-  const suggested = pick
-    ? []
-    : suggestedTools(context, availability, pinnedTools, recentTools);
+  // The rail stands still under the hand: while a command runs, and while the
+  // pointer is over it, the suggestions stay the ones that were there (a tool
+  // that can no longer run is greyed in place). After that each keeps its
+  // place for as long as it is suggested.
+  const [pointerOver, setPointerOver] = useState(false);
+  const shownSuggestions = useRef<ToolId[]>([]);
+  const settled =
+    (activeTool !== null || pointerOver) && shownSuggestions.current.length > 0
+      ? shownSuggestions.current.filter((tool) => !pinnedTools.includes(tool))
+      : settleSuggestions(
+          shownSuggestions.current,
+          suggestedTools(context, availability, pinnedTools, recentTools)
+        );
+  useLayoutEffect(() => {
+    if (!pick) shownSuggestions.current = settled;
+  });
+  const suggested = pick ? [] : settled;
   const onRail = new Set<ToolId>([...pins, ...suggested]);
   // What the rail draws while a pick owns it: the pick's verbs that are
   // tools. The simple list skips them as it skips pins, so Shell is not
@@ -523,11 +540,9 @@ export function CommandCard({
       <Tooltip
         label={meta.label}
         shortcut={shortcut}
-        description={toolDescription(
-          tool,
-          availability,
-          from === 'suggested' ? `${meta.hint}. ${SUGGESTED_HELP}` : meta.hint
-        )}
+        description={toolDescription(tool, availability, meta.hint)}
+        note={from === 'suggested' ? SUGGESTED_NOTE : null}
+        multiline
       >
         <button
           type="button"
@@ -591,9 +606,9 @@ export function CommandCard({
         key={tool}
         className={`command-tile-row${pinned ? ' is-pinned' : ''}`}
       >
-        {/* No tooltip: the row already reads its name (and, in the full
-            list, its hint and key), so help beside it only repeated the
-            label. Its accessible name carries all three. */}
+        {/* No tooltip where the row reads in full: help beside it only
+            repeated the label. A hint cut to its line is the exception
+            (showCutHint). Its accessible name carries name, hint and key. */}
         <button
           type="button"
           className={`command-tile${active ? ' active' : ''}${applies ? '' : ' is-dim'}`}
@@ -606,6 +621,8 @@ export function CommandCard({
           draggable={canPin}
           onDragStart={(event) => startDrag(event, tool, 'drawer')}
           onDragEnd={endDrag}
+          onPointerEnter={showCutHint}
+          onFocus={showCutHint}
           onClick={(event) => {
             if (disabledReason !== null) return;
             const hadFocus =
@@ -629,7 +646,11 @@ export function CommandCard({
           <span className="command-tile-description">
             <span>{meta.label}</span>
             {advanced && (
-              <small>{toolDescription(tool, availability, meta.hint)}</small>
+              // A reason a tool is off is read in full; a hint keeps to a
+              // line, so the drawer shows the tools and not their notes.
+              <small className={disabledReason === null ? 'is-hint' : ''}>
+                {toolDescription(tool, availability, meta.hint)}
+              </small>
             )}
           </span>
           {advanced && shortcut && <kbd>{shortcut}</kbd>}
@@ -680,6 +701,8 @@ export function CommandCard({
       data-context={context.kind}
       data-rail={pick ? 'selection' : 'build'}
       data-tooltip-rail=""
+      onPointerEnter={() => setPointerOver(true)}
+      onPointerLeave={() => setPointerOver(false)}
     >
       {pick ? (
         <SelectionRail
@@ -687,6 +710,11 @@ export function CommandCard({
           summary={pickSummary}
           kind={PICK_KINDS[context.kind]}
           count={pickCount(selection, context.kind)}
+          running={
+            pick.verbs.find(
+              (verb) => activeTool !== null && verbTool(verb.id) === activeTool
+            )?.id ?? null
+          }
         />
       ) : (
         <div
@@ -833,15 +861,21 @@ export function CommandCard({
                     <button
                       type="button"
                       className="oz-segment"
-                      aria-pressed={drawerFilter === 'fits'}
-                      onClick={() => onDrawerFilterChange('fits')}
+                      // A search looks through every tool, whatever was
+                      // chosen here: it is All while there is one, and
+                      // choosing this ends the search.
+                      aria-pressed={drawerFilter === 'fits' && !searching}
+                      onClick={() => {
+                        if (searching) setQuery('');
+                        onDrawerFilterChange('fits');
+                      }}
                     >
                       {fitsLabel}
                     </button>
                     <button
                       type="button"
                       className="oz-segment"
-                      aria-pressed={drawerFilter === 'all'}
+                      aria-pressed={drawerFilter === 'all' || searching}
                       onClick={() => onDrawerFilterChange('all')}
                     >
                       All {TOOL_COUNT}
@@ -977,6 +1011,17 @@ function pickCount(
       return selection.bodyCount;
     default:
       return 1;
+  }
+}
+
+/** A drawer row's hint, cut to its line, is given whole on hover and focus. */
+function showCutHint(event: SyntheticEvent<HTMLButtonElement>) {
+  const row = event.currentTarget;
+  const hint = row.querySelector('small');
+  if (hint && hint.scrollWidth > hint.clientWidth) {
+    row.title = hint.textContent ?? '';
+  } else {
+    row.removeAttribute('title');
   }
 }
 

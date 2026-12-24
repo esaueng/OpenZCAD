@@ -245,7 +245,7 @@ for (const operation of ['Union', 'Subtract', 'Intersect'] as const) {
     });
     await openDocument(page, threeBoxes(`Seeded ${operation}`));
     await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
-    await expect(page).toHaveTitle('OpenZCAD');
+    await expect(page).toHaveTitle(`Seeded ${operation} · OpenZCAD`);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     await objectsList(page)
       .getByRole('button', { name: 'Base', exact: true })
@@ -283,7 +283,12 @@ for (const operation of ['Union', 'Subtract', 'Intersect'] as const) {
       await expect(bar).toHaveClass(/\brefused\b/, { timeout: 30_000 });
       await expect(bar.getByRole('button', { name: /Done/ })).toBeDisabled();
     } else {
-      await expect(bar).toContainText('2 bodies');
+      // The row names both operands where it would only have counted them.
+      await expect(bar).toContainText(
+        operation === 'Union'
+          ? 'Join Base and Lug'
+          : 'Keep what Base and Lug share'
+      );
       await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
         timeout: 30_000
       });

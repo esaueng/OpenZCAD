@@ -49,14 +49,14 @@ export function refuseOversizedDxf(bytes: number): void {
 const INSUNITS_TO_MM: Readonly<Record<number, { mm: number; name: string }>> = {
   1: { mm: 25.4, name: 'inches' },
   2: { mm: 304.8, name: 'feet' },
-  4: { mm: 1, name: 'millimetres' },
-  5: { mm: 10, name: 'centimetres' },
-  6: { mm: 1000, name: 'metres' },
+  4: { mm: 1, name: 'millimeters' },
+  5: { mm: 10, name: 'centimeters' },
+  6: { mm: 1000, name: 'meters' },
   8: { mm: 0.0000254, name: 'microinches' },
   9: { mm: 0.0254, name: 'mils' },
   10: { mm: 914.4, name: 'yards' },
   13: { mm: 0.001, name: 'microns' },
-  14: { mm: 100, name: 'decimetres' }
+  14: { mm: 100, name: 'decimeters' }
 };
 
 /** Annotation and organisation entities a sketch has no place for. */
@@ -1562,8 +1562,8 @@ function unitName(units: UnitSystem): string {
   return units === 'inch'
     ? 'inches'
     : units === 'mm'
-      ? 'millimetres'
+      ? 'millimeters'
       : units === 'cm'
-        ? 'centimetres'
-        : 'metres';
+        ? 'centimeters'
+        : 'meters';
 }

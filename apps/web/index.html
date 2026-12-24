@@ -30,6 +30,9 @@
       media="(prefers-color-scheme: light)"
       content="#f3f2ef"
     />
+    <!-- Not a module and not deferred: it sets a chosen Light or Dark theme
+         before the first paint (build/themeBoot.ts). -->
+    <script vite-ignore src="/src/theme/themeBoot.js"></script>
   </head>
   <body>
     <div id="root"></div>

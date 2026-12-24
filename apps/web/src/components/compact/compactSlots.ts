@@ -53,6 +53,12 @@ export const CompactCommandRowContext =
  */
 export const SHEET_OVERLAY_ATTRIBUTE = 'data-sheet-overlay';
 
+/**
+ * Marks the row of an open sheet page that the keypad is typing into, which
+ * the sheet scrolls into view over the pad.
+ */
+export const EDITED_ROW_ATTRIBUTE = 'data-edited-row';
+
 /** The compact sheet's command-row host, or null in the regular workspace. */
 export function useCompactCommandRowHost(present: boolean): HTMLElement | null {
   const slot = useContext(CompactCommandRowContext);
@@ -120,9 +126,9 @@ export function raiseCompactSheet(
 /**
  * Tells the compact sheet holding `from` that the room it was raised for
  * has gone (a running tool's Options closed from its row): a sheet standing
- * at half over its tray row alone comes back down to peek, rather than
- * staying up over blank space. A page open over the row, or a person's
- * pull to full, keeps its height. Outside a sheet it goes nowhere.
+ * over its tray row alone comes back down to peek, rather than staying up
+ * over blank space. A page open over the row keeps its height. Outside a
+ * sheet it goes nowhere.
  *
  * A keypad or a refusal still in the sheet keeps the room until it goes:
  * the lowering waits for it. Its `reason`:
@@ -192,6 +198,20 @@ export function yieldCompactSheet(from: Element | null): void {
   from
     ?.closest('.app-shell')
     ?.dispatchEvent(new CustomEvent(COMPACT_SHEET_YIELD_EVENT));
+}
+
+/**
+ * Asks the compact shell to put its open panel away as the panel's own
+ * button does, for the key that hides the panels. Shut through the
+ * workspace's state alone, it reads as handed over to the edit running
+ * under it, and comes back when that edit ends.
+ */
+export const COMPACT_PANEL_SHUT_EVENT = 'openzcad:compact-panel-shut';
+
+export function shutCompactPanel(): void {
+  document
+    .querySelector('.app-shell[data-shell="compact"]')
+    ?.dispatchEvent(new CustomEvent(COMPACT_PANEL_SHUT_EVENT));
 }
 
 /**
@@ -394,16 +414,17 @@ export interface CompactPanels {
   content: ReactNode;
   /** Opens a panel, or shuts the sheet with null. */
   onOpen(panel: CompactPanelId | null): void;
+  /**
+   * A feature is being edited in place, its row on its way to the sheet: a
+   * panel it was opened from comes back once the edit is over.
+   */
+  editing?: boolean;
   /** Warnings on the model; the header's count opens Diagnostics. */
   warningCount: number;
   /**
-   * Asks for the model to be kept clear of the sheet (the viewer reframes
-   * only if part of it is covered). Called once the panel sheet has risen
-   * at the stage's side, a phone held landscape: there it stood over the
-   * model's right half (owner design review N11). `since` is when the sheet
-   * came to stand there: a view the user asks for after it wins. The
-   * returned call takes the request back, as the sheet closes or stops
-   * standing at the side before the viewer has acted on it.
+   * Asks for the model to be kept clear of the compact sheet, and for the
+   * room back once it has gone (`useStageRoom`); the viewer reframes only if
+   * part of the model is covered. The returned call takes a request back.
    */
   onStageCovered?: RequestClearStage;
 }
@@ -513,6 +534,16 @@ export interface CompactBuildProps {
   pinnedTools: readonly ToolId[];
   /** Launches a tool through the workspace's own launch path. */
   onLaunchTool(tool: ToolId): void;
+  /** Measure's page, the one View's and Tweak's trays open. */
+  measure?: CompactMeasure;
+}
+
+/** Measure, shared by every mode: the workbench while Measure is on. */
+export interface CompactMeasure {
+  on: boolean;
+  toggle(next: boolean): void;
+  /** The measurement workbench, present while Measure is on. */
+  dock: ReactNode;
 }
 
 /**
@@ -529,8 +560,11 @@ export interface CompactTraySlot {
   pageHost: HTMLElement | null;
   /** Opens a page over the tray at half height; `title` heads the sheet. */
   openPage(key: string, title: string): void;
-  /** Back to the tray, the sheet at peek. */
-  closePage(): void;
+  /**
+   * Back to the tray, the sheet at peek. With `keepOver`, a page standing
+   * over it (History, Display) stays, at its height.
+   */
+  closePage(options?: { keepOver?: boolean }): void;
   /**
    * Where the tray draws what stands on the stage just above the sheet
    * (the sketch's relations row), or null until the stage layer is up.

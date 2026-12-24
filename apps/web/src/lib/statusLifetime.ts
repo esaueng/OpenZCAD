@@ -9,6 +9,13 @@
 export const STATUS_LIFETIME_MS = 8000;
 
 /**
+ * The same on a touch workspace, where the line stands over the model: long
+ * enough for its few words. A warning keeps the full time, and so does a
+ * line with a button on it.
+ */
+export const TOUCH_STATUS_LIFETIME_MS = 4000;
+
+/**
  * How often the bar counts a live message's lifetime. The lifetime is time
  * the page could draw the message, not wall time: opening a project mounts
  * the viewer, whose first frame can hold the main thread for seconds while
@@ -40,6 +47,11 @@ export interface StatusEntry {
   immediate?: boolean;
   /** Full diagnostic retained for the Activity log, never the compact bar. */
   detail?: string;
+  /**
+   * `detail` said to whoever typed the value: what the toast's Why? opens
+   * where the diagnostic speaks of tokens. The log keeps `detail` itself.
+   */
+  why?: string;
   /** When the message was set (ms since the epoch); 0 retires it at once. */
   at: number;
   /** Mode text that describes a state the user is still in; never expires. */
@@ -55,6 +67,11 @@ export interface StatusEntry {
    * words in that name. Without it the tone is read from the text.
    */
   tone?: 'ready' | 'warning';
+  /**
+   * The press did nothing, and nothing was wrong with it ("Nothing to
+   * undo."): the dot is grey, not the green of something done.
+   */
+  neutral?: boolean;
   /**
    * Set by the source that refused what was asked (a refused command, edit,
    * pick or placement), never read from the words: a success naming a
@@ -82,11 +99,13 @@ const WARNING_STATUS_PATTERN =
  * (design review I77).
  */
 export function statusEntryTone(
-  entry: Pick<StatusEntry, 'text' | 'tone'>
+  entry: Pick<StatusEntry, 'text' | 'tone' | 'refusal'>
 ): 'ready' | 'warning' {
   return (
     entry.tone ??
-    (WARNING_STATUS_PATTERN.test(entry.text) ? 'warning' : 'ready')
+    (entry.refusal || WARNING_STATUS_PATTERN.test(entry.text)
+      ? 'warning'
+      : 'ready')
   );
 }
 

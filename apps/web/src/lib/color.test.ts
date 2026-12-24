@@ -5,6 +5,7 @@ import {
   hexToRgb,
   hsvToHex,
   hsvToRgb,
+  hueName,
   normalizeHex,
   rgbToHex,
   rgbToHsv
@@ -63,5 +64,24 @@ describe('rgb conversions', () => {
   it('parses hexToRgb channels', () => {
     expect(hexToRgb('#4da3ff')).toEqual({ r: 77, g: 163, b: 255 });
     expect(hexToRgb('#xyz')).toBeNull();
+  });
+});
+
+describe('hueName', () => {
+  it('names a hue around the whole circle', () => {
+    expect([0, 30, 60, 120, 180, 215, 270, 320, 359, 360].map(hueName)).toEqual(
+      [
+        'Red',
+        'Orange',
+        'Yellow',
+        'Green',
+        'Cyan',
+        'Blue',
+        'Purple',
+        'Pink',
+        'Red',
+        'Red'
+      ]
+    );
   });
 });

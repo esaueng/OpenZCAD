@@ -10,6 +10,19 @@ import {
 const file = (name: string) => new File(['x'], name);
 
 describe('planStartScreenImport', () => {
+  it('refuses an empty file before a project is made for it', () => {
+    expect(planStartScreenImport([new File([], 'part.stl')])).toEqual({
+      kind: 'refuse',
+      message: 'part.stl is empty.'
+    });
+  });
+
+  it('says it takes backups when it refuses a file type', () => {
+    expect(planStartScreenImport([file('notes.txt')])).toMatchObject({
+      message: expect.stringContaining('or an .openzcad backup') as string
+    });
+  });
+
   it('restores a lone backup', () => {
     const backup = file('Lid.openzcad');
     expect(planStartScreenImport([backup])).toEqual({

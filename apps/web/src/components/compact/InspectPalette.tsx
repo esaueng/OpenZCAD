@@ -15,6 +15,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type Ref
@@ -23,15 +24,18 @@ import { createPortal } from 'react-dom';
 import type { SectionPlaneId } from '@openzcad/viewport';
 import { useInspectPalettePlacement } from '../../hooks/useInspectPalette';
 import {
+  arrangePalette,
   INSPECT_PALETTE_PLACED_EVENT,
   PALETTE_GAP,
   paletteRoom,
-  placePalette,
   placeSectionBar,
   placementAt,
+  rectsOverlap,
+  rowSlot,
   type InspectPaletteFrame,
   type InspectPalettePlacement,
-  type PaletteRect
+  type PaletteRect,
+  type PaletteStage
 } from '../../lib/inspectPalette';
 import { sectionSourceLabel } from '../../lib/sectionPlaneLabels';
 import {
@@ -56,6 +60,10 @@ const TOUCH_DRAG_SLOP_PX = 10;
  * a usable slider and its three buttons over two lines.
  */
 const SECTION_BAR_MIN_WIDTH = 232;
+/** The section bar's width over a landscape phone's strip of stage. */
+const STRIP_SECTION_BAR_WIDTH = 320;
+/** A room lower than this is such a strip, not an upright phone's stage. */
+const STRIP_ROOM_HEIGHT = 240;
 /** How far one arrow key moves the palette, as a share of its room. */
 const KEY_STEP = 0.05;
 
@@ -71,6 +79,31 @@ function rectOf(element: Element | null | undefined): PaletteRect | null {
   const { left, top, right, bottom } = element.getBoundingClientRect();
   return right > left && bottom > top ? { left, top, right, bottom } : null;
 }
+
+/**
+ * `element` where it is laid out in the stage layer, whatever a transform
+ * draws it as: an iPad's panel slides in from 14px to the side, and measured
+ * on the way the palette came to rest under its edge.
+ */
+function laidOutRect(
+  element: HTMLElement | null,
+  layer: Element,
+  layerRect: DOMRect
+): PaletteRect | null {
+  const drawn = rectOf(element);
+  if (!element || !drawn || element.offsetParent !== layer) return drawn;
+  const left = layerRect.left + element.offsetLeft;
+  const top = layerRect.top + element.offsetTop;
+  return {
+    left,
+    top,
+    right: left + element.offsetWidth,
+    bottom: top + element.offsetHeight
+  };
+}
+
+/** The palette's buttons: its grip, Display, Measure and Section. */
+const PALETTE_BUTTONS = 4;
 
 /** The cut's offset as the bar shows it: enough digits, no float tail. */
 function formatOffset(value: number): string {
@@ -92,6 +125,11 @@ export interface InspectPaletteProps {
   onSectionPage(): void;
   /** Where the armed pick's prompt goes (the stage's tray row). */
   promptHost: HTMLElement | null;
+  /**
+   * What stands in the floating row beside it, as one string: laid out
+   * again as that changes, since the row keeps its own size.
+   */
+  row?: string;
 }
 
 /**
@@ -99,10 +137,14 @@ export interface InspectPaletteProps {
  * and Section as icons on a small floating pill, in every 3D mode, so
  * inspecting never means leaving the mode the work is in.
  *
- * - The dotted grip drags it anywhere on the stage, kept clear of the safe
- *   area, the sheet, the floating row, the iPad's rail and the view cube,
- *   through turns and narrower windows; a tap on the grip
- *   folds it to one button, which drags the same way and opens it again.
+ * - A phone's stands in the floating row between Undo and Fit, off the
+ *   model, and folds to one button there while a selection's chip needs the
+ *   space; tapped, that opens it above the row.
+ * - The dotted grip drags it anywhere on the stage (and back over the row),
+ *   kept clear of the safe area, the sheet, the floating row, the guide, the
+ *   iPad's rail and the view cube, through turns and narrower windows; a tap
+ *   on the grip folds it to one button, which drags the same way and opens
+ *   it again (`arrangePalette`).
  * - Where it stands and whether it is folded are this device's, per frame
  *   (`inspectPalette.ts`).
  * - Section opens a bar beside the palette with the cut's plane, its
@@ -118,7 +160,8 @@ export function InspectPalette({
   displayOpen,
   onDisplay,
   onSectionPage,
-  promptHost
+  promptHost,
+  row = ''
 }: InspectPaletteProps) {
   const [saved, save] = useInspectPalettePlacement(frame);
   // A phone sketch needs the middle of the canvas for drawing. Start
@@ -136,22 +179,39 @@ export function InspectPalette({
   );
   const store = phoneSketch ? setSketchPlacement : save;
   const placementRef = useRef<InspectPalettePlacement>(stored);
-  const [collapsed, setCollapsed] = useState(stored.collapsed);
+  const [chosenFold, setChosenFold] = useState(stored.collapsed);
   // Another tab, or this one's other frame coming back: follow the store.
   useLayoutEffect(() => {
     placementRef.current = stored;
-    setCollapsed(stored.collapsed);
+    setChosenFold(stored.collapsed);
+    if (stored.collapsed) setRaised(false);
   }, [stored]);
+  // Folded because the stage has no room for the rest, not by choice: it
+  // opens again by itself with the room (`arrangePalette`).
+  const [crampedFold, setCrampedFold] = useState(false);
+  // Opened by hand where there was no room for it: open until folded again,
+  // or until it has the room.
+  const [raised, setRaised] = useState(false);
+  const collapsed = chosenFold || crampedFold;
   const [barOpen, setBarOpen] = useState(false);
   const { section, measure, display } = inspect;
   const cutOn = section.current !== null;
-  const barShown = barOpen && cutOn && !collapsed && !hidden;
+  // The bar outlives the fold it asked for: on a stage with room for one of
+  // them, the palette is the one that gives way.
+  const barShown = barOpen && cutOn && !chosenFold && !hidden;
+  // Unless the palette was opened after it: the one asked for last stays.
+  const barGivesWay = useRef(false);
 
   const roomRef = useRef<HTMLDivElement | null>(null);
   const paletteRef = useRef<HTMLDivElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const sectionButtonRef = useRef<HTMLButtonElement | null>(null);
-  const roomRect = useRef<PaletteRect | null>(null);
+  /** The stage as last laid out, with the row across its foot. */
+  const stageRef = useRef<{
+    stage: PaletteStage;
+    row: PaletteRect | null;
+    unit: number;
+  } | null>(null);
   const lastPlaced = useRef('');
 
   /** Places the palette (and the bar beside it) for the stage as it is now. */
@@ -166,40 +226,142 @@ export function InspectPalette({
     const chrome = palette.closest('.compact-chrome') ?? document;
     const shell = palette.closest('.app-shell') ?? document;
     const controls = chrome.querySelector('.compact-stage-controls');
+    const row = rectOf(controls);
     const room = paletteRoom(inset, {
-      sheet: rectOf(chrome.querySelector('.compact-sheet:not([hidden])')),
-      controls: rectOf(controls),
+      sheet: laidOutRect(
+        chrome.querySelector<HTMLElement>('.compact-sheet:not([hidden])'),
+        layer!,
+        layerRect
+      ),
+      controls: row,
       rail: rectOf(chrome.querySelector('.compact-tabs:not(.is-empty)')),
       cube: null
     });
-    roomRect.current = room;
-    // Upright where the stage is tall enough for it; a short stage (a
-    // small phone held sideways) lays it along the stage instead.
-    const count = palette.children.length;
+    const stage: PaletteStage = {
+      room,
+      slot: rowSlot(
+        row,
+        [...(controls?.children ?? [])].flatMap((item) => rectOf(item) ?? [])
+      ),
+      cube: rectOf(shell.querySelector('.viewer-rail-stack')),
+      guide: rectOf(shell.querySelector('.workspace-tour'))
+    };
     const unit =
       (palette.firstElementChild as HTMLElement | null)?.offsetWidth || 44;
-    const upright = count * unit + (count - 1) * 2 + 8;
-    const cube = rectOf(shell.querySelector('.viewer-rail-stack'));
-    // On a short portrait phone the cube can push a vertical palette
-    // into the middle, leaving nowhere for the cut controls.
-    const along =
-      count > 1 &&
-      (room.bottom - room.top < upright ||
-        (barRef.current !== null &&
-          cube !== null &&
-          room.bottom - cube.bottom - PALETTE_GAP < upright &&
-          room.right - room.left < 2 * SECTION_BAR_MIN_WIDTH));
-    const orientation = along ? 'horizontal' : 'vertical';
-    if (palette.dataset.orientation !== orientation) {
-      palette.dataset.orientation = orientation;
-      palette.setAttribute('aria-orientation', orientation);
+    stageRef.current = { stage, row, unit };
+    const options = {
+      unit,
+      tools: PALETTE_BUTTONS,
+      frame,
+      raised,
+      moving: drag.current?.moved === true
+    };
+    let at = arrangePalette(placementRef.current, options, stage);
+    if (raised) {
+      // With room for it again it stands in its own place, whole.
+      const rest = arrangePalette(
+        placementRef.current,
+        { ...options, raised: false },
+        stage
+      );
+      if (!rest.folded) {
+        at = rest;
+        setRaised(false);
+      }
     }
-    const size = { width: palette.offsetWidth, height: palette.offsetHeight };
-    const { left, top } = placePalette(placementRef.current, size, room, cube);
-    palette.style.left = `${Math.round(left - layerRect.left)}px`;
-    palette.style.top = `${Math.round(top - layerRect.top)}px`;
-    const onRight = left + size.width / 2 > (room.left + room.right) / 2;
-    const low = top + size.height / 2 > (room.top + room.bottom) / 2;
+    const bar = barRef.current;
+    let placedBar: ReturnType<typeof placeSectionBar> | null = null;
+    if (bar && !bar.hidden) {
+      const besideIt = () => {
+        const rect = {
+          left: at.left,
+          top: at.top,
+          right: at.left + at.width,
+          bottom: at.top + at.height
+        };
+        // As wide as the side it stands on allows, wrapping its controls to
+        // a second line there, rather than over the palette or off the
+        // room. Over the row, the room's whole width.
+        const side = at.inRow
+          ? 0
+          : Math.max(
+              at.left - PALETTE_GAP - room.left,
+              room.right - (at.left + at.width + PALETTE_GAP)
+            );
+        const upright = at.orientation === 'vertical';
+        // A phone held sideways has a strip of stage with the model in its
+        // middle: the bar over the row takes the strip's leading end, where
+        // the scale bar was, instead of standing on the cut it moves.
+        const strip =
+          at.inRow &&
+          room.right - room.left > STRIP_SECTION_BAR_WIDTH &&
+          room.bottom - room.top < STRIP_ROOM_HEIGHT;
+        const width = strip
+          ? STRIP_SECTION_BAR_WIDTH
+          : (upright || at.folded) && side >= SECTION_BAR_MIN_WIDTH
+            ? side
+            : room.right - room.left;
+        bar.style.maxWidth = `${Math.floor(width)}px`;
+        bar.classList.toggle('is-compact', width < 418);
+        const anchor = at.folded
+          ? null
+          : sectionButtonRef.current?.getBoundingClientRect();
+        const size = { width: bar.offsetWidth, height: bar.offsetHeight };
+        const placed = placeSectionBar(
+          // The row is under the room, so a bar beside it is over Undo.
+          at.inRow ? { ...rect, left: room.left, right: room.right } : rect,
+          anchor
+            ? anchor.top + anchor.height / 2
+            : (rect.top + rect.bottom) / 2,
+          size,
+          room,
+          stage.cube
+        );
+        if (strip) placed.left = room.left;
+        const placedRect = {
+          left: placed.left,
+          top: placed.top,
+          right: placed.left + size.width,
+          bottom: placed.top + size.height
+        };
+        return {
+          placed,
+          clear:
+            !rectsOverlap(placedRect, rect) &&
+            !rectsOverlap(placedRect, stage.cube)
+        };
+      };
+      let beside = besideIt();
+      if (!beside.clear && !options.moving) {
+        const gives = arrangePalette(
+          placementRef.current,
+          { ...options, raised: false, crowded: true },
+          stage
+        );
+        if (gives.folded && barGivesWay.current) setBarOpen(false);
+        else {
+          at = gives;
+          setRaised(false);
+          beside = besideIt();
+        }
+      }
+      placedBar = beside.placed;
+      bar.style.left = `${Math.round(placedBar.left - layerRect.left)}px`;
+      bar.style.top = `${Math.round(placedBar.top - layerRect.top)}px`;
+      bar.dataset.side = placedBar.side;
+    }
+    if (palette.dataset.orientation !== at.orientation) {
+      palette.dataset.orientation = at.orientation;
+      palette.setAttribute('aria-orientation', at.orientation);
+    }
+    palette.toggleAttribute('data-in-row', at.inRow);
+    palette.style.left = `${Math.round(at.left - layerRect.left)}px`;
+    palette.style.top = `${Math.round(at.top - layerRect.top)}px`;
+    // Drawn whole or folded by React: the next layout follows its render.
+    setCrampedFold(at.folded && !placementRef.current.collapsed);
+    const onRight = at.left + at.width / 2 > (room.left + room.right) / 2;
+    const low = at.top + at.height / 2 > (room.top + room.bottom) / 2;
+    const along = at.orientation === 'horizontal';
     let names: ToolNameSide = along
       ? low
         ? 'above'
@@ -207,41 +369,12 @@ export function InspectPalette({
       : onRight
         ? 'left'
         : 'right';
-    const bar = barRef.current;
-    if (bar && !bar.hidden) {
-      // As wide as the side it stands on allows, wrapping its controls to
-      // a second line there, rather than over the palette or off the room.
-      const leading = left - PALETTE_GAP - room.left;
-      const trailing = room.right - (left + size.width + PALETTE_GAP);
-      const side = Math.max(leading, trailing);
-      const width =
-        !along && side >= SECTION_BAR_MIN_WIDTH ? side : room.right - room.left;
-      bar.style.maxWidth = `${Math.floor(width)}px`;
-      bar.classList.toggle('is-compact', width < 418);
-      const anchor = sectionButtonRef.current?.getBoundingClientRect();
-      const placed = placeSectionBar(
-        {
-          left,
-          top,
-          right: left + size.width,
-          bottom: top + size.height
-        },
-        anchor ? anchor.top + anchor.height / 2 : top + size.height / 2,
-        { width: bar.offsetWidth, height: bar.offsetHeight },
-        room,
-        cube
-      );
-      bar.style.left = `${Math.round(placed.left - layerRect.left)}px`;
-      bar.style.top = `${Math.round(placed.top - layerRect.top)}px`;
-      bar.dataset.side = placed.side;
+    if (placedBar && !at.inRow) {
       // The names stand on the side the bar leaves free.
-      if (placed.side === 'left') names = 'right';
-      else if (placed.side === 'right') names = 'left';
-      else if (placed.side === 'above') names = 'below';
-      else names = 'above';
-      if (!along && (placed.side === 'above' || placed.side === 'below')) {
-        names = onRight ? 'left' : 'right';
-      }
+      if (placedBar.side === 'left') names = 'right';
+      else if (placedBar.side === 'right') names = 'left';
+      else if (!along) names = onRight ? 'left' : 'right';
+      else names = placedBar.side === 'above' ? 'below' : 'above';
     }
     if (palette.getAttribute(TOOL_NAMES_SIDE_ATTRIBUTE) !== names) {
       palette.setAttribute(TOOL_NAMES_SIDE_ATTRIBUTE, names);
@@ -262,7 +395,7 @@ export function InspectPalette({
         new Event(INSPECT_PALETTE_PLACED_EVENT, { bubbles: true })
       );
     }
-  }, []);
+  }, [frame, raised]);
 
   // Laid out again whenever what it stands clear of moves: the window
   // turning or narrowing, the sheet's spring, a chip joining the row.
@@ -293,15 +426,57 @@ export function InspectPalette({
         ? null
         : new ResizeObserver(schedule);
     for (const element of observed) resize?.observe(element);
+    // The guide's card comes and goes outside this frame, and grows a page
+    // at a time.
+    const area = palette?.closest('.app-shell')?.querySelector('.viewer-area');
+    let guide: Element | null = null;
+    const watchGuide = () => {
+      const shown = area?.querySelector('.workspace-tour') ?? null;
+      if (shown === guide) return;
+      if (guide) resize?.unobserve(guide);
+      guide = shown;
+      if (guide) resize?.observe(guide);
+      schedule();
+    };
+    const guides =
+      area && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(watchGuide)
+        : null;
+    if (area) guides?.observe(area, { childList: true });
+    watchGuide();
     window.addEventListener('resize', schedule);
     window.visualViewport?.addEventListener('resize', schedule);
     return () => {
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       resize?.disconnect();
+      guides?.disconnect();
       window.removeEventListener('resize', schedule);
       window.visualViewport?.removeEventListener('resize', schedule);
     };
-  }, [hidden, layout, collapsed, barShown, phoneSketch, frame]);
+  }, [hidden, layout, collapsed, barShown, phoneSketch, row]);
+
+  /**
+   * The placement for the palette's corner at `left`/`top`, off the row: the
+   * size it has there, not the one it is still drawn at (folded or opened
+   * this moment, or just out of the row).
+   */
+  const placedAt = useCallback(
+    (left: number, top: number): InspectPalettePlacement | null => {
+      const laidOut = stageRef.current;
+      if (!laidOut) return null;
+      const { docked: _, ...free } = placementRef.current;
+      const size = arrangePalette(
+        { ...free, x: 0, y: 0 },
+        { unit: laidOut.unit, tools: PALETTE_BUTTONS, frame, moving: true },
+        laidOut.stage
+      );
+      return {
+        ...free,
+        ...placementAt(left, top, size, laidOut.stage.room)
+      };
+    },
+    [frame]
+  );
 
   const persist = useCallback(
     (next: Partial<InspectPalettePlacement>) => {
@@ -315,28 +490,35 @@ export function InspectPalette({
   // Folding or opening keeps the grip where it was, under the finger,
   // rather than the fractions moving a palette of another size.
   const keepCorner = useRef<{ left: number; top: number } | null>(null);
+  const choose = (fold: boolean) => {
+    if (!placementRef.current.docked) {
+      const rect = paletteRef.current?.getBoundingClientRect();
+      keepCorner.current = rect ? { left: rect.left, top: rect.top } : null;
+    }
+    setChosenFold(fold);
+    persist({ collapsed: fold });
+  };
   const toggleCollapsed = () => {
-    const next = !collapsed;
-    const rect = paletteRef.current?.getBoundingClientRect();
-    keepCorner.current = rect ? { left: rect.left, top: rect.top } : null;
-    setCollapsed(next);
-    persist({ collapsed: next });
+    if (collapsed) {
+      // Opened, whatever the stage has room for: a fold for want of room
+      // would leave the button doing nothing.
+      setRaised(true);
+      setCrampedFold(false);
+      barGivesWay.current = true;
+      if (chosenFold) choose(false);
+    } else if (raised) {
+      // Folded back to where it had no room: not a choice to keep.
+      setRaised(false);
+    } else choose(true);
   };
   useLayoutEffect(() => {
     const corner = keepCorner.current;
-    const palette = paletteRef.current;
-    const room = roomRect.current;
     keepCorner.current = null;
-    if (!corner || !palette || !room) return;
-    const { x, y } = placementAt(
-      corner.left,
-      corner.top,
-      { width: palette.offsetWidth, height: palette.offsetHeight },
-      room
-    );
-    persist({ x, y });
+    const next = corner && placedAt(corner.left, corner.top);
+    if (!next) return;
+    persist(next);
     layout();
-  }, [collapsed, layout, persist]);
+  }, [chosenFold, layout, persist, placedAt]);
 
   // The grip, and the folded button: a press that moves drags the palette,
   // one that does not folds or opens it.
@@ -356,6 +538,8 @@ export function InspectPalette({
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const palette = paletteRef.current;
     if (!palette) return;
+    // The grip leads the palette either way up, so out of the row it turns
+    // upright under the finger.
     const rect = palette.getBoundingClientRect();
     drag.current = {
       id: event.pointerId,
@@ -369,11 +553,7 @@ export function InspectPalette({
   };
   const onGripMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
     const current = drag.current;
-    const palette = paletteRef.current;
-    const room = roomRect.current;
-    if (!current || current.id !== event.pointerId || !palette || !room) {
-      return;
-    }
+    if (!current || current.id !== event.pointerId) return;
     const dx = event.clientX - current.x;
     const dy = event.clientY - current.y;
     if (!current.moved) {
@@ -385,13 +565,14 @@ export function InspectPalette({
       current.moved = true;
       setMoving(true);
     }
-    const { x, y } = placementAt(
-      current.left + dx,
-      current.top + dy,
-      { width: palette.offsetWidth, height: palette.offsetHeight },
-      room
-    );
-    placementRef.current = { ...placementRef.current, x, y };
+    const next = placedAt(current.left + dx, current.top + dy);
+    if (!next) return;
+    // Carried back over the row, a phone's takes its place in it.
+    const row = stageRef.current?.row;
+    placementRef.current =
+      frame === 'phone' && row && event.clientY >= row.top - PALETTE_GAP
+        ? { ...next, x: 1, y: 1, docked: true }
+        : next;
     layout();
   };
   const endDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
@@ -401,7 +582,9 @@ export function InspectPalette({
     setMoving(false);
     if (current.moved) {
       dragged.current = true;
+      setRaised(false);
       persist({});
+      layout();
     }
   };
   const onGripClick = () => {
@@ -424,6 +607,7 @@ export function InspectPalette({
     event.stopPropagation();
     const { x, y } = placementRef.current;
     persist({
+      docked: undefined,
       x: Math.min(1, Math.max(0, x + move[0])),
       y: Math.min(1, Math.max(0, y + move[1]))
     });
@@ -441,6 +625,7 @@ export function InspectPalette({
       section.onToggle();
       setBarOpen(true);
     } else setBarOpen((open) => !open);
+    barGivesWay.current = false;
   };
 
   const measureReason = measure.on
@@ -659,14 +844,21 @@ function SectionBar({
   const slider = modelRange
     ? (() => {
         const shown = dragOffset ?? current.offset;
+        const range = sectionShownRange(
+          modelRange,
+          current.offset,
+          Boolean(section.sourceLost)
+        );
+        const span = range.max - range.min;
         return {
-          range: sectionShownRange(
-            modelRange,
-            current.offset,
-            Boolean(section.sourceLost)
-          ),
+          range,
           step: sectionSliderStep(modelRange),
           shown,
+          // How much of the track is behind the cut.
+          fill:
+            span > 0
+              ? Math.min(100, Math.max(0, ((shown - range.min) / span) * 100))
+              : 50,
           text: `${formatOffset(shown)} ${section.units}`
         };
       })()
@@ -704,13 +896,15 @@ function SectionBar({
           <input
             ref={sliderRef}
             type="range"
-            className="inspect-section-slider"
+            // The Section page's own slider (viewer.css), in the bar.
+            className="rail-section-slider inspect-section-slider"
             aria-label="Cut position"
             aria-valuetext={slider.text}
             min={slider.range.min}
             max={slider.range.max}
             step={slider.step}
             value={slider.shown}
+            style={{ '--section-fill': `${slider.fill}%` } as CSSProperties}
             onPointerDown={() => {
               committed.current = null;
             }}

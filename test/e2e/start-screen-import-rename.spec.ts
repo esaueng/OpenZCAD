@@ -355,6 +355,30 @@ test('a Library import after measuring in View opens Build without Measure', asy
   await expect(button('Measure')).toHaveAttribute('aria-pressed', 'false');
 });
 
+// An unreadable mesh left an empty project named after it, open and listed.
+for (const file of ['broken.stl', 'broken.3mf'])
+  test(`a Library import of ${file} goes back to the library and leaves no project in it`, async ({
+    page
+  }) => {
+    test.setTimeout(90_000);
+    await stubAnonymousApi(page);
+    await page.goto('/');
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+    expect(await dropOnStartScreen(page, file, 'not a mesh')).toBe(false);
+    const toast = page.locator('.toast.warning');
+    await expect(toast).toContainText('Its empty project is in the trash.');
+    // The importer's own reason comes first, and is said once.
+    await expect(toast).toContainText(/STL|3MF/);
+    await expect(page.locator('.toast')).toHaveCount(1);
+    await expect(page.locator('.activity-pill')).toHaveCount(0);
+    await expect(page.locator('.start-screen')).toBeVisible();
+    await expect(page.getByText('No projects on this shelf')).toBeVisible();
+    await page.reload();
+    await expect(page.getByText('No projects on this shelf')).toBeVisible();
+  });
+
 test('a file the import cannot take makes no project', async ({ page }) => {
   await stubApi(page);
   await page.goto('/');
@@ -819,7 +843,9 @@ test('an unopened example exposes both actions and copies its original revisions
   await expect(saveCopy.locator('..')).toHaveCSS('opacity', '1');
   await reset.click();
   await expect(
-    page.getByText('Mounting Bracket is already at the original.')
+    page
+      .locator('.toast')
+      .getByText('Mounting Bracket is already at the original.')
   ).toBeVisible();
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await page.getByRole('heading', { name: 'Example projects' }).hover();
@@ -858,7 +884,7 @@ test('copying an edited example keeps the edits after resetting the example', as
   await example.click();
   await expectBodyCount(page, 1);
   await page
-    .getByRole('button', { name: 'Rename project Demo · Mounting Bracket' })
+    .getByRole('button', { name: 'Rename project Mounting Bracket' })
     .click();
   const field = page.getByRole('textbox', {
     name: 'Project name',
@@ -890,12 +916,14 @@ test('copying an edited example keeps the edits after resetting the example', as
     .getByRole('button', { name: 'Reset sample' })
     .click();
   await expect(
-    page.getByText('Reset Mounting Bracket. It opens as the original.')
+    page
+      .locator('.toast')
+      .getByText('Reset Mounting Bracket. It opens as the original.')
   ).toBeVisible();
   await expect(copy).toHaveCount(1);
   await example.click();
   await expect(
-    page.getByRole('button', { name: 'Rename project Demo · Mounting Bracket' })
+    page.getByRole('button', { name: 'Rename project Mounting Bracket' })
   ).toBeVisible();
 });
 
@@ -923,7 +951,9 @@ test('example actions read the working copy after another tab opens or resets it
     .getByRole('button', { name: 'Reset sample' })
     .click();
   await expect(
-    other.getByText('Reset Mounting Bracket. It opens as the original.')
+    other
+      .locator('.toast')
+      .getByText('Reset Mounting Bracket. It opens as the original.')
   ).toBeVisible();
 
   await demo(page).hover();

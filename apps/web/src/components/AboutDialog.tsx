@@ -219,9 +219,7 @@ export function PlansPanel() {
               ))}
             </dl>
             {plan.key === 'premium' && (
-              <button type="button" className="primary about-upgrade" disabled>
-                Upgrade · coming soon
-              </button>
+              <span className="about-upgrade">Coming soon</span>
             )}
           </li>
         ))}
@@ -268,7 +266,7 @@ function DialogFrame({
     >
       <div
         ref={dialogRef}
-        className={`about-dialog ${className}`}
+        className={`about-dialog oz-dialog is-framed ${className}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

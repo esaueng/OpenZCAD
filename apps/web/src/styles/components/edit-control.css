@@ -126,16 +126,15 @@
   cursor: help;
 }
 
+/* Said, not explained: this value takes no other unit. */
+.keypad-unit-note {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
+}
+
 .keypad-unit-help:hover,
 .keypad-unit-help[aria-expanded='true'] {
   color: var(--color-text);
-}
-
-.keypad-unit-help:focus-visible,
-.keypad-grid-toggle:focus-visible,
-.keypad-commit:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
 }
 
 .keypad-grid-toggle {
@@ -300,9 +299,19 @@
   cursor: pointer;
 }
 
-/* Backspace closes the pad's last row on its own. */
-.keypad-key:last-child {
+/* Backspace closes the pad's last row, on its own or beside Next. */
+.keypad-key.is-backspace {
   grid-column: 1 / -1;
+}
+
+.keypad-key.is-backspace:not(:last-child) {
+  grid-column: 1 / span 2;
+}
+
+.keypad-key.is-next {
+  grid-column: span 2;
+  color: var(--color-accent);
+  font-family: var(--font-ui);
 }
 
 .keypad-key:hover:not(:disabled) {
@@ -506,11 +515,6 @@
   background: var(--color-surface-hover);
 }
 
-.keypad-operation:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .keypad-operation > svg {
   flex: none;
   color: var(--color-text-muted);
@@ -521,12 +525,11 @@
 }
 
 /* The compact workspace (U12) draws the keypad outside the stage, in its
-   overlay host or as the sheet's content: the stage's tag steps aside all
-   the same, so one switch is seen and focused. A rule of its own, so every
-   selector naming the shell stays scoped to it. */
+   sheet: the stage's tag steps aside all the same, so one switch is seen
+   and focused. A rule of its own, so every selector naming the shell stays
+   scoped to it. */
 .app-shell[data-shell='compact']:has(
-    :is(.compact-overlay-host, .compact-keypad-host)
-      .numeric-keypad[data-operation]
+    .compact-keypad-host .numeric-keypad[data-operation]
   )
   .viewer-area
   .handle-label-chip {
@@ -541,10 +544,10 @@
 }
 
 /* ── A refused edit, on its control ─────────────────────────
-   One line under the value (or the compact "Not built · Why?" in the
-   guidance row when no control is open): the status in words, a short
-   headline, that the solid is unchanged, and the remedies that are proved.
-   "Why?" opens the cause in place. */
+   One line under the value (or in the guidance row when no control is
+   open): the status in words, a short headline, and the size that is proved
+   to build as "Use 7.5 mm". "Why?" opens the cause in place. A running
+   command's bar says its refusals the same way (quiet-stage.css). */
 
 .edit-refusal {
   position: relative;
@@ -585,6 +588,7 @@
 }
 
 .edit-refusal-headline {
+  min-width: 0;
   color: var(--color-text);
 }
 
@@ -650,13 +654,6 @@
   background: var(--color-surface-hover);
 }
 
-.edit-refusal-why:focus-visible,
-.edit-refusal-action:focus-visible,
-.edit-refusal-close:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
-}
-
 .edit-refusal-card {
   display: flex;
   flex-direction: column;
@@ -668,8 +665,9 @@
   overflow-y: auto;
   line-height: 1.45;
   background: var(--color-surface);
-  border: 1px solid
-    color-mix(in srgb, var(--color-error) 45%, var(--color-border));
+  /* The control around it is already edged in the refusal's red: a second
+     red frame inside it read as another error. */
+  border: var(--border-thin);
   border-radius: var(--radius-md);
 }
 
@@ -678,8 +676,11 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
-  color: var(--color-error-text);
-  font-size: var(--fs-sm);
+}
+
+.edit-refusal-card-head > p {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .edit-refusal-close {
@@ -688,6 +689,7 @@
   place-items: center;
   width: 22px;
   height: 22px;
+  margin: -2px -4px 0 0;
   padding: 0;
   color: var(--color-text-muted);
   background: transparent;
@@ -753,19 +755,43 @@
   }
 }
 
-/* The compact form in the guidance row: "Not built · Why?" on one line, its
-   explanation opening upward over the stage, so the row never grows under
-   the search bar. */
+/* The compact form in the guidance row, on one line, its explanation opening
+   upward over the stage, so the row never grows under the search bar. The
+   headline gives way first: the status, the size that builds and Why? stay
+   whole. */
 .edit-refusal.is-bar {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   /* The bottom lane lets the stage take clicks through it; its remedies
-     (Keep, Try, Why?) are controls and take their own. */
+     (Use, Why?) are controls and take their own. */
   pointer-events: auto;
 }
 
 .edit-refusal.is-bar .edit-refusal-row {
   flex-wrap: nowrap;
   padding: 0;
+}
+
+.edit-refusal.is-bar .edit-refusal-line {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.edit-refusal.is-bar .edit-refusal-headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Level with the status words, past their icon. */
+.edit-refusal.is-bar .edit-refusal-shown {
+  margin: 4px 0 0;
+  padding-left: 19px;
+  color: var(--color-text-muted);
+  line-height: 1.35;
+}
+
+/* Open, its explanation stands over the readout and the rows above it. */
+.command-bar-lane:has(.edit-refusal.is-bar.is-open) {
+  z-index: var(--z-popover);
 }
 
 .edit-refusal.is-bar .edit-refusal-card {

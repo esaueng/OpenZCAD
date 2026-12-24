@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { resolve, sep } from 'node:path';
+import { posix, resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -45,6 +45,49 @@ function loadsModule(source: string, module: string): boolean {
     )
   );
 }
+
+/** The source file `specifier` names from `file`, or null for a package. */
+function resolved(file: string, specifier: string): string | null {
+  if (!specifier.startsWith('.')) return null;
+  const path = posix.join(posix.dirname(file), specifier);
+  return (
+    ['', '.ts', '.tsx', '/index.ts']
+      .map((suffix) => `${path}${suffix}`)
+      .find((candidate) => sourceSet.has(candidate)) ?? null
+  );
+}
+const sourceSet = new Set(sourceFiles());
+
+/** Every file `main.tsx` imports with a value, however far down. */
+function entryFiles(): Set<string> {
+  const reached = new Set<string>();
+  const pending = ['main.tsx'];
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (reached.has(file)) continue;
+    reached.add(file);
+    for (const specifier of valueImports(read(file))) {
+      const next = resolved(file, specifier);
+      if (next) pending.push(next);
+    }
+  }
+  return reached;
+}
+
+describe('what only an open workspace needs', () => {
+  it('is reached by nothing the entry chunk loads', () => {
+    const parts = 'components/workspaceParts.ts';
+    const held = valueImports(read(parts)).map((specifier) =>
+      resolved(parts, specifier)
+    );
+    expect(held).toContain('components/TopBar.tsx');
+    expect(held).toContain('lib/inPlace/edit.ts');
+    const entry = entryFiles();
+    expect(entry).toContain('App.tsx');
+    expect(entry).toContain('components/WorkspaceChrome.tsx');
+    expect([parts, ...held].filter((file) => entry.has(file!))).toEqual([]);
+  });
+});
 
 describe('gesture-only run modules', () => {
   it.each([

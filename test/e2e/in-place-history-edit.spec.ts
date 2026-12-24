@@ -176,7 +176,7 @@ test('Linear pattern re-arms its count and spacing on chips', async ({
   }));
   await openDocument(page, document, '1');
   await editFromHistory(page, 'Row');
-  await expect(page.getByTestId('command-handle-count')).toHaveText('3 count');
+  await expect(page.getByTestId('command-handle-count')).toHaveText('Count 3');
   await expect(page.getByTestId('command-handle-spacing')).toHaveText(
     'Spacing 20 mm'
   );

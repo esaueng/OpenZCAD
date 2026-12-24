@@ -385,7 +385,7 @@ export function curveCrossings(
 }
 
 /** Where a point sits along a curve: 0…1 on a line, radians on a round. */
-function curveParam(curve: Curve2, point: Point2): number {
+export function curveParam(curve: Curve2, point: Point2): number {
   if (curve.kind === 'line') {
     const ab = sub(curve.b, curve.a);
     return dot(sub(point, curve.a), ab) / dot(ab, ab);
@@ -394,6 +394,17 @@ function curveParam(curve: Curve2, point: Point2): number {
   return curve.kind === 'circle'
     ? normalizeAngle(angle)
     : normalizeAngle(angle - curve.start);
+}
+
+/** The part of a line or arc between two of its parameters. */
+function curveSpan(
+  curve: Exclude<Curve2, { kind: 'circle' }>,
+  from: number,
+  to: number
+): Curve2 {
+  return curve.kind === 'line'
+    ? { kind: 'line', a: pointOnCurve(curve, from), b: pointOnCurve(curve, to) }
+    : { ...curve, start: curve.start + from, sweep: to - from };
 }
 
 function pointOnCurve(curve: Curve2, param: number): Point2 {
@@ -410,7 +421,7 @@ function pointOnCurve(curve: Curve2, param: number): Point2 {
   };
 }
 
-function sketchObject(
+export function sketchObject(
   document: ProjectDocument,
   sketch: SketchNode,
   objectId: string
@@ -428,7 +439,7 @@ function newEntityId(): EntityId {
 
 function withConstruction<T extends SketchObjectData>(
   data: T,
-  source: SketchObjectData
+  source: Pick<SketchObjectData, 'construction'>
 ): T {
   return source.construction ? { ...data, construction: true } : data;
 }
@@ -439,7 +450,7 @@ function lineObject(a: Point2, b: Point2): LineData {
 
 export function curveObject(
   curve: Curve2,
-  source: SketchObjectData
+  source: Pick<SketchObjectData, 'construction'>
 ): SketchObjectData {
   if (curve.kind === 'line') {
     return withConstruction(lineObject(curve.a, curve.b), source);
@@ -814,12 +825,22 @@ function trimTolerance(
 // Trim
 
 export type SketchModifyPlan =
-  | { status: 'refuse'; reason: string }
+  | {
+      status: 'refuse';
+      reason: string;
+      /**
+       * The span Trim refused to cut, where another span of the same curve
+       * may be cut; null for a click on the crossing between two.
+       */
+      span?: Curve2 | null;
+    }
   | {
       status: 'commands';
       label: string;
       message: string;
       commands: AnyCommand[];
+      /** What Trim cuts away, so the pointer can show it before the click. */
+      removed?: Curve2;
       /**
        * Relations the tool would add unless the sketch already implies
        * them, appended after `commands`. Only a solve can tell, so the
@@ -948,7 +969,8 @@ function deleteWhole(
   sketch: SketchNode,
   sketchId: SketchId,
   objectId: EntityId,
-  kind: string
+  kind: string,
+  removed: Curve2
 ): SketchModifyPlan {
   if (referenceDimensionsOn(sketch, objectId)) {
     return {
@@ -963,6 +985,7 @@ function deleteWhole(
     status: 'commands',
     label: 'Trim',
     message: `Trim removed the whole ${kind}: nothing crosses it.${droppedNote(dropped)}`,
+    removed,
     commands: [
       commandFactories.deleteSketchObject(
         { sketchId, objectId },
@@ -1064,7 +1087,7 @@ export function planSketchTrim(
       : Math.min(Math.max(raw, 0), span);
   const inside = crossings.filter((c) => c.param > eps && c.param < span - eps);
   if (inside.some((c) => Math.abs(c.param - clickParam) <= eps)) {
-    return { status: 'refuse', reason: ON_CROSSING };
+    return { status: 'refuse', reason: ON_CROSSING, span: null };
   }
   const below = inside
     .filter((c) => c.param < clickParam)
@@ -1074,7 +1097,7 @@ export function planSketchTrim(
     .sort((a, b) => a.param - b.param)[0];
   const kindName = curve.kind;
   if (!below && !above) {
-    return deleteWhole(sketch, sketchId, id, kindName);
+    return deleteWhole(sketch, sketchId, id, kindName, curve);
   }
 
   const startRef: SketchPointRef = { objectId: id, point: 'start' };
@@ -1084,8 +1107,11 @@ export function planSketchTrim(
     const keepStart = Boolean(below);
     const cut = (below ?? above)!;
     const moved = keepStart ? 'end' : 'start';
+    const removed = keepStart
+      ? curveSpan(curve, cut.param, span)
+      : curveSpan(curve, 0, cut.param);
     if (referenceMeasuresPoint(sketch, keepStart ? endRef : startRef)) {
-      return { status: 'refuse', reason: MOVED_END_MEASURED };
+      return { status: 'refuse', reason: MOVED_END_MEASURED, span: removed };
     }
     const updated = trimmedData(
       data,
@@ -1103,6 +1129,7 @@ export function planSketchTrim(
       status: 'commands',
       label: 'Trim',
       message: `Trim shortened the ${kindName}.${droppedNote(remap.dropped)}`,
+      removed,
       commands: [
         ...remap.release,
         commandFactories.updateSketchObject(
@@ -1117,8 +1144,9 @@ export function planSketchTrim(
 
   // A middle cut: the entity keeps [start, below]; a new piece takes
   // [above, end], and everything on the old end moves with it.
+  const removed = curveSpan(curve, below.param, above.param);
   if (referenceMeasuresPoint(sketch, endRef)) {
-    return { status: 'refuse', reason: MOVED_END_MEASURED };
+    return { status: 'refuse', reason: MOVED_END_MEASURED, span: removed };
   }
   const pieceId = newEntityId();
   const pieceEnd: SketchPointRef = { objectId: pieceId, point: 'end' };
@@ -1187,6 +1215,7 @@ export function planSketchTrim(
     status: 'commands',
     label: 'Trim',
     message: `Trim split the ${kindName} in two.${droppedNote(remap.dropped)}`,
+    removed,
     commands: [
       ...remap.release,
       commandFactories.updateSketchObject(
@@ -1210,6 +1239,17 @@ export function planSketchTrim(
 
 const NOTHING_TO_EXTEND_TO =
   'Nothing lies beyond that end to extend to. Draw a boundary curve for it to reach first.';
+
+/** The end of a line or arc a point is nearer: the one Extend moves. */
+export function nearerEnd(
+  curve: Exclude<Curve2, { kind: 'circle' }>,
+  at: Point2
+): 'start' | 'end' {
+  const end = pointOnCurve(curve, curve.kind === 'line' ? 1 : curve.sweep);
+  return distance(at, end) <= distance(at, pointOnCurve(curve, 0))
+    ? 'end'
+    : 'start';
+}
 
 /**
  * Extend the picked line or arc from the end nearer the click to the first
@@ -1263,10 +1303,8 @@ export function planSketchExtend(
   const id = objectId as EntityId;
   const tol = trimTolerance(document, sketch, data, resolve);
   const construction = Boolean(data.construction);
-  const startPoint = pointOnCurve(curve, 0);
-  const endPoint = pointOnCurve(curve, curve.kind === 'line' ? 1 : curve.sweep);
-  const fromEnd = distance(at, endPoint) <= distance(at, startPoint);
-  const moved: 'start' | 'end' = fromEnd ? 'end' : 'start';
+  const moved = nearerEnd(curve, at);
+  const fromEnd = moved === 'end';
   const movedRef: SketchPointRef = { objectId: id, point: moved };
   if (referenceMeasuresPoint(sketch, movedRef)) {
     return {
@@ -1470,7 +1508,7 @@ function trimCircle(
   }
   const kind = data.objectKind === 'arc' ? 'arc' : 'circle';
   if (distinct.length === 0) {
-    return deleteWhole(sketch, sketchId, id, kind);
+    return deleteWhole(sketch, sketchId, id, kind, curve);
   }
   if (distinct.length === 1) {
     return {
@@ -1485,13 +1523,20 @@ function trimCircle(
       return Math.min(gap, TAU - gap) <= eps;
     })
   ) {
-    return { status: 'refuse', reason: ON_CROSSING };
+    return { status: 'refuse', reason: ON_CROSSING, span: null };
   }
   // The removed segment runs counter-clockwise from the last crossing at or
   // before the click to the first one after it, wrapping through 0.
   const before =
     [...distinct].reverse().find((c) => c.param <= click) ?? distinct.at(-1)!;
   const after = distinct.find((c) => c.param > click) ?? distinct[0]!;
+  const removed: Curve2 = {
+    kind: 'arc',
+    c: curve.c,
+    r: curve.r,
+    start: before.param,
+    sweep: normalizeAngle(after.param - before.param)
+  };
   if (data.objectKind === 'arc') {
     // Already an arc: it keeps its identity and gets new ends; whatever
     // sat on the old seam goes with it.
@@ -1513,6 +1558,7 @@ function trimCircle(
       status: 'commands',
       label: 'Trim',
       message: `Trim opened the full arc.${droppedNote(remap.dropped)}`,
+      removed,
       commands: [
         ...remap.release,
         commandFactories.updateSketchObject(
@@ -1563,6 +1609,7 @@ function trimCircle(
     status: 'commands',
     label: 'Trim',
     message: `Trim turned the circle into an arc.${droppedNote(remap.dropped)}`,
+    removed,
     commands: [
       commandFactories.addSketchObjects(
         { sketchId, objects: [arc], ids: { objectNodeIds: [arcId] } },
@@ -2625,8 +2672,8 @@ export function planSketchCircularPattern(
     return {
       status: 'refuse',
       reason: uniform
-        ? 'That entity is centred on the pivot, so kept in its orientation every instance would land on it.'
-        : 'That entity is centred on the pivot, so every instance would land on it.'
+        ? 'That entity is centered on the pivot, so kept in its orientation every instance would land on it.'
+        : 'That entity is centered on the pivot, so every instance would land on it.'
     };
   }
   const copies: Curve2[] = [];
@@ -2890,7 +2937,7 @@ export function resolvePatternPivot(
   if (!curve) {
     return {
       error:
-        'Pick a circle or arc whose centre is the pivot, or snap to a line endpoint.'
+        'Pick a circle or arc whose center is the pivot, or snap to a line endpoint.'
     };
   }
   if (point === 'start' || point === 'end') {
@@ -2909,7 +2956,7 @@ export function resolvePatternPivot(
   }
   return {
     error:
-      'Pick a circle or arc whose centre is the pivot, or snap to a line endpoint.'
+      'Pick a circle or arc whose center is the pivot, or snap to a line endpoint.'
   };
 }
 

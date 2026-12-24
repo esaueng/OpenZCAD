@@ -1,4 +1,5 @@
 import type { DisplayMode } from '@openzcad/viewport';
+import { ICON_STROKE_WIDTH } from '../lib/iconStroke';
 
 /**
  * A sphere, drawn once and reused by every display-mode glyph so the three
@@ -41,7 +42,7 @@ export function DisplayModeIcon({ mode, size = 16 }: DisplayModeIconProps) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.5}
+      strokeWidth={ICON_STROKE_WIDTH}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -78,7 +79,7 @@ export function AxisTriadIcon({ size = 16 }: { size?: number }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.5}
+      strokeWidth={ICON_STROKE_WIDTH}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

@@ -1,4 +1,5 @@
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -125,6 +126,61 @@ describe('ObjectsPanel', () => {
     ).toBeNull();
   });
 
+  it('opens a menu on a right-click with everything the row can do', async () => {
+    const user = userEvent.setup();
+    const plate = { ...body('body-1', 'Plate'), color: DEFAULT_BODY_COLOR };
+    const { props } = renderPanel({
+      features: [feature(1, { bodyId: plate.bodyId })],
+      representations: { [plate.bodyId]: plate },
+      onRenameBody: vi.fn(),
+      onIsolateBody: vi.fn(),
+      onPreviewBodyAppearance: vi.fn(),
+      onCommitBodyAppearance: vi.fn()
+    });
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Plate' }));
+    const menu = screen.getByRole('menu');
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map(
+          (item) =>
+            item.querySelector('.context-menu-label')?.firstChild?.textContent
+        )
+    ).toEqual(['Rename', 'Color and opacity…', 'Isolate', 'Hide']);
+    await user.click(within(menu).getByRole('menuitem', { name: 'Hide' }));
+    expect(props.onToggleBodyVisibility).toHaveBeenCalledWith(plate.bodyId);
+    expect(props.onSelectBody).not.toHaveBeenCalled();
+  });
+
+  it('gives a finger one More button in place of the hover icons', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: coarse)',
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined
+    }));
+    try {
+      const plate = body('body-1', 'Plate');
+      const onIsolateBody = vi.fn();
+      renderPanel({
+        features: [feature(1, { bodyId: plate.bodyId })],
+        representations: { [plate.bodyId]: plate },
+        onIsolateBody
+      });
+      expect(
+        screen.queryByRole('button', { name: 'Isolate body Plate' })
+      ).toBeNull();
+      await user.click(
+        screen.getByRole('button', { name: 'More actions for Plate' })
+      );
+      await user.click(screen.getByRole('menuitem', { name: 'Isolate' }));
+      expect(onIsolateBody).toHaveBeenCalledWith(plate.bodyId);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('edits a body color from its row without changing selection; Escape returns focus', async () => {
     const user = userEvent.setup();
     const plate = { ...body('body-1', 'Plate'), color: DEFAULT_BODY_COLOR };
@@ -162,6 +218,27 @@ describe('ObjectsPanel', () => {
     ).toBeNull();
     expect(onCommitBodyAppearance).toHaveBeenCalledTimes(1);
     await vi.waitFor(() => expect(swatch).toHaveFocus());
+    // Tabbing out of it closes it: left open, it stood over the rows below.
+    await user.click(swatch);
+    act(() => screen.getByRole('button', { name: 'Plate' }).focus());
+    expect(
+      screen.queryByRole('group', { name: 'Appearance of Plate' })
+    ).toBeNull();
+    // Nothing follows it in the page: Tab from its last control goes back to
+    // the row, and so does Shift+Tab from its first.
+    // (Reset is off here, so the opacity is the last.)
+    for (const [last, shift] of [
+      ['Opacity of Plate', false],
+      ['Close appearance of Plate', true]
+    ] as const) {
+      await user.click(swatch);
+      act(() => screen.getByLabelText(last).focus());
+      await user.tab({ shift });
+      expect(
+        screen.queryByRole('group', { name: 'Appearance of Plate' })
+      ).toBeNull();
+      await vi.waitFor(() => expect(swatch).toHaveFocus());
+    }
     // Picking the body closes appearance so the next Escape clears selection.
     await user.click(swatch);
     await user.click(screen.getByRole('button', { name: 'Plate' }));

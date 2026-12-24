@@ -322,7 +322,7 @@ test('a reference image is placed, scaled from two points, moved, faded and hidd
   await clickWorldPoint(page, [center.x - 5, center.y, 0]);
   await expect(imageBar).toContainText('Click the second point');
   await clickWorldPoint(page, [center.x + 5, center.y, 0]);
-  await expect(imageBar).toContainText('Tap the distance');
+  await expect(imageBar).toContainText('Click the distance');
   await enterCommandValue(page, 'span', '15');
   await expect
     .poll(async () => (await drawnImages(canvas))[0]?.width)
@@ -547,6 +547,90 @@ test('an image canceled while it is placed adds nothing', async ({ page }) => {
       .getByRole('list', { name: 'Objects' })
       .getByRole('button', { name: /^Bracket plan/ })
   ).toHaveCount(0);
+});
+
+test('an image another tool took over from comes back whole on Undo', async ({
+  page
+}) => {
+  // Its bytes were let go with the command, so Undo and Done added an image
+  // that stayed blank for good.
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Dropped image');
+  await page.getByRole('button', { name: 'New project' }).click();
+  const canvas = page.locator('.viewer-host canvas');
+  const storedPictures = () =>
+    page.evaluate(
+      () =>
+        new Promise<number>((resolve, reject) => {
+          const request = indexedDB.open('openzcad-v2');
+          request.onerror = () => reject(new Error('Could not open storage.'));
+          request.onsuccess = () => {
+            const db = request.result;
+            const count = db
+              .transaction('sourceBlobs', 'readonly')
+              .objectStore('sourceBlobs')
+              .count();
+            count.onsuccess = () => {
+              db.close();
+              resolve(count.result);
+            };
+          };
+        })
+    );
+  await insertImage(page);
+  const imageBar = page.getByRole('group', { name: 'Image command' });
+  await expect(imageBar).toContainText('Pick a plane or flat face');
+  await clickGhostPlane(page, 'XY');
+  await expect
+    .poll(async () => (await drawnImages(canvas))[0]?.textured)
+    .toBe(true);
+  await enterCommandValue(page, 'width', '80');
+
+  await pressTool(page, /^Box \(B\)/);
+  await expect(imageBar).toHaveCount(0);
+  const undo = page
+    .locator('.toast', { hasText: 'Image canceled' })
+    .getByRole('button', { name: 'Undo' });
+  await expect(undo).toBeVisible();
+  await expect.poll(storedPictures).toBe(1);
+  await undo.click();
+  await expect(imageBar).toBeVisible();
+  await expect
+    .poll(async () => (await drawnImages(canvas))[0])
+    .toMatchObject({ width: 80, textured: true });
+  await finishInPlaceCommand(page, 'Image');
+
+  // Read again from this device's store, where the project names its file.
+  await expect
+    .poll(
+      async () => {
+        const { project, blobs } = await storedProject(page, 'Dropped image');
+        const [image] = project.referenceImages?.images ?? [];
+        return image ? blobs.includes(image.source.checksumSha256) : null;
+      },
+      { timeout: 30_000 }
+    )
+    .toBe(true);
+  await page.reload();
+  await expect
+    .poll(async () => (await drawnImages(canvas))[0]?.textured, {
+      timeout: 60_000
+    })
+    .toBe(true);
+
+  // Dropped and not taken back, its bytes go once the notice does.
+  await insertImage(page, testPng(120, 60));
+  await expect(imageBar).toContainText('Pick a plane or flat face');
+  await clickGhostPlane(page, 'XY');
+  await enterCommandValue(page, 'width', '30');
+  await pressTool(page, /^Box \(B\)/);
+  await expect(undo).toBeVisible();
+  await expect.poll(storedPictures).toBe(2);
+  await expect(undo).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(storedPictures).toBe(1);
 });
 
 test(

@@ -212,6 +212,13 @@ test(
     await waitForStillViewport(page);
     const grip = (await commandHandles(canvas)).length!;
     expect(grip.value).toBeCloseTo(12, 6);
+    // Nothing over the model takes the press meant for it.
+    expect(
+      await page.evaluate(
+        ({ x, y }) => document.elementFromPoint(x, y)?.tagName,
+        grip
+      )
+    ).toBe('CANVAS');
     await page.mouse.move(grip.x, grip.y);
     await page.mouse.down();
     for (let step = 1; step <= 8; step += 1) {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { Anchor, Columns3, Crosshair, Trash2 } from 'lucide-react';
 import {
   DRAWING_CHARACTERISTIC_LABELS,
@@ -22,6 +22,7 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import { commandFactories } from '@openzcad/command-system';
+import { CommittedNumberInput } from '../forms/NumberInput';
 import { MoreText } from '../MoreText';
 import {
   datumsOnOtherProducts,
@@ -677,36 +678,23 @@ function AmountField(props: {
   disabled: boolean;
   onCommit: (value: number) => void;
 }) {
-  const [draft, setDraft] = useState(String(props.value));
-  useEffect(() => setDraft(String(props.value)), [props.value]);
-  const commit = () => {
-    const value = Number(draft);
-    if (
-      draft.trim() !== '' &&
-      Number.isFinite(value) &&
-      value > 0 &&
-      value <= 1e6 &&
-      Number(value.toFixed(6)) === value &&
-      value !== props.value
-    )
-      props.onCommit(value);
-    setDraft(String(props.value));
-  };
   return (
     <label className="pmi-field">
       <span>Tolerance ({props.units === 'inch' ? 'in' : props.units})</span>
-      <input
-        type="number"
-        step="any"
+      <CommittedNumberInput
         min={0}
-        value={draft}
+        shown={String(props.value)}
         disabled={props.disabled}
         aria-label="PMI frame tolerance"
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit();
-          if (event.key === 'Escape') setDraft(String(props.value));
+        onCommit={(value) => {
+          if (
+            value !== null &&
+            value > 0 &&
+            value <= 1e6 &&
+            Number(value.toFixed(6)) === value &&
+            value !== props.value
+          )
+            props.onCommit(value);
         }}
       />
     </label>

@@ -59,6 +59,24 @@ describe('Tooltip', () => {
     expect(onKeyDown).toHaveBeenCalledOnce();
   });
 
+  it('puts a second fact on a line of its own, described with the rest', () => {
+    render(
+      <Tooltip label="Shell" description="Hollow a body" note="Suggested">
+        <button type="button">Shell</button>
+      </Tooltip>
+    );
+    const trigger = screen.getByRole('button', { name: 'Shell' });
+    fireEvent.focus(trigger);
+    const help = screen.getByRole('tooltip');
+    expect(help.querySelector('.tooltip-description')).toHaveTextContent(
+      /^Hollow a body$/
+    );
+    expect(help.querySelector('.tooltip-note')).toHaveTextContent(
+      /^Suggested$/
+    );
+    expect(trigger).toHaveAttribute('aria-describedby', help.id);
+  });
+
   it('opens when the keyboard moves focus onto the trigger', () => {
     render(
       <Tooltip label="Rectangle" shortcut="R">
@@ -114,6 +132,37 @@ describe('Tooltip', () => {
     // Leaving closes it even though the button kept focus.
     fireEvent.pointerLeave(trigger);
     expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  // The UI review: one tap on the view cube left its keyboard help over the
+  // model. A finger leaves the trigger as it lifts, and the browser moves
+  // the focus only then.
+  it('opens nothing for the focus a tap leaves behind', () => {
+    render(
+      <Tooltip label="Free orbit" shortcut="Shift+O">
+        <button type="button">Cube</button>
+      </Tooltip>
+    );
+    const trigger = screen.getByRole('button', { name: 'Cube' });
+    const finger = { pointerType: 'touch', pointerId: 1 };
+    fireEvent.pointerEnter(trigger, finger);
+    fireEvent.pointerDown(trigger, finger);
+    fireEvent.pointerUp(trigger, finger);
+    fireEvent.pointerLeave(trigger, finger);
+    act(() => trigger.focus());
+    fireEvent.click(trigger);
+    act(() => {
+      vi.advanceTimersByTime(TOOLTIP_OPEN_DELAY_MS * 3);
+    });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // A keyboard's focus later still opens it.
+    act(() => trigger.blur());
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    act(() => trigger.focus());
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Free orbit');
   });
 
   it('cancels a pending hover open when the trigger is pressed', () => {

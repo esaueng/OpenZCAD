@@ -686,6 +686,29 @@ export type InteractionEvent =
   | { type: 'clear' }
   | { type: 'commit-complete' };
 
+/**
+ * Whether the event puts a sketch tool in hand, Select or the one already
+ * armed included, and so ends a modify tool still asking for its value.
+ * `sketch-edit-tool` without a kind only puts a tool down: a modify tool's
+ * own picks end that way as its value opens.
+ */
+export function choosesSketchTool(event: InteractionEvent): boolean {
+  switch (event.type) {
+    case 'sketch-tool':
+    case 'sketch-circle-mode':
+    case 'sketch-rectangle-mode':
+    case 'sketch-polygon-sides':
+    case 'sketch-curve-mode':
+    case 'sketch-project-mode':
+      return true;
+    case 'sketch-edit-tool':
+    case 'sketch-constraint-tool':
+      return event.kind !== null;
+    default:
+      return false;
+  }
+}
+
 export const IDLE: InteractionState = { mode: 'idle' };
 
 const ARMED: OperationLifecycle = {
@@ -2324,18 +2347,18 @@ export function toolCardFor(
       )?.note;
       const hint =
         state.op === 'edit-fillet'
-          ? 'Drag the arrow or tap R to edit · set R0 to remove.'
+          ? 'Drag the arrow or click R to edit · set R0 to remove.'
           : state.op === 'remove-face-feature'
             ? `R${state.target.blendRadius ?? '?'} is read-only; this imported blend can be removed.`
             : state.op === 'resize-cylinder-radius'
-              ? `Drag the radial handle or tap the value to set the ${dimensionMode}.`
+              ? `Drag the radial handle or click the value to set the ${dimensionMode}.`
               : state.target.extrudeFeatureId
-                ? 'Drag the arrow to set the depth, or tap the value · click away to finish.'
+                ? 'Drag the arrow to set the depth, or click the value · click away to finish.'
                 : state.target.resizeBodyFeatureId &&
                     !state.target.localFaceOffset
-                  ? 'Drag to resize · Tap the value to type.'
+                  ? 'Drag to resize · Click the value to type.'
                   : `${[
-                      'Drag the arrow to offset the face, or tap the value to type',
+                      'Drag the arrow to offset the face, or click the value to type',
                       keyHint(
                         activeKeymap(),
                         'view-normal-to-face',
@@ -2392,7 +2415,7 @@ export function toolCardFor(
           state,
           state.edges.length > 1
             ? `Drag to finish ${state.edges.length} edges together.`
-            : 'Drag the handle, or tap the value to type.'
+            : 'Drag the handle, or click the value to type.'
         )
       };
     }
@@ -2445,7 +2468,7 @@ export function toolCardFor(
                   : state.session.tool === 'polygon'
                     ? 'Place the center, then a vertex.'
                     : state.session.tool === 'slot'
-                      ? 'Place the two end centres, then a point for the radius.'
+                      ? 'Place the two end centers, then a point for the radius.'
                       : state.session.tool === 'point'
                         ? 'Click to place a point; it snaps to sketch geometry.'
                         : state.session.tool === 'ellipse'

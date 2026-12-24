@@ -1,5 +1,5 @@
 import { Boxes, Expand, Link2, MoveVertical, Play, X } from 'lucide-react';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   assemblyRuntime,
@@ -14,6 +14,7 @@ import {
 import { AssemblyPlayer, playerStudies } from '../assembly/AssemblyPlayer';
 import type { MotionStudyExportTarget } from '../assembly/MotionStudyExport';
 import { MotionStudyTimelineSlot } from '../assembly/MotionStudyTimelineSlot';
+import { revealInside } from '../../lib/fieldReveal';
 import { useCompactTray } from './compactSlots';
 import {
   TrayPage,
@@ -22,14 +23,14 @@ import {
   useTrayWork,
   type TrayItem
 } from './CompactTray';
-import { useMeasurePage, type CompactMeasure } from './CompactViewTray';
+import { useMeasurePage } from './CompactMeasurePage';
+import type { CompactMeasure } from './compactSlots';
 
 export interface CompactAssembleTrayProps {
   /** Measure has no verb in Assemble's tray; a workbench opened by M shows. */
   measure: CompactMeasure;
   /** What Assemble's sidebar is given: every page draws part of it. */
   panel: Omit<AssemblyPanelProps, 'sections' | 'touch' | 'studies'>;
-  onStageCovered?(): void;
   animationExport: MotionStudyExportTarget;
 }
 
@@ -54,7 +55,23 @@ export const ASSEMBLE_PAGE_SECTIONS: Record<
   parts: ['parts', 'interference', 'bom']
 };
 
-/** The page an open card (the joint tool, Set up motion, Place gears) is on. */
+/**
+ * Motion's sections while an animation is open: its timeline is what the
+ * page is for then, so what sets up other motion makes room for it. Saved
+ * positions stay, where there are any: applying one sets a key.
+ */
+export function motionPageSections(
+  studyOpen: boolean,
+  positions: number
+): readonly AssemblyPanelSection[] {
+  if (!studyOpen) return ASSEMBLE_PAGE_SECTIONS.motion;
+  return ASSEMBLE_PAGE_SECTIONS.motion.filter(
+    (section) =>
+      section === 'studies' || (section === 'positions' && positions > 0)
+  );
+}
+
+/** The page an open card (the joint tool, Make it move, Place gears) is on. */
 function cardPage(state: ReturnType<typeof getAssemblyRuntime>) {
   return state.jointTool
     ? 'joints'
@@ -80,6 +97,39 @@ function cardWork(state: ReturnType<typeof getAssemblyRuntime>) {
 }
 
 /**
+ * Brings the open animation's timeline into the page's view. It is drawn
+ * under the list its Add stands in, below the sheet's fold, so adding one
+ * showed a selected row and nothing that plays or keys it. It comes once its
+ * chunk has loaded and the sheet has grown for it, so it is looked at again
+ * as either changes size, until the person takes the page themselves.
+ */
+function useTimelineInView(
+  page: RefObject<HTMLElement | null>,
+  studyId: string | null
+) {
+  useEffect(() => {
+    const root = page.current;
+    const body = root?.closest<HTMLElement>('.compact-sheet-body');
+    if (!studyId || !root || !body || typeof ResizeObserver === 'undefined')
+      return;
+    const observer = new ResizeObserver(() => {
+      const timeline = root.querySelector<HTMLElement>('.motion-timeline');
+      if (timeline) revealInside(body, timeline);
+    });
+    observer.observe(root);
+    observer.observe(body);
+    const stop = () => observer.disconnect();
+    const taken = ['pointerdown', 'wheel', 'keydown'] as const;
+    for (const type of taken)
+      body.addEventListener(type, stop, { passive: true });
+    return () => {
+      stop();
+      for (const type of taken) body.removeEventListener(type, stop);
+    };
+  }, [page, studyId]);
+}
+
+/**
  * Assemble in the compact workspace (U12 slice 8): Joints, Motion, Explode,
  * Parts and the player in the tray, each page in the sheet. The pages are
  * Assemble's own sidebar, a few sections at a time, so every control runs
@@ -87,7 +137,7 @@ function cardWork(state: ReturnType<typeof getAssemblyRuntime>) {
  * Motion page's animations with buttons for what its keys do.
  */
 export function CompactAssembleTray(props: CompactAssembleTrayProps) {
-  const { measure, panel, onStageCovered } = props;
+  const { measure, panel } = props;
   const tray = useCompactTray();
   const page = (tray?.page ?? null) as AssemblePage | 'measure' | null;
   useMeasurePage(measure);
@@ -97,6 +147,9 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
   useTrayWork(work ? { reason: work, keptUnderPage: true } : null);
   const exploded = useAssemblyRuntime((s) => s.exploded);
   const playing = useAssemblyRuntime((s) => s.playback !== null);
+  const studyId = useAssemblyRuntime((s) => s.selectedStudyId);
+  const motionPage = useRef<HTMLDivElement | null>(null);
+  useTimelineInView(motionPage, page === 'motion' ? studyId : null);
 
   // A card opened from anywhere (the first run's Join, a key) brings its
   // page up: the sheet is where the card is drawn.
@@ -198,11 +251,21 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
         )
       : null;
   const pagePanel = (key: Exclude<AssemblePage, 'play'>) => (
-    <TrayPage page={key} onStageCovered={onStageCovered}>
-      <div className="compact-assemble-page">
+    <TrayPage page={key}>
+      <div
+        className="compact-assemble-page"
+        ref={key === 'motion' ? motionPage : undefined}
+      >
         <AssemblyPanel
           {...panel}
-          sections={ASSEMBLE_PAGE_SECTIONS[key]}
+          sections={
+            key === 'motion'
+              ? motionPageSections(
+                  studyId !== null && !card,
+                  assembly?.positions.length ?? 0
+                )
+              : ASSEMBLE_PAGE_SECTIONS[key]
+          }
           touch
         />
         {key === 'motion' && !card ? (
@@ -222,14 +285,12 @@ export function CompactAssembleTray(props: CompactAssembleTrayProps) {
     <>
       {explodedChip}
       <TrayRow label="Assemble tools" items={items} page={page} />
-      <TrayPage page="measure" onStageCovered={onStageCovered}>
-        {measure.dock}
-      </TrayPage>
+      <TrayPage page="measure">{measure.dock}</TrayPage>
       {pagePanel('joints')}
       {pagePanel('motion')}
       {pagePanel('explode')}
       {pagePanel('parts')}
-      <TrayPage page="play" onStageCovered={onStageCovered}>
+      <TrayPage page="play">
         <div className="compact-assemble-page">
           <AssemblyPlayer assembly={assembly} />
           {nothingToPlay ? (

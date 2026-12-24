@@ -4,11 +4,13 @@ import { preparedBodies } from '../../../packages/viewport/src/render/preparedBo
 import {
   CAD_IMPORT_ACCEPT,
   fileAccept,
+  isAppleTouchDevice,
   persistStorageForInstalledApp
 } from './lib/appleTouch';
 import { compactSplineStatus } from './lib/compactTray';
 import { documentRevision } from './lib/documentRevision';
 import { historyMoveSteps } from './lib/historyMoveSteps';
+import { hostWords } from './lib/hostWords';
 import { registerOfflineShell } from './lib/offlineShell';
 import {
   canShowWelcome,
@@ -257,7 +259,6 @@ import {
   Box,
   DraftingCompass,
   Camera,
-  Check,
   CirclePause,
   CirclePlay,
   Combine,
@@ -269,6 +270,7 @@ import {
   FolderOpen,
   Grid3x3,
   History as HistoryIcon,
+  Info,
   Keyboard,
   Layers3,
   Maximize2,
@@ -294,6 +296,7 @@ import {
   TriangleRight,
   Undo2,
   Upload,
+  UserPlus,
   ZoomIn
 } from 'lucide-react';
 import {
@@ -504,6 +507,7 @@ import {
   sketchDefinedState,
   topResidualConstraints,
   constraintRefusalMessage,
+  isSketchCollapse,
   unreferencedSnapRefusal,
   type ConstraintPick,
   type DrivingDimensionKind
@@ -622,7 +626,8 @@ import {
   commandOutcomeMessage,
   discardedRefusalMessage,
   historyStepElsewhere,
-  historyStepMessage
+  historyStepMessage,
+  nothingToStepMessage
 } from './lib/commandOutcome';
 import {
   historyEntryToStep,
@@ -644,7 +649,7 @@ import {
   chipEntryOpenedOver,
   type SlotPickCounts
 } from './lib/inPlace/chipEntrySlots';
-import { commandChipName } from './lib/inPlace/chipNames';
+import { commandChipName, commandChipText } from './lib/inPlace/chipNames';
 import { loneBodyFor } from './lib/inPlace/loneBody';
 import { foldCommandOptions } from './lib/inPlace/optionsFold';
 import {
@@ -660,6 +665,7 @@ import {
   controlOwnsEnter,
   enterSkipsExactEntry,
   exactEntryShortcut,
+  fieldOwnsUndo,
   inPlaceTypedEntryKey,
   isTypingTarget
 } from './lib/exactEntryShortcut';
@@ -781,7 +787,12 @@ import {
   type CadBinaryExportFormat,
   type DesktopMenuCommand
 } from './lib/desktopBridge';
-import { isIosShell, nativeSignIn, NativeShellError } from './lib/nativeShell';
+import {
+  isIosShell,
+  nativeSessionAvailable,
+  nativeSignIn,
+  NativeShellError
+} from './lib/nativeShell';
 import { oneTapAppApprovalFromSearch } from './lib/appSignInApproval';
 import {
   meshProducerAtClick,
@@ -844,7 +855,8 @@ import {
   formatMeasuredQuantity,
   formatNumber,
   inferContentType,
-  previewExpression
+  previewExpression,
+  PLANE_LABELS
 } from './lib/model';
 import {
   flatPatternTarget,
@@ -897,7 +909,10 @@ import {
   LIVE_SESSION_CONNECTING,
   LiveSessionNotice
 } from './components/LiveSessionNotice';
-import { ENCRYPTED_COMMENTS_UNAVAILABLE } from './lib/commentsAvailability';
+import {
+  COMMENTS_NEED_ACCOUNT,
+  ENCRYPTED_COMMENTS_UNAVAILABLE
+} from './lib/commentsAvailability';
 import type { MemberCommentContext } from './lib/memberComments';
 import {
   COMMENT_OWNER_RETRY_MS,
@@ -906,11 +921,23 @@ import {
   useProjectOwnership
 } from './lib/projectOwnership';
 import type { LinkCommentsAccess } from './lib/e2ee/shareComments';
-import { WorkspaceEmptyState } from './components/WorkspaceEmptyState';
 import {
+  HistoryTextHost,
+  PanelDock,
+  PanelResizer,
+  PanelsHiddenPill,
+  PartsList,
+  PartsRailButtons,
+  TopBar,
+  ViewModeRail,
+  ViewOptionsMenu,
   ViewportDockExtras,
-  WorkspaceReadout
-} from './components/WorkspaceReadout';
+  WorkspaceEmptyState,
+  WorkspaceReadout,
+  inPlaceEditSeed,
+  inPlaceFeatureUpdate,
+  preloadWorkspaceParts
+} from './components/WorkspaceChrome';
 import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
@@ -918,7 +945,6 @@ import {
   WORKSPACE_MODE_OPTIONS,
   knownDeviceOnlyProject
 } from './lib/topBarPresentation';
-import { PanelResizer } from './components/PanelResizer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PatternProgressSlot } from './components/PatternProgressSlot';
 import { rebuildInDisposableWorker } from './lib/disposableRebuild';
@@ -926,10 +952,7 @@ import { MotionStudyTimelineSlot } from './components/assembly/MotionStudyTimeli
 import { createLazyPanel } from './components/LazyPanel';
 import type { ModelPanel as ModelPanelComponent } from './components/modelPanels/ModelPanel';
 import type * as ModelPanelModule from './components/modelPanels/ModelPanel';
-import {
-  PanelDock,
-  type PanelDockHandle
-} from './components/modelPanels/PanelDock';
+import type { PanelDockHandle } from './components/modelPanels/PanelDock';
 import type {
   PanelControls,
   PanelDockControls,
@@ -941,21 +964,11 @@ import {
   RAIL_PANEL_ORDER
 } from './components/modelPanels/panelMeta';
 import type { ObjectFolderActions } from './components/modelPanels/ObjectsPanel';
-import {
-  PanelsHiddenPill,
-  ViewOptionsMenu
-} from './components/modelPanels/ViewOptionsMenu';
 import { Tooltip } from './components/Tooltip';
 import type { FeatureHistoryPanel as FeatureHistoryComponent } from './components/FeatureHistoryPanel';
 import type { TweakPanel as TweakPanelComponent } from './components/TweakPanel';
 import type { ViewModeBar as ViewModeBarComponent } from './components/ViewModeBar';
-import { TopBar } from './components/TopBar';
 import { SketchTextCardFallback } from './components/SketchTextCardFallback';
-import {
-  PartsList,
-  PartsRailButtons,
-  ViewModeRail
-} from './components/ViewModeRail';
 import { StartScreen } from './components/StartScreen';
 import type { SharePageState } from './components/SharePage';
 import { StartupScreen } from './components/StartupScreen';
@@ -968,6 +981,7 @@ import type { AuthConfigStatus } from './components/SettingsPage';
 import {
   copyBaseName,
   demoBaseProjectId,
+  shownProjectName,
   DEMO_DEFINITIONS,
   VISUAL_SELECTION_ACCEPTANCE_DEMO
 } from './lib/demoDefinitions';
@@ -1042,9 +1056,19 @@ const STL_EXPORT_FILE_INFO = {
  * app hands a local file to an installed slicer. The browser has no route
  * that reaches a slicer with a local file (the slicers' URL schemes only
  * download an http(s) URL), so it downloads the 3MF to be opened from there.
- * Neither uploads anything.
+ * An iPhone or iPad has no downloads to open it from: its share sheet offers
+ * the slicers themselves (saveFile). Neither uploads anything.
  */
 function slicerTargets(desktop: boolean): SlicerTarget[] {
+  if (!desktop && isAppleTouchDevice()) {
+    return [
+      {
+        id: 'download',
+        label: 'Send to slicer',
+        hint: 'Shares a 3MF with your slicer app. Nothing is uploaded.'
+      }
+    ];
+  }
   return desktop
     ? DESKTOP_SLICERS.map(({ id, label }) => ({
         id,
@@ -1091,10 +1115,7 @@ const MESH_EXPORT_FILE_INFO: Record<
     binaryFormat: 'ply'
   }
 };
-import {
-  MoveInstruction,
-  ProfileQuickAction
-} from './components/DirectModelingOverlays';
+import { ProfileQuickAction } from './components/DirectModelingOverlays';
 import {
   SELECTION_FILTERS,
   SELECTION_FILTER_LABELS
@@ -1183,12 +1204,19 @@ import {
   resolveImportedBlendFace
 } from './lib/interaction/filletFaceEdit';
 import { ToastHost } from './components/Toast';
+import {
+  libraryStatusToast,
+  type RaisedNotice
+} from './lib/libraryStatusToast';
+import { noticeName } from './lib/noticeName';
+import { signInOffered } from './lib/signInAvailability';
+import { droppedCommandNotice } from './lib/droppedCommandNotice';
+import { handOnRelease, keepDroppedPicture } from './lib/unplacedPicture';
+import { commandBarOpenAfterToggle } from './lib/assistantToggle';
 import { useConfirm } from './components/ConfirmDialog';
 import {
   describeFailure as describePlainFailure,
-  describeProjectImportFailure,
-  describeShareOpenFailure,
-  unsupportedImportMessage
+  UNREACHABLE_FAILURE_MESSAGE
 } from './lib/plainFailure';
 import {
   commandPaletteShortcut,
@@ -1222,6 +1250,7 @@ import {
 } from './lib/inPlace/panel';
 import {
   IDLE,
+  choosesSketchTool,
   composingTextDraft,
   escapeTarget,
   sketchPickArmed,
@@ -1276,6 +1305,7 @@ import type {
   SketchPatternOptions
 } from './lib/sketch/edits';
 import type { SketchEditValidation } from './lib/sketch/editing';
+import { useSketchEditPreview } from './hooks/useSketchEditPreview';
 import { useSketchFilletDraft } from './lib/sketch/useSketchFilletDraft';
 import { planFaceOffset } from './lib/interaction/faceOffsetPlan';
 import {
@@ -1292,6 +1322,7 @@ import {
   withFaceSweepReading,
   type FaceSweepReading
 } from './lib/refusalLanguage';
+import { shownSizeLabel } from './lib/refusalSummary';
 import { importedFeatureParameterLabel } from './lib/importedFeatureLabels';
 import { withFeatureRefusalSource } from './lib/refusalSource';
 import { extrudeCapAncestor } from './lib/interaction/extrudeCapAncestry';
@@ -1390,6 +1421,7 @@ import {
 } from './components/compact/panelSheet';
 import {
   SHEET_INERT_ATTRIBUTE,
+  shutCompactPanel,
   yieldCompactSheet,
   type CompactInspectProps,
   type CompactProjectSheet,
@@ -1405,6 +1437,9 @@ import type CompactPanelBodyComponent from './components/compact/CompactPanels';
 import type { ModelPanelSource } from './components/modelPanels/modelPanelProps';
 import { useBuildToolNavigation } from './hooks/useBuildToolNavigation';
 import { parameterDisplayName } from './lib/parameterDisplayName';
+import { parameterRefusalText } from './lib/valueRefusal';
+import { parametersMeasuringLength } from './lib/parameterUnit';
+import { settingsCommandId, settingsCommandsFor } from './lib/settingsCommands';
 import { featurePaletteLabel, withDistinctLabels } from './lib/paletteLabels';
 import { DISPLAY_MODE_LABELS, DISPLAY_MODE_ORDER } from './lib/displayMode';
 import { ContextMenu, type ContextMenuState } from './components/ContextMenu';
@@ -1788,10 +1823,13 @@ const ExtrudeCommand = preloadableSlot(
   { pending: <WorkspacePending /> }
 );
 
+// The viewport loads with the workspace's chrome and never mounts before it:
+// its first frame is fitted between the top bar and the docks.
 const LazyViewerShell = preloadableLazy(() =>
-  import('./components/ViewerShell').then((module) => ({
-    default: module.ViewerShell
-  }))
+  Promise.all([
+    import('./components/ViewerShell'),
+    preloadWorkspaceParts()
+  ]).then(([module]) => ({ default: module.ViewerShell }))
 );
 const ViewModeBar = createLazyPanel<
   ComponentProps<typeof ViewModeBarComponent>
@@ -1921,13 +1959,14 @@ function CompactActionSheet(props: ComponentProps<typeof ContextMenu>) {
  * frames later, so one tick is not enough. Gives up quietly after about a
  * second.
  */
-function focusInPanelWhenMounted(selector: string, frames = 60) {
+function focusInPanelWhenMounted(selector: string, press = false, frames = 60) {
   const field = document.querySelector<HTMLElement>(selector);
   if (field) {
     field.focus();
+    if (press && field.ariaExpanded !== 'true') field.click();
   } else if (frames > 0) {
     window.requestAnimationFrame(() =>
-      focusInPanelWhenMounted(selector, frames - 1)
+      focusInPanelWhenMounted(selector, press, frames - 1)
     );
   }
 }
@@ -1992,6 +2031,11 @@ const LazyPinResetDialog = lazyWithStaleChunkNotice(() =>
   }))
 );
 // The project sheet's Properties (U12 slice 10), as the library tile's.
+const LazyAboutDialog = lazyWithStaleChunkNotice(() =>
+  import('./components/AboutDialog').then((module) => ({
+    default: module.AboutDialog
+  }))
+);
 const LazyProjectPropertiesDialog = lazyWithStaleChunkNotice(() =>
   import('./components/ProjectPropertiesDialog').then((module) => ({
     default: module.ProjectPropertiesDialog
@@ -2006,6 +2050,11 @@ const LazyWorkspaceTour = lazyWithStaleChunkNotice(() =>
 const LazySketchToolRail = lazyWithStaleChunkNotice(() =>
   import('./components/SketchToolRail').then((module) => ({
     default: module.SketchToolRail
+  }))
+);
+const LazySketchHeading = lazyWithStaleChunkNotice(() =>
+  import('./components/SketchToolRail').then((module) => ({
+    default: module.SketchHeading
   }))
 );
 const LazySketchReferenceDimensions = lazyWithStaleChunkNotice(() =>
@@ -2171,6 +2220,7 @@ function loadSketchStart(): Promise<void> {
   ));
 }
 const FIRST_USE_SURFACES = [
+  { preload: preloadWorkspaceParts },
   { preload: loadSketchStart },
   LazySettingsPage,
   LazyMoveOverlay,
@@ -2310,6 +2360,7 @@ const EditRefusal = withSuspense(LazyEditRefusal);
 const WorkspaceTour = withSuspense(LazyWorkspaceTour);
 
 const SketchToolRail = withSuspense(LazySketchToolRail);
+const SketchHeading = withSuspense(LazySketchHeading);
 
 const SketchReferenceDimensions = withSuspense(LazySketchReferenceDimensions);
 
@@ -2534,6 +2585,7 @@ import {
   profileRegionLoops,
   isInPlacePatternTool,
   booleanOperandRoles,
+  inPlaceTakesWholeBodies,
   booleanOperationSwitch,
   inPlaceBodyMode,
   inPlaceFaceMode,
@@ -2610,15 +2662,13 @@ import {
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
   inPlaceEditOwnRefusal,
-  inPlaceEditSeed,
   inPlaceEditSourceSketchIds,
   inPlaceEditUnbuiltTarget,
-  inPlaceFeatureUpdate,
   inPlaceToolForFeature,
   recheckedCurvePicks,
-  featureEditsInPlace,
-  type InPlaceEditSeed
-} from './lib/inPlace/edit';
+  featureEditsInPlace
+} from './lib/inPlace/editedFeature';
+import type { InPlaceEditSeed } from './lib/inPlace/edit';
 import { PreviewRebuilds } from './lib/previewRebuilds';
 import {
   blendPreviewSelectionKey,
@@ -2641,6 +2691,8 @@ import type { SyncEntry } from './lib/syncRun';
 import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
+import { PROFILE_CONNECTED } from './lib/settingsSaveStatus';
+import { pageTitle, usePageTitle } from './hooks/usePageTitle';
 import {
   useDirectEditCommit,
   type DirectEditFallback,
@@ -2734,6 +2786,7 @@ import {
   countLabel,
   deleteFeatureToastMessage,
   deleteFeaturesToastMessage,
+  nextToast,
   statusRepeatedByToast,
   toastOnDragStart,
   UNDO_FLOOR_TRIMMED_NOTICE,
@@ -2824,6 +2877,7 @@ import { defaultAppSettings } from './lib/appSettings';
 import { useCommandFold } from './hooks/useCommandFold';
 import { sketchEnterAction } from './lib/interaction/sketchEnter';
 import type * as SketchStart from './lib/sketchStart';
+import { readTypedNumber, typedExpressionText } from './lib/typedNumber';
 import { sketchExitEscape } from './lib/interaction/sketchExitConfirm';
 import {
   sketchObjectLabels,
@@ -2868,13 +2922,15 @@ import {
   useObjectsView,
   type HistorySettled
 } from './components/modelPanels/panelViews';
-import { HistoryTextHost } from './components/modelPanels/HistoryTextHost';
 import { patchApplyReport } from './lib/checkedPatchCommit';
 import {
   loadSettingsViewState,
   updateSettingsViewState
 } from './lib/settingsViewState';
-import { rememberAccountShape } from './lib/accountShapeHint';
+import {
+  loadAccountShapeHint,
+  rememberAccountShape
+} from './lib/accountShapeHint';
 import type { SettingsSectionId } from './lib/settingsSections';
 import {
   clampAssistantWidth,
@@ -2994,6 +3050,14 @@ const E2E_SLOW_FRAME_MS =
   typeof window.__openzcadE2ESlowFrameMs === 'number'
     ? window.__openzcadE2ESlowFrameMs
     : undefined;
+
+/** What a tool switch opens, kept whole while an unapplied Move is asked about. */
+interface ToolSwitchRequest {
+  tool: ToolId | 'measure' | 'history' | 'selection';
+  historyFeature?: HistoryEditorRequest;
+  clearHistorySelection?: boolean;
+  moveSelection?: MoveSelectionRequest;
+}
 
 /** How long the model panels wait before calling the model "preparing". */
 const PANEL_PENDING_DELAY_MS = 400;
@@ -3214,7 +3278,6 @@ interface EdgePreviewCandidate {
 
 /** A region extrude rebuilt for preview, with the context its verdict needs. */
 interface RegionExtrudePreviewCandidate {
-  document: ProjectDocument;
   base: ProjectDocument;
   input: ExtrudeInput;
   choice: NonNullable<ResolveExtrudeOptions['choice']>;
@@ -3622,6 +3685,7 @@ const NO_MEASURE_HIGHLIGHTS: TopologySelection[] = [];
 // held to its size budget, and each repeat ships in it again.
 const ACCOUNT_COPY_REPAIR_STATUS =
   'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.';
+const EXTRUDE_BACK_IN_SKETCH = 'Extrude canceled · back in the sketch.';
 const OFFLINE_MODE_SETTINGS_MESSAGE =
   'Offline mode active · cloud functions are disabled on this device.';
 const CLOUD_UNAVAILABLE_SETTINGS_MESSAGE =
@@ -4042,6 +4106,8 @@ export function App() {
   // Never stored: it is where this visit is, not the device's layout.
   const [compactPanel, setCompactPanel] = useState<CompactPanelId | null>(null);
   const lastCompactPanelRef = useRef<CompactPanelId | null>(null);
+  /** Whether the assistant is drawn here once it is on (`assistantHidden`). */
+  const assistantWouldShowRef = useRef(false);
   /** Opens the compact panel sheet on a panel, or shuts it with null. */
   function openCompactPanel(id: CompactPanelId | null) {
     if (id !== null) lastCompactPanelRef.current = id;
@@ -4325,6 +4391,8 @@ export function App() {
   const shelfWrites = useRef<Promise<unknown>>(Promise.resolve());
   const latestProjects = useRef(projects);
   latestProjects.current = projects;
+  /** The copy just made, which the listing shows only once it renders. */
+  const lastCopyRef = useRef<ProjectSummary | null>(null);
   const pendingOrganizations = useRef(new Map<string, ProjectOrganization>());
   useEffect(() => {
     for (const project of projects) {
@@ -4368,6 +4436,7 @@ export function App() {
   const [commentsOpen, setCommentsOpen] = useState(false);
   // The open project's Properties, from the compact project sheet.
   const [projectPropertiesOpen, setProjectPropertiesOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [projectComments, setProjectComments] = useState<{
     projectId: string;
     comments: ProjectComment[];
@@ -4671,13 +4740,11 @@ export function App() {
   const selectedProfilesRef = useRef(selectedProfiles);
   selectedProfilesRef.current = selectedProfiles;
   const [movePreview, setMovePreview] = useState<MovePreview | null>(null);
+  /** The body an open Move last took from a click, and when. */
+  const moveTakenRef = useRef<{ bodyId: string; at: number } | null>(null);
   /** The entire tool/editor transition waiting on an unapplied Move. */
-  const [pendingToolSwitch, setPendingToolSwitch] = useState<{
-    tool: ToolId | 'measure' | 'history' | 'selection';
-    historyFeature?: HistoryEditorRequest;
-    clearHistorySelection?: boolean;
-    moveSelection?: MoveSelectionRequest;
-  } | null>(null);
+  const [pendingToolSwitch, setPendingToolSwitch] =
+    useState<ToolSwitchRequest | null>(null);
   const pendingToolSwitchRef = useRef(pendingToolSwitch);
   pendingToolSwitchRef.current = pendingToolSwitch;
   /**
@@ -4702,6 +4769,8 @@ export function App() {
     useState<BodyAppearancePreview | null>(null);
   const [moveSnap, setMoveSnap] = useState<MoveSnap | null>(null);
   const [tool, setTool] = useState<ToolId | null>(null);
+  /** Move was started with nothing selected and waits for what to move. */
+  const movePicking = tool === 'transform' && movePreview === null;
   /** A primitive's footprint is being drawn: its arrows wait for the release. */
   const [footprintDragging, setFootprintDragging] = useState(false);
   /**
@@ -4735,17 +4804,17 @@ export function App() {
   /**
    * Offset for the next canonical-plane sketch, as typed. Kept as text so a
    * half-entered value ("-", "1.") survives a keystroke; the ghost planes and
-   * the sketch itself both read the parsed number, and an unparseable entry
-   * simply means zero rather than blocking the pick.
+   * the sketch itself both read the parsed number. An emptied field means
+   * zero; one that cannot be read starts no sketch until it is put right.
    */
   const [sketchPlaneOffsetText, setSketchPlaneOffsetText] = useState('0');
   const sketchPlaneOffset = (() => {
-    const parsed = Number(sketchPlaneOffsetText);
-    if (!Number.isFinite(parsed)) return 0;
+    const typed = readTypedNumber(sketchPlaneOffsetText);
+    if (!typed.ok) return 0;
     // I03: typed in the display unit; the sketch stores document units.
     return doc
-      ? convertLength(parsed, documentDisplayUnits(doc), doc.units)
-      : parsed;
+      ? convertLength(typed.value, documentDisplayUnits(doc), doc.units)
+      : typed.value;
   })();
   const [sketchEditError, setSketchEditError] = useState<string | null>(null);
   const [sketchDiagnosticPoints, setSketchDiagnosticPoints] = useState<
@@ -4807,9 +4876,13 @@ export function App() {
       options?: {
         sticky?: boolean;
         detail?: string;
+        /** The detail in plain words (StatusEntry.why). */
+        why?: string;
         unlogged?: boolean;
         immediate?: boolean;
         tone?: 'ready' | 'warning';
+        /** Nothing happened, and nothing was wrong (StatusEntry). */
+        neutral?: boolean;
         /** Set by a source that refused what was asked (StatusEntry). */
         refusal?: boolean;
         /** The refusal the tool card shows itself (StatusEntry.onCard). */
@@ -4822,8 +4895,10 @@ export function App() {
       const next: StatusEntry = {
         text,
         ...(options?.detail ? { detail: options.detail } : {}),
+        ...(options?.why ? { why: options.why } : {}),
         ...(options?.unlogged ? { unlogged: true } : {}),
         ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.neutral ? { neutral: true } : {}),
         ...(options?.refusal ? { refusal: true } : {}),
         ...(options?.onCard ? { onCard: true } : {}),
         at,
@@ -4837,6 +4912,8 @@ export function App() {
   // The status line is the log; a toast is the notice. Only actions whose
   // outcome is otherwise invisible in the viewport raise one.
   const [toast, setToast] = useState<ToastModel | null>(null);
+  const toastOfferGone = toast?.action?.gone;
+  useEffect(() => () => toastOfferGone?.(), [toastOfferGone]);
   // Every destructive confirm in the app shell (library deletes, demo reset,
   // settings reset) asks in-page; see ConfirmDialog for why never natively.
   const { confirm: confirmInPage, dialog: confirmDialog } = useConfirm();
@@ -4847,39 +4924,53 @@ export function App() {
   const [newBuildAvailable, setNewBuildAvailable] = useState(false);
   const [downloadInterrupted, setDownloadInterrupted] = useState(false);
   const toastIdRef = useRef(0);
+  const raisedNoticeRef = useRef<RaisedNotice | null>(null);
   const announce = useCallback(
     (
       message: string,
       action?: ToastAction,
-      options?: { repeatsStatusAt?: number; tone?: 'warning' }
+      options?: {
+        repeatsStatusAt?: number;
+        tone?: 'warning';
+        /** About the library: goes when a project opens. */
+        library?: boolean;
+        /** The status it restates is in the activity log already. */
+        unlogged?: boolean;
+      }
     ) => {
       toastIdRef.current += 1;
       const id = toastIdRef.current;
-      recordActivity({
-        level: options?.tone === 'warning' ? 'warning' : 'ready',
-        source: 'notice',
-        message
-      });
-      const repeats = {
+      raisedNoticeRef.current = {
+        message,
+        at: Date.now(),
+        repeatsStatusAt: options?.repeatsStatusAt
+      };
+      if (!options?.unlogged)
+        recordActivity({
+          level: options?.tone === 'warning' ? 'warning' : 'ready',
+          source: 'notice',
+          message
+        });
+      const next: ToastModel = {
+        id,
+        message,
+        action,
+        ...(options?.library ? { library: true } : {}),
         ...(options?.repeatsStatusAt === undefined
           ? {}
           : { repeatsStatusAt: options.repeatsStatusAt }),
         ...(options?.tone ? { tone: options.tone } : {})
       };
-      // An action-bearing toast (the delete Undo above all) is never silently
-      // replaced by a text-only notice: the action moves into the slot the new
-      // message would have taken, so Undo stays one click away no matter how
-      // fast notices arrive.
-      setToast((current) => {
-        if (current?.action && !action) {
-          return { id, message, action: current.action, ...repeats };
-        }
-        return { id, message, action, ...repeats };
-      });
+      setToast((current) => nextToast(current, next));
     },
     []
   );
   departureNoticeRef.current.show = announce;
+  // What the library said about its shelf is not about the project now open.
+  const inLibrary = doc === null;
+  useLayoutEffect(() => {
+    if (!inLibrary) setToast((current) => (current?.library ? null : current));
+  }, [inLibrary]);
   const dismissToast = useCallback((id: number) => {
     setToast((current) => (current?.id === id ? null : current));
   }, []);
@@ -5241,6 +5332,7 @@ export function App() {
     rescale: rescaleProjectView,
     forget: forgetProjectView,
     suspend: suspendProjectView,
+    suspended: projectViewSuspended,
     resume: resumeProjectView
   } = useProjectView(
     doc?.projectId ?? null,
@@ -5349,6 +5441,10 @@ export function App() {
     radius?: number;
     /** Signed offset of this published face-offset frame (either lane). */
     offset?: number;
+    /** Size of this published blend frame. */
+    size?: number;
+    /** A drag's opening frame, at the size the model already has. */
+    startFrame?: boolean;
     /** A leading-plane frame's moved faces; absent when every face moved. */
     movedTopologyIds?: string[];
   } | null>(null);
@@ -5445,6 +5541,7 @@ export function App() {
         : null,
     documentVersion: doc?.version ?? 0,
     synced: saveState === 'synced',
+    suspended: projectViewSuspended,
     getState() {
       const snapshot = doc ? projectViewSnapshot() : null;
       if (!snapshot) return null;
@@ -5881,6 +5978,15 @@ export function App() {
           managerRef.current
         );
       }
+      // The value a modify tool was still asking for goes with that tool:
+      // its keypad stood on under Line, both lit, and Enter still applied it.
+      if (
+        keypadRef.current?.kind === 'sketch-edit' &&
+        choosesSketchTool(event)
+      ) {
+        setSketchEditDraft(null);
+        setKeypad(null);
+      }
       dispatchInteractionEvent(event);
     },
     []
@@ -6181,8 +6287,6 @@ export function App() {
       ) => void)
     | null
   >(null);
-  /** The Move banner's copy of the live drag snap, fed by the Move panel. */
-  const moveSnapSetterRef = useRef<((snap: MoveSnap) => void) | null>(null);
   /** Cancels the viewport's captured pointer session on keyboard Escape. */
   const cancelDirectManipulationRef = useRef<(() => boolean) | null>(null);
   /** Ends a running in-place command quietly (it is set once that exists). */
@@ -6762,7 +6866,7 @@ export function App() {
           token={sharedInvitation}
           userId={sessionUserId}
           shown={!settingsOpen}
-          onSignIn={() => openSettingsAt('account')}
+          onSignIn={openSignIn}
           onOpenEncryptionSettings={() => openSettingsAt('encryption')}
           onOpenProject={(projectId) => {
             setSharedInvitation(null);
@@ -8091,9 +8195,10 @@ export function App() {
           setRegionExtrudeChecking(false);
           return null;
         }
-        command.validate(base);
+        // Not validated here: this input has no operation or target yet, and
+        // Through all and Up to next are refused without them. derive
+        // validates it once the choice has settled both.
         return {
-          document: command.apply(base),
           base,
           input: command.payload,
           choice: regionExtrudeSettings.current?.choice ??
@@ -9356,6 +9461,7 @@ export function App() {
   /** The sheet the Draw workspace has on screen; null while it is closed. */
   const [drawingActiveSheetId, setDrawingActiveSheetId] =
     useState<DrawingSheetId | null>(null);
+  const [drawingViewPicked, setDrawingViewPicked] = useState(false);
   /**
    * Draw's tools while it is open (U12): what each can do now, and the
    * handler its key and toolbar run, which its command-bar row runs too.
@@ -9454,6 +9560,20 @@ export function App() {
     : redoAvailable
       ? null
       : historyElsewhere('redo', resolvedWorkspaceMode);
+  // Undo and Redo as View, Tweak, Assemble and Draw show them.
+  const historySteps = {
+    canUndo: !viewMode && undoAvailable,
+    canRedo: !viewMode && redoAvailable,
+    undoNote: viewMode
+      ? 'View changes nothing'
+      : (undoElsewhere ??
+        (undoFloorTrimmed && !undoAvailable
+          ? UNDO_FLOOR_TRIMMED_REASON
+          : null)),
+    redoNote: viewMode ? 'View changes nothing' : redoElsewhere,
+    onUndo: () => handleUndo(),
+    onRedo: handleRedo
+  };
   /**
    * Ctrl+Z's refusal for such a step. Read from refs, as the edit guards
    * are: a toast's Undo can run a closure from before a workspace switch.
@@ -9608,6 +9728,11 @@ export function App() {
   const editDisabledReason = projectOpenElsewhere
     ? projectEditDisabledReason
     : (workspaceEditDisabledReason ?? projectEditDisabledReason);
+  /** Why the project's stored units cannot be converted now, or null. */
+  const convertUnitsDisabledReason =
+    doc?.units === 'm'
+      ? 'Projects stored in meters cannot be converted yet'
+      : editDisabledReason;
   // #2233: Import CAD files is a model edit, refused at commit by the guard
   // above; its pickers say so before a file is chosen. A project open in
   // another tab keeps its takeover offer (the commit guard makes it, and a
@@ -9709,7 +9834,8 @@ export function App() {
               applyOrganizationUpdate(current, { status: 'deleted' })
             ),
           setStatus,
-          warn: (message) => announce(message, undefined, { tone: 'warning' })
+          // The status line says the same.
+          warn: (message) => warnInLibrary(message, lastStatusAtRef.current)
         },
         made,
         pending.files,
@@ -11790,6 +11916,12 @@ export function App() {
       doc ? suggestParameterQuantities(doc) : {},
     [doc]
   );
+  // Which untyped ones are only ever lengths: labelled with the unit.
+  const parametersInUnits = useMemo(
+    (): ReadonlySet<string> =>
+      doc ? parametersMeasuringLength(doc) : new Set(),
+    [doc]
+  );
   // What Tweak mode and a share link offer. An uncurated document offers
   // everything, so the rule lives in document-core rather than here — the
   // panel and the Build-mode toggles must never disagree about it.
@@ -12405,6 +12537,14 @@ export function App() {
         interaction.op === 'resize-cylinder-radius' ||
         interaction.op === 'edit-fillet')) ||
     interaction.mode === 'edges';
+  // Let go on a value that did not build, the drag leaves the last one that
+  // did on screen (its refusal offers to use it). That is a preview again,
+  // not the part: in the part's own colour it read as the result.
+  const refusedDragHeld =
+    faceDragInteraction &&
+    isOperationState(interaction) &&
+    interaction.phase === 'failed' &&
+    keypad === null;
   const viewerBodies = useMemo<GeometryBodyRepresentation[]>(() => {
     const bodies = (
       currentFaceGeometryPreview
@@ -12421,7 +12561,8 @@ export function App() {
     // starts to grow read as a different part. A fillet or chamfer dragged
     // on its arrow is the same: the part keeps its own shading over a ghost
     // of its sharp edges, and the new blend faces carry the preview mark.
-    const faceDragPreview = currentFaceGeometryPreview && faceDragInteraction;
+    const faceDragPreview =
+      currentFaceGeometryPreview && faceDragInteraction && !refusedDragHeld;
     return !faceDragPreview &&
       (currentFaceGeometryPreview || (previewDoc && !currentGeometrySnapshot))
       ? tintPreviewResultBodies(bodies, representations)
@@ -12432,6 +12573,7 @@ export function App() {
     currentGeometrySnapshot,
     currentFaceGeometryPreview,
     faceDragInteraction,
+    refusedDragHeld,
     previewDoc,
     representations
   ]);
@@ -13719,29 +13861,33 @@ export function App() {
     () => (doc && historyFocus ? ghostBodiesFor(doc, historyFocus.focus) : []),
     [doc, historyFocus]
   );
-  // The focus faces are drawn as a selected face is, not with the accent
-  // fill of a blend preview that does not exist yet.
-  // A box sweep's faces draw the same way: several faces lit as one pick.
+  /**
+   * A pick on a hole, fillet or chamfer stands for the whole of it: all its
+   * faces light and the callout has its name. A whole-body pick does not:
+   * the body's last step happening to be a fillet is no reason to light the
+   * fillet alone and name the body after it.
+   */
+  const pickedDetail =
+    selectedFeature &&
+    featureSelectionSource === 'inferred' &&
+    selectedTopology?.kind !== 'body' &&
+    isRemovableDetail(selectedFeature)
+      ? selectedFeature
+      : null;
   const pickedDetailFaces = useMemo(() => {
     if (
       !doc ||
-      !selectedFeature ||
-      featureSelectionSource !== 'inferred' ||
+      !pickedDetail ||
       tool !== null ||
-      !isRemovableDetail(selectedFeature) ||
       (isOperationState(interaction) && interaction.phase !== 'armed')
     )
       return undefined;
-    const faces = selectedFeatureFaces(doc, representations, selectedFeature);
+    const faces = selectedFeatureFaces(doc, representations, pickedDetail);
     return faces.length ? faces : undefined;
-  }, [
-    doc,
-    selectedFeature,
-    featureSelectionSource,
-    tool,
-    interaction,
-    representations
-  ]);
+  }, [doc, pickedDetail, tool, interaction, representations]);
+  // The focus faces are drawn as a selected face is, not with the accent
+  // fill of a blend preview that does not exist yet.
+  // A box sweep's faces draw the same way: several faces lit as one pick.
   const focusFaces =
     historyFocus?.focus.faces ??
     pickedDetailFaces ??
@@ -14040,12 +14186,9 @@ export function App() {
       return null;
     }
     return {
-      label:
-        selectedFeature &&
-        featureSelectionSource === 'inferred' &&
-        isRemovableDetail(selectedFeature)
-          ? textLabelSegments(selectedFeature.name)
-          : selectionSummary.label,
+      label: pickedDetail
+        ? textLabelSegments(pickedDetail.name)
+        : selectionSummary.label,
       // Several bodies are counted in the name; the verbs say what they
       // are for.
       ...(selectionSummary.detail && selectedBodyIds.length < 2
@@ -14065,8 +14208,7 @@ export function App() {
     historyFocus,
     boxSelectedFaces,
     selectionSummary,
-    selectedFeature,
-    featureSelectionSource,
+    pickedDetail,
     selectedBodyIds,
     calloutVerbsKey,
     calloutPickKey,
@@ -15113,8 +15255,11 @@ export function App() {
     plane: SketchPlaneRef;
     version: number;
   } | null>(null);
+  /** The sketch a canceled Extrude went back to, seen as it was left. */
+  const [resumedSketch, setResumedSketch] = useState<SketchId | null>(null);
   const previousInteractionModeRef = useRef(interaction.mode);
   useEffect(() => {
+    if (interaction.mode !== 'sketch') setResumedSketch(null);
     const previous = previousInteractionModeRef.current;
     previousInteractionModeRef.current = interaction.mode;
     const back = extrudeReturnRef.current;
@@ -15134,13 +15279,17 @@ export function App() {
     // Back in the same sketch with nothing committed since: its history
     // starts where it did, so Undo still reaches what was drawn before.
     const boundary = sketchHistoryBoundaryRef.current;
+    setResumedSketch(back.sketchId);
     dispatchInteraction({
       type: 'enter-sketch',
       plane: back.plane,
       sketchId: back.sketchId
     });
     sketchHistoryBoundaryRef.current = boundary;
-    setStatus('Extrude canceled · back in the sketch.');
+    // Ended by another command (a Revolve from its Options), the sketch is
+    // only that command's ground: its bar speaks, not the Extrude it left.
+    if (tool === null && !inPlaceRef.current.active)
+      setStatus(EXTRUDE_BACK_IN_SKETCH);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
 
@@ -15264,6 +15413,8 @@ export function App() {
       setStatus(holdReason, { unlogged: true });
       return;
     }
+    // Where the last command ended is stale over the next one's card.
+    if (status === EXTRUDE_BACK_IN_SKETCH) setStatus('');
     // S06: the Sketch tool follows the pick. Read here, before a running
     // command is cancelled or an armed face handle dropped, and refused
     // here, so a pick that is not ready yet leaves everything as it was.
@@ -16547,15 +16698,43 @@ export function App() {
     completeToolSwitch(request, choice === 'apply');
   }
 
-  function completeToolSwitch(
-    request: {
-      tool: ToolId | 'measure' | 'history' | 'selection';
-      historyFeature?: HistoryEditorRequest;
-      clearHistorySelection?: boolean;
-      moveSelection?: MoveSelectionRequest;
-    },
-    applyMove = false
-  ) {
+  function completeToolSwitch(request: ToolSwitchRequest, applyMove = false) {
+    inPlaceRef.current.takeDropped();
+    runToolSwitch(request, applyMove);
+    // The switch ended a command with work in it: a shortcut pressed by
+    // mistake is taken back from the toast, its picks and values as they were.
+    const dropped = inPlaceRef.current.takeDropped();
+    if (!dropped) return;
+    const manager = managerRef.current;
+    const picture = dropped.session.slots.image
+      ? keepDroppedPicture(
+          pendingReferenceImageRef,
+          droppedReferenceImageRef,
+          releaseReferenceImageBytes
+        )
+      : null;
+    announce(
+      ...droppedCommandNotice(dropped, {
+        canEdit: ensureCanEdit,
+        sketching: () => interactionRef.current.mode === 'sketch',
+        resume: () => {
+          const resumed =
+            managerRef.current === manager &&
+            inPlaceRef.current.resume(dropped, () => {
+              cancelPanel();
+              setMeasuring(false);
+              clearMeasurementPicks();
+            });
+          if (resumed) picture?.restore();
+          return resumed;
+        },
+        refuse: (message) => setStatus(message, { refusal: true }),
+        ...(picture ? { gone: picture.letGo } : {})
+      })
+    );
+  }
+
+  function runToolSwitch(request: ToolSwitchRequest, applyMove: boolean) {
     if (request.tool === 'selection') {
       const pick = request.moveSelection;
       const current = pick
@@ -16869,31 +17048,69 @@ export function App() {
       // asked for — the gizmo had a live preview, the form had a Name field
       // and a body picker, and they committed through differently labelled
       // buttons. The gizmo now carries both, so it is the only Move UI. With
-      // nothing selected in a multi-body document it opens on the first body
-      // and the picker changes it, which is what the form's picker was for.
-      // `.at(-1)`, not `[0]`: the retired form defaulted to the last live body
-      // — the one you most likely just made — and changing which body an
-      // unselected Move lands on would silently rewrite existing flows.
+      // nothing selected it takes the only body there is; of several it asks
+      // for one (`movePicking`), as every in-place command does. It used to
+      // start on the last body made, whichever one was wanted.
+      setMoveName('Move');
+      setMovePreview(null);
+      setMoveSnap(null);
+      setTool('transform');
       const targetBodyId =
         selectedBodyIdsRef.current.at(-1) ??
-        viewerBodies.at(-1)?.bodyId ??
-        null;
-      if (targetBodyId) {
-        setMoveName('Move');
-        setSelectedBodyIds([targetBodyId]);
-        setMovePreview({
-          bodyId: targetBodyId,
-          translation: { x: 0, y: 0, z: 0 },
-          rotationDeg: { x: 0, y: 0, z: 0 }
-        });
-        setMoveSnap(null);
-        setTool('transform');
-        retireStatusMessage();
-        return true;
-      }
+        (viewerBodies.length > 1 ? null : viewerBodies[0]?.bodyId);
+      if (targetBodyId) retargetMove(targetBodyId);
+      retireStatusMessage();
+      return true;
     }
     // Selection is kept on purpose.
     setTool(nextTool);
+    return true;
+  }
+
+  /** Puts the open Move on a body, at rest. */
+  function retargetMove(bodyId: BodyId) {
+    setSelectedBodyIds([bodyId]);
+    setMoveSnap(null);
+    setMovePreview((current) => ({
+      ...current,
+      bodyId,
+      // Values are relative to the body's own centre, so carrying them to a
+      // different body would apply a move nobody asked for. So is a placed
+      // pivot.
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: 0, y: 0, z: 0 },
+      pivot: undefined
+    }));
+  }
+
+  /**
+   * A body clicked, or pressed in Objects, while Move is open: the body it
+   * waits for, or another one before anything has moved. False leaves the
+   * pick an ordinary selection, which ends the Move.
+   */
+  function moveTakesBody(bodyId: string): boolean {
+    if (tool !== 'transform') return false;
+    // The second half of a double-click falls on the body just taken.
+    const taken = moveTakenRef.current;
+    if (
+      movePreview?.bodyId === bodyId &&
+      taken?.bodyId === bodyId &&
+      performance.now() - taken.at < 500
+    )
+      return true;
+    if (
+      movePreview &&
+      (movePreview.target === 'sketch' ||
+        movePreview.bodyId === bodyId ||
+        moveHasUnappliedChange(movePreview))
+    )
+      return false;
+    const body = representations[bodyId as BodyId];
+    if (!body || body.consumed) return false;
+    setSelectedTopology(null);
+    setSelectedEdges([]);
+    moveTakenRef.current = { bodyId, at: performance.now() };
+    retargetMove(body.bodyId);
     return true;
   }
 
@@ -17135,7 +17352,9 @@ export function App() {
     setStatus(
       next
         ? 'Measure ready · pick one thing to read it, or two to compare them.'
-        : 'Measure off · pinned results stay on the model.'
+        : measurements.length > 0
+          ? 'Measure off · pinned results stay on the model.'
+          : 'Measure off.'
     );
   }
 
@@ -18491,6 +18710,8 @@ export function App() {
   const referenceImageReleasesRef = useRef<Promise<void>>(Promise.resolve());
   /** The picture an in-place Image is placing, until Done or Cancel. */
   const pendingReferenceImageRef = useRef<PreparedReferenceImage | null>(null);
+  /** The picture of an Image another tool took over from, until its Undo goes. */
+  const droppedReferenceImageRef = useRef<PreparedReferenceImage | null>(null);
 
   /**
    * The plane of the selected face, when an image can lie on it: associative
@@ -18589,24 +18810,20 @@ export function App() {
 
   /**
    * Lets one picture's stored bytes go, in order with every other release,
-   * unless a record or the picture being placed still reads them; the
-   * picture being placed, when it is the same file, takes over the duty to
-   * release them instead.
+   * unless a record, the picture being placed or one an Undo can bring back
+   * still reads them; such a picture, when it is the same file, takes over
+   * the duty to release them instead.
    */
   function releaseReferenceImageBytes(prepared: PreparedReferenceImage) {
-    const checksum = prepared.image.source.checksumSha256;
     referenceImageReleasesRef.current = referenceImageReleasesRef.current
       .then(async () => {
-        const pending = pendingReferenceImageRef.current;
-        if (pending?.image.source.checksumSha256 === checksum) {
-          if (prepared.bytesCreated && !pending.bytesCreated) {
-            pendingReferenceImageRef.current = {
-              ...pending,
-              bytesCreated: true
-            };
-          }
+        if (
+          handOnRelease(prepared, [
+            pendingReferenceImageRef,
+            droppedReferenceImageRef
+          ])
+        )
           return;
-        }
         const { discardReferenceImageBytes } =
           await import('./lib/referenceImageInsert');
         await discardReferenceImageBytes(prepared, [
@@ -19076,7 +19293,7 @@ export function App() {
         setCloudProjectIds(kept.cloudProjectIds());
         setAccountProjectListReached(listed.remoteReached);
       }
-      setSettingsMessage('Cloud profile connected.');
+      setSettingsMessage(PROFILE_CONNECTED);
       setStatus(LIBRARY_MODE_STATUS.cloudReady);
     } catch {
       accountKnown();
@@ -19093,7 +19310,16 @@ export function App() {
   }
 
   /** Settings at one section, fresh: a task flow, not a return visit. */
+  /** Settings opened by a Sign in button: its email field takes the focus. */
+  const [signInRequested, setSignInRequested] = useState(false);
+
+  function openSignIn() {
+    openSettingsAt('account');
+    setSignInRequested(true);
+  }
+
   function openSettingsAt(section: SettingsSectionId | null) {
+    setSignInRequested(false);
     updateSettingsViewState(
       section
         ? { open: true, activeSection: section, query: '', scrollTop: 0 }
@@ -19288,7 +19514,8 @@ export function App() {
       setSettingsMessage('Code sent. Check your email.');
       return response;
     } catch (error) {
-      setSettingsMessage(errorMessage(error, 'Could not send a sign-in code.'));
+      // The form says what went wrong, under the field it is about.
+      setSettingsMessage('');
       throw error;
     } finally {
       setSettingsBusy(false);
@@ -19555,7 +19782,8 @@ export function App() {
       !(await confirmInPage({
         title: 'Reset settings on this device?',
         body: 'Every setting goes back to its default. Projects are not deleted.',
-        confirmLabel: 'Reset settings'
+        confirmLabel: 'Reset settings',
+        tone: 'reset'
       }))
     ) {
       return;
@@ -20026,7 +20254,7 @@ export function App() {
         if (definition.initialWorkspace)
           setWorkspaceMode(definition.initialWorkspace);
         if (!builtOriginal) {
-          setStatus(`Opened ${document.name}.`);
+          setStatus(`Opened ${shownProjectName(document.name)}.`);
           return;
         }
         setCloudAvailable(false);
@@ -20039,7 +20267,7 @@ export function App() {
         setStatus(
           definition.revisions.length > 0
             ? 'Demo ready · Try Tweak to change a value'
-            : `${definition.name} ready — explore its parts and pivot in Assemble.`
+            : `${shownProjectName(definition.name)} ready · Explore its parts and pivot in Assemble`
         );
       } catch (error) {
         if (isCurrent())
@@ -20141,8 +20369,8 @@ export function App() {
           setSaveState(needsRepair ? 'repair' : 'offline');
           setStatus(
             needsRepair
-              ? `Opened ${localDocument.name}. Account copy needs repair; saved on this device.`
-              : `Opened ${localDocument.name}. Account unreachable; saved on this device.`
+              ? `Opened ${shownProjectName(localDocument.name)}. Account copy needs repair; saved on this device.`
+              : `Opened ${shownProjectName(localDocument.name)}. Account unreachable; saved on this device.`
           );
           return;
         }
@@ -20219,7 +20447,7 @@ export function App() {
         setStatus(
           (outcome.choice === 'local' && remoteDocument
             ? `Opened newer local edits for ${openedDocument.name}.`
-            : `Opened ${openedDocument.name}.`) +
+            : `Opened ${shownProjectName(openedDocument.name)}.`) +
             (viewUnitsUnknown ? VIEW_UNITS_UNKNOWN_NOTE : '')
         );
       } catch (error) {
@@ -20306,8 +20534,7 @@ export function App() {
         title: 'This share link is incomplete',
         message:
           'Part of the link is missing or was changed, so the model can’t be opened.',
-        guidance:
-          'Ask the owner to send it again, and copy everything after #share=.',
+        guidance: 'Ask the owner to send it again, then open the whole link.',
         retryable: false
       });
       return;
@@ -20325,6 +20552,10 @@ export function App() {
     const finishBusy = startNavigationBusy();
     // An encrypted link's failures are worded by its loader (slice 5-11).
     let describeFailure: ((error: unknown) => string) | null = null;
+    const failureText = import('./lib/shareOpenFailure').then(
+      (module) => module.describeShareOpenFailure,
+      () => null
+    );
     void (async () => {
       try {
         let shared: {
@@ -20453,11 +20684,17 @@ export function App() {
             setStatus(error.message);
             return;
           }
+          // Loaded with the attempt, so an unreachable server still finds it.
+          const describe = await failureText;
+          if (!isCurrent()) return;
           setSharePage({
             phase: 'error',
             title: 'We couldn’t open this shared model',
-            ...describeShareOpenFailure(error, describeFailure),
-            retryable: true
+            retryable: true,
+            ...(describe?.(error, describeFailure) ?? {
+              message: UNREACHABLE_FAILURE_MESSAGE,
+              guidance: 'Check your connection and try again.'
+            })
           });
         }
       } finally {
@@ -20797,15 +21034,16 @@ export function App() {
    * Records shelf state in both stores. The device copy is written first and
    * is the one the UI trusts, so organising a part keeps working with the
    * cloud unreachable or the project local-only; the account write is a
-   * best-effort mirror for the owner's other devices.
+   * best-effort mirror for the owner's other devices. `unstored` is what
+   * `saveShelfRows` answered.
    */
   async function persistOrganization(
     projectId: string,
     update: (current: ProjectOrganization) => ProjectOrganization
-  ): Promise<ProjectOrganization> {
+  ): Promise<{ organization: ProjectOrganization; unstored: string | null }> {
     // The account that made the edit, read before it waits for anything.
     const editAccount = sessionRef.current?.userId ?? null;
-    const organization = await queueShelfWrite(async () => {
+    const saved = await queueShelfWrite(async () => {
       const project = latestProjects.current.find(
         (entry) => entry.projectId === projectId
       );
@@ -20817,8 +21055,11 @@ export function App() {
       // reconcile pushes a flagged row and adopts the account's otherwise,
       // so the flag is what keeps a change alive across a failed mirror
       // without letting this device overrule every other one forever.
-      await saveShelfRows(new Map([[projectId, next]]), editAccount);
-      return next;
+      const unstored = await saveShelfRows(
+        new Map([[projectId, next]]),
+        editAccount
+      );
+      return { organization: next, unstored };
     });
     if (session) {
       await mirrorPendingOrganization(
@@ -20828,7 +21069,7 @@ export function App() {
         organizationBackground.scopeFor(session.userId)
       ).catch(() => undefined);
     }
-    return organization;
+    return saved;
   }
 
   /** Runs a shelf write after every one queued before it has finished. */
@@ -20841,12 +21082,15 @@ export function App() {
   /**
    * Saves shelf rows locally and shows them. Called only from a queued
    * write, so no other shelf write is in flight: a failure drops just these
-   * rows, and the rows before them are already on the shelf.
+   * rows, and the rows before them are already on the shelf. Answers with the
+   * warning it raised when the edit lasts for this visit only: the caller's
+   * own "Pinned" would take that warning's place before it could be read, so
+   * it carries the warning on, or says nothing more.
    */
   async function saveShelfRows(
     rows: Map<string, ProjectOrganization>,
     editAccount: string | null
-  ) {
+  ): Promise<string | null> {
     // Loaded before anything changes, so a failed load leaves the shelf as
     // it was, like a failed write.
     const shelf = await loadSealedShelf();
@@ -20903,13 +21147,21 @@ export function App() {
     // tab closes unless the library syncs first: say so instead of letting
     // the next listing quietly restore the old shelf.
     if (!journaled && shelf.isShelfSealed(edit.accountId)) {
-      const message =
-        'Not stored by this browser. Keep this tab open until your library syncs, or the change is lost.';
+      const message = `Not stored ${hostWords().place}. Keep OpenZCAD open until your library syncs, or the change is lost.`;
       setStatus(message);
-      if (onStartScreenRef.current) {
-        announce(message, undefined, { tone: 'warning' });
-      }
+      if (onStartScreenRef.current) warnInLibrary(message);
+      return message;
     }
+    return null;
+  }
+
+  /** A warning about the library: it goes when a project opens. */
+  function warnInLibrary(message: string, repeatsStatusAt?: number) {
+    announce(message, undefined, {
+      tone: 'warning',
+      library: true,
+      repeatsStatusAt
+    });
   }
 
   /**
@@ -20920,9 +21172,74 @@ export function App() {
   function reportLibraryFailure(error: unknown, fallback: string) {
     const plain = describePlainFailure(error, { fallback, technical: true });
     setStatus(plain.message, plain.detail ? { detail: plain.detail } : {});
-    if (onStartScreenRef.current) {
-      announce(plain.message, undefined, { tone: 'warning' });
-    }
+    if (onStartScreenRef.current) warnInLibrary(plain.message);
+  }
+
+  /** A shelf edit, said with its way back and with `saveShelfRows`'s warning. */
+  function announceShelfEdit(
+    message: string,
+    unstored: string | null,
+    undo: () => Promise<void>
+  ) {
+    announce(
+      unstored ? `${message} ${unstored}` : message,
+      { label: 'Undo', run: () => void undo() },
+      {
+        repeatsStatusAt: lastStatusAtRef.current,
+        library: true,
+        unlogged: true,
+        ...(unstored ? { tone: 'warning' } : {})
+      }
+    );
+  }
+
+  /** A pin or unpin, said with its way back. */
+  function announcePinned(
+    targets: readonly ProjectSummary[],
+    what: string,
+    pinned: boolean,
+    unstored: string | null
+  ) {
+    announceShelfEdit(
+      `${pinned ? 'Pinned' : 'Unpinned'} ${what}.`,
+      unstored,
+      async () => {
+        let warned: string | null = null;
+        try {
+          for (const project of targets) {
+            const saved = await persistOrganization(
+              project.projectId,
+              (current) => applyOrganizationUpdate(current, { pinned: !pinned })
+            );
+            warned = saved.unstored ?? warned;
+          }
+        } catch (error) {
+          reportLibraryFailure(error, `Could not update ${what}.`);
+          return;
+        }
+        if (!warned)
+          setStatus(pinned ? `Unpinned ${what}.` : `Pinned ${what}.`);
+      }
+    );
+  }
+
+  /** The library's Duplicate and "Save a copy": the copy, and a way in. */
+  function announceCopy(projectId: string | null, warnings: string[] = []) {
+    if (!projectId) return;
+    const copy = lastCopyRef.current;
+    const name = copy?.projectId === projectId ? copy.name : undefined;
+    announce(
+      [
+        `Saved a copy${name ? ` as ${noticeName(name)}` : ''}.`,
+        ...warnings
+      ].join(' '),
+      { label: 'Open', run: () => void handleOpenProject(projectId) },
+      {
+        repeatsStatusAt: lastStatusAtRef.current,
+        library: true,
+        unlogged: true
+      }
+    );
   }
 
   /**
@@ -20932,10 +21249,8 @@ export function App() {
   async function handleRetryAccountListing() {
     const reached = await relistLibraryRef.current?.();
     if (reached === false) {
-      announce(
-        'Your account still could not be reached. Your projects remain saved on this device.',
-        undefined,
-        { tone: 'warning' }
+      warnInLibrary(
+        'Your account still could not be reached. Your projects remain saved on this device.'
       );
     }
   }
@@ -20958,7 +21273,7 @@ export function App() {
       // leave the account's under the old name.
       const message = `Your account could not be reached, so ${project.name} was not renamed. Try again once it is back.`;
       setStatus(message);
-      announce(message, undefined, { tone: 'warning' });
+      warnInLibrary(message);
       return false;
     }
     setBusy(true);
@@ -20967,7 +21282,7 @@ export function App() {
       return await renameInLibrary(
         {
           setStatus,
-          announce,
+          warn: warnInLibrary,
           reportLibraryFailure,
           setProjects,
           remoteVersions: remoteVersionsRef.current
@@ -20989,9 +21304,11 @@ export function App() {
     status: ProjectStatus
   ) {
     try {
-      await persistOrganization(project.projectId, (current) =>
-        applyOrganizationUpdate(current, { status })
+      const { unstored } = await persistOrganization(
+        project.projectId,
+        (current) => applyOrganizationUpdate(current, { status })
       );
+      if (unstored && status === 'active') return;
       setStatus(
         status === 'deleted'
           ? `Moved ${project.name} to the trash · restorable for ${TRASH_RETENTION_DAYS} days.`
@@ -20999,7 +21316,7 @@ export function App() {
             ? `Archived ${project.name}.`
             : `Restored ${project.name}.`
       );
-      announceShelfMove([project], project.name, status);
+      announceShelfMove([project], noticeName(project.name), status, unstored);
     } catch (error) {
       reportLibraryFailure(error, `Could not move ${project.name}.`);
     }
@@ -21013,7 +21330,8 @@ export function App() {
   function announceShelfMove(
     moved: readonly ProjectSummary[],
     what: string,
-    status: ProjectStatus
+    status: ProjectStatus,
+    unstored: string | null
   ) {
     if (moved.length === 0 || (status !== 'deleted' && status !== 'archived')) {
       return;
@@ -21022,33 +21340,29 @@ export function App() {
       project,
       status: project.organization?.status ?? 'active'
     }));
-    announce(
+    announceShelfEdit(
       status === 'deleted'
         ? `Moved ${what} to the trash.`
         : `Archived ${what}.`,
-      {
-        label: 'Undo',
-        run: () => {
-          void (async () => {
-            let failure: unknown;
-            for (const { project, status: back } of previous) {
-              try {
-                await persistOrganization(project.projectId, (current) =>
-                  applyOrganizationUpdate(current, { status: back })
-                );
-              } catch (error) {
-                failure ??= error;
-              }
-            }
-            setStatus(
-              failure
-                ? errorMessage(failure, `Could not put back ${what}.`)
-                : `Put back ${what}.`
+      unstored,
+      async () => {
+        let failure: unknown;
+        let warned: string | null = null;
+        for (const { project, status: back } of previous) {
+          try {
+            const saved = await persistOrganization(
+              project.projectId,
+              (current) => applyOrganizationUpdate(current, { status: back })
             );
-          })();
+            warned = saved.unstored ?? warned;
+          } catch (error) {
+            failure ??= error;
+          }
         }
-      },
-      { repeatsStatusAt: lastStatusAtRef.current }
+        if (failure)
+          setStatus(errorMessage(failure, `Could not put back ${what}.`));
+        else if (!warned) setStatus(`Put back ${what}.`);
+      }
     );
   }
 
@@ -21060,11 +21374,13 @@ export function App() {
     let moved = 0;
     const movedProjects: ProjectSummary[] = [];
     let failure: unknown;
+    let unstored: string | null = null;
     for (const project of targets) {
       try {
-        await persistOrganization(project.projectId, (current) =>
+        const saved = await persistOrganization(project.projectId, (current) =>
           applyOrganizationUpdate(current, { status })
         );
+        unstored = saved.unstored ?? unstored;
         moved += 1;
         movedProjects.push(project);
       } catch (error) {
@@ -21082,6 +21398,7 @@ export function App() {
       );
       return;
     }
+    if (unstored && status === 'active') return;
     setStatus(
       status === 'deleted'
         ? `Moved ${what} to the trash · restorable for ${TRASH_RETENTION_DAYS} days.`
@@ -21089,7 +21406,7 @@ export function App() {
           ? `Archived ${what}.`
           : `Restored ${what}.`
     );
-    announceShelfMove(movedProjects, what, status);
+    announceShelfMove(movedProjects, noticeName(what), status, unstored);
   }
 
   /** Pins or unpins several projects, from the library's selection. */
@@ -21098,11 +21415,13 @@ export function App() {
     pinned: boolean
   ) {
     let failure: unknown;
+    let unstored: string | null = null;
     for (const project of targets) {
       try {
-        await persistOrganization(project.projectId, (current) =>
+        const saved = await persistOrganization(project.projectId, (current) =>
           applyOrganizationUpdate(current, { pinned })
         );
+        unstored = saved.unstored ?? unstored;
       } catch (error) {
         failure ??= error;
       }
@@ -21116,18 +21435,28 @@ export function App() {
       return;
     }
     setStatus(pinned ? `Pinned ${what}.` : `Unpinned ${what}.`);
+    announcePinned(
+      targets.filter(
+        (project) => projectOrganization(project).pinned !== pinned
+      ),
+      noticeName(what),
+      pinned,
+      unstored
+    );
   }
 
   async function handleTogglePin(project: ProjectSummary) {
     try {
-      const { pinned } = await persistOrganization(
+      const { organization, unstored } = await persistOrganization(
         project.projectId,
         (current) =>
           applyOrganizationUpdate(current, { pinned: !current.pinned })
       );
+      const { pinned } = organization;
       setStatus(
         pinned ? `Pinned ${project.name}.` : `Unpinned ${project.name}.`
       );
+      announcePinned([project], noticeName(project.name), pinned, unstored);
     } catch (error) {
       reportLibraryFailure(error, `Could not update ${project.name}.`);
     }
@@ -21165,8 +21494,8 @@ export function App() {
               ];
             })
         );
-        await saveShelfRows(rows, editAccount);
-        return pin
+        const unstored = await saveShelfRows(rows, editAccount);
+        return pin && !unstored
           ? latestProjects.current.find(
               (project) => project.projectId === pin.projectId
             )?.name
@@ -21327,6 +21656,7 @@ export function App() {
     madeBy: string | null,
     inAccount: boolean
   ) {
+    lastCopyRef.current = row;
     setProjects((current) =>
       [
         ...current.filter((project) => project.projectId !== row.projectId),
@@ -21385,6 +21715,8 @@ export function App() {
        * copy) can carry it.
        */
       onMeasurementWarning?: (warning: string) => void;
+      /** Told what the status says of images still on this device only. */
+      onPictureWarning?: (warning: string) => void;
     } = {}
   ): Promise<string | null> {
     const madeBy = session?.userId ?? null;
@@ -21549,15 +21881,17 @@ export function App() {
     try {
       const projectId = await resolveDemoWorkingId(definition.projectId);
       const listed = project?.projectId === projectId ? project : undefined;
-      await handleDuplicateProject(
-        listed ?? { projectId, name: definition.name },
-        undefined,
-        {
-          demo: {
-            definition: { ...definition, projectId },
-            listed: Boolean(listed)
+      announceCopy(
+        await handleDuplicateProject(
+          listed ?? { projectId, name: definition.name },
+          undefined,
+          {
+            demo: {
+              definition: { ...definition, projectId },
+              listed: Boolean(listed)
+            }
           }
-        }
+        )
       );
     } catch (error) {
       reportLibraryFailure(error, 'Could not copy the example.');
@@ -21949,7 +22283,9 @@ export function App() {
   }
 
   /** Destroys projects in both stores. There is no undo past this point. */
-  async function destroyProjects(targets: ProjectSummary[]): Promise<void> {
+  async function destroyProjects(
+    targets: ReadonlyArray<Pick<ProjectSummary, 'projectId'>>
+  ): Promise<void> {
     const outcomes = await Promise.all(
       targets.map(async (project) => {
         let failure: unknown;
@@ -21991,6 +22327,8 @@ export function App() {
       remoteVersionsRef.current.delete(projectId);
     }
     if (destroyed.size > 0) {
+      // An Undo or Open still offered may be for one of these.
+      setToast((current) => (current?.library ? null : current));
       setCloudProjectIds((current) => {
         if (![...destroyed].some((projectId) => current.has(projectId))) {
           return current;
@@ -22072,7 +22410,7 @@ export function App() {
     definition: DemoDefinition,
     project: ProjectSummary | undefined
   ): Promise<string | null> {
-    const name = definition.name.replace('Demo · ', '');
+    const name = shownProjectName(definition.name);
     // Another tab can open or reset an example without refreshing this shelf.
     let saved: ProjectSummary | undefined;
     try {
@@ -22095,7 +22433,8 @@ export function App() {
       !(await confirmInPage({
         title: `Reset the ${name} sample?`,
         body: 'Your changes to it are discarded. Save a copy first to keep them.',
-        confirmLabel: 'Reset sample'
+        confirmLabel: 'Reset sample',
+        tone: 'reset'
       }))
     ) {
       return null;
@@ -22198,6 +22537,14 @@ export function App() {
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canUndo && captureHoleHistorySelection()) return;
     if (refuseHistoryElsewhere('undo', options?.announced ?? null)) return;
+    if (!managerRef.current.canUndo) {
+      // Nothing happened: the tool and the pick stay as they are.
+      setStatus(
+        nothingToStepMessage('undo', managerRef.current.undoFloorTrimmed),
+        { neutral: true }
+      );
+      return;
+    }
     // Tweak mode locks modeling, not parameters: an undo entry that touched
     // parameter sets only is Tweak's own vocabulary and stays available, so
     // a typo made seconds ago is one keypress away. Anything else — a
@@ -22232,9 +22579,6 @@ export function App() {
         ? null
         : captureHoleHistorySelection();
     const label = managerRef.current.undoLabel;
-    // A spent ⌘Z still lands here and leaves the history where it was; only
-    // the undo that steps off the last kept entry reaches the floor.
-    const undid = managerRef.current.canUndo;
     try {
       const next = managerRef.current.undo();
       if (drawingOnly || folderOnly || imageOnly || assemblyOnly)
@@ -22261,7 +22605,7 @@ export function App() {
         version: restored.version
       };
     }
-    if (undid && managerRef.current.undoFloorTrimmed) {
+    if (managerRef.current.undoFloorTrimmed) {
       // Panels are Build's alone: Tweak, View and Draw render none, so the
       // action goes to Build first. Where Build is locked (a shared link, a
       // read-only seat) there is nowhere to show Revisions, so no action.
@@ -22281,7 +22625,14 @@ export function App() {
     } else {
       setToast(null);
     }
-    setStatus(historyStepMessage('undo', label));
+    setStatus(historyStepMessage('undo', label, parameterLabel));
+  }
+
+  /** What a parameter's row calls it, for the notices that name one. */
+  function parameterLabel(name: string): string {
+    const live = managerRef.current?.document;
+    const known = live && listParameters(live).find((p) => p.name === name);
+    return parameterDisplayName(name, known?.description);
   }
 
   function handleRedo() {
@@ -22292,6 +22643,10 @@ export function App() {
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canRedo && captureHoleHistorySelection()) return;
     if (refuseHistoryElsewhere('redo')) return;
+    if (!managerRef.current.canRedo) {
+      setStatus(nothingToStepMessage('redo'), { neutral: true });
+      return;
+    }
     // Same split as undo: redoing a parameter-only step is a parameter edit,
     // redoing anything else is modeling. Redo applies the entry at the
     // cursor, so its kinds decide — not the undo entry below it.
@@ -22348,7 +22703,7 @@ export function App() {
       };
     }
     setToast(null);
-    setStatus(historyStepMessage('redo', label));
+    setStatus(historyStepMessage('redo', label, parameterLabel));
   }
 
   /**
@@ -22938,7 +23293,8 @@ export function App() {
   // the stage: the viewer reframes only if part of the model is covered.
   // Otherwise panels, menus, workbenches and mode changes never move the
   // camera; the model stays where it was, and closing one never moves it
-  // back.
+  // back. The compact workspace's one sheet takes the room it needs and
+  // gives it back as it goes (`useStageRoom`).
   // Each request is its own record, so the sheet that asked can take it
   // back (it closed, or stopped standing over the stage) before it runs.
   const [clearStageRequests, requestClearStage] = useClearStageRequests();
@@ -23475,6 +23831,8 @@ export function App() {
       return;
     }
     if (!/\.(?:stl|step|stp|igs|iges|3mf|obj|glb|ply)$/i.test(file.name)) {
+      const { unsupportedImportMessage } =
+        await import('./lib/importFailureText');
       refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
       return;
     }
@@ -23697,7 +24055,7 @@ export function App() {
         session,
         sessionNow: () => sessionRef.current,
         setStatus,
-        warn: (message) => announce(message, undefined, { tone: 'warning' }),
+        warn: warnInLibrary,
         importBackup: handleImportProject,
         chooseImportStorage,
         pending: pendingStartImportRef,
@@ -24220,15 +24578,19 @@ export function App() {
         trackDetail('error_import');
         // A STEP or STL picked through "All files" used to fail with the JSON
         // parser's words; say what the file is and where it goes instead.
-        const plain = await describeProjectImportFailure(error, file);
+        const plain = await import('./lib/importFailureText').then(
+          (module) => module.describeProjectImportFailure(error, file),
+          () =>
+            describePlainFailure(error, {
+              fallback: `${file.name} could not be imported.`
+            })
+        );
         if (isCurrent()) {
           setStatus(
             `Project import failed. ${plain.message}`,
             plain.detail ? { detail: plain.detail } : {}
           );
-          if (onStartScreenRef.current) {
-            announce(plain.message, undefined, { tone: 'warning' });
-          }
+          if (onStartScreenRef.current) warnInLibrary(plain.message);
         }
         sink.finish({ tone: 'error', message: plain.message });
       } finally {
@@ -24785,7 +25147,9 @@ export function App() {
   /** The file stem of an export, naming a configuration that is not active. */
   function exportStemFor(rowName: string | null): string {
     return exportFileStem(
-      rowName && doc ? `${doc.name} ${rowName}` : (doc?.name ?? '')
+      rowName && doc
+        ? `${shownProjectName(doc.name)} ${rowName}`
+        : (doc?.name ?? '')
     );
   }
 
@@ -25214,7 +25578,10 @@ export function App() {
       completed: (bodies) =>
         slicer
           ? `Opened ${bodies} in ${slicer.label} as ${fileName}.`
-          : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
+          : isAppleTouchDevice()
+            ? // It went through the share sheet, which offers the slicers.
+              `Exported ${bodies} as ${fileName} for your slicer.`
+            : `Downloaded ${bodies} as ${fileName}. Open it from your browser’s downloads in your slicer.`,
       // #2080: the unit is read at the click, as the mesh export does.
       produce: meshProducerAtClick({
         overLimit,
@@ -25492,6 +25859,11 @@ export function App() {
    * the viewport's ghost planes so both produce the same session and status.
    */
   function startSketchOnPlane(plane: PlaneId) {
+    const typed = readTypedNumber(sketchPlaneOffsetText);
+    if (!typed.ok && sketchPlaneOffsetText.trim() !== '') {
+      setStatus(`Offset: ${typed.reason}`);
+      return;
+    }
     const offset = sketchPlaneOffset;
     dispatchInteraction({
       type: 'enter-sketch',
@@ -25505,8 +25877,8 @@ export function App() {
       // keep it green. Only the "Esc exits" claim goes — the armed Line tool
       // makes it untrue on the first press.
       offset === 0
-        ? `Sketching on the ${plane} plane · Finish Sketch when done.`
-        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)} · Finish Sketch when done.`,
+        ? `Sketching on the ${plane} plane.`
+        : `Sketching on the ${plane} plane offset ${formatDocumentLength(doc, offset)}.`,
       { sticky: true }
     );
   }
@@ -25531,7 +25903,7 @@ export function App() {
       // Same reason as the revert pill: entering a sketch from the tree
       // changes what every key does, so it should say so rather than leaving
       // the previous message in place.
-      setStatus(`Editing ${sketch.name} · Finish Sketch when done.`);
+      setStatus(`Editing ${sketch.name}.`);
     }
   }
 
@@ -25718,8 +26090,8 @@ export function App() {
     // contradictory promises on one status bar is worse than one honest one.
     setStatus(
       attachment.attachment === 'fixed'
-        ? `Sketching on a fixed plane at the selected face · ${attachment.note} Finish Sketch when done.`
-        : 'Sketching on the selected face · Finish Sketch when done.',
+        ? `Sketching on a fixed plane at the selected face · ${attachment.note}`
+        : 'Sketching on the selected face.',
       { sticky: true }
     );
     return attachment.planeRef;
@@ -25760,7 +26132,7 @@ export function App() {
     pendingBlendRearmRef.current = null;
     // A later Move owns the lane. An automatic re-pick must neither ask a
     // user-selection question nor replace the values that card now holds.
-    if (movePreview) return;
+    if (movePreview || movePicking) return;
     const pick = newBlendFacePick(
       pending.bodyId,
       pending.before,
@@ -26354,9 +26726,11 @@ export function App() {
       );
       return true;
     }
-    if (movePreview) {
+    if (movePreview || movePicking) {
       // An empty click, like an empty box sweep, costs the Move nothing.
       if (!selection) return false;
+      if (!additive && !contextMenu && moveTakesBody(selection.bodyId))
+        return true;
       if (
         deferMoveSelection({
           kind: 'viewport',
@@ -27059,7 +27433,8 @@ export function App() {
     ) {
       return;
     }
-    if (movePreview) {
+    if (movePreview || movePicking) {
+      if (moveTakesBody(selections[0]!.bodyId)) return;
       setMovePreview(null);
       setTool(null);
     }
@@ -27157,12 +27532,13 @@ export function App() {
     // selection out from under the Move panel, leaving the panel and the
     // gizmo on screen still naming a body that was no longer selected. The
     // near miss should cost nothing, not the selection.
-    if (movePreview && bodyIds.length === 0) {
+    if ((movePreview || movePicking) && bodyIds.length === 0) {
       return;
     }
+    if (bodyIds.length === 1 && moveTakesBody(bodyIds[0]!)) return;
     // A sweep that does pick something is a change of intent, so the move goes
     // rather than staying armed on a body the user has just selected away from.
-    if (movePreview) {
+    if (movePreview || movePicking) {
       setMovePreview(null);
       setTool(null);
     }
@@ -27274,7 +27650,7 @@ export function App() {
       ) {
         return;
       }
-      if (movePreview) {
+      if (movePreview || movePicking) {
         setMovePreview(null);
         setTool(null);
       }
@@ -27292,7 +27668,7 @@ export function App() {
       setStatus('Apply or cancel the Move before selecting faces with a box.');
       return;
     }
-    if (movePreview) {
+    if (movePreview || movePicking) {
       setMovePreview(null);
       setTool(null);
     }
@@ -27562,7 +27938,8 @@ export function App() {
       objects.length > 0
         ? {
             kind: 'content' as const,
-            points: sketchContentFramePoints(objects, resolve, sketchBasis)
+            points: sketchContentFramePoints(objects, resolve, sketchBasis),
+            resume: session.sketchId === resumedSketch
           }
         : session.plane.type === 'face'
           ? {
@@ -27644,7 +28021,8 @@ export function App() {
     sketchSolveDiagnosticObjectIds,
     textOutlineBudgetError,
     sketchDefinedObjectIds,
-    sketchEntityFreedom
+    sketchEntityFreedom,
+    resumedSketch
   ]);
 
   /** Where the text card's live outline sits; the viewport writes it. */
@@ -28229,7 +28607,7 @@ export function App() {
   }
 
   /**
-   * Every sketch edit runs through here, so Finish Sketch can wait for the
+   * Every sketch edit runs through here, so Finish sketch can wait for the
    * ones still rebuilding (#2471) rather than call a sketch finished while
    * its last edit may yet be refused.
    */
@@ -28257,7 +28635,7 @@ export function App() {
   }
 
   /**
-   * Holds Finish Sketch on `opening` until `work` settles (#2471). The
+   * Holds Finish sketch on `opening` until `work` settles (#2471). The
    * opening is the one the edit was made in (#2998).
    */
   function trackSketchEdit<T>(work: Promise<T>, opening: number): Promise<T> {
@@ -28368,7 +28746,7 @@ export function App() {
       return;
     }
     // #2471: this sketch may be open in the viewport too. A refused Apply is
-    // that sketch's unsaved edit, which Finish Sketch then reports.
+    // that sketch's unsaved edit, which Finish sketch then reports.
     const generation = sketchSessionGenerationRef.current;
     const entry = sketchEntryRef.current;
     const base = managerRef.current?.document;
@@ -29202,6 +29580,11 @@ export function App() {
     anchor?: { x: number; y: number };
     documentVersion: number;
   } | null>(null);
+  // What its keypad reads now; null while it reads nothing usable.
+  const [sketchEditTyped, setSketchEditTyped] = useState<{
+    value: number;
+    raw: string;
+  } | null>(null);
   // The pill describes a solve of THIS session's sketch; leaving sketch mode
   // orphans it.
   useEffect(() => {
@@ -29244,6 +29627,26 @@ export function App() {
     filletKeypadOpen,
     geometryBusy || sketchSolving,
     setKeypad
+  );
+  // The tool whose value is open has given up its picks to the draft, but it
+  // is still the tool in hand: the rail keeps it lit until the value lands.
+  const sketchEditValueOpen =
+    keypad?.kind === 'sketch-edit' && !sketchSlotEntry ? sketchEditDraft : null;
+  const resolveSketchValue = useCallback(
+    (value: ParamValue) =>
+      evalParamValue(value, parameterScope.scope, doc?.units) ?? undefined,
+    [parameterScope.scope, doc?.units]
+  );
+  const sketchEditOverlay = useSketchEditPreview(
+    doc,
+    editingSketchNode,
+    // Fillet marks its own corners.
+    sketchFilletPending || interaction.mode !== 'sketch'
+      ? null
+      : interaction.session.pendingEdit,
+    sketchEditValueOpen,
+    sketchEditTyped,
+    resolveSketchValue
   );
   const selectedSketchConstraintId =
     interaction.mode === 'sketch'
@@ -29818,6 +30221,7 @@ export function App() {
       selectedSketchEntity && interaction.mode === 'sketch'
         ? {
             kind: selectedSketchEntity.data.objectKind,
+            held: selectedEntityConstraints.map(({ kind }) => kind),
             fitting: [
               ...constraintToolsForObject(
                 selectedSketchEntity.data.objectKind
@@ -29829,7 +30233,7 @@ export function App() {
             ]
           }
         : null,
-    [selectedSketchEntity, interaction.mode]
+    [selectedSketchEntity, selectedEntityConstraints, interaction.mode]
   );
 
   /** The sketch the open session edits, once it has one. */
@@ -30274,15 +30678,18 @@ export function App() {
    * undoes the step before. The message leads with the refused value and
    * names what it fights in people's words, never the refused constraint
    * itself as its own culprit.
+   *
+   * A solve that collapsed a line ends in an error, not an outcome: `null`.
+   * False when no relation explains it, and that error is still to be shown.
    */
   function reportSketchConstraintRefusal(
     base: ProjectDocument,
     prospective: ProjectDocument,
     sketchId: SketchId,
-    outcome: SketchSolveOutcome,
+    outcome: SketchSolveOutcome | null,
     refused: string,
     replacedConstraintIds: readonly string[] = []
-  ) {
+  ): boolean {
     const committed = new Set(
       (findSketch(base, sketchId)?.constraints ?? []).map(({ constraintId }) =>
         String(constraintId)
@@ -30298,18 +30705,22 @@ export function App() {
     const culprits = topResidualConstraints(
       prospective,
       findSketch(prospective, sketchId),
-      outcome.constraintResiduals,
+      outcome?.constraintResiduals ?? [],
       2,
       attempted,
       (value) =>
         evalParamValue(value, parameterScope.scope, prospective.units) ??
         undefined
     );
+    if (!outcome && culprits.length === 0) return false;
     setSketchEditError(constraintRefusalMessage(refused, culprits));
-    setStatus(
-      `${refused} was not added: it conflicts with ${culprits[0] ?? 'the existing constraints'}.`,
-      { refusal: true }
-    );
+    // The card has the reason in full; the readout cut it off mid-name. On a
+    // phone the card waits in the pick's own page, and the readout wraps.
+    const against = (compactShell && culprits[0]) || 'the sketch';
+    setStatus(`${refused} was not added: it conflicts with ${against}.`, {
+      refusal: true
+    });
+    return true;
   }
 
   /**
@@ -30433,6 +30844,12 @@ export function App() {
         );
       }
     } catch (error) {
+      if (
+        isSketchCollapse(error) &&
+        sketchEntryRef.current === opening &&
+        reportSketchConstraintRefusal(base, prospective, sketchId, null, label)
+      )
+        return;
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       setSketchEditError(errorMessage(error, `${label} could not be applied.`));
       openingStatus(
@@ -30470,6 +30887,7 @@ export function App() {
           anchor,
           documentVersion: base.version
         });
+        setSketchEditTyped({ value: Number(initial), raw: initial });
         setKeypad({
           kind: 'sketch-edit',
           label,
@@ -30869,6 +31287,12 @@ export function App() {
       return;
     }
 
+    const unit =
+      draft.kind === 'angle'
+        ? '°'
+        : ` ${base.units === 'inch' ? 'in' : base.units}`;
+    const refused = `${spec.label} ${raw.trim()}${Number.isFinite(Number(raw)) ? unit : ''}`;
+    const replaced = draft.constraintId ? [draft.constraintId] : [];
     const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     openingStatus(`Solving ${spec.label.toLowerCase()} dimension…`);
@@ -30893,18 +31317,13 @@ export function App() {
       if (!outcome.converged || outcome.rolledBack) {
         // As for a relation: a refused value leaves the committed sketch,
         // and its solve status, exactly as they were (I35).
-        const numeric = Number.isFinite(Number(raw));
-        const unit =
-          draft.kind === 'angle'
-            ? '°'
-            : ` ${base.units === 'inch' ? 'in' : base.units}`;
         reportSketchConstraintRefusal(
           base,
           prospective,
           sketchId,
           outcome,
-          `${spec.label} ${raw.trim()}${numeric ? unit : ''}`,
-          draft.constraintId ? [draft.constraintId] : []
+          refused,
+          replaced
         );
         return;
       }
@@ -30935,6 +31354,19 @@ export function App() {
         );
       }
     } catch (error) {
+      if (
+        isSketchCollapse(error) &&
+        sketchEntryRef.current === opening &&
+        reportSketchConstraintRefusal(
+          base,
+          prospective,
+          sketchId,
+          null,
+          refused,
+          replaced
+        )
+      )
+        return;
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       // The badge and error describe the open sketch, not one opened since
       // (#2998). A dependent feature's refusal keeps its badge (#2160).
@@ -31339,11 +31771,22 @@ export function App() {
         if (detail)
           parameterRefusalDetails.current.set(name, { message, detail });
         else parameterRefusalDetails.current.delete(name);
+        const label = existing ? parameterLabel(name) : name;
         setStatus(
           existing
-            ? `Parameter ${parameterDisplayName(name, existing.description)} was not changed.`
+            ? `Parameter ${label} was not changed.`
             : `Parameter ${name} was not added.`,
-          { detail: detail ?? message, refusal: true }
+          {
+            detail: detail ?? message,
+            // What the parameter's own row says of it.
+            why: parameterRefusalText(message, {
+              ...(existing ? { name } : {}),
+              label,
+              typed: expression,
+              names: listParameters(manager.document).map((entry) => entry.name)
+            }),
+            refusal: true
+          }
         );
       }
       return message;
@@ -31408,7 +31851,7 @@ export function App() {
           };
         }
       }
-      setStatus(`Checking ${name}…`);
+      setStatus(`Checking ${parameterLabel(name)}…`);
       // Pattern spacing and step count too: a copy left where the old value
       // put it would disagree with the label reading the new one.
       const resolved = await resolveSketchesForValueChange(
@@ -31470,7 +31913,9 @@ export function App() {
         );
       }
       setStatus(
-        added ? `Added parameter ${name}.` : `Parameter ${name} updated.`
+        added
+          ? `Added parameter ${name}.`
+          : `Parameter ${parameterLabel(name)} updated.`
       );
       return { kind: 'applied' };
     };
@@ -31478,7 +31923,7 @@ export function App() {
     setParameterCandidate(null);
     try {
       if (patchApplyRef.current) {
-        setStatus(`Checking ${name}…`);
+        setStatus(`Checking ${parameterLabel(name)}…`);
         await patchApplyRef.current;
       }
       let base = manager.document;
@@ -31499,7 +31944,10 @@ export function App() {
       }
     } catch (error) {
       return refuse(
-        errorMessage(error, `Parameter ${name} could not be updated.`)
+        errorMessage(
+          error,
+          `Parameter ${parameterLabel(name)} could not be updated.`
+        )
       );
     } finally {
       if (parameterEditRequest.current === request) {
@@ -32721,6 +33169,7 @@ export function App() {
           )
         : null,
     bodyBounds: (bodyId) => inPlaceBodyPick(bodyId),
+    bodyName: (bodyId) => representations[bodyId]?.name,
     // M17 (schema v71): the hole a standard part is inserted into.
     holeFeature: (featureId) =>
       doc ? standardPartHoleSource(doc, representations, featureId) : null,
@@ -33420,6 +33869,10 @@ export function App() {
         valueId === 'draftAngle' || valueId === 'backDraftAngle'
           ? 'angle'
           : 'length',
+      // Zero is a distance only where it says a direction, not a size.
+      nonZero:
+        valueId === 'distance' &&
+        (regionExtrudeState?.extent ?? 'blind') === 'blind',
       baseline: value,
       baselineRaw: text,
       ...(at ? { fixedClientAnchor: at } : {})
@@ -33565,11 +34018,32 @@ export function App() {
   function askCreationFrame() {
     if (creating) setCreationFrameAsk((ask) => ask + 1);
   }
-  const [creationFrame, setCreationFrame] = useState<AutoFrameRequest | null>(
-    null
-  );
+  const [creationFrame, setCreationFrame] = useState<
+    AutoFrameRequest | 'cancelled' | null
+  >(null);
   const creationFrameAnswered = useRef(0);
+  /** The document the framed preview was built on. */
+  const creationFrameBase = useRef<number | null>(null);
   const inPlaceCanFinish = inPlace.canFinish;
+  // A pattern's copies run on past the body it repeats: its first preview
+  // asks too, or the last copy opened under the rail and the bar, and so
+  // does the first each new direction makes: along Z the copies stood under
+  // the header.
+  const framedPattern = useRef<string | null>(null);
+  const patternStarting = inPlaceCreating && isInPlacePatternTool(inPlace.tool);
+  const patternRun = patternStarting
+    ? JSON.stringify([
+        inPlace.sessionId,
+        inPlace.slots.axis?.id,
+        ...['axis', 'axis2', 'axis3'].map((id) => inPlace.options[id]),
+        ...['dirX', 'dirY', 'dirZ'].map((id) => inPlace.values[id])
+      ])
+    : null;
+  useEffect(() => {
+    if (!inPlaceCanFinish || framedPattern.current === patternRun) return;
+    framedPattern.current = patternRun;
+    if (patternRun !== null) setCreationFrameAsk((ask) => ask + 1);
+  }, [patternRun, inPlaceCanFinish]);
   useEffect(() => {
     if (creationFrameAsk === creationFrameAnswered.current) return;
     if (!creating) {
@@ -33586,15 +34060,18 @@ export function App() {
       : !regionExtrudePreview.lagging;
     if (!drawn || !previewDoc || !doc) return;
     creationFrameAnswered.current = creationFrameAsk;
+    creationFrameBase.current = doc.version;
     setCreationFrame({
       before: doc.derived.bodyRepresentations,
       after: previewDoc.derived.bodyRepresentations,
-      features: listFeaturesInOrder(previewDoc)
+      features: listFeaturesInOrder(previewDoc),
+      startsPattern: patternStarting
     });
   }, [
     creationFrameAsk,
     creating,
     inPlaceCreating,
+    patternStarting,
     inPlaceCanFinish,
     regionExtrudePreview,
     previewDoc,
@@ -33602,9 +34079,17 @@ export function App() {
   ]);
   // A request is the running command's: once it ends, a viewport rebuilt
   // later (a hot update, a remount) must not frame its last preview again.
+  // Ended with the document as it was, the command was cancelled, and the
+  // view it was framed out of comes back. The document, not its bodies: a
+  // finished command's are still being built when it ends.
+  const documentVersion = doc?.version ?? null;
   useEffect(() => {
-    if (!creating) setCreationFrame(null);
-  }, [creating]);
+    if (creating) return;
+    const unchanged = creationFrameBase.current === documentVersion;
+    setCreationFrame((current) =>
+      current && current !== 'cancelled' && unchanged ? 'cancelled' : null
+    );
+  }, [creating, documentVersion]);
   /**
    * Takes a value entered on a command's keypad. Refused, the value goes
    * back to what the chip showed when entry opened, set or unset as it was.
@@ -33836,14 +34321,14 @@ export function App() {
       // field shows another. The field names the problem and offers to
       // define a missing name.
       const missing = previewExpression(
-        text,
+        typedExpressionText(text),
         parameterScope.scope
       ).undefinedParameter;
       inPlace.refuseValue(
         valueId,
         missing
           ? `${valueSpec.label}: ${missing} is not defined yet.`
-          : `${valueSpec.label} was not applied: ${(evaluation.error ?? 'not a number or expression').replace(/\.$/, '')}.`
+          : `${valueSpec.label} was not applied: ${(evaluation.error ?? 'Not a number or expression').replace(/\.$/, '')}.`
       );
       return false;
     }
@@ -33929,18 +34414,17 @@ export function App() {
         // U01: a value Done does not commit as shown (an untouched tapped
         // through-hole's whole-bore thread) reads what it commits instead.
         const reading = handle.reading;
+        // Every chip reads name, value, unit, in that order.
         const format = reading
           ? () => `${label} ${reading}`.trim()
-          : valueSpec?.unit === 'angle'
-            ? (value: number) => `${round(value)}°`
-            : valueSpec?.label === '×'
-              ? (value: number) => `× ${round(value)}`
-              : valueSpec?.unit === 'count'
-                ? handle.label
-                  ? (value: number) => `${label} ${round(value)}`
-                  : (value: number) => `${round(value)} ${label.toLowerCase()}`
-                : (value: number) =>
-                    `${label} ${round(value)} ${inPlaceShownName}`.trim();
+          : (value: number) =>
+              commandChipText(
+                label,
+                valueSpec?.vector,
+                round(value),
+                valueSpec?.unit,
+                inPlaceShownName
+              );
         const value = inPlace.values[handle.valueId] ?? valueSpec?.initial ?? 0;
         // A refused value the kept preview did not build from: its arrow
         // stands on the value that built, at the model, under the refusal.
@@ -33976,6 +34460,20 @@ export function App() {
       inPlaceShownUnits
     ]
   );
+  /**
+   * What the frame kept under a refusal shows, read as its value's own chip
+   * reads it; a refused choice, or several values, has no one size to name.
+   */
+  const inPlaceKeptSizes = inPlaceHandles.flatMap((handle) =>
+    'drawnValue' in handle && handle.drawnValue !== undefined
+      ? [handle.format(handle.drawnValue)]
+      : []
+  );
+  const inPlaceRefusalShows = inPlace.keptValues
+    ? shownSizeLabel(
+        inPlaceKeptSizes.length === 1 ? inPlaceKeptSizes[0]! : null
+      )
+    : null;
   /**
    * U09: the in-place Extrude's back arrow and draft rig, beside the
    * region's own arrow, on the region the arrow stands on.
@@ -35005,6 +35503,19 @@ export function App() {
 
   /** A zero-valued Move ends before a new pick; its hidden sketch hides again. */
   function settleZeroMoveSketchPick(pick: MoveSelectionPick): boolean {
+    if (
+      movePicking &&
+      (pick.kind === 'region' || pick.kind === 'sketch-profile')
+    ) {
+      // Move takes a sketch as it takes a body: this one is what it waited for.
+      setMovePreview({
+        bodyId: pick.kind === 'region' ? pick.region.sketchId : pick.sketchId,
+        target: 'sketch',
+        translation: { x: 0, y: 0, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: 0 }
+      });
+      return true;
+    }
     if (!movePreview) return false;
     const rehidden =
       moveSketchPickVisibility(pick, movePreview, hiddenSketchIds) ===
@@ -35165,9 +35676,18 @@ export function App() {
 
   function handleHoverRegion(region: RegionPickData | null) {
     if (region) {
-      // A running command's bar already names what to pick next; a hover
-      // notice under it would only linger after the pick.
-      if (!inPlace.active)
+      // A running command's bar, or an armed sketch tool's step, already
+      // names what to pick next; a hover notice under it would only linger
+      // after the pick.
+      if (
+        !inPlace.active &&
+        !(
+          interaction.mode === 'sketch' &&
+          (interaction.session.pendingEdit ||
+            interaction.session.pendingConstraint ||
+            sketchEditValueOpen)
+        )
+      )
         setStatus('Closed sketch profile — click to select.');
       return;
     }
@@ -36338,7 +36858,8 @@ export function App() {
           baseProjectId: preview.document.baseProjectId,
           baseVersion: preview.document.baseVersion,
           selectionKey: preview.document.selectionKey,
-          geometry: preview.derived.geometry
+          geometry: preview.derived.geometry,
+          size: preview.document.size
         });
         const current = interactionRef.current;
         const base = managerRef.current?.document;
@@ -38623,7 +39144,7 @@ export function App() {
       (interaction.mode === 'face' &&
         (interaction.op === 'offset-face' || interaction.op === 'edit-fillet')))
       ? {
-          label: `Keep ${formatDocumentLength(doc, keepValue)}`,
+          label: `Use ${formatDocumentLength(doc, keepValue)}`,
           keep: () => {
             if (interaction.mode === 'edges' || interaction.mode === 'face') {
               if (
@@ -38644,8 +39165,42 @@ export function App() {
       : null;
 
   /**
+   * The size the preview still on the stage was built from while a refusal
+   * stands. The refused value keeps its place in the control, so without
+   * this the shape read as that value, or as the model. A leading-plane
+   * frame or a drag's opening one is not a size that was checked.
+   */
+  const refusedFrameSize =
+    isOperationState(interaction) &&
+    interaction.phase === 'failed' &&
+    currentFaceGeometryPreview &&
+    !currentFaceGeometryPreview.startFrame &&
+    !currentFaceGeometryPreview.movedTopologyIds
+      ? (currentFaceGeometryPreview.offset ??
+        currentFaceGeometryPreview.radius ??
+        currentFaceGeometryPreview.size ??
+        null)
+      : null;
+  /** What that frame shows, in words; `total` writes an offset as a Total. */
+  function refusedFrameLabel(total?: (offset: number) => string) {
+    if (refusedFrameSize === null || !isOperationState(interaction))
+      return undefined;
+    const diameter =
+      interaction.mode === 'face' &&
+      interaction.op === 'resize-cylinder-radius' &&
+      cylinderDimensionMode === 'diameter';
+    return shownSizeLabel(
+      total
+        ? `Total ${total(refusedFrameSize)}`
+        : formatDocumentLength(doc, refusedFrameSize * (diameter ? 2 : 1)),
+      interaction.lastValue === null ||
+        Math.abs(interaction.lastValue - refusedFrameSize) > 1e-9
+    );
+  }
+
+  /**
    * A refused face offset's limit sentence in the document's display unit
-   * ("past -6.4 mm"), signed like the Keep beside it: the adapter states the
+   * ("past -6.4 mm"), signed like the Use beside it: the adapter states the
    * limit without a unit, since it does not know the unit the document is
    * shown in.
    */
@@ -38684,21 +39239,27 @@ export function App() {
     ) {
       return operation;
     }
+    const baseline = request.totalBaseline;
+    const sense = request.totalSense ?? 1;
+    const formatLength = (length: number) =>
+      formatDocumentHundredths(managerRef.current?.document ?? doc, length);
     const read = offsetRefusalInTotal(
       operation.error,
       operation.keepLastValidLabel ? keepValue : null,
       {
-        baseline: request.totalBaseline,
-        sense: request.totalSense ?? 1,
+        baseline,
+        sense,
         unit: managerRef.current?.document ?? doc,
-        formatLength: (length) =>
-          formatDocumentHundredths(managerRef.current?.document ?? doc, length)
+        formatLength
       }
     );
     return {
       ...operation,
       error: read.error,
-      keepLastValidLabel: read.keepLabel ?? undefined
+      keepLastValidLabel: read.keepLabel ?? undefined,
+      shownSizeLabel: refusedFrameLabel((offset) =>
+        formatLength(baseline + sense * offset)
+      )
     };
   }
 
@@ -38783,6 +39344,7 @@ export function App() {
         calloutOperationModel.badge ?? null,
         calloutOperationModel.error ?? null,
         keepLastValid?.label ?? null,
+        calloutOperationModel.error ? (refusedFrameLabel() ?? null) : null,
         interaction.mode === 'edges' &&
         interaction.edges.length < calloutEdgeCount
           ? calloutEdgeCount
@@ -38794,16 +39356,25 @@ export function App() {
     if (!selectionCallout || !calloutOperationKey) {
       return selectionCallout;
     }
-    const [title, phase, badge, error, keepLabel, edgeCount, saveReady] =
-      JSON.parse(calloutOperationKey) as [
-        string,
-        SelectionCalloutOperation['phase'] | null,
-        SelectionCalloutOperation['badge'] | null,
-        SelectionCalloutOperation['error'] | null,
-        string | null,
-        number | null,
-        boolean
-      ];
+    const [
+      title,
+      phase,
+      badge,
+      error,
+      keepLabel,
+      shownLabel,
+      edgeCount,
+      saveReady
+    ] = JSON.parse(calloutOperationKey) as [
+      string,
+      SelectionCalloutOperation['phase'] | null,
+      SelectionCalloutOperation['badge'] | null,
+      SelectionCalloutOperation['error'] | null,
+      string | null,
+      string | null,
+      number | null,
+      boolean
+    ];
     const handlers = () => calloutOperationHandlers.current;
     return {
       ...selectionCallout,
@@ -38813,6 +39384,7 @@ export function App() {
         badge: badge ?? undefined,
         error: error ?? undefined,
         keepLastValidLabel: keepLabel ?? undefined,
+        shownSizeLabel: shownLabel ?? undefined,
         selectAllEdgesCount: edgeCount ?? undefined,
         onEditCulprit: (featureId) => handlers().onEditCulprit(featureId),
         onViewDetails: () => handlers().onViewDetails(),
@@ -39149,7 +39721,8 @@ export function App() {
       return;
     }
     if (deferMoveSelection({ kind: 'body-tree', bodyId, additive })) return;
-    if (movePreview) {
+    if (!additive && moveTakesBody(bodyId)) return;
+    if (movePreview || movePicking) {
       setMovePreview(null);
       setTool(null);
     }
@@ -39685,7 +40258,7 @@ export function App() {
         setStatus('Apply or cancel the move before selecting a folder.');
         return;
       }
-      if (movePreview) {
+      if (movePreview || movePicking) {
         setMovePreview(null);
         setTool(null);
       }
@@ -39898,6 +40471,8 @@ export function App() {
             announce(failure);
             return;
           }
+          // The dialog says it, as for Suppress.
+          setStatus('');
           setPendingResume({
             projectId: document.projectId,
             version: document.version,
@@ -39996,6 +40571,9 @@ export function App() {
           ...dependentIds,
           ...refused.dependents.map((dependent) => dependent.featureId)
         ]);
+        // The dialog says it: the refused status stood as a warning toast
+        // after Cancel, about the very thing just cancelled.
+        setStatus('');
         setPendingSuppression({
           projectId: document.projectId,
           featureId: source.featureId,
@@ -40112,6 +40690,7 @@ export function App() {
             announce(failure);
             return;
           }
+          setStatus('');
           setPendingResume({
             projectId: document.projectId,
             version: document.version,
@@ -41072,7 +41651,11 @@ export function App() {
         : null;
     const entries: Parameters<typeof openContextMenu>[2] = [
       {
-        item: { id: 'edit', label: 'Edit properties' },
+        item: {
+          id: 'edit',
+          label: 'Edit properties',
+          icon: <SlidersHorizontal size={13} aria-hidden="true" />
+        },
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);
@@ -41650,9 +42233,16 @@ export function App() {
       // A chord without Ctrl or Alt is typing while a field has focus, so a
       // global command bound to a bare key waits for the field to let go;
       // a function key types nothing and still runs.
+      const bound = chord && keymap.commandFor(chord, ['global'])?.id;
       const global =
-        chord && (!typing || chordLeavesTypingAlone(chord, event))
-          ? keymap.commandFor(chord, ['global'])?.id
+        chord &&
+        (!typing ||
+          chordLeavesTypingAlone(chord, event) ||
+          // Undo is the field's while it is being typed in, and the
+          // document's once Enter has put the value in.
+          ((bound === 'edit-undo' || bound === 'edit-redo') &&
+            !fieldOwnsUndo(target)))
+          ? bound
           : undefined;
       // Over the full compact sheet only a global command goes on, through
       // the same branches below as anywhere else, in the same order. So a
@@ -41677,8 +42267,36 @@ export function App() {
 
       if (global === 'assistant-toggle') {
         event.preventDefault();
-        if (assistantAvailable && !assistantHidden && assistantCollapsed) {
-          yieldStage();
+        if (!assistantAvailable) {
+          // The key did nothing at all here: say why, and offer the way on
+          // where there is one.
+          if (!cloudFunctionsEnabled) {
+            announce('The assistant needs cloud functions, which are off.');
+          } else if (!appSettings.assistant.enabled) {
+            announce('The assistant is off.', {
+              label: 'Turn on',
+              run: () => {
+                const current = appSettingsRef.current;
+                handleAppSettingsChange({
+                  ...current,
+                  assistant: { ...current.assistant, enabled: true }
+                });
+                setAssistantCollapsed(false);
+                // Its field takes the focus, as where the key opens it. In
+                // View, Tweak and Assemble it is on but not shown: the same
+                // field there is only a search.
+                if (assistantWouldShowRef.current) setPaletteOpen(true);
+                else announce('The assistant works in Build and Draw.');
+              }
+            });
+          } else {
+            announce('The assistant works in Build and Draw.');
+          }
+          return;
+        }
+        if (!assistantHidden) {
+          if (assistantCollapsed) yieldStage();
+          setPaletteOpen(commandBarOpenAfterToggle(assistantCollapsed));
         }
         setPanelState((current) => ({
           ...current,
@@ -41723,9 +42341,12 @@ export function App() {
         // the panel last shown, or shuts it.
         if (compactShell) {
           if (!modelingLocked) {
-            openCompactPanel(
-              togglePanelSheet(compactPanel, lastCompactPanelRef.current)
+            const panel = togglePanelSheet(
+              compactPanel,
+              lastCompactPanelRef.current
             );
+            if (panel) openCompactPanel(panel);
+            else shutCompactPanel();
           }
           return;
         }
@@ -41875,7 +42496,7 @@ export function App() {
         if (!cancelOpenKeypad()) cancelExtrudeEdit();
         return;
       }
-      if (movePreview) {
+      if (movePreview || movePicking) {
         if (event.key === 'Escape') {
           event.preventDefault();
           cancelMove();
@@ -41899,7 +42520,7 @@ export function App() {
         // Inside a text field the shortcut belongs to the field: undoing
         // the document while the user is retyping an expression would
         // rewind modeling work and leave the half-typed text in place.
-        if (typing) return;
+        if (fieldOwnsUndo(target)) return;
         // Tweak mode locks modeling, not parameters: the undo/redo handlers
         // decide — they allow a parameter-only top entry and keep the
         // refusal for anything that would revert modeling work.
@@ -42049,13 +42670,9 @@ export function App() {
               : sketchCommand === 'sketch-extend'
                 ? 'extend'
                 : 'offset';
-          dispatchInteraction({
-            type: 'sketch-edit-tool',
-            kind:
-              interaction.session.pendingEdit?.kind === editKind
-                ? null
-                : editKind
-          });
+          const armed =
+            interaction.session.pendingEdit?.kind ?? sketchEditValueOpen?.kind;
+          armSketchEditTool(armed === editKind ? null : editKind);
           return;
         }
         if (sketchCommand === 'sketch-finish') {
@@ -42280,9 +42897,15 @@ export function App() {
               sketchExitArmedAtRef.current = null;
               return;
             }
+            event.preventDefault();
+            // The same prompt with the focus off its field: the press the
+            // status line offers ("Esc cancel") still goes to the value.
+            if (cancelOpenKeypad()) {
+              sketchExitArmedAtRef.current = null;
+              return;
+            }
             // Inside a sketch Escape still climbs its ladder one rung per
             // press: chain, pick sequence, tool, selection, then the sketch.
-            event.preventDefault();
             if (
               !interaction.session.drawing &&
               interaction.session.tool === 'select' &&
@@ -42295,7 +42918,7 @@ export function App() {
             }
             // Read the rung before climbing it. Escape out of a sketch left
             // the "Sketching on ..." message standing over a workspace the
-            // sketch had already been left — only Finish Sketch said
+            // sketch had already been left — only Finish sketch said
             // anything. Both dispatch the same exit, so both can say so.
             const leftSketch = escapeTarget(interaction) === 'exit-sketch';
             if (leftSketch) {
@@ -42308,7 +42931,7 @@ export function App() {
               sketchExitArmedAtRef.current = step.armedAt;
               if (!step.leave) {
                 setStatus(
-                  'Press Esc again to leave the sketch, or choose Finish Sketch. Your geometry is kept either way.'
+                  'Esc again leaves the sketch. Your geometry is kept.'
                 );
                 return;
               }
@@ -42714,12 +43337,34 @@ export function App() {
       .filter((projectId) => hasUnresolvedConflict(projectId))
   );
 
+  const signInAvailable = signInOffered(
+    authConfig,
+    authConfigStatus,
+    isDesktopApp() || nativeSessionAvailable() || isIosShell()
+  );
+  // Sharing and comments live in an account. Where the server has no sign-in,
+  // a Sign in to share led only to a page that said so.
+  const accountOffered = Boolean(session) || signInAvailable;
+  const sharingAvailable =
+    accountOffered && cloudFunctionsEnabled && projectSharingPreferenceEnabled;
+
+  usePageTitle(
+    sharePage
+      ? null
+      : pageTitle({
+          projectName: doc ? shownProjectName(doc.name) : null,
+          privateName: encryptedProjectOpen || Boolean(assistantHeldEncrypted),
+          share: shareSession,
+          settingsOpen
+        })
+  );
+
   // Keep invitation dismissal reachable while its document loads. Until it
   // is ready, the existing workspace is still the current document.
   if (openingProject !== null && !(doc && pendingInvitationToken !== null)) {
     return (
       <StartupScreen
-        projectName={openingProject}
+        projectName={shownProjectName(openingProject)}
         stage={creatingProject ? 'creating' : 'opening'}
         backLabel={
           doc
@@ -42738,6 +43383,8 @@ export function App() {
   const shareDestination = sharePage ? (
     <SharePage
       state={sharePage}
+      hasProjects={projects.length > 0}
+      compact={compactShell}
       onRetry={
         pendingShareToken !== null &&
         shareLinkFromHash(`#share=${pendingShareToken}`)
@@ -42833,6 +43480,7 @@ export function App() {
           onDeleteCredential={() => void handleDeleteAssistantCredential()}
           onTestAssistant={() => void handleTestAssistantConnection()}
           onRequestLoginCode={handleRequestLoginCode}
+          signInRequested={signInRequested}
           onVerifyLoginCode={handleVerifyLoginCode}
           onRefreshAuthConfig={
             settingsSessionUnavailable
@@ -42904,6 +43552,28 @@ export function App() {
           }
           projects={projects}
           status={status}
+          statusAt={statusEntry.at}
+          onStatusNews={(text) => {
+            const news = libraryStatusToast(
+              text,
+              statusEntry,
+              raisedNoticeRef.current,
+              [
+                ...projects.map((project) => project.name),
+                ...START_SCREEN_DEMOS.map((demo) => demo.name)
+              ]
+            );
+            if (news)
+              announce(news.message, undefined, {
+                repeatsStatusAt: statusEntry.at,
+                library: true,
+                unlogged: true,
+                ...(news.tone ? { tone: news.tone } : {})
+              });
+          }}
+          onNotify={(message, action) =>
+            announce(message, action, { library: true })
+          }
           previousWorkspaceStatus={previousWorkspaceStatus.current}
           onReloadForUpdate={
             newBuildAvailable ? () => window.location.reload() : undefined
@@ -42937,8 +43607,15 @@ export function App() {
           onCopyDemo={handleCopyDemo}
           onOpenIntent={() => geometry.prepareKernel?.()}
           onOpenSettings={openSettings}
-          onSignIn={() => openSettingsAt('account')}
-          onDuplicate={(project) => void handleDuplicateProject(project)}
+          onSignIn={openSignIn}
+          onDuplicate={(project) => {
+            const warnings: string[] = [];
+            const warn = (text: string) => void warnings.push(text);
+            void handleDuplicateProject(project, undefined, {
+              onMeasurementWarning: warn,
+              onPictureWarning: warn
+            }).then((projectId) => announceCopy(projectId, warnings));
+          }}
           onRename={handleRenameLibraryProject}
           loadProperties={loadProperties}
           cloudProjectIds={cloudProjectIds}
@@ -42947,6 +43624,7 @@ export function App() {
           conflictedProjectIds={conflictedProjectIds}
           recoveryCopies={recoveryCopies}
           signedIn={Boolean(session)}
+          signInAvailable={signInAvailable}
           cloudUnavailable={
             cloudFunctionsEnabled &&
             (authConfigStatus === 'unavailable' || sessionUnavailable)
@@ -43356,6 +44034,14 @@ export function App() {
     currentGeometrySnapshot !== null
       ? 'Wait for the model to finish updating'
       : exactExportStartReason;
+  // The top bar's own gates: never sharing from a share link.
+  const projectShare = projectSharingEntry({
+    sharingAvailable,
+    shareSession,
+    signedIn: Boolean(session),
+    onOpenSharing: () => setSharingOpen(true),
+    onSignIn: openSignIn
+  });
   // No two rows share a name: a repeated one is numbered.
   const paletteCommands = withDistinctLabels<PaletteCommand>([
     // Typed search reaches tools across modes, with the destination stated
@@ -43801,78 +44487,66 @@ export function App() {
       icon: <FolderOpen size={16} aria-hidden="true" />,
       run: () => void handleGoHome()
     },
-    // One palette entry per workspace the user is not already in: naming the
-    // destination beats a toggle whose meaning depends on where you stand.
-    ...(!viewMode
-      ? [
-          {
-            id: 'workspace-mode-view',
-            label: 'Switch to View mode',
-            group: 'General',
-            keywords: ['read', 'inspect', 'mode', 'workspace'],
-            shortcut: modeShortcut('view'),
-            icon: <Eye size={16} aria-hidden="true" />,
-            run: () => handleWorkspaceMode('view')
-          } satisfies PaletteCommand
+    // One palette entry per workspace, named by its destination: a toggle's
+    // meaning would depend on where you stand. The one you are in stays
+    // listed for a search and says so: "build" typed in Build found nothing
+    // that said Build, and read as a mode that did not exist.
+    ...(
+      [
+        ['view', 'View', viewMode, null, Eye, ['read', 'inspect']],
+        [
+          'tweak',
+          'Tweak',
+          tweakMode,
+          tweakModeDisabledReason,
+          SlidersHorizontal,
+          ['parameters']
+        ],
+        [
+          'build',
+          'Build',
+          resolvedWorkspaceMode === 'build',
+          buildModeDisabledReason,
+          Box,
+          ['model', 'modeling', 'edit']
+        ],
+        // The mode switch offers Assemble; the bar did not (I20).
+        [
+          'assemble',
+          'Assemble',
+          assembleMode,
+          assembleModeDisabledReason,
+          Cog,
+          ['assembly', 'joints', 'motion']
+        ],
+        [
+          'drawing',
+          'Draw',
+          drawingMode,
+          drawingModeDisabledReason,
+          DraftingCompass,
+          ['drawing', 'sheet', '2d']
         ]
-      : []),
-    ...(!tweakMode
-      ? [
-          {
-            id: 'workspace-mode-tweak',
-            label: 'Switch to Tweak mode',
-            group: 'General',
-            keywords: ['parameters', 'mode', 'workspace'],
-            shortcut: modeShortcut('tweak'),
-            icon: <SlidersHorizontal size={16} aria-hidden="true" />,
-            disabledReason: tweakModeDisabledReason,
-            run: () => handleWorkspaceMode('tweak')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    ...(!(resolvedWorkspaceMode === 'build')
-      ? [
-          {
-            id: 'workspace-mode-build',
-            label: 'Switch to Build mode',
-            group: 'General',
-            keywords: ['model', 'modeling', 'edit', 'mode', 'workspace'],
-            shortcut: modeShortcut('build'),
-            icon: <Box size={16} aria-hidden="true" />,
-            disabledReason: buildModeDisabledReason,
-            run: () => handleWorkspaceMode('build')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    // The mode switch offers Assemble; the bar did not (I20).
-    ...(!assembleMode
-      ? [
-          {
-            id: 'workspace-mode-assemble',
-            label: 'Switch to Assemble mode',
-            group: 'General',
-            keywords: ['assembly', 'joints', 'motion', 'mode', 'workspace'],
-            shortcut: modeShortcut('assemble'),
-            icon: <Cog size={16} aria-hidden="true" />,
-            disabledReason: assembleModeDisabledReason,
-            run: () => handleWorkspaceMode('assemble')
-          } satisfies PaletteCommand
-        ]
-      : []),
-    ...(!drawingMode
-      ? [
-          {
-            id: 'workspace-mode-drawing',
-            label: 'Switch to Draw mode',
-            group: 'General',
-            keywords: ['drawing', 'sheet', '2d', 'mode', 'workspace'],
-            shortcut: modeShortcut('drawing'),
-            icon: <DraftingCompass size={16} aria-hidden="true" />,
-            disabledReason: drawingModeDisabledReason,
-            run: () => handleWorkspaceMode('drawing')
-          } satisfies PaletteCommand
-        ]
-      : []),
+      ] as const
+    ).map(
+      ([
+        mode,
+        name,
+        current,
+        disabledReason,
+        Icon,
+        keywords
+      ]): PaletteCommand => ({
+        id: `workspace-mode-${mode}`,
+        label: `Switch to ${name} mode`,
+        group: 'General',
+        keywords: [...keywords, 'mode', 'workspace'],
+        shortcut: modeShortcut(mode),
+        icon: <Icon size={16} aria-hidden="true" />,
+        disabledReason: current ? `Already in ${name}` : disabledReason,
+        run: () => handleWorkspaceMode(mode)
+      })
+    ),
     {
       // The overlay the ? key opens, under the words people search for it
       // by (I20: "help", "shortcuts" and "keyboard" found nothing).
@@ -43920,6 +44594,43 @@ export function App() {
               if (!current) return;
               void handleDuplicateProject(openProjectSummary(current));
             }
+          } satisfies PaletteCommand,
+          ...(projectShare
+            ? [
+                {
+                  id: 'project-share',
+                  // Signed out it leads to signing in, as the top bar's own
+                  // button does, and says so.
+                  label: session ? 'Share project…' : projectShare.label,
+                  group: 'File',
+                  icon: <UserPlus size={16} aria-hidden="true" />,
+                  run: projectShare.run
+                } satisfies PaletteCommand
+              ]
+            : []),
+          {
+            id: 'project-properties',
+            label: 'Project properties…',
+            group: 'File',
+            icon: <Info size={16} aria-hidden="true" />,
+            run: () => setProjectPropertiesOpen(true)
+          } satisfies PaletteCommand,
+          {
+            id: 'project-history-text',
+            label: 'History as text',
+            group: 'File',
+            icon: <HistoryIcon size={16} aria-hidden="true" />,
+            run: () => {
+              if (!historyText.open) historyText.toggle();
+            }
+          } satisfies PaletteCommand,
+          {
+            id: 'project-convert-units',
+            label: 'Convert stored units…',
+            group: 'File',
+            icon: <Ruler size={16} aria-hidden="true" />,
+            disabledReason: convertUnitsDisabledReason,
+            run: () => setConvertUnitsStored(doc.units)
           } satisfies PaletteCommand
         ]
       : []),
@@ -43942,6 +44653,13 @@ export function App() {
       shortcut: keymap.label('app-settings'),
       icon: <SettingsIcon size={16} aria-hidden="true" />,
       run: actionHandlers['app-settings']
+    },
+    {
+      id: 'app-about',
+      label: 'About OpenZCAD',
+      group: 'General',
+      icon: <Info size={16} aria-hidden="true" />,
+      run: () => setAboutOpen(true)
     },
     // The model panels and Comments by name (U12 slice 5): the compact
     // workspace has no rail, and a search for "history" found nothing. Each
@@ -43967,7 +44685,26 @@ export function App() {
           {
             id: 'panel-diagnostics',
             ...panelRow('diagnostics', ['warnings', 'errors', 'problems'])
-          }
+          },
+          {
+            // The swatch on the body's row in Objects, by the word for it.
+            id: 'body-color',
+            label: 'Body color…',
+            group: 'Edit',
+            icon: <PANEL_ICONS.bodies size={16} aria-hidden="true" />,
+            disabledReason:
+              !selectedBody || selectedBody.consumed
+                ? 'Select a result body first'
+                : null,
+            run: () => {
+              if (!selectedBody) return;
+              const swatch = `[data-body-color="${CSS.escape(selectedBody.bodyId)}"]`;
+              showModelPanel('bodies');
+              void loadModelPanels()
+                .then(() => focusInPanelWhenMounted(swatch, true))
+                .catch(() => undefined);
+            }
+          } satisfies PaletteCommand
         ]
       : []),
     // Draw's tools by name (U12): its 22 annotation tools and its three
@@ -44035,15 +44772,28 @@ export function App() {
               }) satisfies PaletteCommand
           )
         ]
-      : [])
+      : []),
+    // Last, so "open" and the like find the other commands first.
+    ...settingsCommandsFor({
+      assistant: cloudFunctionsEnabled,
+      encryption:
+        cloudFunctionsEnabled &&
+        Boolean(session) &&
+        (encryptedProjectOpen || loadAccountShapeHint().encryption)
+    }).map(({ id, label }): PaletteCommand => ({
+      id: settingsCommandId(id),
+      label: `Open settings: ${label}`,
+      group: 'Settings',
+      icon: <SettingsIcon size={16} aria-hidden="true" />,
+      run: () => openSettingsAt(id)
+    }))
   ]);
   // A planar face's menu offers this same command (#2101).
   const faceDxfCommand = paletteCommands.find(
     (command) => command.id === 'file-export-face-dxf'
   );
 
-  const directMode =
-    tool === 'sketch' || (tool === 'transform' && movePreview !== null);
+  const directMode = tool === 'sketch' || tool === 'transform';
   // The setting is the only gate on the assistant's presence: rendering nothing
   // also means no /api/assistant/status probe, since that fetch lives in the
   // rail's mount effect. A direct-manipulation mode only hides it — the panel
@@ -44058,6 +44808,8 @@ export function App() {
     appSettings.assistant.enabled &&
     (!modelingLocked || drawingMode);
   const assistantHidden = directMode;
+  assistantWouldShowRef.current =
+    (!modelingLocked || drawingMode) && !assistantHidden;
   const commandSession = commandSessionFor(interaction);
   const regionFormDistance =
     interaction.mode === 'region'
@@ -44139,8 +44891,10 @@ export function App() {
   // The column's header already names the sketch and carries Finish, so the
   // card would say the same thing twice over the viewport. Only the card is
   // dropped: the entity editor, keypad and rail render in the same branch
-  // and must stay.
-  const hideSketchToolCard = interaction.mode === 'sketch';
+  // and must stay. A region's Extrude is its bar's in the same way: one
+  // command, said once, with nothing in the corner over the model.
+  const hideToolCard =
+    interaction.mode === 'sketch' || interaction.mode === 'region';
 
   // View mode writes its own hints rather than filtering the build chain below.
   // Selecting a cylinder still arms the radius interaction even with its handle
@@ -44247,6 +45001,7 @@ export function App() {
     geometryReady: displayedGeometryComplete,
     drawingMode,
     drawingHasViews,
+    drawingViewPicked,
     readingHints,
     viewModeHint,
     panelModeHint: tweakMode || assembleMode ? panelModeHint : null,
@@ -44417,6 +45172,8 @@ export function App() {
         void handleUpdateSketchEntity(data);
       }}
       onDelete={handleDeleteSketchEntity}
+      onCopy={() => void handleSketchClipboardKey('c')}
+      onLength={startSmartDimension}
       onConvertToEdges={() => void handleConvertLegacySketchObject()}
       promotionSource={selectedPromotion?.sourceData.objectKind}
       onReleaseShapeConstraints={
@@ -44426,6 +45183,12 @@ export function App() {
       }
       onToggleConstruction={() => void handleToggleSketchConstruction()}
       selectionCount={sketchSelectedObjectIds(interaction.session).length}
+      selectionKinds={sketchSelectedObjectIds(interaction.session).flatMap(
+        (id) => {
+          const node = doc?.nodes[id as EntityId];
+          return node?.kind === 'sketch-object' ? [node.data.objectKind] : [];
+        }
+      )}
       selectionConstruction={sketchSelectionConstruction}
       composite={selectedComposite}
       onResizeComposite={(size, expressions) => {
@@ -44450,6 +45213,9 @@ export function App() {
     hint?: string
   ) => {
     if (kind === 'fillet' || sketchFilletPending) sketchFillet.reset();
+    // A second press puts the tool down, and the value it was still asking
+    // for with it; another tool taking its place does the same as it arms.
+    if (!kind && sketchEditValueOpen) cancelOpenKeypad();
     dispatchInteraction({ type: 'sketch-edit-tool', kind });
     if (kind === 'fillet') {
       setStatus('Pick the corners to round.');
@@ -44582,6 +45348,7 @@ export function App() {
         }
         canConstrain={Boolean(interaction.session.sketchId)}
         pendingEdit={interaction.session.pendingEdit}
+        valueTool={sketchEditValueOpen?.kind}
         modifyOptions={interaction.session.modifyOptions}
         onModifyOptions={(options) =>
           dispatchInteraction({ type: 'sketch-modify-options', options })
@@ -44734,7 +45501,6 @@ export function App() {
           onSelectAll={() => void handleSketchClipboardKey('a')}
           onCopy={() => void handleSketchClipboardKey('c')}
           onPaste={() => void handleSketchClipboardKey('v')}
-          onStageCovered={requestClearStage}
         />
       </ErrorBoundary>
     ) : null;
@@ -44909,6 +45675,7 @@ export function App() {
         : Promise.resolve(`Parameter ${name} does not exist.`);
     },
     parameterQuantitySuggestions,
+    parametersInUnits,
     onViewActivityLog: openActivityLog,
     refusalReproductionFor: (name, message) =>
       saveRefusalReproduction(
@@ -44963,21 +45730,23 @@ export function App() {
   // The sketch rail has no header: the sketch's name heads its palette
   // flyout and the status line says a sketch is open.
   const columnHeader = null;
-  // Finish closes the sketch card at its foot, where the eye ends up after
-  // the tools; every sketch edit is already committed, so there is nothing
-  // to discard.
-  const columnFooter = regularSketch ? (
-    <button
-      type="button"
-      className="workspace-column-finish"
-      title="Finish Sketch"
-      aria-label="Finish Sketch"
-      onClick={() => void finishSketchSession()}
-    >
-      <Check size={16} aria-hidden="true" />
-      <span className="workspace-column-finish-label">Finish Sketch</span>
-    </button>
-  ) : null;
+  // Over the stage's top: what is being sketched, where, and Finish, which
+  // was an unlabelled tick at the tools' foot in the active tool's colour.
+  // Every sketch edit is already committed, so there is nothing to discard.
+  const sketchHeading =
+    regularSketch && interaction.mode === 'sketch' ? (
+      <SketchHeading
+        name={interaction.session.sketchId ? editingSketchName : 'New sketch'}
+        place={
+          sketchOverviewPlane?.type === 'canonical'
+            ? `${PLANE_LABELS[sketchOverviewPlane.plane].split(' ')[0]}${sketchOverviewOffset ? ` at ${formatDocumentLength(doc, sketchOverviewOffset)}` : ''}`
+            : sketchOverviewPlane?.type === 'face'
+              ? 'On a face'
+              : null
+        }
+        onFinish={() => void finishSketchSession()}
+      />
+    ) : null;
   // Direct-mode strips (plane picking, direct extrude) keep floating over
   // the viewport; the column shows the palette so the tool can be changed.
   const columnTools =
@@ -44992,7 +45761,11 @@ export function App() {
             ? clearSelection
             : undefined
         }
-        activeTool={tool ?? inPlace.tool}
+        activeTool={
+          tool ??
+          inPlace.tool ??
+          (interaction.mode === 'region' ? 'extrude' : null)
+        }
         availability={shownAvailability}
         onLaunchTool={(nextTool) => {
           // The rail's suggestions lead with what the hand last reached for.
@@ -45069,9 +45842,12 @@ export function App() {
   // The command card the right lane shows, if any. Hoisted so the
   // modeling guide can yield to it on a phone (#1945).
   const commandCard = modelingLocked ? null : measurementDock ? (
-    measurementDock
+    // The compact sheet has a Measure page in every mode (`build.measure`).
+    compactShell && interaction.mode !== 'sketch' ? null : (
+      measurementDock
+    )
   ) : contextualToolCard ? (
-    hideSketchToolCard || calloutOperationModel ? null : (
+    hideToolCard || calloutOperationModel ? null : (
       <ToolCard
         model={contextualToolCard}
         selectAllEdges={
@@ -45093,17 +45869,6 @@ export function App() {
               }
             : undefined
         }
-        cancelableWhileValidating={interaction.mode === 'region'}
-        // A region's other profile tools, which take the same pick.
-        verbs={
-          interaction.mode === 'region' && tool === null
-            ? selectionCalloutVerbs({
-                kind: selectedProfiles.length > 1 ? 'regions' : 'region',
-                availability: shownAvailability
-              }).filter((verb) => verb.id !== 'tool:extrude')
-            : undefined
-        }
-        onVerb={(id) => launchTool(id.slice('tool:'.length) as ToolId)}
         onAction={handleSelectionAction}
         onEditCulprit={handleEditCulpritFeature}
         onViewDetails={openActivityLog}
@@ -45115,7 +45880,6 @@ export function App() {
         // Never up in sketch mode (the column header names the
         // sketch), so a close is always a clear.
         onClose={() => {
-          if (cancelPendingRegionExtrusion()) return;
           if (interaction.mode !== 'idle' && interaction.phase === 'dragging') {
             cancelDirectManipulationRef.current?.();
             if (interaction.mode === 'edges') {
@@ -45161,14 +45925,13 @@ export function App() {
   // command card and the inspector's tool or feature. A guide opened over
   // one card folds again for the next, even when one replaces the other in
   // a single update (Sketch's plane prompt to Measure).
-  const commandCardKey =
-    commandCard === null
+  const commandCardKey = measurementDock
+    ? 'measure'
+    : commandCard === null
       ? ''
-      : measurementDock
-        ? 'measure'
-        : contextualToolCard
-          ? `card:${interaction.mode}:${contextualToolCard.icon}`
-          : `prompt:${tool ?? 'profile'}`;
+      : contextualToolCard
+        ? `card:${interaction.mode}:${contextualToolCard.icon}`
+        : `prompt:${tool ?? 'profile'}`;
   const inspectorKey = inspectorActive
     ? (tool ?? modelingEditFeature?.id ?? 'inspector')
     : '';
@@ -45270,9 +46033,9 @@ export function App() {
   const commentsAccountAction = (() => {
     if (
       !commentsOpen ||
-      !compactShell ||
       !commentsUnavailableReason ||
       shareSession ||
+      !accountOffered ||
       isEncryptedProject(doc.projectId)
     ) {
       return null;
@@ -45282,11 +46045,9 @@ export function App() {
       !cloudFunctionsEnabled ||
       !projectSharingPreferenceEnabled
     ) {
-      return {
-        label:
-          !session && cloudFunctionsEnabled ? 'Sign in' : 'Account settings',
-        run: () => openSettingsAt('account')
-      };
+      return !session && cloudFunctionsEnabled
+        ? { label: 'Sign in', run: openSignIn }
+        : { label: 'Account settings', run: () => openSettingsAt('account') };
     }
     // The sharing dialog explains what will be saved before upload.
     if (!accountProjectListReached) return null;
@@ -45304,7 +46065,11 @@ export function App() {
             : null
         }
         error={commentsError}
-        unavailableReason={commentsUnavailableReason}
+        unavailableReason={
+          commentsUnavailableReason && !accountOffered && !shareSession
+            ? COMMENTS_NEED_ACCOUNT
+            : commentsUnavailableReason
+        }
         {...(commentsAccountAction && {
           unavailableAction: commentsAccountAction
         })}
@@ -45389,15 +46154,7 @@ export function App() {
           onProperties: shareSession
             ? null
             : () => setProjectPropertiesOpen(true),
-          // The top bar's own gates: never sharing from a share link.
-          share: projectSharingEntry({
-            sharingAvailable:
-              cloudFunctionsEnabled && projectSharingPreferenceEnabled,
-            shareSession,
-            signedIn: Boolean(session),
-            onOpenSharing: () => setSharingOpen(true),
-            onSignIn: () => openSettingsAt('account')
-          }),
+          share: projectShare,
           onComments: projectCommentsOffered(shareSession)
             ? openComments
             : null,
@@ -45407,10 +46164,7 @@ export function App() {
             onChange: (units) => void handleSetDisplayUnits(units),
             disabledReason: projectRenameDisabledReason,
             onConvertStored: () => setConvertUnitsStored(doc.units),
-            convertDisabledReason:
-              doc.units === 'm'
-                ? 'Projects stored in meters cannot be converted yet'
-                : editDisabledReason
+            convertDisabledReason: convertUnitsDisabledReason
           },
           exportIges: {
             disabledReason: exactExportStartReason,
@@ -45542,7 +46296,7 @@ export function App() {
           // the tray's pages, in place of the sidebar and the View bar.
           <LazyCompactAssembleTray
             animationExport={{
-              projectName: doc.name,
+              projectName: shownProjectName(doc.name),
               source: viewportImageRef
             }}
             measure={{
@@ -45579,11 +46333,11 @@ export function App() {
                 : {}),
               onInterferenceCheckStart: noteInterferenceCheck
             }}
-            onStageCovered={requestClearStage}
           />
         ) : viewMode ? (
           <LazyCompactModeTray
             mode="view"
+            player={{ projectId: doc.projectId, assembly: doc.assembly }}
             measure={{
               on: measuring,
               toggle: toggleMeasure,
@@ -45616,7 +46370,6 @@ export function App() {
                   }
                 : null
             }}
-            onStageCovered={requestClearStage}
           />
         ) : (
           <LazyCompactModeTray
@@ -45630,6 +46383,7 @@ export function App() {
             parameters={exposedParameters}
             parameterValues={parameterScope.scope}
             parameterMinimums={liveParameterMinimums}
+            parametersInUnits={parametersInUnits}
             modelError={parameterModelError}
             onPreviewParameter={handlePreviewParameter}
             onSetParameter={(name, expression) =>
@@ -45662,7 +46416,6 @@ export function App() {
             onExportStep={() => void handleExportStep()}
             onOpenMeshExport={openMeshExport}
             onViewActivityLog={openActivityLog}
-            onStageCovered={requestClearStage}
           />
         )}
       </ErrorBoundary>
@@ -45682,7 +46435,7 @@ export function App() {
       compact={
         compactShell
           ? {
-              projectName: doc.name,
+              projectName: shownProjectName(doc.name),
               saveState: presentedSaveState,
               workspaceMode: resolvedWorkspaceMode,
               modeLockedReason: (mode) =>
@@ -45701,7 +46454,9 @@ export function App() {
               canRedo: !viewMode && redoAvailable,
               onUndo: actionHandlers['edit-undo'],
               onRedo: actionHandlers['edit-redo'],
-              ...(viewerBodies.length > 0 ? { onFit: requestFit } : {}),
+              ...(viewerBodies.length > 0 || sketchViews.length > 0
+                ? { onFit: requestFit }
+                : {}),
               onHome: () => void handleGoHome(),
               onSearch: actionHandlers['command-palette'],
               onSettings: actionHandlers['app-settings'],
@@ -45710,10 +46465,19 @@ export function App() {
               searchOpen: paletteOpen,
               onCloseSearch: () => setPaletteOpen(false),
               // Rename opens the top bar's name field, which the compact
-              // header does not draw; the project sheet has its own.
+              // header does not draw; the project sheet has its own, and its
+              // own rows for the properties and the units. History has its
+              // text beside it.
               fileCommands: paletteCommands.filter(
                 (command) =>
-                  command.group === 'File' && command.id !== 'project-rename'
+                  command.group === 'File' &&
+                  ![
+                    'project-rename',
+                    'project-share',
+                    'project-properties',
+                    'project-history-text',
+                    'project-convert-units'
+                  ].includes(command.id)
               ),
               project: compactProjectSheet,
               selectionLabel:
@@ -45773,6 +46537,8 @@ export function App() {
                     />
                   ) : null,
                 onOpen: openCompactPanel,
+                editing:
+                  inPlaceEditing !== null || extrudeEditFeatureId !== null,
                 warningCount: modelingLocked ? 0 : diagnostics.length,
                 onStageCovered: requestClearStage
               },
@@ -45820,6 +46586,11 @@ export function App() {
                           )
                         }));
                         launchTool(nextTool);
+                      },
+                      measure: {
+                        on: measuring,
+                        toggle: toggleMeasure,
+                        dock: measurementDock
                       }
                     }
                   : null,
@@ -45831,12 +46602,13 @@ export function App() {
               commandOnStage:
                 interaction.mode === 'region' &&
                 commandCard !== null &&
-                !measurementDock
+                !measurementDock,
+              planePrompt: tool === 'sketch' && commandCard !== null
             }
           : null
       }
       projectId={doc.projectId}
-      projectName={doc.name}
+      projectName={shownProjectName(doc.name)}
       loadingReady={
         displayedGeometryComplete ||
         viewerBodies.length > 0 ||
@@ -45910,7 +46682,7 @@ export function App() {
           onDownloadArtifact={(artifact) =>
             void handleDownloadProjectArtifact(artifact)
           }
-          projectName={doc.name}
+          projectName={shownProjectName(doc.name)}
           units={documentDisplayUnits(doc)}
           displayUnits={{
             shown: documentDisplayUnits(doc),
@@ -45918,10 +46690,7 @@ export function App() {
             onChange: (units) => void handleSetDisplayUnits(units),
             disabledReason: projectRenameDisabledReason,
             onConvertStored: () => setConvertUnitsStored(doc.units),
-            convertDisabledReason:
-              doc.units === 'm'
-                ? 'Projects stored in meters cannot be converted yet'
-                : editDisabledReason
+            convertDisabledReason: convertUnitsDisabledReason
           }}
           canExport={
             exportBodyIds.length > 0 &&
@@ -45995,9 +46764,7 @@ export function App() {
                 }
               : null
           }
-          projectSharingEnabled={
-            cloudFunctionsEnabled && projectSharingPreferenceEnabled
-          }
+          projectSharingEnabled={sharingAvailable}
           workspaceMode={resolvedWorkspaceMode}
           canRenameProject={canRenameProject}
           buildModeDisabledReason={buildModeDisabledReason}
@@ -46037,7 +46804,10 @@ export function App() {
           {...(projectCommentsOffered(shareSession)
             ? { onOpenComments: openComments }
             : {})}
-          onSignIn={() => openSettingsAt('account')}
+          {...(shareSession
+            ? {}
+            : { onOpenProperties: () => setProjectPropertiesOpen(true) })}
+          onSignIn={openSignIn}
           onOpenSettings={openSettings}
           encryption={
             encryptedProjectOpen
@@ -46054,6 +46824,7 @@ export function App() {
       toolBar={
         drawingMode || compactModeTray ? null : modelingLocked ? (
           <ViewModeBar
+            {...(viewMode && shareSession ? {} : { history: historySteps })}
             settings={viewerSettings}
             projection={projection}
             measuring={measuring}
@@ -46098,6 +46869,7 @@ export function App() {
           <TweakPanel
             onPhoneSheetShown={requestClearStage}
             units={doc?.units}
+            parametersInUnits={parametersInUnits}
             modelError={parameterModelError}
             parameters={exposedParameters}
             parameterValues={parameterScope.scope}
@@ -46156,11 +46928,7 @@ export function App() {
             }}
           />
         ) : (
-          <WorkspaceColumn
-            header={columnHeader}
-            tools={columnTools}
-            footer={columnFooter}
-          />
+          <WorkspaceColumn header={columnHeader} tools={columnTools} />
         )
       }
       viewer={
@@ -46184,6 +46952,7 @@ export function App() {
             }
             view={viewportGeometry}
             assemblyOwnRowParts={componentRows.own}
+            assemblyAtRest={(viewMode || tweakMode) && !measuring}
             // #2365: the kept results were taken on the project's geometry;
             // none is drawn over a previewed version's.
             measurementAnnotations={viewportMeasurementAnnotations(
@@ -46540,6 +47309,7 @@ export function App() {
             }}
             sketchMode={modelingLocked ? null : sketchModeForViewer}
             sketchFillet={modelingLocked ? null : filletHud}
+            sketchEdit={modelingLocked ? null : sketchEditOverlay}
             sketchTextAnchorRef={sketchTextAnchorRef}
             onSketchCommit={handleSketchCommit}
             onSketchCommitComposite={handleSketchCommitComposite}
@@ -46947,6 +47717,14 @@ export function App() {
                 ? inPlaceFacePickSurfaces(inPlaceSpec, inPlace.options)
                 : null
             }
+            wholeBodyPick={
+              inPlace.active &&
+              inPlaceTakesWholeBodies(
+                inPlaceSpec,
+                inPlace.options,
+                inPlace.editing !== null
+              )
+            }
             facePickOverEdges={
               inPlace.active &&
               inPlaceFacesOverEdges(inPlaceSpec, inPlace.options)
@@ -46956,6 +47734,7 @@ export function App() {
                 ? heldFaceSetBody(heldFaces)
                 : null
             }
+            stageHeading={sketchHeading}
             modeOverlay={
               modelingLocked ? (
                 <>
@@ -46982,7 +47761,7 @@ export function App() {
                       }
                     />
                   )}
-                  {viewMode && (
+                  {viewMode && !compactModeTray && (
                     <AssemblyPlayer
                       projectId={doc.projectId}
                       assembly={doc.assembly}
@@ -46991,7 +47770,7 @@ export function App() {
                   {assembleMode && !compactModeTray && (
                     <MotionStudyTimelineSlot
                       animationExport={{
-                        projectName: doc.name,
+                        projectName: shownProjectName(doc.name),
                         source: viewportImageRef
                       }}
                       resetKey={doc.projectId}
@@ -47197,6 +47976,13 @@ export function App() {
                               : undefined
                           }
                         : {})}
+                      {...(keypad.kind === 'sketch-edit'
+                        ? {
+                            onEntryError: (error: string | null) => {
+                              if (error) setSketchEditTyped(null);
+                            }
+                          }
+                        : {})}
                       // A value the kernel checks as it is typed is Ready
                       // only once the value on screen has built.
                       {...(keypad.kind === 'edge' ||
@@ -47206,10 +47992,12 @@ export function App() {
                         : {})}
                       onUiStateChange={setKeypadUi}
                       onPreview={(value, raw) => {
-                        if (
-                          keypad.kind === 'sketch-dimension' ||
-                          keypad.kind === 'sketch-edit'
-                        ) {
+                        if (keypad.kind === 'sketch-dimension') return;
+                        if (keypad.kind === 'sketch-edit') {
+                          setSketchEditTyped({
+                            value,
+                            raw: raw ?? String(value)
+                          });
                           return;
                         }
                         if (keypad.kind === 'extrude') {
@@ -47346,7 +48134,7 @@ export function App() {
               ) : revertPill ? (
                 <button
                   type="button"
-                  className="revert-sketch-pill"
+                  className="revert-sketch-pill secondary"
                   onClick={() => {
                     const sketch = doc
                       ? listNodesByKind(doc, 'sketch').find(
@@ -47364,24 +48152,13 @@ export function App() {
                       // Every other way into a sketch says so; this one left
                       // whatever the last message was standing over a
                       // workspace that had just changed underneath it.
-                      setStatus(
-                        `Editing ${sketch.name} · Finish Sketch when done.`
-                      );
+                      setStatus(`Editing ${sketch.name}.`);
                     }
                   }}
                 >
                   <PenLine size={14} aria-hidden="true" />
-                  Edit Sketch
+                  Edit sketch
                 </button>
-              ) : movePreview ? (
-                // The Move panel anchors in the right lane (`command` below);
-                // its instruction stays over the model it describes.
-                <MoveInstruction
-                  units={doc.units}
-                  snap={moveSnap}
-                  hideRotation={movePreview.target === 'sketch'}
-                  liveSnapRef={moveSnapSetterRef}
-                />
               ) : null
             }
             projection={projection}
@@ -47530,7 +48307,9 @@ export function App() {
                 // nobody dares to fold away.
                 if (end === 'closed') {
                   setStatus(
-                    'Modeling guide closed. Help & keyboard shortcuts opens it again.'
+                    compactShell
+                      ? 'Guide closed. It is under More.'
+                      : 'Modeling guide closed. Help & keyboard shortcuts opens it again.'
                   );
                 }
               }}
@@ -47572,6 +48351,7 @@ export function App() {
             document={doc}
             editBlocked={editDisabledReason}
             onApply={applyPatch}
+            onAnnounce={announce}
           />
           <ToastHost toast={toast} onDismiss={dismissToast} />
         </ErrorBoundary>
@@ -47983,6 +48763,12 @@ export function App() {
             <AssistantPanel
               effectiveAssistant={accountSettings?.effectiveAssistant}
               signedIn={Boolean(session)}
+              signInOffered={signInAvailable}
+              onSignIn={
+                session || accountResolving || settingsSessionUnavailable
+                  ? null
+                  : openSignIn
+              }
               document={doc}
               selection={assistantSelection}
               drawingDigest={() =>
@@ -48070,6 +48856,7 @@ export function App() {
           <ErrorBoundary label="Drawings" resetKey={doc.projectId}>
             <Suspense fallback={<WorkspacePending />}>
               <LazyDrawingWorkspace
+                history={historySteps}
                 loadReferenceImage={loadReferenceImage}
                 document={doc}
                 bodies={doc.derived.bodyRepresentations}
@@ -48112,6 +48899,7 @@ export function App() {
                 pointerNavigation={appSettings.viewport.pointerNavigation}
                 onAssistantSource={handleDrawingAssistantSource}
                 onActiveSheetChange={setDrawingActiveSheetId}
+                onViewPickedChange={setDrawingViewPicked}
                 previewAnnotations={shownDrawingPreview}
                 onToolBridge={setDrawingTools}
                 readCameraPose={() => projectViewSnapshot()?.camera ?? null}
@@ -48193,7 +48981,7 @@ export function App() {
             // line is the entry's own.
             statusDetail={
               visibleStatus === statusEntry.text
-                ? statusEntry.detail
+                ? (statusEntry.why ?? statusEntry.detail)
                 : undefined
             }
             statusRefusal={
@@ -48223,6 +49011,7 @@ export function App() {
                 : null
             }
             tone={tone}
+            neutral={visibleStatus === status && statusEntry.neutral}
             // The plane chooser carries the Sketch tool's instruction too:
             // the toast under it said the same sentence a second time. The
             // status is still set, for the log and for assistive tech.
@@ -48232,7 +49021,8 @@ export function App() {
             // (preview check and re-check of #2546).
             muted={statusMuted({
               cardUp:
-                (contextualToolCard !== null && !hideSketchToolCard) ||
+                (contextualToolCard !== null &&
+                  interaction.mode !== 'sketch') ||
                 sketchPlaneCardShown,
               cardShowsError: Boolean(contextualToolCard?.error),
               entry: statusEntry
@@ -48397,8 +49187,10 @@ export function App() {
                       ? `Edit ${inPlace.editing.name}`
                       : inPlaceSpec.title
                   }
+                  operation={inPlaceSpec.title}
                   icon={inPlace.tool ? TOOL_META[inPlace.tool].icon : null}
                   hint={inPlace.hint}
+                  previewDetail={inPlace.previewDetail}
                   refusal={inPlace.refusal}
                   entryRefusals={inPlace.entryRefusals}
                   sessionId={inPlace.sessionId}
@@ -48408,6 +49200,7 @@ export function App() {
                   // U11: a kernel refusal says the input it is about; the
                   // last request that built stays on screen meanwhile.
                   refusalInput={inPlace.refusalInput}
+                  refusalShows={inPlaceRefusalShows}
                   refusalPick={inPlace.refusalPick}
                   notice={
                     inPlaceHiddenBySection && !savePreviewActive ? (
@@ -48476,6 +49269,7 @@ export function App() {
                           bodies: inPlace.slots.bodies,
                           name: (id) => representations[id]?.name,
                           remove: inPlace.pickBody,
+                          swap: inPlace.swapBodies,
                           labels: {
                             shown: !booleanLabelsHidden,
                             onToggle: () =>
@@ -48627,13 +49421,43 @@ export function App() {
                   {...(interaction.error && !regionExtrudeChecking
                     ? isStaleSelectionError(interaction.error)
                       ? { note: interaction.error.message }
-                      : { valueRefusal: interaction.error.message }
+                      : {
+                          valueRefusal: interaction.error.message,
+                          valueRefusalShows: previewDoc
+                            ? shownSizeLabel(
+                                lastValidPreview === null
+                                  ? null
+                                  : formatDocumentLength(doc, lastValidPreview)
+                              )
+                            : null
+                        }
                     : {})}
                   onRefusedValue={setExtrudeRefusedValue}
                   onShowFullModel={
                     extrudeHiddenBySection ? turnSectionViewOff : undefined
                   }
                   key={`extrude-${interaction.target.sketchId}`}
+                  // The other profile tools, which take the same pick.
+                  switches={
+                    tool === null
+                      ? selectionCalloutVerbs({
+                          kind:
+                            selectedProfiles.length > 1 ? 'regions' : 'region',
+                          availability: shownAvailability
+                        })
+                          .filter((verb) => verb.id !== 'tool:extrude')
+                          .map((verb) => ({
+                            id: verb.id,
+                            label: verb.label,
+                            disabledReason: verb.disabled
+                              ? (verb.title ?? 'Not available for this pick')
+                              : undefined
+                          }))
+                      : []
+                  }
+                  onSwitch={(id) =>
+                    launchTool(id.slice('tool:'.length) as ToolId)
+                  }
                   initial={{
                     name: 'Extrude',
                     sketchId: interaction.target.sketchId as SketchId,
@@ -48724,6 +49548,36 @@ export function App() {
                     cancelPanel();
                   }}
                 />
+              ) : movePicking && !modelingLocked && !measurementDock ? (
+                <InPlaceCommandBar
+                  title="Move"
+                  icon={TOOL_META.transform.icon}
+                  hint={
+                    viewerBodies.length > 0
+                      ? 'Pick a body to move'
+                      : 'Pick a sketch to move'
+                  }
+                  canFinish={false}
+                  // The bodies by name, for a pick without the pointer.
+                  options={
+                    viewerBodies.length === 0
+                      ? undefined
+                      : [
+                          {
+                            id: 'body',
+                            label: 'Body',
+                            value: '',
+                            choices: viewerBodies.map(({ bodyId }) => ({
+                              value: bodyId,
+                              label: representations[bodyId]?.name ?? bodyId
+                            }))
+                          }
+                        ]
+                  }
+                  onOption={(_id, bodyId) => moveTakesBody(bodyId)}
+                  onDone={() => undefined}
+                  onCancel={cancelMove}
+                />
               ) : movePreview &&
                 !modelingLocked &&
                 !measurementDock &&
@@ -48754,24 +49608,7 @@ export function App() {
                         }))
                   }
                   targetBodyId={movePreview.bodyId}
-                  onTargetBody={(bodyId) => {
-                    setSelectedBodyIds([bodyId as BodyId]);
-                    setMoveSnap(null);
-                    setMovePreview((current) =>
-                      current
-                        ? {
-                            ...current,
-                            bodyId,
-                            // Values are relative to the body's own centre, so
-                            // carrying them to a different body would apply a
-                            // move nobody asked for. So is a placed pivot.
-                            translation: { x: 0, y: 0, z: 0 },
-                            rotationDeg: { x: 0, y: 0, z: 0 },
-                            pivot: undefined
-                          }
-                        : current
-                    );
-                  }}
+                  onTargetBody={(bodyId) => retargetMove(bodyId as BodyId)}
                   values={{
                     translation: movePreview.translation,
                     rotationDeg: movePreview.rotationDeg
@@ -48876,11 +49713,10 @@ export function App() {
                     })
                   }
                   liveValuesRef={moveValuesSetterRef}
-                  liveSnapRef={moveSnapSetterRef}
                 />
               ) : null
             }
-            projectName={doc.name}
+            projectName={shownProjectName(doc.name)}
             featureCount={features.length}
             bodyCount={visibleCommittedBodyCount}
             previewActive={Boolean(
@@ -48915,6 +49751,9 @@ export function App() {
                 }
                 searchKey={commandPaletteKey}
                 askUnavailable={assistantActivity.unavailable}
+                assistantOpen={
+                  assistantAvailable && !assistantHidden && !assistantCollapsed
+                }
                 attachUnavailable={!assistantActivity.canAttach}
                 busy={assistantAvailable && assistantActivity.thinking}
                 unread={
@@ -48954,8 +49793,11 @@ export function App() {
               ? { statusTone: statusEntry.tone }
               : {})}
             workspace={workspaceModeLabel(resolvedWorkspaceMode)}
-            project={doc.name}
+            project={shownProjectName(doc.name)}
           />
+          {/* Over the stage, not the window: it stands clear of the right
+              dock, whose width is known here. */}
+          {compactShell ? null : commentsPanel}
         </>
       }
       overlays={
@@ -49102,15 +49944,21 @@ export function App() {
               onClose={() => setContextMenu(null)}
             />
           ) : null}
-          {compactShell ? null : commentsPanel}
-          {projectPropertiesOpen && compactShell && doc ? (
+          {aboutOpen ? (
+            <Suspense fallback={null}>
+              <LazyAboutDialog onClose={() => setAboutOpen(false)} />
+            </Suspense>
+          ) : null}
+          {projectPropertiesOpen && doc ? (
             <Suspense fallback={null}>
               <LazyProjectPropertiesDialog
                 project={openProjectSummary(doc)}
                 loadProperties={loadProperties}
                 accountStatus={
                   !session
-                    ? 'Sign in to check'
+                    ? signInAvailable
+                      ? 'Sign in to check'
+                      : 'This device only'
                     : cloudProjectIds.has(doc.projectId)
                       ? 'Saved to my account'
                       : accountProjectListReached
@@ -49147,7 +49995,7 @@ export function App() {
             doc && (
               <ProjectSharingDialog
                 projectId={doc.projectId}
-                projectName={doc.name}
+                projectName={shownProjectName(doc.name)}
                 configurations={doc.configurations?.rows ?? []}
                 drawingSheets={(doc.drawings?.sheets ?? []).map((sheet) => ({
                   id: sheet.sheetId,
@@ -49399,7 +50247,7 @@ export function App() {
           )}
           {namingSave && doc && (
             <SaveRevisionDialog
-              projectName={doc.name}
+              projectName={shownProjectName(doc.name)}
               destination={
                 sharedAccountProject || encryptedMemberProject
                   ? 'shared'

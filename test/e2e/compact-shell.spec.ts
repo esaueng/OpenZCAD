@@ -272,7 +272,8 @@ test.describe('the compact workspace frame', () => {
           header.querySelector('.compact-quick-search')?.remove();
           const alerts = document.createElement('div');
           alerts.className = 'compact-alerts';
-          header.insertBefore(alerts, pill);
+          // Beside the mode pill, in the header's own group of controls.
+          pill!.before(alerts);
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = 'compact-refusal-chip';
@@ -559,11 +560,14 @@ test.describe('the compact workspace frame', () => {
       await expectReachable(apply);
       await apply.click();
       await expect(keypad).toHaveCount(0);
-      await expect(options).toHaveAttribute('aria-expanded', 'true');
+      // The keypad took over from Options, so the sheet comes down to the
+      // tool's row and the new size is seen on the model; Options has it.
+      await expect(options).toHaveAttribute('aria-expanded', 'false');
+      await expect(sheet).toHaveAttribute('data-detent', 'peek');
+      await options.click();
       await expect(
         bar.getByRole('textbox', { name: 'Diameter', exact: true })
       ).toHaveValue('7');
-      await expect(sheet).toHaveAttribute('data-detent', 'full');
     }
   );
 
@@ -606,6 +610,14 @@ test.describe('the compact workspace frame', () => {
     await tabTo(page, undo, 'Shift+Tab');
     await expect(sheet).toHaveAttribute('data-detent', 'full');
     await page.keyboard.press('Enter');
+    // The Undo ran: the stage's Redo, hidden under the full sheet, can now
+    // take it back, and is there to press once the sheet is lowered.
+    await expect(
+      page.locator('.compact-history button[aria-label="Redo"]')
+    ).toBeEnabled();
+    await page
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .click();
     await expect(
       page.getByRole('button', { name: 'Redo', exact: true })
     ).toBeEnabled();
@@ -694,10 +706,10 @@ test.describe('the compact workspace frame', () => {
     await page.keyboard.press('Enter');
     await expect(more).toHaveAttribute('aria-expanded', 'true');
     await expect(status).not.toContainText('Sketch 01 started.');
-    await expect(status).toContainText('Enter finishes');
+    await expect(status).toContainText('tap the first point to close');
     await page.keyboard.press('Escape');
     await expect(more).toHaveAttribute('aria-expanded', 'false');
-    await expect(status).toContainText('Enter finishes');
+    await expect(status).toContainText('tap the first point to close');
 
     // Focus on nothing in particular, Enter still finishes it through the
     // points placed.
@@ -775,16 +787,20 @@ test.describe('the compact workspace frame', () => {
     await grabber.focus();
     await grabber.press('End');
     await expect(sheet).toHaveAttribute('data-detent', 'full');
-    await sheet.getByRole('button', { name: 'File', exact: true }).click();
-    await expect(sheet.getByRole('heading', { name: 'File' })).toBeVisible();
+    const row = sheet.getByRole('button', {
+      name: 'Project & file',
+      exact: true
+    });
+    await row.click();
+    await expect(
+      sheet.getByRole('heading', { name: 'Project & file' })
+    ).toBeVisible();
     const action = sheet.getByRole('button', { name: /Export STEP/ }).first();
     await action.focus();
     await page.keyboard.press('Escape');
     await expect(sheet.getByRole('heading', { name: 'More' })).toBeVisible();
-    // Not dropped on the body: back on the row that opened File.
-    await expect(
-      sheet.getByRole('button', { name: 'File', exact: true })
-    ).toBeFocused();
+    // Not dropped on the body: back on the row that opened the page.
+    await expect(row).toBeFocused();
   });
 
   test('marks the document compact for portalled dialogs, and unmarks it for Full', async ({
@@ -832,6 +848,22 @@ test.describe('the compact workspace frame', () => {
     }
     // Draw's sheet takes the stage; Build gives it back.
     await expect(page.locator('.stage-takeover')).toHaveCount(0);
+
+    // The largest text zooms the narrowest phone to 320px: the menu, wider
+    // than the room left of its pill, ran off the screen's left edge.
+    for (const width of [320, 339, 340]) {
+      await page.setViewportSize({ width, height: 568 });
+      await compactModePill(page).click();
+      const menu = compactModeMenu(page);
+      await expect(menu).toBeVisible();
+      await expect
+        .poll(async () => {
+          const box = (await menu.boundingBox())!;
+          return box.x >= 0 && box.x + box.width <= width;
+        })
+        .toBe(true);
+      await page.keyboard.press('Escape');
+    }
   });
 
   test('switching the layout back to Full restores the regular workspace untouched', async ({

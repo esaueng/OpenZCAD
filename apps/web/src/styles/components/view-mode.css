@@ -113,23 +113,6 @@
   gap: 0;
 }
 
-.tweak-panel-heading {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-right: var(--sp-2);
-  border-bottom: var(--border-thin);
-  background: var(--color-surface);
-}
-
-.tweak-panel-heading .sidebar-label {
-  border-bottom: 0;
-  flex: 1;
-}
-
 .tweak-panel-intro {
   margin: 10px 12px 2px;
   font-size: var(--fs-xs);
@@ -165,10 +148,6 @@
   scroll-margin-block: 8px;
 }
 
-.parameter-feedback .activity-log-link {
-  padding-inline: 0;
-}
-
 /* Tweak shows neither the curation toggle nor delete: the row gives both
    slots back to the name and the expression. */
 .tweak-panel .param-row {
@@ -196,16 +175,35 @@
 
 .param-readable-name > span {
   white-space: normal;
-  overflow-wrap: anywhere;
+  /* Between words, then with a hyphen; `anywhere` split "Thickness" as
+     "Thicknes / s" with room to spare on the next line. */
+  overflow-wrap: break-word;
+  hyphens: auto;
   line-height: var(--lh-normal);
 }
 
-.tweak-panel .param-row:has(> .param-value:empty) {
+/* Units or worked-out values beside the fields take one column down the
+   whole list, so every field ends in one line; with none, no column. */
+.tweak-panel .param-list:has(.param-value:not(:empty)) .param-row {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr) minmax(
+      3ch,
+      max-content
+    );
+}
+
+.tweak-panel .param-list:not(:has(.param-value:not(:empty))) .param-row {
   grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr);
 }
 
-.tweak-panel .param-value:empty {
+.tweak-panel
+  .param-list:not(:has(.param-value:not(:empty)))
+  .param-value:empty {
   display: none;
+}
+
+.tweak-panel .param-value {
+  min-width: 3ch;
+  justify-content: flex-start;
 }
 
 .param-name-button .param-readable-name {
@@ -220,12 +218,6 @@
 .tweak-panel .param-row input {
   height: 34px;
   font-size: var(--fs-sm);
-}
-
-.tweak-model-units {
-  display: block;
-  margin-top: 6px;
-  color: var(--color-text);
 }
 
 /* Read, not edited: in Tweak the gloss is prose under the control, and it is
@@ -279,6 +271,13 @@
   border-radius: var(--radius-md);
 }
 
+/* Undo and redo, then how the model is looked at: as in Build's viewer bar,
+   the groups take no box of their own and a hairline parts them. A roomy
+   stage makes each an island instead (quiet-stage.css). */
+.view-mode-group {
+  display: contents;
+}
+
 .view-mode-button {
   min-width: 30px;
   min-height: 28px;
@@ -296,7 +295,12 @@
   cursor: pointer;
 }
 
-.view-mode-button:hover:not(.active) {
+.view-mode-button[aria-disabled='true'] {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+.view-mode-button:hover:not(.active, [aria-disabled='true']) {
   color: var(--color-text);
   background: var(--color-surface-hover);
 }
@@ -341,14 +345,10 @@
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 2px;
-  padding: 4px;
-  background: var(--color-surface);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
 }
 
 .view-mode-views-panel button {
-  min-width: 66px;
+  min-width: 88px;
   min-height: 26px;
   padding: 0 8px;
   color: var(--color-text-muted);
@@ -365,11 +365,11 @@
   background: var(--color-surface-hover);
 }
 
-/* A view's key rides its tile, after the name. */
+/* A view's key at its tile's end, so names and keys each keep a column. */
 .view-mode-views-panel button:has(kbd) {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
   gap: 5px;
 }
 
@@ -403,30 +403,6 @@
   border-radius: var(--radius-md);
 }
 
-.view-mode-rail-head {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 7px 6px 7px 10px;
-  border-bottom: var(--border-thin);
-}
-
-.view-mode-rail-head h2 {
-  margin: 0;
-  color: var(--color-text-subtle);
-  font-family: var(--font-ui);
-  font-size: var(--fs-mini);
-  font-weight: var(--fw-medium);
-  letter-spacing: var(--ls-eyebrow);
-  text-transform: var(--tt-eyebrow);
-}
-
-.view-mode-rail-count {
-  color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-}
-
 .view-mode-rail-list {
   min-height: 0;
   overflow-y: auto;
@@ -441,6 +417,8 @@
 }
 
 .view-mode-rail-row {
+  --row-surface: var(--color-surface);
+  position: relative;
   display: flex;
   align-items: center;
   gap: 1px;
@@ -448,10 +426,12 @@
 }
 
 .view-mode-rail-row:not(.selected):hover {
-  background: var(--color-surface-hover);
+  --row-surface: var(--color-surface-hover);
+  background: var(--row-surface);
 }
 
 .view-mode-rail-row.selected {
+  --row-surface: var(--color-accent);
   color: var(--color-on-accent);
   background: var(--color-accent);
 }
@@ -493,6 +473,37 @@
   white-space: nowrap;
 }
 
+/* Over the row's end rather than in it: at rest they are not shown, and the
+   room kept for them cut names the list had width for. In play they fade the
+   name out beneath them. */
+.view-mode-rail-actions {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 1px;
+}
+
+@media (hover: hover) {
+  [data-rail-flyouts] .view-mode-rail-actions {
+    position: absolute;
+    inset: 0 0 0 auto;
+    align-items: center;
+    padding-left: 20px;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  [data-rail-flyouts] .view-mode-rail-action {
+    pointer-events: auto;
+  }
+
+  [data-rail-flyouts]
+    .view-mode-rail-row:is(:hover, .selected, .hidden-body)
+    > .view-mode-rail-actions,
+  [data-rail-flyouts] .view-mode-rail-actions:focus-within {
+    background: linear-gradient(to right, transparent, var(--row-surface) 20px);
+  }
+}
+
 .view-mode-rail-action {
   flex: 0 0 auto;
   width: 24px;
@@ -516,6 +527,14 @@
 .view-mode-rail-action:focus-visible,
 .view-mode-rail-action.is-hidden {
   opacity: 1;
+}
+
+/* Touch: nothing hovers, so they show at rest (sidebar.css's row-controls
+   note). A tap on the row used to bring them up by leaving :hover behind. */
+@media (hover: none) {
+  .view-mode-rail-action {
+    opacity: 1;
+  }
 }
 
 .view-mode-rail-action:hover {
@@ -698,7 +717,7 @@
   color: var(--color-surface);
   background: var(--color-accent);
   border-radius: 50%;
-  font-size: 10px;
+  font-size: var(--fs-tab);
   font-weight: var(--fw-bold);
 }
 
@@ -762,21 +781,25 @@
   font-size: var(--fs-mini);
 }
 
+/* Rows as every other list draws them: the names on the figure's own edge,
+   the chosen one's fill reaching past it. */
 .measurement-readings {
   display: grid;
-  margin-top: 6px;
+  gap: 1px;
+  margin: 6px -6px 0;
 }
 
 .measurement-readings button {
   min-height: 26px;
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 3px 6px;
   color: var(--color-text-muted);
   background: none;
   border: 0;
-  border-top: var(--border-thin);
+  border-radius: var(--radius-md);
   font: inherit;
   font-size: var(--fs-xs);
   text-align: left;
@@ -894,11 +917,6 @@
   min-width: 0;
   height: 28px;
   min-height: 28px;
-  padding: 3px 6px;
-  color: var(--color-text);
-  background: var(--color-surface-2);
-  border: var(--border-thin);
-  border-radius: var(--radius-sm);
   font: inherit;
   font-size: var(--fs-xs);
 }
@@ -1093,6 +1111,7 @@
   display: flex;
   gap: 2px;
   padding: 2px;
+  color: var(--color-text-subtle);
   background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-md);
@@ -1117,7 +1136,7 @@
   display: grid;
   place-items: center;
   padding: 0;
-  color: var(--color-text-subtle);
+  color: inherit;
   background: none;
   border: 0;
   border-radius: var(--radius-sm);
@@ -1205,11 +1224,23 @@
   opacity: 1;
 }
 
-/* Icons alone carry the modes once the bar needs their room for the project
-   name: the labelled switch is 384px, the icons 163px. It goes with the
-   action row's labels (responsive.css), so the bar is either all words or
-   all glyphs. The tooltip still names each mode. */
-@media (max-width: 959px) {
+/* A narrower bar (an iPad held upright) drops the modes' icons before their
+   names: five glyphs with no words had 300px of empty bar beside them. The
+   labelled switch is 404px, the words alone about 300, the icons 228 under a
+   finger and 163 under a mouse. */
+@media (min-width: 721px) and (max-width: 1023px) {
+  .topbar:not([data-label-room='glyph']) .mode-switch-option {
+    padding-inline: 9px;
+  }
+
+  .topbar:not([data-label-room='glyph']) .mode-switch-option > svg {
+    display: none;
+  }
+}
+
+/* Icons alone carry the modes below that, down to the phone bar that puts
+   the labels under them (quiet-stage.css). The tooltip still names each. */
+@media (max-width: 720px) {
   .mode-switch-option {
     padding-inline: 9px;
   }
@@ -1220,9 +1251,9 @@
 }
 
 /* Wider, the same holds for a project name too long to show beside the
-   labelled switch (TopBar.tsx measures it). Only there: the phone bar puts
-   the labels back under the icons (quiet-stage.css). */
-@media (min-width: 960px) {
+   names (TopBar.tsx measures it), with the action row's labels gone too
+   (responsive.css). */
+@media (min-width: 721px) {
   .topbar[data-label-room='glyph'] .mode-switch-option {
     padding-inline: 9px;
   }
@@ -1280,7 +1311,7 @@
   z-index: calc(var(--z-viewer-overlay) + 1);
   padding: 2px 7px;
   color: var(--color-viewport-text);
-  background: rgba(16, 19, 22, 0.82);
+  background: color-mix(in srgb, var(--hud-bg) 82%, transparent);
   border: 1px solid var(--color-viewport-border);
   border-radius: var(--radius-sm);
   font-family: var(--font-mono);

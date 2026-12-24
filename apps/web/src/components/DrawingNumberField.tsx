@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { convertLength, type UnitSystem } from '@openzcad/shared';
+import { readTypedNumber } from '../lib/typedNumber';
+import { NumberInput } from './forms/NumberInput';
+import { useTypedRefusal } from './typedRefusal';
 
 /**
  * A model length's field in Draw (a section's cut, its steps, a detail's
@@ -42,12 +45,12 @@ export function drawingFieldText(
 
 /**
  * A number the drawing properties edit. It commits only what was typed: a
- * focus change alone commits nothing, a blank or unreadable entry is
- * dropped, the text it shows typed back commits nothing, any other typed
- * value commits unless it is the stored value (even when it rounds to the
- * text shown), and once committed — accepted or refused — the field shows
- * the stored value again, so it never reads as a value the document
- * refused.
+ * focus change alone commits nothing, a blank entry is dropped, one that
+ * cannot be read stays with its reason, the text it shows typed back commits
+ * nothing, any other typed value commits unless it is the stored value (even
+ * when it rounds to the text shown), and once committed — accepted or
+ * refused — the field shows the stored value again, so it never reads as a
+ * value the document refused.
  *
  * A field is bound to what it edits: key it by that (a view's id), so
  * selecting another view makes a new field. A value typed and not yet
@@ -90,6 +93,7 @@ export function DrawingNumberField(props: {
   // field goes (after its last render, before any blur).
   const pending = useRef<string | null>(null);
   const latest = useRef(props);
+  const refusal = useTypedRefusal();
   useLayoutEffect(() => {
     latest.current = props;
   });
@@ -100,6 +104,11 @@ export function DrawingNumberField(props: {
   const commit = () => {
     const text = pending.current;
     if (text === null) return;
+    const typed = text.trim() === '' ? null : readTypedNumber(text);
+    if (typed && !typed.ok) {
+      refusal.refuse(typed.reason);
+      return;
+    }
     setDraft(null);
     commitTyped(text, latest.current);
   };
@@ -120,18 +129,27 @@ export function DrawingNumberField(props: {
   return (
     <label className="drawing-field">
       <span>{props.label}</span>
-      <input
-        type="number"
+      <NumberInput
+        {...refusal.inputProps}
+        // Its name alone: the label holds the reason too, while one shows.
+        aria-label={props.label}
         step={props.step ?? 0.5}
         value={draft ?? resting}
         disabled={props.disabled}
-        onChange={(event) => setDraft(event.target.value)}
+        onText={(text) => {
+          refusal.refuse(null);
+          setDraft(text);
+        }}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === 'Enter') commit();
-          if (event.key === 'Escape') setDraft(null);
+          if (event.key === 'Escape') {
+            refusal.refuse(null);
+            setDraft(null);
+          }
         }}
       />
+      {refusal.note}
     </label>
   );
 }
@@ -159,8 +177,9 @@ function commitTyped(
     props.trim ?? false
   );
   if (typed === resting) return;
-  const value = Number(typed);
-  if (!Number.isFinite(value)) return;
+  const reading = readTypedNumber(typed);
+  if (!reading.ok) return;
+  const { value } = reading;
   const stored = scale === 1 ? value : value / scale;
   // Any other value commits unless it is the stored value itself, even
   // when it reads like the rounded text shown (0 typed over 0.04 shown as

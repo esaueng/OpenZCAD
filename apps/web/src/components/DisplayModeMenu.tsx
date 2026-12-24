@@ -145,7 +145,7 @@ export function DisplayModeMenu({
       </Tooltip>
       {open && (
         <div
-          className={`${rail ? 'rail-views-panel' : 'view-mode-views-panel'} display-menu`}
+          className={`${rail ? 'rail-views-panel' : 'view-mode-views-panel'} oz-popover oz-menu display-menu`}
           data-rail-flyout=""
           id={panelId}
           role="group"

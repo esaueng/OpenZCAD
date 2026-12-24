@@ -45,8 +45,7 @@
   min-width: 0;
   flex: 1;
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
+  font-size: var(--fs-xs);
   text-align: right;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -71,6 +70,8 @@
      themes; it stays on the hover fill and border below. */
   color: var(--color-error-text);
   border: 1px solid transparent;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
 }
 
 .danger-ghost:hover:not(:disabled) {
@@ -116,11 +117,6 @@
   border-radius: var(--radius-md);
 }
 
-.settings-search:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
-}
-
 .settings-search input {
   min-width: 0;
   flex: 1;
@@ -131,6 +127,8 @@
 }
 
 .settings-nav nav {
+  /* It scrolls, and each row fills it: a ring outside a row lost both ends. */
+  --focus-ring-inset: -2px;
   min-height: 0;
   display: grid;
   align-content: start;
@@ -140,12 +138,12 @@
 
 .settings-nav nav button {
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr);
   align-items: center;
   gap: var(--sp-2);
-  padding: 5px var(--sp-2);
+  padding: 0 var(--sp-2);
   font-size: var(--fs-base);
   color: var(--color-text-muted);
   border: 1px solid transparent;
@@ -159,15 +157,23 @@
   border-color: var(--color-border);
 }
 
-/* Selected: a soft accent tint with no outline or rail. */
 .settings-nav nav button.active {
   color: var(--color-on-accent);
   background: var(--color-accent);
   border-color: var(--color-accent);
 }
 
-.settings-nav nav button > svg {
-  color: var(--color-accent);
+/* What a search found in the section above it, one press from its row. */
+.settings-nav nav button.settings-nav-match {
+  min-height: 26px;
+  display: block;
+  /* Under the section's label, past its icon column. */
+  padding: 3px var(--sp-2) 3px calc(20px + var(--sp-2) * 2);
+  font-size: var(--fs-sm);
+}
+
+.settings-nav nav button.settings-nav-match span {
+  display: block;
 }
 
 /* The sidebar's group labels: quiet captions over each run of sections, and a
@@ -239,7 +245,9 @@
   /* A page long enough to scroll would otherwise lose the scrollbar's width
      and shift its centred column sideways against the pages that do not. */
   scrollbar-gutter: stable;
-  padding: var(--sp-5) var(--settings-inline) 64px;
+  /* Also how far a bar inside sticks past it, to the scroller's edge. */
+  --settings-top: var(--sp-5);
+  padding: var(--settings-top) var(--settings-inline) 64px;
 }
 
 /* Every page starts at the same left edge, beside the sections, whichever
@@ -331,6 +339,15 @@
   gap: var(--sp-4);
   padding: 10px var(--sp-4);
   border-bottom: var(--border-thin);
+}
+
+/* The row a search found, for as long as the search stands. */
+:is(.setting-row, [data-keymap-command]) {
+  transition: background-color var(--dur-base) var(--ease-out);
+}
+
+:is(.setting-row, [data-keymap-command])[data-found] {
+  background: var(--color-accent-dim);
 }
 
 /* The download's progress and what it left out, under its rows. */
@@ -438,6 +455,8 @@
 
 /* Rarely needed groups, folded under one line at the foot of a page. */
 .settings-more > summary {
+  display: flex;
+  align-items: center;
   width: fit-content;
   padding-inline: var(--sp-1);
   color: var(--color-text-muted);
@@ -485,25 +504,6 @@
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
   line-height: var(--lh-tight);
-}
-
-/* Long copy one click away, so a row stays one line of hint. */
-.setting-details {
-  margin-top: 2px;
-  color: var(--color-text-muted);
-  font-size: var(--fs-sm);
-}
-
-.setting-details summary {
-  width: fit-content;
-  color: var(--color-accent);
-  cursor: pointer;
-}
-
-.setting-details > div {
-  max-width: 62ch;
-  margin-top: var(--sp-1);
-  line-height: var(--lh-normal);
 }
 
 /* The analytics disclosure: three short lists under plain headings, so
@@ -618,13 +618,9 @@
   margin-top: -2px;
 }
 
-/* ── Switch ──
-   Off is a grey track with the knob left, on a solid accent one with the
-   knob right: the state reads from colour and position both. */
+/* ── Switch: .oz-switch (primitives.css) after a hidden checkbox ── */
 .settings-toggle {
   position: relative;
-  width: 40px;
-  height: 22px;
   flex: none;
   display: inline-flex;
 }
@@ -643,74 +639,13 @@
   cursor: pointer;
 }
 
-.settings-toggle span {
-  width: 40px;
-  height: 22px;
-  display: block;
-  background: color-mix(
-    in srgb,
-    var(--color-text-subtle) 55%,
-    var(--color-surface)
-  );
-  border: 1px solid transparent;
-  border-radius: 999px;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out);
-}
-
-.settings-toggle span::after {
-  content: '';
-  width: 16px;
-  height: 16px;
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  background: #fff;
-  border-radius: 50%;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  transition:
-    transform var(--dur-fast) var(--ease-out),
-    background-color var(--dur-fast) var(--ease-out);
-}
-
-.settings-toggle input:hover:not(:disabled, :checked) + span {
-  background: color-mix(
-    in srgb,
-    var(--color-text-subtle) 70%,
-    var(--color-surface)
-  );
-}
-
-.settings-toggle input:checked + span {
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.settings-toggle input:checked + span::after {
-  transform: translateX(18px);
-}
-
-.settings-toggle input:focus-visible + span {
-  /* Two pixels, as the app-wide ring in tokens.css: one is under the
-     perimeter WCAG 2.2 asks for. */
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-/* A disabled switch or field must not read as live; 0.45 matches
-   button:disabled. The switch's own checkbox stays invisible: its track is
-   what dims. */
+/* A disabled switch or field must not read as live. */
 .settings-toggle:has(input:disabled) {
   cursor: not-allowed;
 }
 
-.settings-toggle input:disabled + span,
 .settings-page :is(input:not([type='checkbox']), select, textarea):disabled {
-  opacity: 0.45;
-}
-
-.settings-page :is(input:not([type='checkbox']), select, textarea):disabled {
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 
@@ -728,7 +663,8 @@
 
 .settings-segmented label {
   position: relative;
-  display: inline-flex;
+  display: flex;
+  min-width: 0;
 }
 
 .settings-segmented input {
@@ -741,13 +677,18 @@
   cursor: pointer;
 }
 
+/* As wide as its column, so the chosen fill is the whole segment wherever a
+   layout shares the row out. */
 .settings-segmented span {
+  box-sizing: border-box;
+  width: 100%;
   min-width: 36px;
   min-height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0 10px;
+  text-align: center;
   font-size: var(--fs-sm);
 }
 
@@ -760,8 +701,8 @@
   color: var(--color-text-muted);
   background: var(--color-surface-2);
   border-radius: 999px;
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -988,6 +929,10 @@
   cursor: pointer;
 }
 
+.settings-auth-policy {
+  color: var(--color-accent-hi);
+}
+
 .settings-auth-link:hover:not(:disabled) {
   color: var(--color-text);
   text-decoration: underline;
@@ -995,7 +940,7 @@
 }
 
 .settings-auth-link:disabled {
-  opacity: 0.55;
+  opacity: var(--opacity-disabled);
   cursor: default;
 }
 
@@ -1256,14 +1201,55 @@
   min-width: 0;
 }
 
+/* The card clips its corners without becoming a scroller of its own, so the
+   filter can stay in reach over 90 commands. */
+.settings-card:has(> .keymap-editor) {
+  overflow: clip;
+}
+
 .keymap-editor-bar {
+  position: sticky;
+  top: calc(-1 * var(--settings-top));
+  z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-3);
+  gap: var(--sp-2) var(--sp-3);
   padding: 10px var(--sp-4);
+  background: var(--color-surface);
   border-bottom: var(--border-thin);
+}
+
+.keymap-filter {
+  flex: 1 1 200px;
+  max-width: 300px;
+  min-width: 0;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-inline: var(--sp-2);
+  color: var(--color-text-subtle);
+  background: var(--color-bg);
+  border: var(--border-thin);
+  border-radius: var(--radius-md);
+}
+
+.keymap-filter input {
+  min-width: 0;
+  flex: 1;
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.keymap-empty {
+  margin: 0;
+  padding: var(--sp-4);
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
 }
 
 .keymap-editor-bar > button {
@@ -1272,7 +1258,7 @@
 }
 
 .keymap-editor-bar p {
-  margin: 0;
+  margin: 0 0 0 auto;
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
 }
@@ -1284,8 +1270,8 @@
 }
 
 .keymap-chip .icon-button {
-  width: 32px;
-  height: 32px;
+  width: 26px;
+  height: 26px;
 }
 
 @media (pointer: coarse) {
@@ -1301,6 +1287,15 @@
 
 .keymap-editor .settings-control-groups {
   grid-template-columns: repeat(auto-fit, minmax(min(600px, 100%), 1fr));
+}
+
+/* One rhythm down the list, a key bound or not. */
+.keymap-editor .settings-control-row {
+  min-height: 40px;
+  box-sizing: border-box;
+  /* The found row's tint runs the card's width. */
+  margin-inline: calc(-1 * var(--sp-4));
+  padding: 4px var(--sp-4);
 }
 
 .keymap-editor .keymap-actions {
@@ -1360,7 +1355,26 @@
 }
 
 .keymap-refusal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--sp-2);
+}
+
+.keymap-editor .settings-control-row .keymap-refusal small {
   color: var(--color-warning);
+}
+
+.keymap-refusal button {
+  padding: 2px 4px;
+  color: var(--color-accent);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-mini);
+  font-weight: var(--fw-semibold);
+}
+
+.keymap-refusal button:hover {
+  background: var(--color-accent-dim);
 }
 
 .keymap-actions {
@@ -1399,7 +1413,8 @@
   }
 
   .settings-content {
-    padding: var(--sp-4) var(--settings-inline);
+    --settings-top: var(--sp-4);
+    padding: var(--settings-top) var(--settings-inline);
   }
 
   .setting-row {
@@ -1407,9 +1422,12 @@
     gap: var(--sp-2);
   }
 
-  /* A switch stays at the end of its row however narrow: it is small, and a
-     switch below its label reads as belonging to the next row. */
-  .setting-row:has(> .setting-control > .settings-toggle:only-child),
+  /* A switch or a number stays at the end of its row however narrow: it is
+     small, and one below its label reads as belonging to the next row. */
+  .setting-row:has(
+    > .setting-control
+      > :is(.settings-toggle, .settings-number-setting):only-child
+  ),
   .setting-row.compact {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -1418,7 +1436,15 @@
     justify-content: flex-start;
   }
 
-  .setting-row:has(> .setting-control > .settings-toggle:only-child)
+  /* No box of its own at rest, so its words start where the row's do. */
+  .setting-control > .danger-ghost:first-child {
+    margin-left: -10px;
+  }
+
+  .setting-row:has(
+      > .setting-control
+        > :is(.settings-toggle, .settings-number-setting):only-child
+    )
     > .setting-control,
   .setting-row.compact > .setting-control {
     justify-content: flex-end;
@@ -1458,11 +1484,8 @@
   }
 
   .settings-segmented span {
-    width: 100%;
-    box-sizing: border-box;
     padding-inline: 6px;
     line-height: 1.15;
-    text-align: center;
     white-space: normal;
   }
 
@@ -1499,7 +1522,8 @@
     padding: var(--sp-1) 2px;
   }
 
-  .settings-nav-group {
+  .settings-nav-group,
+  .settings-nav nav button.settings-nav-match {
     display: none;
   }
 
@@ -1535,7 +1559,8 @@
   }
 
   .settings-content {
-    padding: var(--sp-3) var(--settings-inline);
+    --settings-top: var(--sp-3);
+    padding: var(--settings-top) var(--settings-inline);
   }
 
   /* Build identifiers can be wider than their labels. Compact readouts need
@@ -1588,26 +1613,14 @@
   }
 
   .setting-control select,
-  .setting-control input:not([type='checkbox'], [type='radio']) {
+  .setting-control
+    input:not([type='checkbox'], [type='radio'], .settings-number) {
     width: 100%;
     min-width: 0;
   }
 
-  .settings-unit-input,
-  .settings-number-setting {
-    width: 100%;
-  }
-
-  .settings-number-setting {
-    justify-items: start;
-  }
-
   .settings-number-clamped {
-    text-align: left;
-  }
-
-  .settings-unit-input input {
-    flex: 1;
+    max-width: 18ch;
   }
 }
 
@@ -1662,7 +1675,7 @@
   align-items: center;
   margin: 0;
   color: var(--color-text);
-  font-size: 18px;
+  font-size: var(--fs-lg);
   font-weight: var(--fw-medium);
   letter-spacing: -0.01em;
 }
@@ -1787,11 +1800,6 @@
   border-radius: var(--radius-md);
 }
 
-.activity-log-search:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px var(--color-accent-dim);
-}
-
 .activity-log-search input {
   min-width: 0;
   flex: 1;
@@ -1814,16 +1822,11 @@
   gap: 6px;
   padding: 3px 9px;
   color: var(--color-text-muted);
-  background: transparent;
+  background: var(--color-surface);
   border: var(--border-thin);
   border-radius: 999px;
   font-size: var(--fs-xs);
   white-space: nowrap;
-}
-
-.activity-log-chip:not([aria-pressed='true']):hover {
-  color: var(--color-text);
-  background: var(--color-surface-2);
 }
 
 .activity-log-chip[aria-pressed='true'] {
@@ -1858,7 +1861,6 @@
 
 .activity-log-chip-count {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1872,8 +1874,8 @@
 .activity-log-count,
 .activity-log-feedback {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
 }
 
 .activity-log-feedback {
@@ -1896,7 +1898,7 @@
   color: var(--color-text-muted);
   background: var(--color-surface);
   border: var(--border-thin);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
 }
 
 .activity-log-list {
@@ -1908,7 +1910,7 @@
   list-style: none;
   background: var(--color-surface);
   border: var(--border-thin);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-lg);
 }
 
 .activity-log-list:empty {
@@ -1917,7 +1919,8 @@
 
 .activity-log-entry {
   display: grid;
-  grid-template-columns: 8px 104px minmax(0, 1fr);
+  /* As wide as this locale's clock prints it. */
+  grid-template-columns: 8px max-content minmax(0, 1fr);
   align-items: start;
   gap: 10px;
   padding: 8px var(--sp-3);
@@ -1988,9 +1991,53 @@
   font-size: var(--fs-mini);
 }
 
+@media (pointer: coarse) {
+  .activity-log-search,
+  .keymap-filter {
+    min-height: 40px;
+  }
+
+  .activity-log-bar .secondary {
+    min-height: 36px;
+  }
+
+  .activity-log-chip {
+    min-height: 32px;
+  }
+}
+
 @media (max-width: 580px) {
   .activity-log-entry {
     grid-template-columns: 8px minmax(0, 1fr);
+  }
+
+  /* The order beside the count, then the actions in one even row; wrapped,
+     Clear stood alone under the rest. */
+  .activity-log-bar {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .activity-log-bar .settings-button-row {
+    display: contents;
+  }
+
+  .activity-log-count {
+    grid-column: 1 / 3;
+  }
+
+  .activity-log-feedback {
+    order: 1;
+    grid-column: 1 / -1;
+  }
+
+  /* Empty, it holds no row of its own. */
+  .activity-log-feedback:empty {
+    margin-top: calc(-1 * var(--sp-2));
+  }
+
+  .keymap-filter {
+    max-width: none;
   }
 
   .activity-log-entry time {
@@ -2008,6 +2055,18 @@
   color: var(--color-error-text);
   font-size: var(--fs-xs);
   line-height: 1.4;
+}
+
+.settings-field-error.has-glyph {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: var(--fs-sm);
+}
+
+.settings-field-error.has-glyph > svg {
+  flex: none;
+  margin-top: 2px;
 }
 
 /* The 3D mouse's Reverse row: one chip per cap direction, pressed is

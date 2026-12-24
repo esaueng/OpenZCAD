@@ -169,9 +169,23 @@ describe('compact section controls', () => {
     fireEvent.blur(input);
     fireEvent.change(input, { target: { value: '' } });
     fireEvent.blur(input);
-    expect(input).toHaveValue(-2.125);
+    expect(input).toHaveValue('-2.125');
     expect(onOffset).not.toHaveBeenCalled();
     expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  it('cuts at a typed 2,5, and keeps an entry it cannot read with the reason', () => {
+    const { onOffset, onCommit } = setup();
+    const input = screen.getByLabelText('Cut position');
+    fireEvent.change(input, { target: { value: '2,5' } });
+    fireEvent.blur(input);
+    expect(onOffset).toHaveBeenCalledWith(2.5);
+    expect(onCommit).toHaveBeenCalledWith(2.5);
+    fireEvent.change(input, { target: { value: '1,234' } });
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(input).toHaveValue('1,234');
+    expect(input).toHaveAccessibleDescription(/1\.234 or 1234/);
   });
 
   it('cancels a numeric edit on Escape and commits one on Enter', () => {
@@ -180,7 +194,7 @@ describe('compact section controls', () => {
     input.focus();
     fireEvent.change(input, { target: { value: '8' } });
     fireEvent.keyDown(input, { key: 'Escape' });
-    expect(input).toHaveValue(-2.125);
+    expect(input).toHaveValue('-2.125');
     expect(onOffset).not.toHaveBeenCalled();
     input.focus();
     fireEvent.change(input, { target: { value: '9' } });
@@ -331,7 +345,7 @@ describe('I03: a rescaled cut position', () => {
       />
     );
     const field = screen.getByLabelText('Cut position');
-    expect(field).toHaveValue(0.5);
+    expect(field).toHaveValue('0.5');
     expect(
       screen
         .getByLabelText('Section plane offset')

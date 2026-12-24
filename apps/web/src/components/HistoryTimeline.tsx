@@ -88,7 +88,7 @@ import {
   type BlockedFailure,
   type HistoryFailureTier
 } from '../lib/featureRepair';
-import { featureValueSummary } from '../lib/featureSummary';
+import { featureRowValue, featureValueSummary } from '../lib/featureSummary';
 import { featureKindLabel } from '../lib/model';
 import {
   chamferGlyph,
@@ -222,6 +222,10 @@ export function featureIcon(feature: FeatureNode): ReactNode {
       return ownEntry(KIND_ICONS, feature.featureKind) ?? OTHER_FEATURE_ICON;
   }
 }
+
+/** A size or a count (80 × 40, r3, Ø8, +6 mm) takes the figures' face; words
+ * (Whole model, a body's name) keep the interface's. */
+const MEASURED = /^[rRØ⌀±+−-]?\s?[\d.]/;
 
 // Only like operations next to one another can share a disclosure. A
 // rebuild, insertion or reorder must never hide an unfamiliar step under
@@ -637,6 +641,8 @@ interface HistoryRowProps {
   delay: number;
   /** The value summary. Never replaced by a status: that has its own slot. */
   value: string;
+  /** The value whole, for the tooltip: a boolean's row names one operand. */
+  valueWhole: string;
   status: HistoryRowStatus;
   /** The first failure this row's failure or build follows from, or null. */
   failureRoot: string | null;
@@ -754,6 +760,7 @@ const HistoryRow = memo(function HistoryRow({
   windowed,
   delay,
   value,
+  valueWhole,
   status,
   failureRoot,
   blockedBy,
@@ -955,7 +962,7 @@ const HistoryRow = memo(function HistoryRow({
               // The value beside the name can be cut short in a narrow
               // panel, and fades for the row's actions on hover: the
               // tooltip carries it whole, and the status with its cause.
-              title={`${feature.name} — ${featureKindLabel(feature.data)}${value ? ` (${value})` : ''}${consumed ? ', combined into a later feature' : ''}${statusNote(status, failureRoot, blockedBy)}, click to edit`}
+              title={`${feature.name} — ${featureKindLabel(feature.data)}${valueWhole ? ` (${valueWhole})` : ''}${consumed ? ', combined into a later feature' : ''}${statusNote(status, failureRoot, blockedBy)}, click to edit`}
             >
               <span className="feature-name">
                 {markedName(feature.name, needle)}
@@ -1024,7 +1031,11 @@ const HistoryRow = memo(function HistoryRow({
             )}
           {expanded && (
             <span className="history-row-tail">
-              <span className="history-row-value mono">{value}</span>
+              <span
+                className={`history-row-value${MEASURED.test(value) ? ' mono' : ''}`}
+              >
+                {value}
+              </span>
               {statusGlyph(status)}
             </span>
           )}
@@ -1134,12 +1145,19 @@ export function placeTimeline(list: HTMLElement) {
     properties.set('--spine-height', `${center(lastRow) - firstCenter}px`);
     const endRow = rows.find((row) => Number(row.dataset.historyIndex) === end);
     if (endRow) {
-      const boundary = endRow.offsetTop + endRow.offsetHeight;
+      // At the end the knob has the list's own foot to stand in, clear of
+      // the last row; the line runs on to it. Its room is the list's bottom
+      // padding, which is a finger's under a finger (touch-targets.css).
+      const foot = Number.parseFloat(getComputedStyle(list).paddingBottom) / 2;
+      const boundary =
+        endRow.offsetTop +
+        endRow.offsetHeight +
+        (end === last && foot > 0 ? foot : 0);
       properties.set('--handle-y', `${boundary}px`);
-      properties.set(
-        '--fill-height',
-        `${(end === last ? center(endRow) : boundary) - firstCenter}px`
-      );
+      const reach =
+        (end === last && !(foot > 0) ? center(endRow) : boundary) - firstCenter;
+      properties.set('--fill-height', `${reach}px`);
+      if (end === last) properties.set('--spine-height', `${reach}px`);
     }
     const selected = rows.find((row) => row.classList.contains('selected'));
     if (selected) {
@@ -2236,61 +2254,63 @@ export function HistoryTimeline({
         // A div, not a label: the Related button sits inside, and a wrapping
         // label folds its own text into the button's name.
         <div className="history-find">
-          <Search size={12} aria-hidden="true" />
-          <input
-            type="search"
-            // The field appears on request, so it takes the keyboard with it.
-            autoFocus
-            value={query}
-            placeholder="Find a step"
-            aria-label="Find a step"
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                onCloseFind();
-              } else if (event.key === 'ArrowDown') {
-                event.preventDefault();
-                listRef.current
-                  ?.querySelector<HTMLElement>('.feature-row-main')
-                  ?.focus();
-              }
-            }}
-          />
-          {filtering && (
-            <small className="history-find-count mono">
-              {visible.length} of {features.length}
-            </small>
+          <div className="history-find-field">
+            <Search size={12} aria-hidden="true" />
+            <input
+              type="search"
+              // The field appears on request, so it takes the keyboard with it.
+              autoFocus
+              value={query}
+              placeholder="Find a step"
+              aria-label="Find a step"
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onCloseFind();
+                } else if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  listRef.current
+                    ?.querySelector<HTMLElement>('.feature-row-main')
+                    ?.focus();
+                }
+              }}
+            />
+            {filtering && (
+              <small className="history-find-count mono">
+                {visible.length} of {features.length}
+              </small>
+            )}
+          </div>
+          {/* A filter that could not narrow anything is not offered: nothing
+            is selected to relate to, or nothing needs repair. */}
+          {(relatedFeatureIds || problemCount > 0) && (
+            <div className="history-find-filters">
+              {relatedFeatureIds && (
+                <button
+                  type="button"
+                  className="history-find-related"
+                  aria-pressed={related !== null}
+                  title="Show only steps this depends on, or that depend on it"
+                  onClick={() => setRelatedOnly((on) => !on)}
+                >
+                  Related
+                </button>
+              )}
+              {problemCount > 0 && (
+                <button
+                  type="button"
+                  className="history-find-problems"
+                  aria-pressed={problems}
+                  title="Show only steps that need repair, and what they affect"
+                  onClick={() => setProblemsOnly((on) => !on)}
+                >
+                  Problems
+                </button>
+              )}
+            </div>
           )}
-          <button
-            type="button"
-            className="history-find-related"
-            aria-pressed={related !== null}
-            disabled={!relatedFeatureIds}
-            title={
-              relatedFeatureIds
-                ? 'Show only steps this depends on, or that depend on it'
-                : 'Select a step or a body to show its related steps'
-            }
-            onClick={() => setRelatedOnly((on) => !on)}
-          >
-            Related
-          </button>
-          <button
-            type="button"
-            className="history-find-problems"
-            aria-pressed={problems}
-            disabled={problemCount === 0}
-            title={
-              problemCount > 0
-                ? 'Show only steps that need repair, and what they affect'
-                : 'No step needs repair'
-            }
-            onClick={() => setProblemsOnly((on) => !on)}
-          >
-            Problems
-          </button>
         </div>
       )}
       {batchIds.length > 0 && (
@@ -2446,7 +2466,14 @@ export function HistoryTimeline({
                 windowed={visible.length > WINDOWED_ROW_THRESHOLD}
                 className={`feature-row${sketchId ? ' is-sketch' : ''}${selected ? ' selected' : ''}${inBatch ? ' in-batch' : ''}${consumed ? ' consumed' : ''}${hidden ? ' hidden-body' : ''}${manual ? ' suppressed' : ''}${paused ? ' paused' : ''}${failed ? ' failed' : ''}${editing ? ' is-editing' : ''}${dragFeatureId === feature.featureId ? ' is-dragging' : ''}${dropFeatureId === feature.featureId ? ' is-drop-target' : ''}${featureArrivals.has(feature.id) ? ' is-arrival' : ''}`}
                 delay={delay}
-                value={summaries[index] ?? ''}
+                value={
+                  featureRowValue(
+                    feature,
+                    summaries[index] ?? null,
+                    (bodyId) => representations[bodyId]?.name
+                  ) ?? ''
+                }
+                valueWhole={summaries[index] ?? ''}
                 status={shownStatus}
                 failureRoot={failureRoot}
                 blockedBy={blocked ? blockedByLabel(blocked) : null}
@@ -2483,7 +2510,7 @@ export function HistoryTimeline({
         )}
         {features.length > 0 && !filtering && handleFeature && (
           <div
-            className={`history-handle${draggingHandle ? ' is-dragging' : ''}${reorderBusy ? ' is-busy' : ''}`}
+            className={`history-handle${end === last ? ' is-at-end' : ''}${draggingHandle ? ' is-dragging' : ''}${reorderBusy ? ' is-busy' : ''}`}
             role="slider"
             tabIndex={0}
             aria-label="End of history"

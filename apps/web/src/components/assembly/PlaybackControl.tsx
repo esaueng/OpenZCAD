@@ -12,7 +12,7 @@ export interface PlaybackControlProps {
 
 /**
  * How motion plays, set the same way everywhere it can be set (review I57):
- * a joint's details, Set up motion and a study's timeline all show one
+ * a joint's details, Make it move and a study's timeline all show one
  * "Playback" select (once, loop, back and forth) and, where a sweep has a
  * duration, one "Speed" select with the same named speeds.
  */

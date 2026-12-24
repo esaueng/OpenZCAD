@@ -414,7 +414,7 @@ describe('selectionCalloutVerbs', () => {
       })[1]
     ).toMatchObject({
       disabled: false,
-      title: 'Sketch text on this face, centred where you picked it'
+      title: 'Sketch text on this face, centered where you picked it'
     });
     // A face a rebuild cannot find again: Text says, as Sketch does, that
     // its sketch lands on a fixed plane.
@@ -428,7 +428,7 @@ describe('selectionCalloutVerbs', () => {
     )!;
     expect(unstableSketch.title).toBe(UNSTABLE_FACE_SKETCH_REASON);
     expect(unstable.find((verb) => verb.id === 'text-on-face')?.title).toBe(
-      `Sketch text on this face, centred where you picked it. ${UNSTABLE_FACE_SKETCH_REASON}`
+      `Sketch text on this face, centered where you picked it. ${UNSTABLE_FACE_SKETCH_REASON}`
     );
     // Not on a face no sketch can lie on.
     for (const faceSurface of ['cylindrical', 'conical', 'other'] as const) {
@@ -773,7 +773,7 @@ describe('renderSelectionCallout', () => {
           detail: 'BRep_API: command not done',
           culprit: { featureId: 'f-1', featureName: 'Fillet 1' }
         },
-        keepLastValidLabel: 'Keep 2.5 mm'
+        keepLastValidLabel: 'Use 2.5 mm'
       });
       renderSelectionCallout(
         element,
@@ -794,7 +794,7 @@ describe('renderSelectionCallout', () => {
       ];
       expect(recovery.map((button) => button.textContent)).toEqual([
         'Edit Fillet 1',
-        'Keep 2.5 mm',
+        'Use 2.5 mm',
         'View details'
       ]);
       recovery[0]?.click();

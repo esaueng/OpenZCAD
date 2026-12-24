@@ -114,7 +114,7 @@ test(
     // The hint rides above the dragged card, which would cover it on the
     // target, and clear of the pointer.
     const hint = card(page, names[0]!).locator('.start-tile-merge-hint');
-    await expect(hint).toHaveText('Release to make a folder');
+    await expect(hint).toHaveText('Release to group');
     await expect(
       card(page, names[2]!).locator('.start-tile-merge-hint')
     ).toHaveCount(0);
@@ -166,7 +166,7 @@ test('the folder hint stays inside the shelf over the first row', async ({
     steps: 12
   });
   const hint = card(page, names[0]!).locator('.start-tile-merge-hint');
-  await expect(hint).toHaveText('Release to make a folder');
+  await expect(hint).toHaveText('Release to group');
   const shelf = (await page.locator('.start-body').boundingBox())!;
   const hintBox = (await hint.boundingBox())!;
   expect(hintBox.y).toBeGreaterThanOrEqual(shelf.y);
@@ -545,7 +545,7 @@ test.describe('with a pinned part', () => {
       page.getByRole('button', { name: `Unpin ${names[2]}`, exact: true })
     ).toBeAttached();
     await expect(
-      page.getByText(`Pinned ${names[2]}.`, { exact: true })
+      page.locator('.toast').getByText(`Pinned ${names[2]}.`, { exact: true })
     ).toBeVisible();
     const pinnedGrid = page.locator('[data-tile-group="pinned"]');
     await expect(pinnedGrid.locator('.start-tile-name')).toHaveText([

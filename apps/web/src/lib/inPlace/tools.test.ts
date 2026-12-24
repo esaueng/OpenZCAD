@@ -37,6 +37,7 @@ import {
   inPlaceFaceMode,
   inPlaceFacePickSurfaces,
   inPlaceFacesOverEdges,
+  inPlaceTakesWholeBodies,
   takesFeatureFaces,
   toggledPatternSkip,
   patternCopyChip,
@@ -824,10 +825,10 @@ describe('face tools build the card state', () => {
         .find((handle) => handle.valueId === 'teeth')?.kind
     ).toBe('chip');
     expect(spec.hint(slots, options)).toBe(
-      'Drag the teeth arrow to add teeth, or the face width · tap a chip to type'
+      'Drag the teeth arrow to add teeth, or the face width · click a chip to type'
     );
     expect(spec.hint(slots, { gearType: 'rack' })).toBe(
-      'Drag the face width · tap a chip to type'
+      'Drag the face width · click a chip to type'
     );
   });
 
@@ -2018,7 +2019,19 @@ describe('body tools', () => {
     const spec = IN_PLACE_TOOL_SPECS.subtract;
     expect(spec.ready({ ...EMPTY, bodies: [BODY] })).toBe(false);
     const slots = { ...EMPTY, bodies: [BODY, OTHER] };
-    expect(spec.hint(slots)).toContain('2 bodies · Keep originals: None');
+    // Who is cut from whom, by name; a count while a body has none.
+    const named = {
+      ...CTX,
+      bodyName: (id: string) => ({ body_a: 'Block', body_b: 'Peg' })[id]
+    };
+    expect(spec.hint(slots, {}, named)).toBe('Cut Peg from Block · pick more');
+    expect(IN_PLACE_TOOL_SPECS.union.hint(slots, {}, named)).toBe(
+      'Join Block and Peg · pick more'
+    );
+    expect(IN_PLACE_TOOL_SPECS.intersect.hint(slots, {}, named)).toBe(
+      'Keep what Block and Peg share · pick more'
+    );
+    expect(spec.hint(slots)).toBe('2 bodies · pick more');
     for (const [value, label] of [
       ['target', 'Base body'],
       ['tools', 'Tool bodies'],
@@ -2375,6 +2388,21 @@ describe('M02 feature patterns and skipped copies', () => {
       })
     ).toBe(false);
     expect(inPlaceFacesOverEdges(null, {})).toBe(false);
+  });
+
+  it('lights whole bodies only for a command whose every click takes one', () => {
+    const whole = (id: keyof typeof IN_PLACE_TOOL_SPECS) =>
+      inPlaceTakesWholeBodies(IN_PLACE_TOOL_SPECS[id], {});
+    expect(whole('subtract')).toBe(true);
+    expect(whole('union')).toBe(true);
+    // A mirror stands on a face, a pattern runs along an edge or turns about
+    // a bore, and Hole and Fillet take no bodies at all.
+    expect(whole('mirror')).toBe(false);
+    expect(whole('linear-pattern')).toBe(false);
+    expect(whole('circular-pattern')).toBe(false);
+    expect(whole('hole')).toBe(false);
+    expect(whole('fillet')).toBe(false);
+    expect(inPlaceTakesWholeBodies(null, {})).toBe(false);
   });
 
   it('repeats the picked feature on its body, once however many faces name it', () => {
@@ -3141,7 +3169,7 @@ describe('M02 feature patterns and skipped copies', () => {
     const options = { axis: 'x', extent: 'total' };
     const numbers = { count: 3, total: 40 };
     expect(spec.hint(slots, options, CTX)).toBe(
-      'Drag the last copy · tap a copy to skip it'
+      'Drag the last copy · click a copy to skip it'
     );
     expect(spec.request(slots, numbers, options, CTX, numbers)).toEqual({
       tool: 'pattern',

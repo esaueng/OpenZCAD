@@ -506,22 +506,32 @@ export class SelectionManager {
    * of one wall keeps its film. Their x-ray passes cross-fade, which is why
    * there are two slots: the one being left keeps its geometry until its
    * pass has faded out, then releases it and detaches from the body.
+   *
+   * A whole-body pick films every face the body has: what the click takes is
+   * the body, and the emissive lift alone was too faint to say so.
    */
   setHoverFace(selection: TopologySelection | null) {
-    const body =
-      selection?.kind === 'face' && selection.topologyId
+    const faceId = selection?.kind === 'face' ? selection.topologyId : null;
+    const wholeBody = selection?.kind === 'body';
+    const topology =
+      selection && (faceId || wholeBody)
         ? this.options
             .bodies()
             .find((candidate) => candidate.bodyId === selection.bodyId)
+            ?.topology
         : undefined;
-    const faces =
-      selection?.kind === 'face' && selection.topologyId && body?.topology
-        ? wholeFaceFrom(body.topology, selection.topologyId)
-        : [];
-    const key =
-      selection?.kind === 'face' && selection.topologyId
-        ? `${selection.bodyId}:${faces[0]?.topologyId ?? selection.topologyId}`
-        : null;
+    const faces = !topology
+      ? []
+      : faceId
+        ? wholeFaceFrom(topology, faceId)
+        : topology.faces;
+    const key = !selection
+      ? null
+      : faceId
+        ? `${selection.bodyId}:${faces[0]?.topologyId ?? faceId}`
+        : wholeBody
+          ? `${selection.bodyId}:body`
+          : null;
     if (this.hoverFaceKey === key) {
       return;
     }
@@ -530,7 +540,7 @@ export class SelectionManager {
     outgoingSlot?.retire();
     this.activeHoverFaceSlot = null;
     this.options.requestRender();
-    if (!key || selection?.kind !== 'face') {
+    if (!key || !selection) {
       return;
     }
     const object = this.options.objectsByBodyId.get(selection.bodyId);
@@ -652,9 +662,9 @@ export class SelectionManager {
 
   /**
    * Applies every preselection effect for what is under the pointer: the
-   * region fill, the topology edge, the face film, the cursor, and — only for
-   * whole-body picks, which are imported meshes without face topology — a
-   * body-wide emissive lift.
+   * region fill, the topology edge, the face film, the cursor, and, only for
+   * whole-body picks, a body-wide emissive lift (all an imported mesh without
+   * face topology can show).
    *
    * An edge lights what a single click on it picks (`wholeEdgeFrom`): every
    * piece of the curve it was cut from, never the longer smooth run a double
