@@ -154,6 +154,42 @@ describe('workspace resume', () => {
     unmount();
   });
 
+  it('sends nothing by itself after a saved version was over the view', async () => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = state;
+    const { unmount } = renderHook(() =>
+      useWorkspaceResume({ ...options(), getState: () => shown })
+    );
+    await act(async () => {});
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    // Pressed in the preview, which then goes without another press.
+    shown = null;
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    shown = { ...state, projection: 'perspective' };
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it('stops waiting for a view as the page is left', async () => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = null;
+    const { unmount } = renderHook(() =>
+      useWorkspaceResume({ ...options(), getState: () => shown })
+    );
+    await act(async () => {});
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(() => window.dispatchEvent(new Event('pagehide')));
+    // Back through the browser's history, the same page goes on.
+    shown = state;
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('does not promote an idle session when the page is closed or reloaded', async () => {
     vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
     const { unmount } = renderHook(() => useWorkspaceResume(options()));

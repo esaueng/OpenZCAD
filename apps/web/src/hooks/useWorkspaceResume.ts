@@ -57,6 +57,8 @@ export function useWorkspaceResume(options: Options) {
     let disposed = false;
     let interacted = false;
     let dirty = false;
+    /** The project has had a view to send since it was opened. */
+    let viewed = false;
     let awaitingDecision = false;
     let sequence = 0;
     let pending: {
@@ -130,16 +132,21 @@ export function useWorkspaceResume(options: Options) {
           void flush();
       }
     };
-    const save = () => {
+    const save = (leaving = false) => {
       if (!eligible() || !interacted || awaitingDecision || !dirty) return;
       const shown = latest.current.getState();
       if (!shown) {
         // No view yet: a project just opened, its model still building. Given
         // up here, what was done meanwhile went up only with the next press.
-        clearTimeout(timer);
-        timer = setTimeout(save, SETTLE_MS);
+        // One that had a view has a saved version over it, and what is
+        // pressed there is not the project's to send once that is gone.
+        if (!viewed && !leaving) {
+          clearTimeout(timer);
+          timer = setTimeout(save, SETTLE_MS);
+        }
         return;
       }
+      viewed = true;
       const state = parseWorkspaceResumeState(shown);
       if (!state) return;
       dirty = false;
@@ -185,7 +192,7 @@ export function useWorkspaceResume(options: Options) {
     };
     const leave = () => {
       clearTimeout(timer);
-      save();
+      save(true);
     };
     capture.current = () => {
       if (!awaitingDecision) {
