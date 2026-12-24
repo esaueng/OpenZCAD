@@ -17,7 +17,10 @@ interface Options {
   userId: string | null;
   documentVersion: number;
   synced: boolean;
+  /** The project's view, or null while it has none to send. */
   getState(): WorkspaceResumeState | null;
+  /** Whether it has none because a saved version is previewed over it. */
+  suspended(): boolean;
   applyState(state: WorkspaceResumeState): void;
   resetView(): void;
 }
@@ -57,8 +60,6 @@ export function useWorkspaceResume(options: Options) {
     let disposed = false;
     let interacted = false;
     let dirty = false;
-    /** The project has had a view to send since it was opened. */
-    let viewed = false;
     let awaitingDecision = false;
     let sequence = 0;
     let pending: {
@@ -136,17 +137,17 @@ export function useWorkspaceResume(options: Options) {
       if (!eligible() || !interacted || awaitingDecision || !dirty) return;
       const shown = latest.current.getState();
       if (!shown) {
-        // No view yet: a project just opened, its model still building. Given
-        // up here, what was done meanwhile went up only with the next press.
-        // One that had a view has a saved version over it, and what is
-        // pressed there is not the project's to send once that is gone.
-        if (!viewed && !leaving) {
+        // No view yet: the project just opened, or went back to its default
+        // view, and its model is still building. Given up here, what was done
+        // meanwhile went up only with the next press. Under a saved version
+        // there is no wait: what is pressed there is not the project's to
+        // send once that is gone.
+        if (!leaving && !latest.current.suspended()) {
           clearTimeout(timer);
           timer = setTimeout(save, SETTLE_MS);
         }
         return;
       }
-      viewed = true;
       const state = parseWorkspaceResumeState(shown);
       if (!state) return;
       dirty = false;
@@ -184,11 +185,7 @@ export function useWorkspaceResume(options: Options) {
       void flush();
     };
     const activity = () => {
-      if (!eligible()) return;
-      // Read at the press, not only when the view goes up: the press that
-      // opens a saved version has it over the view by then.
-      viewed ||= latest.current.getState() !== null;
-      if (awaitingDecision) return;
+      if (!eligible() || awaitingDecision) return;
       interacted = true;
       dirty = true;
       clearTimeout(timer);

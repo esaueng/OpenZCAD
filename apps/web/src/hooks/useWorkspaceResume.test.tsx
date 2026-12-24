@@ -37,7 +37,8 @@ const options = () => ({
   userId: 'user_a',
   documentVersion: 2,
   synced: true,
-  getState: () => state,
+  suspended: () => false,
+  getState: () => state as WorkspaceResumeState | null,
   applyState: vi.fn(),
   resetView: vi.fn()
 });
@@ -158,7 +159,11 @@ describe('workspace resume', () => {
     vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
     let shown: WorkspaceResumeState | null = state;
     const { unmount } = renderHook(() =>
-      useWorkspaceResume({ ...options(), getState: () => shown })
+      useWorkspaceResume({
+        ...options(),
+        suspended: () => shown === null,
+        getState: () => shown
+      })
     );
     await act(async () => {});
     await act(() => window.dispatchEvent(new Event('pointerup')));
@@ -174,15 +179,21 @@ describe('workspace resume', () => {
     unmount();
   });
 
-  it('sends nothing by itself when a saved version came over a view not yet sent', async () => {
+  it.each([
+    ['was opened by the first press', state],
+    ['was already up at the first release', null]
+  ])('sends nothing by itself after a saved version %s', async (_, first) => {
     vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
-    let shown: WorkspaceResumeState | null = state;
+    let shown: WorkspaceResumeState | null = first;
     const { unmount } = renderHook(() =>
-      useWorkspaceResume({ ...options(), getState: () => shown })
+      useWorkspaceResume({
+        ...options(),
+        suspended: () => shown === null,
+        getState: () => shown
+      })
     );
     await act(async () => {});
-    // The first press opens the preview, before the view has gone up.
-    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(() => window.dispatchEvent(new Event('keyup')));
     shown = null;
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     await act(() => window.dispatchEvent(new Event('pointerup')));
@@ -195,6 +206,32 @@ describe('workspace resume', () => {
     await act(() => window.dispatchEvent(new Event('pointerup')));
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it('sends the default view chosen over another device once it is framed', async () => {
+    let shown: WorkspaceResumeState | null = state;
+    const { result, unmount } = renderHook(() =>
+      useWorkspaceResume({
+        ...options(),
+        getState: () => shown,
+        resetView: () => {
+          shown = null;
+        }
+      })
+    );
+    await act(async () => {});
+    // The button's own release comes while the offer is still open.
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    act(() => result.current.choose(false));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    shown = { ...state, projection: 'perspective' };
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    expect(
+      vi.mocked(workspaceSessionApi.save).mock.calls[0]?.[0].state.projection
+    ).toBe('perspective');
     unmount();
   });
 

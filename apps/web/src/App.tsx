@@ -5332,6 +5332,7 @@ export function App() {
     rescale: rescaleProjectView,
     forget: forgetProjectView,
     suspend: suspendProjectView,
+    suspended: projectViewSuspended,
     resume: resumeProjectView
   } = useProjectView(
     doc?.projectId ?? null,
@@ -5540,6 +5541,7 @@ export function App() {
         : null,
     documentVersion: doc?.version ?? 0,
     synced: saveState === 'synced',
+    suspended: projectViewSuspended,
     getState() {
       const snapshot = doc ? projectViewSnapshot() : null;
       if (!snapshot) return null;
