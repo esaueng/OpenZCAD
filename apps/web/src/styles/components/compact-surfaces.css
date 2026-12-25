@@ -646,23 +646,18 @@
   transition: none;
 }
 
-/* A slid card's preview is square: a rounded corner of its own left a notch
-   of the card's ground beside the straight edge of Archive, and the card's
-   clip still rounds the outside. It takes its corners back once the card has
-   slid home, not while it slides. */
+/* Beside Archive the card's preview is square: a rounded corner of its own
+   left a notch of the card's ground against the button's straight edge, and
+   the card's clip still rounds the outside. Only while the actions stand
+   there, and not on a card the clip has let go of (dragged, or renamed). */
 .start-screen[data-shell='compact']
   .start-tile-grid:not(.is-list)
-  .start-tile-project
-  .start-tile-thumb {
-  transition: border-radius 0s var(--dur-base);
-}
-
-.start-screen[data-shell='compact']
-  .start-tile-grid:not(.is-list)
-  .start-tile-project[style*='--swipe-x']
+  .start-tile-project:has(> .compact-swipe-actions):not(
+    .is-dragging,
+    :has(> .start-folder-rename-field)
+  )
   .start-tile-thumb {
   border-radius: 0;
-  transition: none;
 }
 
 .compact-swipe-actions {

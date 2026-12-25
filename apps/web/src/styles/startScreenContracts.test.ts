@@ -697,4 +697,23 @@ describe('phone library cards', () => {
       /padding-right:\s*calc\(var\(--compact-target\) \+ 4px \+ var\(--sp-1\)\)/
     );
   });
+
+  it('squares a preview only beside its swiped actions, at once', () => {
+    // Squared at rest, held square by a delay, or squared on a card its clip
+    // has let go of (dragged, renamed), the preview's corners showed wrong.
+    const compact = readFileSync(
+      join(resolve(__dirname, 'components'), 'compact-surfaces.css'),
+      'utf8'
+    )
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\s+/g, ' ');
+    const thumbs = [...compact.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) =>
+      m[1]!.trim().endsWith('.start-tile-thumb')
+    );
+    const squared = thumbs.filter((m) => /border-radius:\s*0;/.test(m[2]!));
+    expect(squared.map((m) => m[1]!.trim())).toEqual([
+      ".start-screen[data-shell='compact'] .start-tile-grid:not(.is-list) .start-tile-project:has(> .compact-swipe-actions):not( .is-dragging, :has(> .start-folder-rename-field) ) .start-tile-thumb"
+    ]);
+    expect(thumbs.filter((m) => /transition/.test(m[2]!))).toEqual([]);
+  });
 });
