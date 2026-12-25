@@ -4574,7 +4574,8 @@
 }
 
 .compact-row-action.is-delete {
-  background: var(--color-error);
+  color: var(--color-on-danger);
+  background: var(--color-danger-fill);
 }
 
 .compact-row-action-label {

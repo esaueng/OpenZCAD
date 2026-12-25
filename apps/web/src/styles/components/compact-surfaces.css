@@ -646,6 +646,20 @@
   transition: none;
 }
 
+/* Beside Archive the card's preview is square: a rounded corner of its own
+   left a notch of the card's ground against the button's straight edge, and
+   the card's clip still rounds the outside. Only while the actions stand
+   there, and not on a card the clip has let go of (dragged, or renamed). */
+.start-screen[data-shell='compact']
+  .start-tile-grid:not(.is-list)
+  .start-tile-project:has(> .compact-swipe-actions):not(
+    .is-dragging,
+    :has(> .start-folder-rename-field)
+  )
+  .start-tile-thumb {
+  border-radius: 0;
+}
+
 .compact-swipe-actions {
   position: absolute;
   inset: 0 0 0 auto;
@@ -666,8 +680,8 @@
 }
 
 .compact-swipe-action.is-danger {
-  background: var(--color-error);
-  color: var(--color-on-accent, #fff);
+  background: var(--color-danger-fill);
+  color: var(--color-on-danger);
 }
 
 /* The selection bar is the screen's bottom toolbar. */
