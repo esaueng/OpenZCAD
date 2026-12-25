@@ -378,6 +378,22 @@ function SwipeLayer({
     };
   }, [close, rootRef, setOffset]);
 
+  // An open row whose card changes width (the phone turned on its side and
+  // back) fits its actions to it again, and slides as far as they now reach.
+  useEffect(() => {
+    if (!open || typeof ResizeObserver === 'undefined') return;
+    const { tile, projectId } = open;
+    const observer = new ResizeObserver(() => {
+      const count = actionsRef.current(projectId).length;
+      const actionPx = actionWidth(tile.clientWidth, count);
+      if (actionPx === open.actionPx) return;
+      setOffset(tile, -count * actionPx);
+      setOpen({ tile, projectId, actionPx });
+    });
+    observer.observe(tile);
+    return () => observer.disconnect();
+  }, [open, setOffset]);
+
   // A row that left (archived, moved, filtered away) leaves nothing open;
   // the next press clears what is held.
   if (!open || !open.tile.isConnected) return null;

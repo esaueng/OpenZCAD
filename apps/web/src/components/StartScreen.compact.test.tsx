@@ -805,6 +805,73 @@ describe('the compact library', () => {
     }
   );
 
+  it('fits an open row to its card again when the card changes width', async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private readonly targets: Element[] = [];
+        constructor(private readonly callback: () => void) {}
+        observe(target: Element) {
+          this.targets.push(target);
+          observed.set(target, this.callback);
+        }
+        unobserve() {}
+        disconnect() {
+          for (const target of this.targets) observed.delete(target);
+        }
+      }
+    );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    await renderCompact();
+    const row = tileOf('Bracket');
+    let card = 177;
+    Object.defineProperty(row, 'clientWidth', { get: () => card });
+    swipe(row.querySelector('.start-tile-open')!, -200);
+    const group = await within(row).findByRole('group', {
+      name: 'Row actions'
+    });
+    const fit = () => [
+      row.style.getPropertyValue('--swipe-x'),
+      ...within(group)
+        .getAllByRole('button')
+        .map((button) => button.style.width)
+    ];
+    expect(fit()).toEqual(['-168px', '84px', '84px']);
+    // Turned upright on a narrower screen, and back.
+    card = 162;
+    act(() => observed.get(row)!());
+    expect(fit()).toEqual(['-152px', '76px', '76px']);
+    card = 177;
+    act(() => observed.get(row)!());
+    expect(fit()).toEqual(['-168px', '84px', '84px']);
+    // Closed, the row is no longer watched, and stays where it is.
+    fireEvent.pointerDown(tileOf('Gear').querySelector('.start-tile-open')!, {
+      pointerType: 'touch',
+      isPrimary: true,
+      pointerId: 8
+    });
+    expect(row.style.getPropertyValue('--swipe-x')).toBe('');
+    expect(observed.has(row)).toBe(false);
+  });
+
+  it('opens a row past half its own actions, not half of two full ones', async () => {
+    await renderCompact();
+    // Half of two actions is 76px on a 360px phone's card, 84 on a 390's.
+    for (const [name, card, opens] of [
+      ['Gear', 177, false],
+      ['Bracket', 162, true]
+    ] as const) {
+      const row = tileOf(name);
+      Object.defineProperty(row, 'clientWidth', { value: card });
+      swipe(row.querySelector('.start-tile-open')!, -80);
+      expect(
+        within(row).queryByRole('group', { name: 'Row actions' }) !== null,
+        `${name}, ${card}px`
+      ).toBe(opens);
+    }
+  });
+
   it('runs a revealed action when the finger lifts, with or without the click', async () => {
     const { props: shown } = await renderCompact();
     const row = tileOf('Bracket');

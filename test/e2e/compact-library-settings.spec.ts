@@ -916,6 +916,27 @@ test(`trash at ${PHONE.width}×${PHONE.height}: a swipe trashes with Undo, and n
   });
   await expect(revealed).toBeVisible();
   expect(await corners()).toBe('0px');
+  // Left open while its card narrows, a row still shows some of the card
+  // beside its actions, and slides exactly as far as they reach.
+  await page.setViewportSize({ width: 360, height: PHONE.height });
+  await expect
+    .poll(async () => {
+      await settled(page);
+      return revealed.evaluate((group) => {
+        const actionsLeft = group.getBoundingClientRect().left;
+        const card = group.parentElement!;
+        return {
+          peeks: actionsLeft - card.getBoundingClientRect().left >= 9,
+          gap: Math.round(
+            actionsLeft -
+              card.querySelector('.start-tile-thumb')!.getBoundingClientRect()
+                .right
+          )
+        };
+      });
+    })
+    .toEqual({ peeks: true, gap: 0 });
+  await page.setViewportSize(PHONE);
   await page.getByRole('heading', { name: 'Example projects' }).tap();
   await expect(revealed).toHaveCount(0);
   expect(await corners()).toBe(atRest);
