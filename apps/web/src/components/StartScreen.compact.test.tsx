@@ -872,6 +872,32 @@ describe('the compact library', () => {
     }
   });
 
+  it('measures the card as the finger lifts, not as the swipe began', async () => {
+    await renderCompact();
+    const row = tileOf('Bracket');
+    let card = 177;
+    Object.defineProperty(row, 'clientWidth', { get: () => card });
+    const finger = {
+      pointerType: 'touch',
+      isPrimary: true,
+      pointerId: 7,
+      clientX: 300,
+      clientY: 200
+    };
+    fireEvent.pointerDown(row.querySelector('.start-tile-open')!, finger);
+    fireEvent.pointerMove(window, { ...finger, clientX: 260 });
+    fireEvent.pointerMove(window, { ...finger, clientX: 220 });
+    // 80px: short of half two full actions, past half of what now fits.
+    card = 162;
+    fireEvent.pointerUp(window, { ...finger, clientX: 220 });
+    expect(
+      within(row)
+        .getAllByRole('button', { name: /^(Archive|Move) Bracket/ })
+        .map((button) => button.style.width)
+    ).toEqual(['76px', '76px']);
+    expect(row.style.getPropertyValue('--swipe-x')).toBe('-152px');
+  });
+
   it('runs a revealed action when the finger lifts, with or without the click', async () => {
     const { props: shown } = await renderCompact();
     const row = tileOf('Bracket');

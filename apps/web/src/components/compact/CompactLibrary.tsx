@@ -161,8 +161,6 @@ interface Press {
   startY: number;
   /** The row's offset when the press began: open rows start revealed. */
   base: number;
-  /** Each action's width on this row, measured as the swipe begins. */
-  actionPx: number;
   mode: 'pending' | 'swipe' | 'scroll';
   hold: number | null;
 }
@@ -201,6 +199,13 @@ function SwipeLayer({
     tile.style.setProperty('--swipe-x', `${Math.round(px)}px`);
   }, []);
 
+  /** The row's actions on its card as wide as it is now. */
+  const measure = useCallback((tile: HTMLElement, projectId: string) => {
+    const count = actionsRef.current(projectId).length;
+    const actionPx = actionWidth(tile.clientWidth, count);
+    return { actionPx, room: count * actionPx };
+  }, []);
+
   const close = useCallback(() => {
     const current = openRef.current;
     if (current) setOffset(current.tile, null);
@@ -214,9 +219,6 @@ function SwipeLayer({
     // A revealed action runs on its finger's lift, and the clicks a swipe,
     // a hold or such a run end with are not taps (see swipeActionTap).
     const taps = new SwipeActionTaps<{ projectId: string; key: string }>();
-
-    const width = ({ projectId, actionPx }: Press) =>
-      actionsRef.current(projectId).length * actionPx;
 
     const end = () => {
       if (press?.hold) window.clearTimeout(press.hold);
@@ -266,7 +268,6 @@ function SwipeLayer({
         startX: event.clientX,
         startY: event.clientY,
         base: 0,
-        actionPx: ACTION_PX,
         mode: 'pending',
         hold: window.setTimeout(() => {
           if (!press || press.mode !== 'pending') return;
@@ -288,10 +289,9 @@ function SwipeLayer({
           window.clearTimeout(press.hold);
           press.hold = null;
         }
-        const count = actionsRef.current(press.projectId).length;
-        if (Math.abs(dx) > Math.abs(dy) && dx < 0 && count > 0) {
+        const { room } = measure(press.tile, press.projectId);
+        if (Math.abs(dx) > Math.abs(dy) && dx < 0 && room > 0) {
           press.mode = 'swipe';
-          press.actionPx = actionWidth(press.tile.clientWidth, count);
           press.tile.classList.add('is-swiping');
         } else {
           press.mode = 'scroll';
@@ -299,7 +299,7 @@ function SwipeLayer({
         }
       }
       if (press.mode !== 'swipe') return;
-      const room = width(press);
+      const { room } = measure(press.tile, press.projectId);
       setOffset(
         press.tile,
         Math.max(-room * 1.15, Math.min(0, press.base + dx))
@@ -321,12 +321,12 @@ function SwipeLayer({
         return;
       }
       if (!press || event.pointerId !== press.pointerId) return;
-      const { tile, projectId, actionPx, mode, startX } = press;
-      const room = width(press);
+      const { tile, projectId, mode, startX } = press;
       end();
       if (mode !== 'swipe') return;
       taps.swallowRowClick();
       tile.classList.remove('is-swiping');
+      const { actionPx, room } = measure(tile, projectId);
       if (event.clientX - startX < -room / 2) {
         setOffset(tile, -room);
         setOpen({ tile, projectId, actionPx });
@@ -376,7 +376,7 @@ function SwipeLayer({
       root.removeEventListener('click', onClick, true);
       root.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [close, rootRef, setOffset]);
+  }, [close, measure, rootRef, setOffset]);
 
   // An open row whose card changes width (the phone turned on its side and
   // back) fits its actions to it again, and slides as far as they now reach.
@@ -384,15 +384,14 @@ function SwipeLayer({
     if (!open || typeof ResizeObserver === 'undefined') return;
     const { tile, projectId } = open;
     const observer = new ResizeObserver(() => {
-      const count = actionsRef.current(projectId).length;
-      const actionPx = actionWidth(tile.clientWidth, count);
+      const { actionPx, room } = measure(tile, projectId);
       if (actionPx === open.actionPx) return;
-      setOffset(tile, -count * actionPx);
+      setOffset(tile, -room);
       setOpen({ tile, projectId, actionPx });
     });
     observer.observe(tile);
     return () => observer.disconnect();
-  }, [open, setOffset]);
+  }, [measure, open, setOffset]);
 
   // A row that left (archived, moved, filtered away) leaves nothing open;
   // the next press clears what is held.
