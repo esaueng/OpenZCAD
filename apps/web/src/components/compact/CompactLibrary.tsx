@@ -130,8 +130,24 @@ const SLOP_PX = 10;
  * hold lifts the card to drag (useTileReorder), so the two come together.
  */
 const HOLD_MS = TOUCH_HOLD_MS;
-/** Each revealed action's width. */
+/** Each revealed action's width, where the card has the room. */
 const ACTION_PX = 84;
+/** The narrowest an action gets: a finger's target. */
+const ACTION_MIN_PX = 44;
+/**
+ * How much of a slid card stays in view beside its actions, inside its
+ * border: what two full ones leave of a grid card on a 390px phone.
+ */
+const CARD_PEEK_PX = 9;
+
+/**
+ * Each action's width on a card this wide. Two full ones are wider than a
+ * grid card on a 360px phone, and covered all of it.
+ */
+function actionWidth(cardPx: number, actions: number): number {
+  const fit = Math.floor((cardPx - CARD_PEEK_PX) / actions);
+  return Math.max(ACTION_MIN_PX, Math.min(ACTION_PX, fit));
+}
 
 /** What a row's own controls keep for themselves. */
 const NOT_A_SWIPE =
@@ -165,6 +181,7 @@ function SwipeLayer({
   const [open, setOpen] = useState<{
     tile: HTMLElement;
     projectId: string;
+    actionPx: number;
   } | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -182,6 +199,13 @@ function SwipeLayer({
     tile.style.setProperty('--swipe-x', `${Math.round(px)}px`);
   }, []);
 
+  /** The row's actions on its card as wide as it is now. */
+  const measure = useCallback((tile: HTMLElement, projectId: string) => {
+    const count = actionsRef.current(projectId).length;
+    const actionPx = actionWidth(tile.clientWidth, count);
+    return { actionPx, room: count * actionPx };
+  }, []);
+
   const close = useCallback(() => {
     const current = openRef.current;
     if (current) setOffset(current.tile, null);
@@ -195,9 +219,6 @@ function SwipeLayer({
     // A revealed action runs on its finger's lift, and the clicks a swipe,
     // a hold or such a run end with are not taps (see swipeActionTap).
     const taps = new SwipeActionTaps<{ projectId: string; key: string }>();
-
-    const width = (projectId: string) =>
-      actionsRef.current(projectId).length * ACTION_PX;
 
     const end = () => {
       if (press?.hold) window.clearTimeout(press.hold);
@@ -268,7 +289,7 @@ function SwipeLayer({
           window.clearTimeout(press.hold);
           press.hold = null;
         }
-        const room = width(press.projectId);
+        const { room } = measure(press.tile, press.projectId);
         if (Math.abs(dx) > Math.abs(dy) && dx < 0 && room > 0) {
           press.mode = 'swipe';
           press.tile.classList.add('is-swiping');
@@ -278,7 +299,7 @@ function SwipeLayer({
         }
       }
       if (press.mode !== 'swipe') return;
-      const room = width(press.projectId);
+      const { room } = measure(press.tile, press.projectId);
       setOffset(
         press.tile,
         Math.max(-room * 1.15, Math.min(0, press.base + dx))
@@ -305,10 +326,10 @@ function SwipeLayer({
       if (mode !== 'swipe') return;
       taps.swallowRowClick();
       tile.classList.remove('is-swiping');
-      const room = width(projectId);
+      const { actionPx, room } = measure(tile, projectId);
       if (event.clientX - startX < -room / 2) {
         setOffset(tile, -room);
-        setOpen({ tile, projectId });
+        setOpen({ tile, projectId, actionPx });
       } else {
         setOffset(tile, null);
       }
@@ -355,7 +376,22 @@ function SwipeLayer({
       root.removeEventListener('click', onClick, true);
       root.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [close, rootRef, setOffset]);
+  }, [close, measure, rootRef, setOffset]);
+
+  // An open row whose card changes width (the phone turned on its side and
+  // back) fits its actions to it again, and slides as far as they now reach.
+  useEffect(() => {
+    if (!open || typeof ResizeObserver === 'undefined') return;
+    const { tile, projectId } = open;
+    const observer = new ResizeObserver(() => {
+      const { actionPx, room } = measure(tile, projectId);
+      if (actionPx === open.actionPx) return;
+      setOffset(tile, -room);
+      setOpen({ tile, projectId, actionPx });
+    });
+    observer.observe(tile);
+    return () => observer.disconnect();
+  }, [measure, open, setOffset]);
 
   // A row that left (archived, moved, filtered away) leaves nothing open;
   // the next press clears what is held.
@@ -376,6 +412,7 @@ function SwipeLayer({
           }`}
           aria-label={action.label}
           data-action={action.key}
+          style={{ width: open.actionPx }}
           disabled={action.disabled}
           // A mouse or the keyboard; a finger's lift has already run it.
           onClick={() => {

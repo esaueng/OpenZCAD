@@ -667,8 +667,8 @@
   display: flex;
 }
 
+/* Each one's width is set inline: it follows the card's (CompactLibrary). */
 .compact-swipe-action {
-  width: 84px;
   min-height: var(--compact-target);
   padding: 0 var(--sp-1);
   border: 0;

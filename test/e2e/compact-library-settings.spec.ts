@@ -439,15 +439,24 @@ for (const size of SIZES) {
       expect(covered).toEqual([]);
       // The slid card's edge is straight against Archive: its preview's own
       // rounded corner left a notch of the card's ground beside the button.
-      // At 360 wide the two actions cover the whole card, edge and all.
-      if (size.width >= 390) {
-        const corner = await actions.evaluate((group) => {
-          const box = group.getBoundingClientRect();
-          const hit = document.elementFromPoint(box.left - 1.5, box.top + 1.5);
-          return Boolean(hit?.closest('.start-tile-thumb'));
-        });
-        expect(corner, "the preview fills the slid card's corner").toBe(true);
-      }
+      const corner = await actions.evaluate((group) => {
+        const box = group.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left - 1.5, box.top + 1.5);
+        return Boolean(hit?.closest('.start-tile-thumb'));
+      });
+      expect(corner, "the preview fills the slid card's corner").toBe(true);
+      // Some of the card stays in view, and each label is whole: at 360 wide
+      // two full-width actions covered the card, edge and all.
+      const fit = await actions.evaluate((group) => ({
+        peek:
+          group.getBoundingClientRect().left -
+          group.parentElement!.getBoundingClientRect().left,
+        cut: [...group.querySelectorAll('button')]
+          .filter((button) => button.scrollWidth > button.clientWidth)
+          .map((button) => button.textContent)
+      }));
+      expect(fit.peek).toBeGreaterThanOrEqual(9);
+      expect(fit.cut).toEqual([]);
       // Trash is white on the danger fill, not the accent's navy on red.
       const trash = actions.getByRole('button', {
         name: 'Move Alpha part to trash'
@@ -907,6 +916,27 @@ test(`trash at ${PHONE.width}×${PHONE.height}: a swipe trashes with Undo, and n
   });
   await expect(revealed).toBeVisible();
   expect(await corners()).toBe('0px');
+  // Left open while its card narrows, a row still shows some of the card
+  // beside its actions, and slides exactly as far as they reach.
+  await page.setViewportSize({ width: 360, height: PHONE.height });
+  await expect
+    .poll(async () => {
+      await settled(page);
+      return revealed.evaluate((group) => {
+        const actionsLeft = group.getBoundingClientRect().left;
+        const card = group.parentElement!;
+        return {
+          peeks: actionsLeft - card.getBoundingClientRect().left >= 9,
+          gap: Math.round(
+            actionsLeft -
+              card.querySelector('.start-tile-thumb')!.getBoundingClientRect()
+                .right
+          )
+        };
+      });
+    })
+    .toEqual({ peeks: true, gap: 0 });
+  await page.setViewportSize(PHONE);
   await page.getByRole('heading', { name: 'Example projects' }).tap();
   await expect(revealed).toHaveCount(0);
   expect(await corners()).toBe(atRest);
