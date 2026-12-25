@@ -130,8 +130,24 @@ const SLOP_PX = 10;
  * hold lifts the card to drag (useTileReorder), so the two come together.
  */
 const HOLD_MS = TOUCH_HOLD_MS;
-/** Each revealed action's width. */
+/** Each revealed action's width, where the card has the room. */
 const ACTION_PX = 84;
+/** The narrowest an action gets: a finger's target. */
+const ACTION_MIN_PX = 44;
+/**
+ * How much of a slid card stays in view beside its actions, inside its
+ * border: what two full ones leave of a grid card on a 390px phone.
+ */
+const CARD_PEEK_PX = 9;
+
+/**
+ * Each action's width on a card this wide. Two full ones are wider than a
+ * grid card on a 360px phone, and covered all of it.
+ */
+function actionWidth(cardPx: number, actions: number): number {
+  const fit = Math.floor((cardPx - CARD_PEEK_PX) / actions);
+  return Math.max(ACTION_MIN_PX, Math.min(ACTION_PX, fit));
+}
 
 /** What a row's own controls keep for themselves. */
 const NOT_A_SWIPE =
@@ -145,6 +161,8 @@ interface Press {
   startY: number;
   /** The row's offset when the press began: open rows start revealed. */
   base: number;
+  /** Each action's width on this row, measured as the swipe begins. */
+  actionPx: number;
   mode: 'pending' | 'swipe' | 'scroll';
   hold: number | null;
 }
@@ -165,6 +183,7 @@ function SwipeLayer({
   const [open, setOpen] = useState<{
     tile: HTMLElement;
     projectId: string;
+    actionPx: number;
   } | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -196,8 +215,8 @@ function SwipeLayer({
     // a hold or such a run end with are not taps (see swipeActionTap).
     const taps = new SwipeActionTaps<{ projectId: string; key: string }>();
 
-    const width = (projectId: string) =>
-      actionsRef.current(projectId).length * ACTION_PX;
+    const width = ({ projectId, actionPx }: Press) =>
+      actionsRef.current(projectId).length * actionPx;
 
     const end = () => {
       if (press?.hold) window.clearTimeout(press.hold);
@@ -247,6 +266,7 @@ function SwipeLayer({
         startX: event.clientX,
         startY: event.clientY,
         base: 0,
+        actionPx: ACTION_PX,
         mode: 'pending',
         hold: window.setTimeout(() => {
           if (!press || press.mode !== 'pending') return;
@@ -268,9 +288,10 @@ function SwipeLayer({
           window.clearTimeout(press.hold);
           press.hold = null;
         }
-        const room = width(press.projectId);
-        if (Math.abs(dx) > Math.abs(dy) && dx < 0 && room > 0) {
+        const count = actionsRef.current(press.projectId).length;
+        if (Math.abs(dx) > Math.abs(dy) && dx < 0 && count > 0) {
           press.mode = 'swipe';
+          press.actionPx = actionWidth(press.tile.clientWidth, count);
           press.tile.classList.add('is-swiping');
         } else {
           press.mode = 'scroll';
@@ -278,7 +299,7 @@ function SwipeLayer({
         }
       }
       if (press.mode !== 'swipe') return;
-      const room = width(press.projectId);
+      const room = width(press);
       setOffset(
         press.tile,
         Math.max(-room * 1.15, Math.min(0, press.base + dx))
@@ -300,15 +321,15 @@ function SwipeLayer({
         return;
       }
       if (!press || event.pointerId !== press.pointerId) return;
-      const { tile, projectId, mode, startX } = press;
+      const { tile, projectId, actionPx, mode, startX } = press;
+      const room = width(press);
       end();
       if (mode !== 'swipe') return;
       taps.swallowRowClick();
       tile.classList.remove('is-swiping');
-      const room = width(projectId);
       if (event.clientX - startX < -room / 2) {
         setOffset(tile, -room);
-        setOpen({ tile, projectId });
+        setOpen({ tile, projectId, actionPx });
       } else {
         setOffset(tile, null);
       }
@@ -376,6 +397,7 @@ function SwipeLayer({
           }`}
           aria-label={action.label}
           data-action={action.key}
+          style={{ width: open.actionPx }}
           disabled={action.disabled}
           // A mouse or the keyboard; a finger's lift has already run it.
           onClick={() => {

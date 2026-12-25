@@ -778,6 +778,33 @@ describe('the compact library', () => {
     expect(menu.getByRole('menuitem', { name: 'Move to trash' })).toBeVisible();
   });
 
+  // A grid card's width inside its border on a 320, 360 and 390px phone, and
+  // a list row's: two full actions are 168px, wider than the card at 360.
+  it.each([
+    [142, 66],
+    [162, 76],
+    [177, 84],
+    [334, 84]
+  ])(
+    'keeps a slid %ipx card in view beside its actions',
+    async (card, action) => {
+      await renderCompact();
+      const row = tileOf('Bracket');
+      Object.defineProperty(row, 'clientWidth', { value: card });
+      swipe(row.querySelector('.start-tile-open')!, -200);
+      const buttons = within(
+        await within(row).findByRole('group', { name: 'Row actions' })
+      ).getAllByRole('button');
+      expect(buttons.map((button) => button.style.width)).toEqual([
+        `${action}px`,
+        `${action}px`
+      ]);
+      // The card slides exactly as far as its actions are wide.
+      expect(row.style.getPropertyValue('--swipe-x')).toBe(`${-2 * action}px`);
+      expect(card - 2 * action).toBeGreaterThanOrEqual(9);
+    }
+  );
+
   it('runs a revealed action when the finger lifts, with or without the click', async () => {
     const { props: shown } = await renderCompact();
     const row = tileOf('Bracket');
