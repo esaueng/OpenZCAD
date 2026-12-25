@@ -36,7 +36,8 @@ Three choices follow from it:
 
 ## Start gate
 
-All of these are true on the `main` branches of OpenFEA and Remus:
+Work can start when all of these are true on the `main` branches of OpenFEA and
+Remus. Meeting only some of them is not enough:
 
 - OpenFEA builds its volume meshes with Remus, for every fixture in its STEP
   corpus, and its solver validation cases pass on those meshes.
@@ -129,14 +130,18 @@ does now.
 
 Each is its own pull request or short series, in this order, after the gate.
 
-| Slice             | Delivers                                                                                | Done when                                                                                                                      |
-| ----------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| A. Engine package | OpenFEA's packages published as one pinned dependency                                   | OpenZCAD CI solves the beam above and a filleted part from OpenZCAD bodies, within a stated tolerance of theory or a reference |
-| B. Material data  | Elastic and strength values per body, in the document                                   | They save, sync, undo and convert units; a missing value stops a solve and says which one                                      |
-| C. Study setup    | Simulate mode: supports and loads on faces                                              | A dimension edit keeps every resolvable pick, and a lost face shows as broken                                                  |
-| D. Static stress  | Mesh, solve and show stress, movement and safety factor for one body                    | Results match OpenFEA for the same study, go stale on an edit, and cancel cleanly on desktop, iPad and iPhone                  |
-| E. More studies   | Vibration, buckling, heat, contact between bodies, load cases                           | Each ships with a published or closed-form case in CI                                                                          |
-| F. Hand-off       | The original L16 scope: STEP with named faces, materials and units for external solvers | The file reopens with its named faces intact                                                                                   |
+| Slice             | Delivers                                                                                                | Done when                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A. Engine package | OpenFEA's packages published as one pinned dependency                                                   | OpenZCAD CI solves the beam above and a filleted part from OpenZCAD bodies, within a stated tolerance of theory or a reference                                   |
+| B. Material data  | Elastic and strength values per body, in the document                                                   | They save, sync, undo and convert units; a missing value stops a solve and says which one                                                                        |
+| C. Study setup    | Simulate mode: supports and loads on faces                                                              | A dimension edit keeps every resolvable pick, and a lost face shows as broken                                                                                    |
+| D. Static stress  | Mesh, solve and show stress, movement and safety factor for one body                                    | Results match OpenFEA for the same study, go stale on an edit, and cancel cleanly on desktop, iPad and iPhone                                                    |
+| E. More studies   | Vibration, buckling, heat, contact between bodies, load cases                                           | Each ships with a published or closed-form case in CI                                                                                                            |
+| F. Hand-off       | The export from the original L16 scope: STEP with named faces, materials and units for external solvers | The file reopens with its named faces, materials and units intact, and the [exchange loss contract](../exchange-loss-contract.md) lists anything it cannot carry |
+
+The original scope also planned to show result fields imported from external
+solvers. That is dropped, because the app shows its own results. Bringing it
+back needs its own roadmap row.
 
 ## Later: an extension API
 
