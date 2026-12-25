@@ -317,6 +317,23 @@ describe('destructive confirm', () => {
       '--color-danger-fill'
     );
   });
+
+  // Trash and Delete under a phone's swipe wrote the accent's label, a dark
+  // navy in the dark theme, on the error red.
+  it.each([
+    ['compact-surfaces.css', '.compact-swipe-action.is-danger'],
+    ['compact-shell.css', '.compact-row-action.is-delete']
+  ])('paints a swiped row with it: %s %s', (sheet, selector) => {
+    const css = readFileSync(
+      resolve(__dirname, '../styles/components', sheet),
+      'utf8'
+    );
+    const start = css.indexOf(`\n${selector} {`);
+    expect(start).toBeGreaterThan(-1);
+    const body = css.slice(start, css.indexOf('}', start));
+    expect(body).toMatch(/background:\s*var\(--color-danger-fill\);/);
+    expect(body).toMatch(/[^-]color:\s*var\(--color-on-danger\);/);
+  });
 });
 
 /**

@@ -646,6 +646,21 @@
   transition: none;
 }
 
+/* The clip above already rounds a card's corners, so its preview is square:
+   slid aside, a rounded corner of its own left a notch of the card's ground
+   beside the straight edge of Archive. A card that is not clipped (dragged,
+   or being renamed) keeps the preview's own corners. */
+.start-screen[data-shell='compact']
+  .start-tile-grid:not(.is-list)
+  .start-tile-project:not(
+    .start-tile-folder,
+    .is-dragging,
+    :has(> .start-folder-rename-field)
+  )
+  .start-tile-thumb {
+  border-radius: 0;
+}
+
 .compact-swipe-actions {
   position: absolute;
   inset: 0 0 0 auto;
@@ -666,8 +681,8 @@
 }
 
 .compact-swipe-action.is-danger {
-  background: var(--color-error);
-  color: var(--color-on-accent, #fff);
+  background: var(--color-danger-fill);
+  color: var(--color-on-danger);
 }
 
 /* The selection bar is the screen's bottom toolbar. */

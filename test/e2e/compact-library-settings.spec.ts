@@ -437,6 +437,23 @@ for (const size of SIZES) {
         })
       );
       expect(covered).toEqual([]);
+      // The slid card's edge is straight against Archive: its preview's own
+      // rounded corner left a notch of the card's ground beside the button.
+      // At 360 wide the two actions cover the whole card, edge and all.
+      if (size.width >= 390) {
+        const corner = await actions.evaluate((group) => {
+          const box = group.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.left - 1.5, box.top + 1.5);
+          return Boolean(hit?.closest('.start-tile-thumb'));
+        });
+        expect(corner, "the preview fills the slid card's corner").toBe(true);
+      }
+      // Trash is white on the danger fill, not the accent's navy on red.
+      const trash = actions.getByRole('button', {
+        name: 'Move Alpha part to trash'
+      });
+      await expect(trash).toHaveCSS('color', 'rgb(255, 255, 255)');
+      await expect(trash).toHaveCSS('background-color', 'rgb(220, 38, 38)');
       await actions.getByRole('button', { name: 'Archive Alpha part' }).tap();
       await expect(tile(page, 'Alpha part')).toHaveCount(0);
 
