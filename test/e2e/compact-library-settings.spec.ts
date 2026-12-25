@@ -894,6 +894,18 @@ test(`trash at ${PHONE.width}×${PHONE.height}: a swipe trashes with Undo, and n
   await newProject(page, 'Trash part');
   await backToLibrary(page);
 
+  // The preview is square only while its card is slid aside: a card at rest,
+  // or put back, has its own rounded corners.
+  const preview = tile(page, 'Trash part').locator('.start-tile-thumb');
+  const corner = await preview.evaluate(
+    (thumb) => getComputedStyle(thumb).borderTopRightRadius
+  );
+  expect(corner).not.toBe('0px');
+  await swipeLeft(page, tile(page, 'Trash part'));
+  await expect(preview).toHaveCSS('border-top-right-radius', '0px');
+  await page.getByRole('heading', { name: 'Example projects' }).tap();
+  await expect(preview).toHaveCSS('border-top-right-radius', corner);
+
   // Swiped to Trash: the tile menu's toast and its Undo.
   await swipeLeft(page, tile(page, 'Trash part'));
   let actions = tile(page, 'Trash part').getByRole('group', {
