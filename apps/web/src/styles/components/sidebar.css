@@ -59,6 +59,7 @@
 
 .object-filter input {
   padding-inline: 0;
+  text-overflow: ellipsis;
 }
 
 .object-filter select {

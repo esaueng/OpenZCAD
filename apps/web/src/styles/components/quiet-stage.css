@@ -4168,6 +4168,14 @@ button.command-rail.is-suggested {
     );
   }
 
+  /* The import and export card takes the status's place and is taller: the
+     panel stood across its file name in a narrow iPad window, leaving only
+     the last words of the outcome (simulator QA). */
+  .viewer-area:has(.activity-lane > .activity-pill)
+    .stage-right:has(> .panel-lane-float) {
+    --panel-lane-status: calc(var(--activity-pill-live-h, 58px) + 12px);
+  }
+
   /* A running command's bar stands at the stage's foot, some 160px tall on
      a phone (its name, Options, Cancel and Done, its step): the panel ended
      40px over the search bar, under the bar, which took the taps meant for

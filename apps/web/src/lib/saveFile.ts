@@ -65,6 +65,12 @@ export function saveFile(
 export const NATIVE_EXPORT_EVENT = 'openzcad-native-export';
 /** How long the app has to show its sheet before the page stops waiting. */
 export const NATIVE_EXPORT_WAIT_MS = 10_000;
+/**
+ * How long the app has to say how its sheet ended once the page is touched.
+ * The tap outside the sheet that dismisses it reaches the page too, before
+ * the app hears of the dismissal.
+ */
+export const NATIVE_EXPORT_CLOSE_WAIT_MS = 3_000;
 
 /**
  * The app's reports name no file, so one export is with it at a time: with
@@ -77,8 +83,10 @@ const waitingExports: (() => void)[] = [];
 /**
  * Hands the file to the app and waits for its share sheet, so a dismissed
  * sheet is not reported as an export. Never waits on the app alone: no sheet
- * in time, or a touch on the page (which the open sheet would have taken),
- * settles it as the ordinary download it otherwise is.
+ * in time settles it as the ordinary download it otherwise is. A touch on the
+ * page once the sheet has been up says it is closing, not how it ended, so the
+ * app's word still decides. If none comes nothing confirms a saved file, and
+ * the export is not reported as one.
  */
 function nativeExport(
   name: string,
@@ -98,7 +106,13 @@ function nativeExport(
       resolve(outcome);
       end();
     };
-    const onTouch = () => settle('downloaded');
+    const onTouch = () => {
+      win.removeEventListener('pointerdown', onTouch, true);
+      timer = win.setTimeout(
+        () => settle('cancelled'),
+        NATIVE_EXPORT_CLOSE_WAIT_MS
+      );
+    };
     const onReport = (event: Event) => {
       const state = (event as CustomEvent<unknown>).detail;
       if (state === 'presented') {

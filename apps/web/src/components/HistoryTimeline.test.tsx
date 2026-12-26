@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { controlOwnsEnter } from '../lib/exactEntryShortcut';
+import { installTouchLongPress } from '../lib/touchLongPress';
 import {
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY
@@ -1055,6 +1056,39 @@ describe('HistoryTimeline', () => {
     expect(icon('Feature 2')).toHaveClass('lucide-arrow-up-from-dot');
     expect(icon('Feature 3')).toHaveClass('lucide-diameter');
     expect(icon('Feature 4')).toHaveClass('lucide-squares-subtract');
+  });
+
+  it('leaves a finger’s hold on the grip to the drag, and opens the menu from the rest of the row', () => {
+    const timers: (() => void)[] = [];
+    const uninstall = installTouchLongPress(document, {
+      now: () => 0,
+      setTimeout: (callback) => timers.push(callback),
+      clearTimeout: () => undefined
+    });
+    try {
+      const props = timelineProps();
+      const { container, rerender } = render(<HistoryTimeline {...props} />);
+      const inRow = (selector: string) =>
+        container.querySelectorAll('.feature-row')[1]!.querySelector(selector)!;
+      const hold = (target: Element) => {
+        fireEvent.pointerDown(target, {
+          pointerId: 7,
+          pointerType: 'touch',
+          isPrimary: true
+        });
+        act(() => timers.shift()?.());
+      };
+      hold(inRow('.feature-row-grip .feature-icon'));
+      expect(props.onFeatureContextMenu).not.toHaveBeenCalled();
+      hold(inRow('.feature-row-main'));
+      expect(props.onFeatureContextMenu).toHaveBeenCalledTimes(1);
+      // Nothing to drag while a rebuild runs: the hold is the menu's again.
+      rerender(<HistoryTimeline {...props} reorderBusy />);
+      hold(inRow('.feature-row-grip .feature-icon'));
+      expect(props.onFeatureContextMenu).toHaveBeenCalledTimes(2);
+    } finally {
+      uninstall();
+    }
   });
 
   it('selects the row from a click on its icon, and reorders only on a drag', () => {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DOWNLOAD_URL_LIFETIME_MS,
   NATIVE_EXPORT_EVENT,
+  NATIVE_EXPORT_CLOSE_WAIT_MS,
   NATIVE_EXPORT_WAIT_MS,
   downloadBlob,
   saveFile
@@ -195,8 +196,30 @@ describe('saveFile', () => {
     const closed = saveFile('a.step', new Blob(['x']), lost.win);
     lost.report('presented');
     lost.win.dispatchEvent(new Event('pointerdown'));
-    expect(await closed).toBe('downloaded');
+    vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
+    // Nothing said a file was saved, so the page does not either.
+    expect(await closed).toBe('cancelled');
   });
+
+  it.each([
+    ['cancelled', 'cancelled'],
+    ['saved', 'shared']
+  ] as const)(
+    'takes the app’s word (%s) over the tap that closes its sheet',
+    async (word, outcome) => {
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+        () => undefined
+      );
+      const { win, report } = nativeWindow();
+      const saved = saveFile('part.step', new Blob(['model']), win);
+      report('presented');
+      // The tap outside the sheet lands on the page before the app reports.
+      win.dispatchEvent(new Event('pointerdown'));
+      vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS - 1);
+      report(word);
+      expect(await saved).toBe(outcome);
+    }
+  );
 
   it('saves nothing when the sheet is dismissed, and downloads when it is refused', async () => {
     const click = vi

@@ -13,7 +13,9 @@
  * Left alone: mouse and pen, which have their own buttons; text fields,
  * whose own long press places the caret and offers paste; the 3D viewport,
  * whose touch layer times its own long press; and a press where the browser
- * already fired a native `contextmenu` (Android does).
+ * already fired a native `contextmenu` (Android does). A control whose own
+ * hold means something else opts out with `data-touch-long-press-ignore`:
+ * History's grip, which a hold lifts to drag.
  */
 
 /** Just past Android's native long press, so a native menu cancels this one. */
