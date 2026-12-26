@@ -217,7 +217,7 @@ describe('saveFile', () => {
     expect(await closed).toBe('cancelled');
   });
 
-  it.each(['saved', 'cancelled', 'failed', 'presented'] as const)(
+  it.each(['started', 'presented', 'saved', 'cancelled', 'failed'] as const)(
     'never gives a late %s of one native export to the next',
     async (late) => {
       vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
@@ -255,6 +255,25 @@ describe('saveFile', () => {
       expect(await waiting).toBe('cancelled');
     }
   );
+
+  it('waits for the sheet of a native export the app has started on, however long it takes', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      () => undefined
+    );
+    const { win, report } = nativeWindow();
+    // A large file, or a sheet that waits for another window to close.
+    const slow = saveFile('a.step', new Blob(['a']), win);
+    report('started');
+    vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS * 10);
+    report('presented');
+    report('saved');
+    expect(await slow).toBe('shared');
+    const failed = saveFile('b.step', new Blob(['b']), win);
+    report('started');
+    vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS * 10);
+    report('failed');
+    expect(await failed).toBe('cancelled');
+  });
 
   it('ends a native export whose file could not be prepared', async () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(

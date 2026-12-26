@@ -61,18 +61,23 @@ export function saveFile(
 
 /**
  * How the iPhone and iPad app says what became of an export
- * (`WorkspaceViewController.reportExport`): `presented` when its share sheet
- * opens, then `saved` or `cancelled` when it closes; or `failed`, with no
- * sheet, when the file could not be prepared. Each names its download by the
+ * (`WorkspaceViewController.reportExport`): `started` when it takes the
+ * download, `presented` when its share sheet opens, then `saved` or
+ * `cancelled` when it closes; or `failed`, with no sheet, when the file could
+ * not be prepared. Each names its download by the
  * blob URL the page gave it, so a late one never answers for another export.
  */
 export const NATIVE_EXPORT_EVENT = 'openzcad-native-export';
 export interface NativeExportReport {
-  state: 'presented' | 'saved' | 'cancelled' | 'failed';
+  state: 'started' | 'presented' | 'saved' | 'cancelled' | 'failed';
   /** Null where the system did not say which request the download was for. */
   download: string | null;
 }
-/** How long the app has to show its sheet before the page stops waiting. */
+/**
+ * How long the app has to take the download before the page stops waiting.
+ * Once it has, a sheet or a failure follows, however long a large file or a
+ * window in the way of the sheet takes.
+ */
 export const NATIVE_EXPORT_WAIT_MS = 10_000;
 /**
  * How long the app has to say how its sheet ended once the page is touched.
@@ -83,18 +88,18 @@ export const NATIVE_EXPORT_CLOSE_WAIT_MS = 3_000;
 
 /**
  * The app shows one sheet at a time, so one export is with it at a time: the
- * next is handed over once the one before it is settled, and its wait for a
- * sheet starts then.
+ * next is handed over once the one before it is settled, and its wait
+ * for the app starts then.
  */
 let exporting = false;
 const waitingExports: (() => void)[] = [];
 
 /**
  * Hands the file to the app and waits for its share sheet, so a dismissed
- * sheet is not reported as an export. Never waits on the app alone: with no
- * sheet in time, or no word after a touch on the page says the sheet is
- * closing, it stops. Only the app's `saved` is an export: nothing reaches the
- * person's files here without its sheet.
+ * sheet is not reported as an export. Never waits on the app alone: with the
+ * download not taken in time, or no word after a touch on the page says the
+ * sheet is closing, it stops. Only the app's `saved` is an export: nothing
+ * reaches the person's files here without its sheet.
  */
 function nativeExport(
   name: string,
@@ -126,7 +131,8 @@ function nativeExport(
     const onReport = (event: Event) => {
       const report = (event as CustomEvent<NativeExportReport>).detail;
       if (report.download !== null && report.download !== download) return;
-      if (report.state === 'presented') {
+      if (report.state === 'started') win.clearTimeout(timer);
+      else if (report.state === 'presented') {
         win.clearTimeout(timer);
         win.addEventListener('pointerdown', onTouch, true);
       } else settle(report.state === 'saved' ? 'shared' : 'cancelled');

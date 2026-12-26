@@ -402,8 +402,10 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             let destination = folder.appendingPathComponent(safeName)
             downloads[ObjectIdentifier(download)] = destination
             completionHandler(destination)
+            reportExport(.started, source: Self.source(of: download))
         } catch {
             completionHandler(nil)
+            reportExport(.failed, source: Self.source(of: download))
         }
     }
 
@@ -499,7 +501,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     /// Where an export stands, as `saveFile.ts` hears it. `failed` comes
     /// without a sheet, where `cancelled` ends one.
-    private enum ExportState: String { case presented, saved, cancelled, failed }
+    private enum ExportState: String { case started, presented, saved, cancelled, failed }
 
     /// Tells the page, so a sheet closed without saving is not reported there
     /// as an export. It carries no file name or path, only the state and the
