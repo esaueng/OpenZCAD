@@ -646,14 +646,19 @@ test.describe('touch stand-ins for keys and right-click', () => {
     const at: Point = [box.x + box.width / 2, box.y + box.height / 2];
     expect(at[0]).toBeGreaterThan(grip.x + grip.width);
     const onGrip: Point = [grip.x + grip.width / 2, at[1]];
+    // Timed in the page: on a busy runner a wait in this process can end, and
+    // lift the finger, before the page has run its own hold timer.
+    const holdInPage = () =>
+      page.evaluate(() => new Promise<void>((done) => setTimeout(done, 800)));
     await touch(cdp, 'touchStart', [onGrip]);
-    await page.waitForTimeout(800);
+    await holdInPage();
+    await expect(page.getByRole('menu')).toHaveCount(0);
     await touch(cdp, 'touchEnd', []);
     await expect(page.getByRole('menu')).toHaveCount(0);
     await touch(cdp, 'touchStart', [at]);
-    await page.waitForTimeout(800);
-    await touch(cdp, 'touchEnd', []);
+    await holdInPage();
     await expect(page.getByRole('menu')).toBeVisible();
+    await touch(cdp, 'touchEnd', []);
     // The lift was the hold's, not a click on the row.
     await expect(page.getByRole('menu')).toBeVisible();
   });
