@@ -35,7 +35,8 @@ import {
 import {
   D1R2PersistenceService,
   DecryptStagingLeaseError,
-  isE2eeReverseStorageReady
+  isE2eeReverseStorageReady,
+  type DecryptStagingFence
 } from '@openzcad/cloudflare-adapters';
 import {
   checkStagingLease,
@@ -57,7 +58,7 @@ export interface DecryptStaging {
   readonly lease: StagingLease;
   /** The lease holder's device, still certified when the lease was checked. */
   readonly device: DecryptLeaseDevice;
-  readonly fence: { sql: string; binds: unknown[] };
+  readonly fence: DecryptStagingFence;
   /** The admitting session, already part of `fence` (`underSession`). */
   readonly session?: WriteSessionGuard;
 }
@@ -67,16 +68,16 @@ export function underSession(
   staging: DecryptStaging,
   session: WriteSessionGuard | undefined
 ): DecryptStaging {
-  return session
-    ? {
-        ...staging,
-        session,
-        fence: {
-          sql: `(${staging.fence.sql}) AND (${session.sql})`,
-          binds: [...staging.fence.binds, ...session.bindings]
-        }
-      }
-    : staging;
+  if (!session) return staging;
+  const both = (fence: { sql: string; binds: readonly unknown[] }) => ({
+    sql: `(${fence.sql}) AND (${session.sql})`,
+    binds: [...fence.binds, ...session.bindings]
+  });
+  return {
+    ...staging,
+    session,
+    fence: { ...both(staging.fence), live: both(staging.fence.live) }
+  };
 }
 
 const LEASE_LOST_MESSAGE =

@@ -2199,11 +2199,14 @@ export function uploadDecryptLeaseSql(alias: string, now: number): string {
 
 /**
  * A fence a decrypted (plaintext) staging write carries in its own SQL
- * (ADR-024 Phase 7, slice 7-3): the owner's live decrypt lease.
+ * (ADR-024 Phase 7, slice 7-3): the owner's live decrypt lease, judged at
+ * one time for every statement of a batch.
  */
 export interface DecryptStagingFence {
   readonly sql: string;
   readonly binds: readonly unknown[];
+  /** The same, judged as the statement runs: for one that stands alone. */
+  readonly live: { readonly sql: string; readonly binds: readonly unknown[] };
 }
 
 /**
@@ -5801,8 +5804,8 @@ export class D1R2PersistenceService implements PersistenceService {
     // object a repair stores, and last before anything answers as staged.
     const assertFenced = async () => {
       const current = await this.env
-        .DB!.prepare(`SELECT 1 AS current WHERE ${fence.sql}`)
-        .bind(...fence.binds)
+        .DB!.prepare(`SELECT 1 AS current WHERE ${fence.live.sql}`)
+        .bind(...fence.live.binds)
         .first<{ current: number }>();
       if (!current) throw new DecryptStagingLeaseError();
     };
@@ -5949,7 +5952,7 @@ export class D1R2PersistenceService implements PersistenceService {
                               WHERE saved.project_id = ?
                                 AND saved.revision_id = ?
                                 AND author.id = ?), ?)
-             WHERE ${objectFence} AND ${fence.sql}`
+             WHERE ${objectFence} AND ${fence.live.sql}`
           )
           .bind(
             revision.revisionId,
@@ -5966,7 +5969,7 @@ export class D1R2PersistenceService implements PersistenceService {
             userId,
             objectId,
             input.projectId,
-            ...fence.binds
+            ...fence.live.binds
           )
       ]);
       if ((inserted?.meta?.changes ?? 0) !== 1) {

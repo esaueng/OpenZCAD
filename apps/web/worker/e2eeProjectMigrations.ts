@@ -3348,7 +3348,8 @@ export async function recordDecryptStagedHead(
   /** The admitting session; the head is recorded only while it is live. */
   session?: WriteSessionGuard
 ): Promise<void> {
-  const fence = decryptStagingFence(projectId, userId, lease, device);
+  // One statement, so the lease is judged as it runs.
+  const fence = decryptStagingFence(projectId, userId, lease, device).live;
   const results = await runBatch(db, [
     db
       .prepare(
