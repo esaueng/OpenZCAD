@@ -335,3 +335,110 @@ it.each(['read to its end', 'cancelled'] as const)(
     }
   }
 );
+
+/** An account's export whose first read of the schema waits for `release`. */
+function pausedSetup(userId: string) {
+  const env = longExport(userId);
+  const statements: string[] = [];
+  const paused: { release: () => void; fail: (error: Error) => void }[] = [];
+  const database = sqliteD1(db!, {
+    onStatement: (sql) => void statements.push(sql)
+  });
+  const prepare = database.prepare.bind(database);
+  let pausing = true;
+  database.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (!pausing || !/^SELECT name FROM sqlite_master/.test(sql))
+      return statement;
+    const all = statement.all.bind(statement);
+    statement.all = async () => {
+      await new Promise<void>((release, fail) =>
+        paused.push({ release, fail })
+      );
+      return all();
+    };
+    return statement;
+  };
+  return {
+    env: { ...env, DB: database },
+    statements,
+    paused,
+    resumeReads: () => void (pausing = false)
+  };
+}
+
+it('refuses an export whose setup outlasts its lifetime, frees its slot and opens no stream later', async () => {
+  const { env, statements, paused, resumeReads } = pausedSetup('user_paused');
+  vi.useFakeTimers();
+  const responses: Response[] = [];
+  try {
+    const pending = exportFor(env, 'user_paused');
+    await vi.advanceTimersByTimeAsync(ACCOUNT_EXPORT_MAX_MS - 1);
+    expect(paused).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    expect((await exportFor(env, 'user_paused')).status).toBe(429);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const refused = await pending;
+    expect(refused.status).toBe(503);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // The slot is free, and the late read does not touch who has it now.
+    resumeReads();
+    const again = await exportFor(env, 'user_paused');
+    responses.push(again);
+    expect(again.status).toBe(200);
+    expect(vi.getTimerCount()).toBe(2);
+    const started = statements.length;
+    paused[0]!.release();
+    await vi.advanceTimersByTimeAsync(0);
+    // Only the read that was already under way: nothing follows it.
+    expect(statements.slice(started)).toEqual([
+      expect.stringMatching(/^SELECT name FROM sqlite_master/)
+    ]);
+    expect(vi.getTimerCount()).toBe(2);
+    expect((await exportFor(env, 'user_paused')).status).toBe(429);
+  } finally {
+    for (const response of responses) await response.body?.cancel();
+    vi.useRealTimers();
+  }
+});
+
+it('counts a slow setup toward the lifetime of the stream it opens', async () => {
+  const { env, paused } = pausedSetup('user_slow_setup');
+  vi.useFakeTimers();
+  try {
+    const pending = exportFor(env, 'user_slow_setup');
+    await vi.advanceTimersByTimeAsync(ACCOUNT_EXPORT_MAX_MS - 1_000);
+    paused[0]!.release();
+    const response = await pending;
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(reader.read()).rejects.toThrow(/timed out before it ended/);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('frees the slot and its deadline when the setup fails', async () => {
+  const { env, paused, resumeReads } = pausedSetup('user_failed');
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.useFakeTimers();
+  try {
+    const pending = exportFor(env, 'user_failed');
+    await vi.advanceTimersByTimeAsync(0);
+    paused[0]!.fail(new Error('D1 is unavailable.'));
+    expect((await pending).status).toBe(500);
+    expect(vi.getTimerCount()).toBe(0);
+    resumeReads();
+    const again = await exportFor(env, 'user_failed');
+    expect(again.status).toBe(200);
+    await again.body?.cancel();
+  } finally {
+    vi.useRealTimers();
+    log.mockRestore();
+  }
+});

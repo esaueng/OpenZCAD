@@ -3086,6 +3086,71 @@ describe('a workspace session saved as its member loses access', () => {
     });
   }
 
+  it.each([
+    ['before the save', /INSERT INTO project_workspace_sessions/, 401],
+    ['right after it', /DELETE FROM project_workspace_sessions/, 204]
+  ] as const)(
+    'keeps twenty sessions when the credential expires %s',
+    async (_name, boundary, status) => {
+      const fixed = guardedFixture({ env: {} });
+      const { db, document, env, hook } = fixed;
+      const clock = sessionClock(db);
+      const put = (sessionId: string) =>
+        worker.fetch(
+          new Request(
+            `https://example.com${projectUrl(document)}/workspace-sessions`,
+            {
+              method: 'PUT',
+              headers: sessionHeaders,
+              body: workspaceBody(document, 1, sessionId)
+            }
+          ),
+          env
+        );
+      expect((await put('session_0')).status).toBe(204);
+      // Nineteen more, each a minute newer than the last, all in the past.
+      const insert = db.prepare(
+        `INSERT INTO project_workspace_sessions
+           (user_id, project_id, session_id, device_id, sequence, record_json,
+            updated_at)
+         SELECT user_id, project_id, ?, device_id, sequence, record_json, ?
+         FROM project_workspace_sessions WHERE session_id = 'session_0'`
+      );
+      const at = (minute: number) =>
+        new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
+      for (let index = 1; index < 20; index += 1)
+        insert.run(`session_${index}`, at(index));
+      db.prepare(
+        `UPDATE project_workspace_sessions SET updated_at = ?
+         WHERE session_id = 'session_0'`
+      ).run(at(0));
+      const { project_workspace_sessions: before } = storedRows(db);
+
+      let reached = false;
+      hook.before = (sql) => {
+        if (!boundary.test(sql)) return;
+        reached = true;
+        hook.before = null;
+        clock.expire();
+      };
+      expect((await put('session_new')).status).toBe(status);
+      expect(reached).toBe(true);
+      const ids = (
+        db
+          .prepare('SELECT session_id FROM project_workspace_sessions')
+          .all() as { session_id: string }[]
+      ).map((row) => row.session_id);
+      expect(ids).toHaveLength(20);
+      if (status === 401)
+        expect(storedRows(db).project_workspace_sessions).toEqual(before);
+      else {
+        // The oldest made room for the new one.
+        expect(ids).toContain('session_new');
+        expect(ids).not.toContain('session_0');
+      }
+    }
+  );
+
   it('answers a repeated sequence 404 once the member is removed', async () => {
     const fixed = fixture();
     expect((await save(fixed, 1)).status).toBe(204);

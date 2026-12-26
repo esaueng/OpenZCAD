@@ -5796,6 +5796,16 @@ export class D1R2PersistenceService implements PersistenceService {
     ) {
       throw new ProjectNotFoundError(input.projectId);
     }
+    const fence = input.fence;
+    // R2 cannot carry the fence, so it is asked again right before each
+    // object a repair stores, and last before anything answers as staged.
+    const assertFenced = async () => {
+      const current = await this.env
+        .DB!.prepare(`SELECT 1 AS current WHERE ${fence.sql}`)
+        .bind(...fence.binds)
+        .first<{ current: number }>();
+      if (!current) throw new DecryptStagingLeaseError();
+    };
     const revision = input.revision;
     if (revision) {
       // A save state as it was saved, possibly long ago and at another
@@ -5841,8 +5851,10 @@ export class D1R2PersistenceService implements PersistenceService {
           (input.storage
             ? await prepareClientProjectStorageSnapshot(document, input.storage)
             : await prepareProjectStorageSnapshot(document)
-          ).assets
+          ).assets,
+          assertFenced
         );
+        await assertFenced();
         return {
           objectId: existing.object_id,
           checksumSha256: existing.checksum_sha256,
@@ -5868,7 +5880,12 @@ export class D1R2PersistenceService implements PersistenceService {
           .bind(input.projectId, journaled.checksumSha256)
           .first<{ id: string }>();
         if (existing) {
-          await this.repairStoredAssets(input.projectId, prepared.assets);
+          await this.repairStoredAssets(
+            input.projectId,
+            prepared.assets,
+            assertFenced
+          );
+          await assertFenced();
           return {
             objectId: existing.id,
             checksumSha256: journaled.checksumSha256,
@@ -5878,7 +5895,6 @@ export class D1R2PersistenceService implements PersistenceService {
         }
       }
     }
-    const fence = input.fence;
     const objectFence = `EXISTS (SELECT 1 FROM project_document_objects
       WHERE id = ? AND project_id = ?)`;
     const latest = document.revisions.at(-1);
@@ -5974,17 +5990,15 @@ export class D1R2PersistenceService implements PersistenceService {
         reusable.prepared.assets
       );
       if (assetRows.length) await db.batch(assetRows);
-      await this.repairStoredAssets(input.projectId, reusable.prepared.assets);
+      await this.repairStoredAssets(
+        input.projectId,
+        reusable.prepared.assets,
+        assertFenced
+      );
       await journalRevision(reusable.objectId);
-      if (!revision) {
-        // The head's journal entry is recorded by the caller under its
-        // lease; still only while this lease holds.
-        const current = await db
-          .prepare(`SELECT 1 AS current WHERE ${fence.sql}`)
-          .bind(...fence.binds)
-          .first<{ current: number }>();
-        if (!current) throw new DecryptStagingLeaseError();
-      }
+      // The head's journal entry is recorded by the caller under its
+      // lease; still only while this lease holds.
+      if (!revision) await assertFenced();
       return {
         objectId: reusable.objectId,
         checksumSha256: reusable.prepared.checksumSha256,
@@ -6031,7 +6045,7 @@ export class D1R2PersistenceService implements PersistenceService {
     // A failure here leaves an unjournaled staged object, which the next
     // attempt at this document reuses (and the purge of superseded staged
     // documents sweeps otherwise), and no journal entry.
-    await this.ensureWrittenAssets(write);
+    await this.ensureWrittenAssets(write, assertFenced);
     await journalRevision(write.objectId);
     return {
       objectId: write.objectId,
@@ -8978,11 +8992,16 @@ export class D1R2PersistenceService implements PersistenceService {
    * claim it released before the row landed; once the row exists, no claim
    * on the key can be taken, so this check is the last one needed.
    */
-  private async ensureWrittenAssets(write: ProjectStorageWrite): Promise<void> {
+  private async ensureWrittenAssets(
+    write: ProjectStorageWrite,
+    /** Runs right before each object is stored; it may refuse. */
+    beforePut?: () => Promise<void>
+  ): Promise<void> {
     const bucket = this.projectStorageBucket();
     if (!bucket || typeof bucket.head !== 'function') return;
     for (const asset of write.missingAssets) {
       if (await bucket.head(asset.objectKey)) continue;
+      await beforePut?.();
       await bucket.put(
         asset.objectKey,
         Uint8Array.from(asset.storedBody).buffer,
@@ -8999,7 +9018,9 @@ export class D1R2PersistenceService implements PersistenceService {
    */
   private async repairStoredAssets(
     projectId: string,
-    assets: readonly ProjectStorageAssetObject[]
+    assets: readonly ProjectStorageAssetObject[],
+    /** Runs right before each object is stored; it may refuse. */
+    beforePut: () => Promise<void>
   ): Promise<void> {
     const bucket = this.projectStorageBucket();
     if (!bucket || typeof bucket.head !== 'function' || !assets.length) {
@@ -9017,6 +9038,7 @@ export class D1R2PersistenceService implements PersistenceService {
     for (const asset of assets) {
       if (!named.has(asset.objectKey)) continue;
       if (await bucket.head(asset.objectKey)) continue;
+      await beforePut();
       await bucket.put(
         asset.objectKey,
         Uint8Array.from(asset.storedBody).buffer,

@@ -3778,4 +3778,105 @@ describe('a decryption whose session ends while it stages', () => {
       );
     }
   );
+
+  /** `document` with a STEP source large enough to be stored apart. */
+  function withEmbeddedSource(original: ProjectDocument): ProjectDocument {
+    const manager = new CommandManager(original);
+    manager.execute(
+      commandFactories.importStep({
+        name: 'Embedded source',
+        sourceName: 'old.step',
+        artifactId: 'artifact_local_historical',
+        stepText: `ISO-10303-21;\n${'CLOSED_SHELL'.repeat(20_000)}\nEND-ISO-10303-21;`
+      })
+    );
+    return {
+      ...manager.document,
+      version: original.version,
+      revisions: original.revisions
+    };
+  }
+
+  it.each([
+    ['save state', /\/revisions$/, /SELECT r\.project_id, o\.id AS object_id/],
+    [
+      'head',
+      /\/document$/,
+      /SELECT id FROM project_document_objects\s+WHERE project_id = \? AND checksum_sha256/
+    ]
+  ])(
+    'neither repairs nor acknowledges a staged %s sent again once its session or lease is gone',
+    async (_name, path, lookup) => {
+      const { srv, hook, projectId, expire, signInAgain } =
+        await signedInServer();
+      const first = reverseOn(srv, owner, 'owner_desktop', {
+        headers,
+        beforeStep: (step) => {
+          if (step === 'cutover') throw new Error('Stop here.');
+        }
+      });
+      const { store } = first.d;
+      const loadProject = store.loadProject.bind(store);
+      store.loadProject = async (id: string) =>
+        withEmbeddedSource(await loadProject(id));
+      const loadRevision = store.loadRevision.bind(store);
+      store.loadRevision = async (id: string, revisionId: string) => {
+        const original = await loadRevision(id, revisionId);
+        return original && withEmbeddedSource(original);
+      };
+      let sent: RequestInit | undefined;
+      let url = '';
+      first.d.before = async (requested, init) => {
+        if (!path.test(requested) || !init?.body) return;
+        url = requested;
+        sent = init;
+      };
+      await expect(decryptFully(first, projectId)).rejects.toThrow('Stop');
+      expect(sent).toBeDefined();
+      const [key] = [...srv.bucket.objects.keys()].filter((name) =>
+        name.includes('/assets/')
+      );
+      const lease = migrationRow(srv, projectId)!.lease_id as string;
+      const holdLease = (id: string) =>
+        srv.db
+          .prepare(
+            'UPDATE e2ee_project_migrations SET lease_id = ? WHERE project_id = ?'
+          )
+          .run(id, projectId);
+      const again = (withdraw?: () => void) => {
+        let reached = false;
+        hook.before = (sql) => {
+          if (!lookup.test(sql)) return;
+          reached = true;
+          hook.before = null;
+          withdraw?.();
+        };
+        return first.d.fetcher(url, sent).then((response) => {
+          expect(reached).toBe(true);
+          return response;
+        });
+      };
+
+      for (const stored of ['present', 'missing'] as const) {
+        if (stored === 'missing') srv.bucket.objects.delete(key!);
+        const before = migrationRow(srv, projectId);
+        const puts = vi.mocked(srv.bucket.put).mock.calls.length;
+        expect((await again(expire)).status).toBe(401);
+        signInAgain();
+        const lost = await again(() => holdLease('L'.repeat(43)));
+        expect(lost.status).toBe(409);
+        expect(await codeOf(lost)).toBe(E2EE_MIGRATION_CODES.leaseLost);
+        holdLease(lease);
+        expect(vi.mocked(srv.bucket.put).mock.calls).toHaveLength(puts);
+        expect(srv.bucket.objects.has(key!)).toBe(stored === 'present');
+        expect(migrationRow(srv, projectId)).toEqual(before);
+      }
+
+      // The live session and lease still repair it, once, and are answered.
+      const puts = vi.mocked(srv.bucket.put).mock.calls.length;
+      expect((await again()).status).toBe(200);
+      expect(vi.mocked(srv.bucket.put).mock.calls).toHaveLength(puts + 1);
+      expect(srv.bucket.objects.has(key!)).toBe(true);
+    }
+  );
 });

@@ -76,6 +76,9 @@ export async function loadWorkspaceSessions(
   }));
 }
 
+/** How many sessions one account keeps for one project. */
+const MAX_STORED_SESSIONS = 20;
+
 export async function saveWorkspaceSession(
   db: D1Database,
   userId: string,
@@ -87,7 +90,7 @@ export async function saveWorkspaceSession(
 ): Promise<void> {
   const condition = withLiveSession(access, liveSession);
   const now = new Date().toISOString();
-  const result = await db
+  const insert = db
     .prepare(
       `INSERT INTO project_workspace_sessions
     (user_id, project_id, session_id, device_id, sequence, record_json, updated_at)
@@ -109,9 +112,20 @@ export async function saveWorkspaceSession(
       input.projectId,
       input.documentVersion,
       ...condition.bindings
+    );
+  // The oldest records over the limit go in the same transaction, and only
+  // with a save that landed: the insert alone decides whether this session
+  // may write, so one ending right after it cannot leave the limit exceeded.
+  const prune = db
+    .prepare(
+      `DELETE FROM project_workspace_sessions WHERE changes() > 0
+    AND user_id = ? AND project_id = ? AND session_id NOT IN
+    (SELECT session_id FROM project_workspace_sessions WHERE user_id = ? AND project_id = ?
+     ORDER BY session_id = ? DESC, updated_at DESC LIMIT ${MAX_STORED_SESSIONS})`
     )
-    .run();
-  if (!result.meta?.changes) {
+    .bind(userId, input.projectId, userId, input.projectId, input.sessionId);
+  const [result] = await db.batch([insert, prune]);
+  if (!result?.meta?.changes) {
     if (!(await sessionStillLive(db, liveSession))) throw sessionEnded();
     const allowed = await db
       .prepare(`SELECT 1 AS allowed WHERE ${access.sql}`)
@@ -130,18 +144,4 @@ export async function saveWorkspaceSession(
         'Sync the project before saving its workspace session.'
       );
   }
-  await db
-    .prepare(
-      `DELETE FROM project_workspace_sessions WHERE user_id = ? AND project_id = ? AND session_id NOT IN
-    (SELECT session_id FROM project_workspace_sessions WHERE user_id = ? AND project_id = ? ORDER BY updated_at DESC LIMIT 20)
-    AND ${condition.sql}`
-    )
-    .bind(
-      userId,
-      input.projectId,
-      userId,
-      input.projectId,
-      ...condition.bindings
-    )
-    .run();
 }
