@@ -6,8 +6,8 @@
  * solid gate, operands that never touch, a saved edge that no longer
  * resolves, a size the feature cannot take. Those used to reach the user as
  * a bare sentence, so the K10 ledgers recorded them as `untyped-refusal` and
- * every consumer that wanted to branch on them — analytics buckets, the
- * refusal harvest, a card choosing its route — had nothing but the English.
+ * every consumer that wanted to branch on them — the refusal harvest, a card
+ * choosing its route — had nothing but the English.
  *
  * Each one now carries a stable code from {@link ADAPTER_REFUSALS}, with a
  * family and a category from the kernel's own taxonomy, on the same
@@ -15,8 +15,8 @@
  * kernel-typed families use. The sentence is unchanged and remains product
  * copy; the code is the branchable field.
  *
- * Codes are lower-case words joined by underscores with no digits, the shape
- * the analytics contract accepts (`REFUSAL_CODE_PATTERN`).
+ * Codes are lower-case words joined by underscores with no digits, so an id,
+ * hash or dimension can never pass for one (`test/adapter-refusal.test.ts`).
  */
 import {
   KernelRefusal,

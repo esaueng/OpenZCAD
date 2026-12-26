@@ -459,8 +459,8 @@ describe('local chamfered end offsets on stepped imported bodies', () => {
           thrown = error;
         }
         // A typed refusal, not a bare Error: the ledgers record it as
-        // `typed-refusal`, analytics buckets it, and the chip offers the
-        // value just inside the limit.
+        // `typed-refusal`, and the chip offers the value just inside the
+        // limit.
         expect(thrown).toBeInstanceOf(OffsetFaceRefusal);
         expect(thrown).toMatchObject({
           message:

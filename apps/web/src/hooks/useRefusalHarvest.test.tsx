@@ -56,7 +56,6 @@ describe('edit refusal ownership', () => {
   it('connects edit rebuilds to the matching row and exported reproduction, without background interference', async () => {
     const user = userEvent.setup();
     const { document, warning, derived } = scene();
-    const track = vi.fn();
     const saved = vi.fn<(fixture: DirectEditFixture) => void>();
     const rebuild = vi.fn(async () => derived);
     const prospective = setParameter(document, {
@@ -68,8 +67,7 @@ describe('edit refusal ownership', () => {
         document,
         currentDocument: () => document,
         warnings: [],
-        rebuild,
-        track
+        rebuild
       });
       const saveCapture = (capture: RefusalCapture) =>
         saved(
@@ -129,9 +127,8 @@ describe('edit refusal ownership', () => {
       name: 'Save reproduction'
     });
     expect(save.closest('.parameter-feedback')).not.toBeNull();
-    expect(track).toHaveBeenCalledOnce();
     await user.click(screen.getByRole('button', { name: 'Background copy' }));
-    expect(track).toHaveBeenCalledOnce();
+    expect(save.isConnected).toBe(true);
     await user.click(save);
     const fixture = saved.mock.calls[0]![0];
     expect(fixture.document).not.toBeNull();
@@ -185,8 +182,7 @@ describe('edit refusal ownership', () => {
           document,
           currentDocument: () => document,
           warnings: [],
-          rebuild: async () => derived,
-          track: vi.fn()
+          rebuild: async () => derived
         });
         return (
           <ParameterRow
@@ -236,14 +232,12 @@ describe('edit refusal ownership', () => {
           finish = resolve;
         })
     );
-    const track = vi.fn();
     const { result, rerender } = renderHook(() =>
       useRefusalHarvest({
         document: current,
         currentDocument: () => current,
         warnings: [],
-        rebuild,
-        track
+        rebuild
       })
     );
     let pending!: Promise<ExactDerivedState>;
@@ -256,7 +250,7 @@ describe('edit refusal ownership', () => {
       finish(derived);
       await pending;
     });
-    expect(track).not.toHaveBeenCalled();
+    expect(result.current.held).toBeNull();
     expect(result.current.captureFor('operation', warning.message)).toBeNull();
 
     act(() => {
@@ -268,14 +262,14 @@ describe('edit refusal ownership', () => {
       finish(derived);
       await pending;
     });
-    expect(track).not.toHaveBeenCalled();
+    expect(result.current.held).toBeNull();
 
     await act(async () => {
       pending = result.current.syncCandidate(document);
       finish(derived);
       await pending;
     });
-    expect(track).not.toHaveBeenCalled();
+    expect(result.current.held).toBeNull();
   });
 
   it('discards a held operation and late checks even when the next size fails identically', async () => {
@@ -286,8 +280,7 @@ describe('edit refusal ownership', () => {
         document,
         currentDocument: () => document,
         warnings: [],
-        rebuild: async () => derived,
-        track: vi.fn()
+        rebuild: async () => derived
       })
     );
     const action = () =>
@@ -337,8 +330,7 @@ describe('edit refusal ownership', () => {
           document,
           currentDocument: () => document,
           warnings: [],
-          rebuild: async () => derived,
-          track: vi.fn()
+          rebuild: async () => derived
         })
       );
       const capture = () =>
@@ -378,8 +370,7 @@ describe('edit refusal ownership', () => {
         document,
         currentDocument: () => document,
         warnings: [],
-        rebuild,
-        track: vi.fn()
+        rebuild
       })
     );
     await act(async () => {
@@ -398,8 +389,7 @@ describe('edit refusal ownership', () => {
         document,
         currentDocument: () => document,
         warnings: [],
-        rebuild,
-        track: vi.fn()
+        rebuild
       })
     );
     const options = {
@@ -440,8 +430,7 @@ describe('edit refusal ownership', () => {
           document,
           currentDocument: () => document,
           warnings: [],
-          rebuild,
-          track: vi.fn()
+          rebuild
         })
       );
       await act(async () => {
@@ -460,15 +449,13 @@ describe('edit refusal ownership', () => {
     const rebuild = vi.fn(
       () => new Promise<ExactDerivedState>((resolve) => finish.push(resolve))
     );
-    const track = vi.fn();
     const saved = vi.fn();
     const { result } = renderHook(() =>
       useRefusalHarvest({
         document,
         currentDocument: () => document,
         warnings: [],
-        rebuild,
-        track
+        rebuild
       })
     );
     let first!: Promise<ExactDerivedState>;

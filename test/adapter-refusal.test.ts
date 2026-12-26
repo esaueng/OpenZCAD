@@ -15,36 +15,49 @@ import { BlendRefusal } from '../packages/kernel-adapter/src/exact-blend-refusal
 import { EdgeModifierRefusalError } from '../packages/kernel-adapter/src/exact-edge-modifiers';
 import { raiseFeatureWarning } from '../packages/kernel-adapter/src/exact-feature-warnings';
 import type { ExactBuildResult } from '../packages/kernel-adapter/src/exact-types';
-import { kernelRefusalRecordOf } from '../packages/kernel-adapter/src/kernel-refusal';
+import {
+  KERNEL_REFUSAL_CATEGORIES,
+  kernelRefusalRecordOf
+} from '../packages/kernel-adapter/src/kernel-refusal';
 import {
   ambiguousReferenceError,
   unresolvedReferenceError
 } from '../packages/kernel-adapter/src/topology-fingerprint';
-import {
-  REFUSAL_CATEGORIES,
-  REFUSAL_CODE_PATTERN,
-  REFUSAL_FAMILIES,
-  REFUSAL_KERNEL_OPERATIONS
-} from '../apps/web/src/lib/glimpseContract';
 import { plainRefusal } from '../apps/web/src/lib/refusalLanguage';
+
+/** Lower-case words joined by underscores: never an id, hash or dimension. */
+const CODE_PATTERN =
+  /^(?=.{1,48}$)(?!(?:user|owner|proj|project|feat|body|sketch|ent|node|param|parameter|artifact|asset|rev|sref|scon|scmp)_)[a-z]+(?:_[a-z]+)*$/;
+const FAMILIES = [
+  'boolean',
+  'direct-edit',
+  'validation',
+  'healing',
+  'import',
+  'blend',
+  'gear',
+  'thread',
+  'sheet-metal',
+  'reference'
+];
 
 /**
  * K10 WS2: refusals the adapter raises itself travel on the same typed
  * `kernelRefusal` record as the kernel's, so the ledgers record them as
- * `typed-refusal` and analytics can bucket them without reading prose.
+ * `typed-refusal` without reading prose.
  */
 describe('adapter-raised refusals are typed', () => {
   const codes = Object.keys(ADAPTER_REFUSALS) as AdapterRefusalCode[];
 
-  it('gives every code a record the analytics contract accepts as-is', () => {
+  it('gives every code a stable shape and a classified record', () => {
     for (const code of codes) {
       const record = adapterRefusalRecord(code);
       expect(record.code).toBe(code);
-      expect(code).toMatch(REFUSAL_CODE_PATTERN);
-      expect(REFUSAL_FAMILIES).toContain(record.family);
-      expect(REFUSAL_CATEGORIES).toContain(record.category);
+      expect(code).toMatch(CODE_PATTERN);
+      expect(FAMILIES).toContain(record.family);
+      expect(KERNEL_REFUSAL_CATEGORIES).toContain(record.category);
       if (record.operation !== undefined) {
-        expect(REFUSAL_KERNEL_OPERATIONS).toContain(record.operation);
+        expect(['cut', 'fuse', 'intersect']).toContain(record.operation);
       }
     }
   });

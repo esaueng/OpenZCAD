@@ -61,8 +61,7 @@ import {
   trackUsage,
   trackDetail,
   trackParts,
-  isAnalyticsEnabled,
-  trackKernelRefusal
+  isAnalyticsEnabled
 } from './lib/analytics';
 import type { RefusalCapture } from './lib/refusalHarvest';
 import {
@@ -6595,8 +6594,7 @@ export function App() {
       geometry.syncOnce(document, analysis, lineageDemand, {
         proposeCarry: true,
         ...options
-      }),
-    track: trackKernelRefusal
+      })
   });
   const {
     syncCandidate,
