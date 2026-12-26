@@ -1706,7 +1706,12 @@ function signInAgain(token: string) {
  * before it runs until `release`: a request that stalls between its checks
  * and its write.
  */
-function pausingAt(db: D1Database, marker: string, occurrence = 1) {
+function pausingAt(
+  db: D1Database,
+  marker: string,
+  occurrence = 1,
+  failure?: Error
+) {
   let matches = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
@@ -1744,6 +1749,7 @@ function pausingAt(db: D1Database, marker: string, occurrence = 1) {
       const first = statement.first.bind(statement);
       statement.first = async <T>() => {
         await pause();
+        if (failure) throw failure;
         return first<T>();
       };
       return statement;
@@ -1900,11 +1906,7 @@ describe('assistant authorization and funding at dispatch', () => {
     async (personal) => {
       const route = setup(ZDR_VARS, { personal });
       await route.ready;
-      const paused = pausingAt(
-        route.env.DB,
-        'SELECT 1 AS live WHERE',
-        personal ? 1 : 2
-      );
+      const paused = pausingAt(route.env.DB, 'SELECT 1 AS live WHERE');
       const pending = propose({ ...route.env, DB: paused.db });
       await paused.paused;
       try {
@@ -1914,6 +1916,96 @@ describe('assistant authorization and funding at dispatch', () => {
       }
       expect((await pending).status).toBe(401);
       expect(route.sent).toHaveLength(0);
+      if (!personal) {
+        expect(
+          sqlite!
+            .prepare('SELECT credits_used, cost_microusd FROM ai_credit_usage')
+            .get()
+        ).toEqual({ credits_used: 0, cost_microusd: 0 });
+        expect(
+          sqlite!
+            .prepare('SELECT first_outcome, refunded FROM ai_credit_requests')
+            .get()
+        ).toEqual({ first_outcome: 'config_error', refunded: 1 });
+      }
+    }
+  );
+
+  it.each([
+    [false, 'revoked'],
+    [true, 'revoked'],
+    [false, 'database-error'],
+    [true, 'database-error']
+  ] as const)(
+    'settles a committed charge if dispatch fails (retry=%s, %s)',
+    async (retry, failure) => {
+      const route = setup(ZDR_VARS);
+      let requestId: string | undefined;
+      let priorCost = 0;
+      if (retry) {
+        const first = await route.post();
+        await first.text();
+        requestId = first.headers.get('x-openzcad-request-id')!;
+        sqlite!
+          .prepare(
+            "UPDATE ai_credit_requests SET first_outcome = 'provider_error'"
+          )
+          .run();
+        priorCost = Number(
+          (
+            sqlite!
+              .prepare('SELECT cost_microusd FROM ai_credit_usage')
+              .get() as { cost_microusd: number }
+          ).cost_microusd
+        );
+      }
+      const paused = pausingAt(
+        route.env.DB,
+        'SELECT 1 AS live WHERE',
+        1,
+        failure === 'database-error'
+          ? new Error('D1 test read failed')
+          : undefined
+      );
+      const pending = retry
+        ? call(
+            { ...route.env, DB: paused.db },
+            `/api/assistant/proposals?retryOf=${requestId}&retryReason=provider`,
+            {
+              method: 'POST',
+              body: { prompt: 'Make a box', retryAttempt: 1, digest }
+            }
+          )
+        : propose({ ...route.env, DB: paused.db });
+      await paused.paused;
+      try {
+        if (failure === 'revoked') sqlite!.exec('DELETE FROM auth_sessions');
+      } finally {
+        paused.release();
+      }
+      const response = await pending;
+      if (failure === 'revoked') expect(response.status).toBe(401);
+      else expect(response.status).toBeGreaterThanOrEqual(500);
+      expect(route.sent).toHaveLength(retry ? 1 : 0);
+      expect(
+        sqlite!
+          .prepare('SELECT credits_used, cost_microusd FROM ai_credit_usage')
+          .get()
+      ).toEqual({ credits_used: 0, cost_microusd: priorCost });
+      expect(
+        sqlite!
+          .prepare(
+            'SELECT first_outcome, retry_outcome, refunded FROM ai_credit_requests'
+          )
+          .get()
+      ).toEqual({
+        first_outcome: retry ? 'provider_error' : 'config_error',
+        retry_outcome: retry ? 'config_error' : null,
+        refunded: 1
+      });
+      expect(
+        sqlite!.prepare('SELECT COUNT(*) AS n FROM ai_concurrency_leases').get()
+      ).toEqual({ n: 0 });
     }
   );
 

@@ -542,7 +542,9 @@ export async function acquireAssistantPermit(
           authorization
         );
       }
+      // A committed charge must reach dispatch, whose refusal settles it.
       if (
+        !charged &&
         credential &&
         !(await credentialIsLive(env.DB, credential, userId, iosPolicy))
       ) {
