@@ -346,6 +346,7 @@ import type {
   LiveAgentHost
 } from './lib/agent/liveAgentWorkspace';
 import { liveAgentConsentRequired } from './lib/agent/liveAgentConsentRequired';
+import { useLiveAgentProjectEpoch } from './lib/agent/useLiveAgentProjectEpoch';
 import {
   agentConnectActive,
   agentConnectState,
@@ -23604,14 +23605,15 @@ export function App() {
   // it. Rebuilt each render, and read through the ref at call time, so the
   // agent always acts through this render's guards.
   const openProjectIdForAgent = doc?.projectId ?? null;
-  const agentProjectEpochRef = useRef(0);
   // The same project turning encrypted in place (or starting to, which only
   // the migration lock says at first) is another project to a session: a
   // call it still has running answers nothing from the new copy.
   const agentProjectEncrypted = encryptedProjectOpen || projectMigrating;
-  useEffect(() => {
-    agentProjectEpochRef.current += 1;
-  }, [openProjectIdForAgent, agentProjectEncrypted]);
+  const agentProjectEpochRef = useLiveAgentProjectEpoch(
+    openProjectIdForAgent,
+    encryptedProjectOpen,
+    projectMigrating
+  );
   const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
   // A render holding the assistant preview's token holds its `previewDoc`
   // update too: from here `previewDoc` says whether it is still shown.
