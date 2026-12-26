@@ -29,8 +29,17 @@ those shortcuts is implemented.
    in memory and are never exposed through localStorage.
 8. Desktop HTTP API requests pass through a fixed-origin Rust proxy that adds
    the scoped bearer credential outside the WebView. Logout
-   revokes the server session, deletes the Keychain item, clears in-memory
-   access, and leaves unsaved local documents intact.
+   deletes the Keychain item and clears in-memory access first, then revokes
+   the server session, and leaves unsaved local documents intact.
+
+Each sign-in and sign-out starts a new session generation. A token refresh
+belongs to the generation it started in: its answer, whether new tokens or a
+rejection, changes the Keychain and memory only while that generation is still
+current, checked under the same lock that sign-in and sign-out write under. A
+refresh that finishes after a sign-out or an account switch stores nothing,
+and the app asks the server to revoke the tokens it was issued (best effort).
+Requests that started under the earlier session do not continue with the
+later one's credentials.
 
 No client secret belongs in the app. Callback input is untrusted. Tokens must be
 audience-bound, revocable, rate-limited, and excluded from URLs, logs, crash
@@ -56,6 +65,11 @@ reports, frontend bundles, and GitHub Actions output.
   send is a share link's token (`x-openzcad-share-token`), validated as one
   plain token and accepted only on a GET of a token-free share read, which
   goes without account credentials.
+
+- The WebView may navigate only to the bundled app's own origin, plus the
+  configured dev server in a development build (`navigation.rs`). Everything
+  else is refused; external pages open in the system browser through the
+  validated handoff above.
 
 ## Remaining release gates
 

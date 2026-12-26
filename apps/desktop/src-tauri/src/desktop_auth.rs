@@ -97,6 +97,13 @@ pub struct DesktopAuthState {
     pending: Mutex<Option<PendingAuthorization>>,
     access: Mutex<Option<AccessCredential>>,
     refresh_guard: AsyncMutex<()>,
+    /// The saved refresh credential. Every write to it, and every move of
+    /// `session`, happens under this lock together with the check of the
+    /// session it is for (`commit_refresh`, `commit_sign_in`,
+    /// `end_session_locally`), so a refresh that answers late can neither
+    /// save nor delete a credential for a session that has ended. Never held
+    /// across an await; taken before `access`, `pending` and `prepared`.
+    saved: Mutex<SavedCredential>,
     blob_streams: Arc<Mutex<HashMap<String, BlobStream>>>,
     /// The signed-in session's generation: moved on every sign-in, sign-out,
     /// refused refresh and profile deletion, never by a refresh of the same
@@ -110,6 +117,10 @@ pub struct DesktopAuthState {
 
 impl DesktopAuthState {
     pub fn new() -> Self {
+        Self::with_store(Box::new(Keychain))
+    }
+
+    fn with_store(store: Box<dyn CredentialStore>) -> Self {
         let blob_streams = Arc::new(Mutex::new(HashMap::new()));
         tauri::async_runtime::spawn(reap_blob_streams(Arc::downgrade(&blob_streams)));
         Self {
@@ -127,6 +138,10 @@ impl DesktopAuthState {
             pending: Mutex::new(None),
             access: Mutex::new(None),
             refresh_guard: AsyncMutex::new(()),
+            saved: Mutex::new(SavedCredential {
+                store,
+                ended: false,
+            }),
             blob_streams,
             session: AtomicU64::new(0),
             prepared: Mutex::new(HashMap::new()),
@@ -135,9 +150,10 @@ impl DesktopAuthState {
     }
 }
 
-/// Ends the signed-in session here: drops the credential, moves the session
-/// generation, and drops every credential readied in the session that ended,
-/// so no project request readied before is sent with it or a later one's.
+/// Ends the signed-in session in memory: drops the credential, moves the
+/// session generation, and drops every credential readied in the session that
+/// ended, so no project request readied before is sent with it or a later
+/// one's. Callers hold `DesktopAuthState::saved`.
 fn end_session(state: &DesktopAuthState) -> Result<(), String> {
     *state
         .access
@@ -536,6 +552,37 @@ async fn server_error(response: reqwest::Response, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// Where the refresh credential is kept between launches: the macOS Keychain,
+/// or a stand-in under test.
+trait CredentialStore: Send {
+    fn load(&self) -> Result<Option<String>, String>;
+    fn save(&self, token: &str) -> Result<(), String>;
+    fn delete(&self) -> Result<(), String>;
+}
+
+struct Keychain;
+
+impl CredentialStore for Keychain {
+    fn load(&self) -> Result<Option<String>, String> {
+        load_refresh_credential()
+    }
+
+    fn save(&self, token: &str) -> Result<(), String> {
+        save_refresh_credential(token)
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        delete_refresh_credential()
+    }
+}
+
+struct SavedCredential {
+    store: Box<dyn CredentialStore>,
+    /// The saved credential's session ended but it could not be deleted. It
+    /// is not read again; the next read tries the delete once more.
+    ended: bool,
+}
+
 #[cfg(target_os = "macos")]
 fn load_refresh_credential() -> Result<Option<String>, String> {
     use security_framework::passwords::get_generic_password;
@@ -583,10 +630,7 @@ fn delete_refresh_credential() -> Result<(), String> {
     Err("Desktop credentials require macOS Keychain.".to_string())
 }
 
-fn install_token_response(
-    state: &DesktopAuthState,
-    response: &TokenResponse,
-) -> Result<(), String> {
+fn valid_token_response(response: &TokenResponse) -> Result<(), String> {
     if response.status != "authorized"
         || response.access_token.len() != 43
         || response.refresh_token.len() != 43
@@ -594,7 +638,10 @@ fn install_token_response(
     {
         return Err("The desktop sign-in server returned an invalid session.".to_string());
     }
-    save_refresh_credential(&response.refresh_token)?;
+    Ok(())
+}
+
+fn hold_access(state: &DesktopAuthState, response: &TokenResponse) -> Result<(), String> {
     *state
         .access
         .lock()
@@ -605,24 +652,122 @@ fn install_token_response(
     Ok(())
 }
 
-async fn refresh_access(state: &DesktopAuthState) -> Result<Option<String>, String> {
-    let _guard = state.refresh_guard.lock().await;
+/// Installs the credentials a refresh of `session` was issued. False, and
+/// nothing is written, when that session has ended since.
+fn commit_refresh(
+    state: &DesktopAuthState,
+    session: u64,
+    response: &TokenResponse,
+) -> Result<bool, String> {
+    let saved = state
+        .saved
+        .lock()
+        .map_err(|_| "Desktop auth state is unavailable.")?;
+    if state.session.load(Ordering::SeqCst) != session {
+        return Ok(false);
+    }
+    valid_token_response(response)?;
+    saved.store.save(&response.refresh_token)?;
+    hold_access(state, response)?;
+    Ok(true)
+}
+
+/// Installs the session the sign-in `attempt_id` was exchanged for, ending
+/// the one before it. False, and nothing is written, when that attempt was
+/// cancelled or replaced while the exchange was answered. A credential that
+/// cannot be saved leaves the earlier session as it was.
+fn commit_sign_in(
+    state: &DesktopAuthState,
+    attempt_id: &str,
+    response: &TokenResponse,
+) -> Result<bool, String> {
+    valid_token_response(response)?;
+    let mut saved = state
+        .saved
+        .lock()
+        .map_err(|_| "Desktop auth state is unavailable.")?;
+    let mut pending = state
+        .pending
+        .lock()
+        .map_err(|_| "Desktop auth state is unavailable.")?;
+    if pending
+        .as_ref()
+        .is_none_or(|pending| pending.attempt_id != attempt_id)
+    {
+        return Ok(false);
+    }
+    saved.store.save(&response.refresh_token)?;
+    saved.ended = false;
+    // A new session: nothing readied in an earlier one is sent with it.
+    end_session(state)?;
+    hold_access(state, response)?;
+    *pending = None;
+    Ok(true)
+}
+
+/// Ends `session` on this device: its credentials leave memory and the
+/// Keychain, and a refresh of it still under way installs nothing. A session
+/// that already ended is left alone, along with the one that replaced it.
+fn end_session_locally(state: &DesktopAuthState, session: u64) -> Result<(), String> {
+    let mut saved = state
+        .saved
+        .lock()
+        .map_err(|_| "Desktop auth state is unavailable.")?;
+    if state.session.load(Ordering::SeqCst) != session {
+        return Ok(());
+    }
+    end_session(state)?;
+    saved.ended = true;
+    saved.store.delete()?;
+    saved.ended = false;
+    Ok(())
+}
+
+/// The refresh credential saved for `session`; none once it has ended.
+fn saved_credential(state: &DesktopAuthState, session: u64) -> Result<Option<String>, String> {
+    let mut saved = state
+        .saved
+        .lock()
+        .map_err(|_| "Desktop auth state is unavailable.")?;
+    if saved.ended {
+        if saved.store.delete().is_ok() {
+            saved.ended = false;
+        }
+        return Ok(None);
+    }
+    if state.session.load(Ordering::SeqCst) != session {
+        return Ok(None);
+    }
+    saved.store.load()
+}
+
+/// The access credential held for `session` while it is not about to expire.
+fn live_access(state: &DesktopAuthState, session: u64) -> Result<Option<String>, String> {
     let now = now_seconds()?;
-    if let Some(access) = state
+    let access = state
         .access
         .lock()
-        .map_err(|_| "Desktop auth state is unavailable.")?
-        .clone()
-    {
-        if access.expires_at > now + TOKEN_REFRESH_SKEW_SECONDS {
-            return Ok(Some(access.token));
-        }
-    }
-    let Some(refresh_token) = load_refresh_credential()? else {
+        .map_err(|_| "Desktop auth state is unavailable.")?;
+    // Read under the lock: a later session's credential is only stored after
+    // the generation has moved.
+    if state.session.load(Ordering::SeqCst) != session {
         return Ok(None);
-    };
-    let response = state
-        .client
+    }
+    Ok(access
+        .as_ref()
+        .filter(|access| access.expires_at > now + TOKEN_REFRESH_SKEW_SECONDS)
+        .map(|access| access.token.clone()))
+}
+
+/// What the account answered a refresh with.
+enum RefreshAnswer {
+    /// The refresh credential is no longer accepted.
+    Refused,
+    Issued(TokenResponse),
+}
+
+async fn request_refresh(client: &Client, refresh_token: String) -> Result<RefreshAnswer, String> {
+    let response = client
         .post(api_url("/api/auth/desktop/refresh")?)
         .json(&serde_json::json!({
             "clientId": DESKTOP_CLIENT_ID,
@@ -635,34 +780,89 @@ async fn refresh_access(state: &DesktopAuthState) -> Result<Option<String>, Stri
         response.status(),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
     ) {
-        end_session(state)?;
-        delete_refresh_credential()?;
-        return Ok(None);
+        return Ok(RefreshAnswer::Refused);
     }
     if !response.status().is_success() {
         return Err(server_error(response, "Cloud session refresh failed.").await);
     }
-    let tokens = response
+    response
         .json::<TokenResponse>()
         .await
-        .map_err(|_| "The desktop refresh response was invalid.".to_string())?;
-    install_token_response(state, &tokens)?;
-    Ok(Some(tokens.access_token))
+        .map(RefreshAnswer::Issued)
+        .map_err(|_| "The desktop refresh response was invalid.".to_string())
 }
 
-async fn current_access(state: &DesktopAuthState) -> Result<Option<String>, String> {
-    let now = now_seconds()?;
-    if let Some(access) = state
-        .access
-        .lock()
-        .map_err(|_| "Desktop auth state is unavailable.")?
-        .clone()
-    {
-        if access.expires_at > now + TOKEN_REFRESH_SKEW_SECONDS {
-            return Ok(Some(access.token));
-        }
+/// Tells the account to revoke credentials it issued for a session that ended
+/// here before they arrived: nothing on this device keeps them, and the
+/// sign-out's own revocation may not have reached the server. Best effort.
+fn revoke_discarded(client: &Client, access_token: String) {
+    let Ok(url) = api_url("/api/auth/desktop/logout") else {
+        return;
+    };
+    let request = client
+        .post(url)
+        .bearer_auth(access_token)
+        .json(&serde_json::json!({}));
+    tauri::async_runtime::spawn(async move {
+        let _ = request.send().await;
+    });
+}
+
+/// Refreshes the credential of `session`, the generation the caller started
+/// in. None when it is signed out or has ended, before or while the account
+/// answered: a request begun in one session is never sent with another's
+/// credential.
+async fn refresh_access(state: &DesktopAuthState, session: u64) -> Result<Option<String>, String> {
+    refresh_access_with(
+        state,
+        session,
+        |refresh_token| request_refresh(&state.client, refresh_token),
+        |access_token| revoke_discarded(&state.client, access_token),
+    )
+    .await
+}
+
+async fn refresh_access_with<F, Fut>(
+    state: &DesktopAuthState,
+    session: u64,
+    exchange: F,
+    discard: impl FnOnce(String),
+) -> Result<Option<String>, String>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: Future<Output = Result<RefreshAnswer, String>>,
+{
+    let _guard = state.refresh_guard.lock().await;
+    if let Some(token) = live_access(state, session)? {
+        return Ok(Some(token));
     }
-    refresh_access(state).await
+    let Some(refresh_token) = saved_credential(state, session)? else {
+        return Ok(None);
+    };
+    match exchange(refresh_token).await {
+        Ok(RefreshAnswer::Issued(tokens)) => {
+            if commit_refresh(state, session, &tokens)? {
+                Ok(Some(tokens.access_token))
+            } else {
+                discard(tokens.access_token);
+                Ok(None)
+            }
+        }
+        Ok(RefreshAnswer::Refused) => {
+            end_session_locally(state, session)?;
+            Ok(None)
+        }
+        // A session that ended meanwhile is signed out, not unreachable.
+        Err(_) if state.session.load(Ordering::SeqCst) != session => Ok(None),
+        Err(message) => Err(message),
+    }
+}
+
+async fn current_access(state: &DesktopAuthState, session: u64) -> Result<Option<String>, String> {
+    if let Some(token) = live_access(state, session)? {
+        return Ok(Some(token));
+    }
+    refresh_access(state, session).await
 }
 
 /// Readies the credential for one project request: refreshed first if it
@@ -671,7 +871,7 @@ async fn current_access(state: &DesktopAuthState) -> Result<Option<String>, Stri
 /// session changed while it was being readied.
 async fn prepare_access(state: &DesktopAuthState) -> Result<Option<String>, String> {
     let session = state.session.load(Ordering::SeqCst);
-    let Some(token) = current_access(state).await? else {
+    let Some(token) = current_access(state, session).await? else {
         return Ok(None);
     };
     let Some(expires_at) = state
@@ -769,10 +969,16 @@ fn forget_access(state: &DesktopAuthState, token: &str) -> Result<(), String> {
 trait AccessSource {
     /// The credential readied earlier under `handle`, without refreshing it.
     fn prepared(&self, handle: &str) -> Result<Option<String>, String>;
-    /// The credential, refreshed first when it is about to expire.
-    fn current(&self) -> impl Future<Output = Result<Option<String>, String>> + Send;
-    /// A fresh credential, after the account refused the one sent.
-    fn refreshed(&self) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    /// The signed-in session's generation, which a request starts in.
+    fn session(&self) -> u64;
+    /// That session's credential, refreshed first when it is about to expire.
+    fn current(&self, session: u64) -> impl Future<Output = Result<Option<String>, String>> + Send;
+    /// A fresh credential of that session, after the account refused the one
+    /// sent; none once the session has ended.
+    fn refreshed(
+        &self,
+        session: u64,
+    ) -> impl Future<Output = Result<Option<String>, String>> + Send;
     /// Drops the credential the account refused.
     fn forget(&self, token: &str) -> Result<(), String>;
 }
@@ -782,12 +988,16 @@ impl AccessSource for DesktopAuthState {
         take_prepared_access(self, handle)
     }
 
-    async fn current(&self) -> Result<Option<String>, String> {
-        current_access(self).await
+    fn session(&self) -> u64 {
+        self.session.load(Ordering::SeqCst)
     }
 
-    async fn refreshed(&self) -> Result<Option<String>, String> {
-        refresh_access(self).await
+    async fn current(&self, session: u64) -> Result<Option<String>, String> {
+        current_access(self, session).await
+    }
+
+    async fn refreshed(&self, session: u64) -> Result<Option<String>, String> {
+        refresh_access(self, session).await
     }
 
     fn forget(&self, token: &str) -> Result<(), String> {
@@ -810,7 +1020,8 @@ enum Authenticated<R> {
 /// that credential; either goes back to the renderer as a 401, and the
 /// renderer readies another and checks its project gate and send check
 /// again before any retry. Any other request refreshes an expiring credential first and,
-/// after a 401, refreshes it and is sent once more.
+/// after a 401, refreshes it and is sent once more, unless the session it
+/// started in has ended.
 async fn send_authenticated<A, R, F, Fut>(
     access: &A,
     prepared: Option<&str>,
@@ -822,9 +1033,10 @@ where
     F: FnMut(String) -> Fut,
     Fut: Future<Output = Result<R, String>>,
 {
+    let session = access.session();
     let token = match prepared {
         Some(handle) => access.prepared(handle)?,
-        None => access.current().await?,
+        None => access.current(session).await?,
     };
     let Some(token) = token else {
         return Ok(Authenticated::SignedOut);
@@ -837,7 +1049,7 @@ where
     if prepared.is_some() {
         return Ok(Authenticated::Sent(response));
     }
-    match access.refreshed().await? {
+    match access.refreshed(session).await? {
         Some(token) => Ok(Authenticated::Sent(send(token).await?)),
         None => Ok(Authenticated::Sent(response)),
     }
@@ -958,13 +1170,10 @@ pub async fn poll_desktop_sign_in(
         .json::<TokenResponse>()
         .await
         .map_err(|_| "The desktop sign-in response was invalid.".to_string())?;
-    // A new session: nothing readied in an earlier one is sent with it.
-    end_session(&state)?;
-    install_token_response(&state, &tokens)?;
-    *state
-        .pending
-        .lock()
-        .map_err(|_| "Desktop auth state is unavailable.")? = None;
+    if !commit_sign_in(&state, &pending.attempt_id, &tokens)? {
+        revoke_discarded(&state.client, tokens.access_token);
+        return Err("The desktop sign-in was cancelled.".to_string());
+    }
     Ok(DesktopAuthPollResult {
         status: "authorized",
         session: Some(tokens.session),
@@ -1121,15 +1330,20 @@ async fn renderer_api_request(
 ) -> Result<NativeApiResponse, String> {
     let destination = request_destination(&request)?;
     let url = &destination.url;
+    // Signing out, or deleting the profile, ends the session it was asked in.
+    let session = state.session.load(Ordering::SeqCst);
     if destination.logout {
-        let response = match current_access(state).await {
-            Ok(Some(token)) => send_api_request(state, &request, url, Some(&token))
+        let token = current_access(state, session).await.ok().flatten();
+        // Signed out here before the account is told, so no other request
+        // can refresh the session while the revocation is on its way.
+        let ended = end_session_locally(state, session);
+        let response = match token {
+            Some(token) => send_api_request(state, &request, url, Some(&token))
                 .await
                 .ok(),
-            Ok(None) | Err(_) => None,
+            None => None,
         };
-        end_session(state)?;
-        delete_refresh_credential()?;
+        ended?;
         return match response {
             Some(response) => buffer_api_response(response).await,
             None => Ok(local_signed_out_response()),
@@ -1154,8 +1368,7 @@ async fn renderer_api_request(
         }
     };
     if response.status().is_success() && request_deletes_cloud_profile(&request) {
-        end_session(state)?;
-        delete_refresh_credential()?;
+        end_session_locally(state, session)?;
     }
     buffer_api_response(response).await
 }
@@ -1372,10 +1585,11 @@ async fn open_blob_stream(
     };
     let url = &destination.url;
     let public = destination.public;
+    let session = state.session.load(Ordering::SeqCst);
     let mut access = if public {
         None
     } else {
-        current_access(state).await?
+        current_access(state, session).await?
     };
     if !public && access.is_none() {
         return Ok(NativeBlobStreamStart::buffered(
@@ -1384,11 +1598,10 @@ async fn open_blob_stream(
     }
     let mut response = send_blob_request(state, url, access.as_deref(), share_token).await?;
     if !public && response.status() == StatusCode::UNAUTHORIZED {
-        *state
-            .access
-            .lock()
-            .map_err(|_| "Desktop auth state is unavailable.")? = None;
-        access = refresh_access(state).await?;
+        if let Some(refused) = access.as_deref() {
+            forget_access(state, refused)?;
+        }
+        access = refresh_access(state, session).await?;
         if let Some(token) = access.as_deref() {
             response = send_blob_request(state, url, Some(token), share_token).await?;
         }
@@ -1503,16 +1716,14 @@ pub async fn desktop_collaboration_url(
         share_token: None,
         prepared: None,
     };
-    let mut access = current_access(&state)
+    let session = state.session.load(Ordering::SeqCst);
+    let mut access = current_access(&state, session)
         .await?
         .ok_or_else(|| "Sign in before starting live collaboration.".to_string())?;
     let mut response = send_api_request(&state, &request, &ticket_path, Some(&access)).await?;
     if response.status() == StatusCode::UNAUTHORIZED {
-        *state
-            .access
-            .lock()
-            .map_err(|_| "Desktop auth state is unavailable.")? = None;
-        access = refresh_access(&state)
+        forget_access(&state, &access)?;
+        access = refresh_access(&state, session)
             .await?
             .ok_or_else(|| "Sign in before starting live collaboration.".to_string())?;
         response = send_api_request(&state, &request, &ticket_path, Some(&access)).await?;
@@ -1538,12 +1749,14 @@ mod tests {
     use super::{
         admit_blob_stream, api_request_builder, api_url, approved_browser_url,
         blob_request_builder, blob_stream_destination, cancel_blob_stream, collaboration_api_url,
-        collaboration_socket_url, end_session, forget_access, now_seconds, pkce_challenge,
-        prepare_access, pump_blob_stream, read_blob_stream, renderer_api_destination,
-        renderer_api_request, request_deletes_cloud_profile, request_destination,
-        send_authenticated, share_link_blob_stream_destination, take_prepared_access,
-        AccessCredential, AccessSource, Authenticated, BlobChunkSource, BlobStream,
-        BlobStreamEvent, BlobStreamReader, DesktopAuthState, NativeApiRequest, BLOB_STREAM_STOPPED,
+        collaboration_socket_url, commit_sign_in, current_access, end_session, end_session_locally,
+        forget_access, now_seconds, pkce_challenge, prepare_access, pump_blob_stream,
+        read_blob_stream, refresh_access_with, renderer_api_destination, renderer_api_request,
+        request_deletes_cloud_profile, request_destination, saved_credential, send_authenticated,
+        share_link_blob_stream_destination, take_prepared_access, AccessCredential, AccessSource,
+        Authenticated, BlobChunkSource, BlobStream, BlobStreamEvent, BlobStreamReader,
+        CredentialStore, DesktopAuthSession, DesktopAuthState, NativeApiRequest,
+        PendingAuthorization, RefreshAnswer, TokenResponse, BLOB_STREAM_STOPPED,
         BLOB_STREAM_TOO_LARGE, MAX_NATIVE_BLOB_STREAMS, MAX_PREPARED_ACCESS,
         NATIVE_BLOB_BUFFERED_CHUNKS, NATIVE_BLOB_READ_BYTES, NATIVE_BLOB_STREAM_UNREAD,
         SHARE_TOKEN_HEADER,
@@ -1553,7 +1766,7 @@ mod tests {
         collections::{HashMap, VecDeque},
         sync::{
             atomic::{AtomicUsize, Ordering},
-            Arc,
+            Arc, Mutex,
         },
         time::Duration,
     };
@@ -2457,12 +2670,16 @@ mod tests {
             Ok(self.prepared.clone())
         }
 
-        async fn current(&self) -> Result<Option<String>, String> {
+        fn session(&self) -> u64 {
+            0
+        }
+
+        async fn current(&self, _session: u64) -> Result<Option<String>, String> {
             self.currents.fetch_add(1, Ordering::SeqCst);
             Ok(self.current.clone())
         }
 
-        async fn refreshed(&self) -> Result<Option<String>, String> {
+        async fn refreshed(&self, _session: u64) -> Result<Option<String>, String> {
             self.refreshes.fetch_add(1, Ordering::SeqCst);
             Ok(self.refreshed.clone())
         }
@@ -2546,9 +2763,56 @@ mod tests {
         assert_eq!(access.counts(), (1, 0, 0));
     }
 
+    /// A Keychain stand-in the test keeps a handle on.
+    #[derive(Clone, Default)]
+    struct FakeStore(Arc<Mutex<FakeKeychain>>);
+
+    #[derive(Default)]
+    struct FakeKeychain {
+        saved: Option<String>,
+        refuses_save: bool,
+        refuses_delete: bool,
+    }
+
+    impl FakeStore {
+        fn holding(token: &str) -> Self {
+            let store = Self::default();
+            store.0.lock().unwrap().saved = Some(token.to_string());
+            store
+        }
+
+        fn saved(&self) -> Option<String> {
+            self.0.lock().unwrap().saved.clone()
+        }
+    }
+
+    impl CredentialStore for FakeStore {
+        fn load(&self) -> Result<Option<String>, String> {
+            Ok(self.saved())
+        }
+
+        fn save(&self, token: &str) -> Result<(), String> {
+            let mut keychain = self.0.lock().unwrap();
+            if keychain.refuses_save {
+                return Err("not saved".to_string());
+            }
+            keychain.saved = Some(token.to_string());
+            Ok(())
+        }
+
+        fn delete(&self) -> Result<(), String> {
+            let mut keychain = self.0.lock().unwrap();
+            if keychain.refuses_delete {
+                return Err("not deleted".to_string());
+            }
+            keychain.saved = None;
+            Ok(())
+        }
+    }
+
     /// A signed-in state whose credential `token` expires in an hour.
     fn signed_in(token: &str) -> DesktopAuthState {
-        let state = DesktopAuthState::new();
+        let state = DesktopAuthState::with_store(Box::new(FakeStore::default()));
         *state.access.lock().unwrap() = Some(AccessCredential {
             token: token.to_string(),
             expires_at: now_seconds().unwrap() + 3_600,
@@ -2637,13 +2901,195 @@ mod tests {
         assert_eq!(take_prepared_access(&state, &handle), Ok(None));
     }
 
+    /// Credentials the account issues to `account`, valid for an hour.
+    fn issued(account: char) -> TokenResponse {
+        let now = now_seconds().unwrap();
+        TokenResponse {
+            status: "authorized".to_string(),
+            session: DesktopAuthSession {
+                user_id: account.to_string(),
+                display_name: account.to_string(),
+                email: None,
+                mode: "email".to_string(),
+            },
+            access_token: format!("{account}{}", "a".repeat(42)),
+            access_expires_at: now + 3_600,
+            refresh_token: format!("{account}{}", "r".repeat(42)),
+            refresh_expires_at: now + 86_400,
+        }
+    }
+
+    fn held_access(state: &DesktopAuthState) -> Option<String> {
+        let access = state.access.lock().unwrap();
+        access.as_ref().map(|access| access.token.clone())
+    }
+
+    fn sign_in(state: &DesktopAuthState, account: char) -> Result<bool, String> {
+        *state.pending.lock().unwrap() = Some(PendingAuthorization {
+            attempt_id: account.to_string(),
+            state: String::new(),
+            verifier: String::new(),
+            expires_at: u64::MAX,
+        });
+        commit_sign_in(state, &account.to_string(), &issued(account))
+    }
+
+    /// Starts a refresh of the first account's session, runs `meanwhile`
+    /// while the account has yet to answer, then answers it. Returns what
+    /// the refresh came to and the credentials it discarded.
+    fn refresh_answered_after(
+        state: &DesktopAuthState,
+        meanwhile: impl FnOnce(),
+        answer: Result<RefreshAnswer, String>,
+    ) -> (Result<Option<String>, String>, Vec<String>) {
+        let discarded = Mutex::new(Vec::new());
+        let session = state.session.load(Ordering::SeqCst);
+        let (asked, was_asked) = oneshot::channel();
+        let (reply, replied) = oneshot::channel();
+        let result = runtime().block_on(async {
+            let refresh = refresh_access_with(
+                state,
+                session,
+                |refresh_token| async move {
+                    asked.send(refresh_token).unwrap();
+                    replied.await.unwrap()
+                },
+                |token| discarded.lock().unwrap().push(token),
+            );
+            let account = async {
+                assert_eq!(was_asked.await.unwrap(), "first-refresh");
+                meanwhile();
+                assert!(reply.send(answer).is_ok());
+            };
+            tokio::join!(refresh, account).0
+        });
+        (result, discarded.into_inner().unwrap())
+    }
+
+    /// The first account signed in, its access credential expired.
+    fn due_for_refresh() -> (DesktopAuthState, FakeStore) {
+        let store = FakeStore::holding("first-refresh");
+        let state = DesktopAuthState::with_store(Box::new(store.clone()));
+        (state, store)
+    }
+
+    #[test]
+    fn installs_a_refresh_of_the_session_still_signed_in() {
+        let (state, store) = due_for_refresh();
+        let (result, discarded) =
+            refresh_answered_after(&state, || (), Ok(RefreshAnswer::Issued(issued('1'))));
+        assert_eq!(result, Ok(Some(issued('1').access_token)));
+        assert_eq!(held_access(&state), Some(issued('1').access_token));
+        assert_eq!(store.saved(), Some(issued('1').refresh_token));
+        assert_eq!(state.session.load(Ordering::SeqCst), 0);
+        assert!(discarded.is_empty());
+    }
+
+    #[test]
+    fn keeps_a_sign_out_when_a_refresh_answers_after_it() {
+        let (state, store) = due_for_refresh();
+        let (result, discarded) = refresh_answered_after(
+            &state,
+            || end_session_locally(&state, 0).unwrap(),
+            Ok(RefreshAnswer::Issued(issued('1'))),
+        );
+        assert_eq!(result, Ok(None));
+        assert_eq!(held_access(&state), None);
+        assert_eq!(store.saved(), None);
+        // Handed over to be revoked: nothing here keeps it.
+        assert_eq!(discarded, [issued('1').access_token]);
+        // Nor does a later request bring the session back.
+        assert_eq!(runtime().block_on(prepare_access(&state)), Ok(None));
+    }
+
+    #[test]
+    fn keeps_the_next_account_when_the_last_ones_refresh_answers_late() {
+        for answer in [
+            Ok(RefreshAnswer::Issued(issued('1'))),
+            // A 401 or 403 for the first account must not sign the second out.
+            Ok(RefreshAnswer::Refused),
+            Err("unreachable".to_string()),
+        ] {
+            let (state, store) = due_for_refresh();
+            let (result, _) = refresh_answered_after(
+                &state,
+                || assert_eq!(sign_in(&state, '2'), Ok(true)),
+                answer,
+            );
+            // The first account's request gets neither credential.
+            assert_eq!(result, Ok(None));
+            assert_eq!(held_access(&state), Some(issued('2').access_token));
+            assert_eq!(store.saved(), Some(issued('2').refresh_token));
+            assert_eq!(state.session.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn signs_out_when_the_account_refuses_the_current_refresh() {
+        let (state, store) = due_for_refresh();
+        let (result, _) = refresh_answered_after(&state, || (), Ok(RefreshAnswer::Refused));
+        assert_eq!(result, Ok(None));
+        assert_eq!(store.saved(), None);
+        assert_eq!(state.session.load(Ordering::SeqCst), 1);
+
+        // An account that could not be reached leaves the session signed in.
+        let (state, store) = due_for_refresh();
+        let (result, _) = refresh_answered_after(&state, || (), Err("unreachable".to_string()));
+        assert_eq!(result, Err("unreachable".to_string()));
+        assert_eq!(store.saved(), Some("first-refresh".to_string()));
+    }
+
+    #[test]
+    fn gives_a_request_no_credential_from_a_later_session() {
+        let (state, _store) = due_for_refresh();
+        assert_eq!(sign_in(&state, '2'), Ok(true));
+        assert_eq!(runtime().block_on(current_access(&state, 0)), Ok(None));
+        assert_eq!(
+            runtime().block_on(current_access(&state, 1)),
+            Ok(Some(issued('2').access_token))
+        );
+        // A sign-out asked for in the first session leaves the second alone.
+        end_session_locally(&state, 0).unwrap();
+        assert_eq!(held_access(&state), Some(issued('2').access_token));
+    }
+
+    #[test]
+    fn never_reads_a_credential_a_sign_out_could_not_delete() {
+        let (state, store) = due_for_refresh();
+        store.0.lock().unwrap().refuses_delete = true;
+        assert!(end_session_locally(&state, 0).is_err());
+        assert_eq!(saved_credential(&state, 1), Ok(None));
+        assert_eq!(store.saved(), Some("first-refresh".to_string()));
+        // Deleted at the next read that can.
+        store.0.lock().unwrap().refuses_delete = false;
+        assert_eq!(saved_credential(&state, 1), Ok(None));
+        assert_eq!(store.saved(), None);
+        // A new sign-in is read as usual.
+        assert_eq!(sign_in(&state, '2'), Ok(true));
+        assert_eq!(
+            saved_credential(&state, 2),
+            Ok(Some(issued('2').refresh_token))
+        );
+    }
+
+    #[test]
+    fn signs_in_only_the_attempt_still_wanted() {
+        let (state, store) = due_for_refresh();
+        // Cancelled while the exchange was answered.
+        assert_eq!(commit_sign_in(&state, "2", &issued('2')), Ok(false));
+        assert_eq!(store.saved(), Some("first-refresh".to_string()));
+        assert_eq!(state.session.load(Ordering::SeqCst), 0);
+        // One that cannot be saved leaves the earlier session signed in.
+        store.0.lock().unwrap().refuses_save = true;
+        assert!(sign_in(&state, '2').is_err());
+        assert_eq!(store.saved(), Some("first-refresh".to_string()));
+        assert_eq!(state.session.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn readies_nothing_when_signed_out() {
-        let state = DesktopAuthState::new();
-        // Off macOS there is no Keychain refresh credential to fall back on.
-        if let Ok(prepared) = runtime().block_on(prepare_access(&state)) {
-            assert_eq!(prepared, None);
-        }
+        let state = DesktopAuthState::with_store(Box::new(FakeStore::default()));
+        assert_eq!(runtime().block_on(prepare_access(&state)), Ok(None));
         assert!(state.prepared.lock().unwrap().is_empty());
     }
 
