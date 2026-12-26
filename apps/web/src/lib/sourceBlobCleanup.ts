@@ -546,7 +546,12 @@ async function sweep(now: number): Promise<void> {
   const noted: ReleaseRecord[] = [];
   for (const record of await readClaimStore()) {
     if (isClaim(record)) orphans.delete(record.checksumSha256);
-    else if ('releases' in record && !record.due) noted.push(record);
+    else if ('releases' in record) {
+      // A failed cross-database release stays due for the next cleanup pass.
+      // It must not become a newly discovered orphan with a fresh grace period.
+      if (record.due) orphans.delete(record.releases);
+      else noted.push(record);
+    }
   }
   // In use again: its wait starts over if it is ever let go.
   const reused = noted.filter((record) => !orphans.has(record.releases));

@@ -47,6 +47,7 @@ import { saveShareLinkCopy } from './shareLinkCopy';
 import {
   MAX_SOURCES_PER_SWEEP,
   ORPHAN_SOURCE_GRACE_MS,
+  releaseDeletedProjects,
   SOURCE_SWEEP_INTERVAL_MS,
   sweepOrphanedSources
 } from './sourceBlobCleanup';
@@ -489,6 +490,25 @@ describe('a release interrupted before the translations go', () => {
   it('is finished by the next pass, not after a week', async () => {
     await interrupted(await putSourceBlob(bytesOf('closed too soon')));
     await sweepOrphanedSources();
+    expect(await listStepTranslations()).toEqual([]);
+    expect(await releases()).toEqual([]);
+  });
+
+  it('retains a due retry when a daily sweep cannot delete the translation', async () => {
+    const ref = await putSourceBlob(bytesOf('retry during a daily sweep'));
+    await interrupted(ref);
+    const translations = await import('./stepTranslationStore');
+    const failing = vi
+      .spyOn(translations, 'forgetStepTranslations')
+      .mockRejectedValue(new Error('translation write unavailable'));
+    try {
+      await sweepOrphanedSources();
+      expect(failing).toHaveBeenCalled();
+      expect(await listStepTranslations()).toHaveLength(1);
+    } finally {
+      failing.mockRestore();
+    }
+    await releaseDeletedProjects();
     expect(await listStepTranslations()).toEqual([]);
     expect(await releases()).toEqual([]);
   });
