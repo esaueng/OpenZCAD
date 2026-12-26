@@ -456,7 +456,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
         }
-        reportExport(.cancelled)
+        reportExport(.failed)
         let alert = UIAlertController(title: "Export failed", message: "The file could not be prepared. Try exporting again.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         exportPresenter?.present(alert, animated: true)
@@ -484,8 +484,9 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         presentNextExport()
     }
 
-    /// Where an export stands, as `saveFile.ts` hears it.
-    private enum ExportState: String { case presented, saved, cancelled }
+    /// Where an export stands, as `saveFile.ts` hears it. `failed` has a word
+    /// of its own: it comes without a sheet, where `cancelled` ends one.
+    private enum ExportState: String { case presented, saved, cancelled, failed }
 
     /// Tells the page, so a sheet closed without saving is not reported there
     /// as an export. It carries no file name or path, only the state.

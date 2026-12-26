@@ -229,6 +229,34 @@ describe('saveFile', () => {
     expect(await fourth).toBe('shared');
   });
 
+  it('ends a native export whose file could not be prepared, whatever is still owed', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      () => undefined
+    );
+    const { win, report } = nativeWindow();
+    const first = saveFile('a.step', new Blob(['a']), win);
+    report('presented');
+    win.dispatchEvent(new Event('pointerdown'));
+    vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
+    expect(await first).toBe('cancelled');
+    // The second fails before its sheet; the first sheet's answer comes after.
+    const second = saveFile('b.step', new Blob(['b']), win);
+    report('failed');
+    report('saved');
+    expect(await second).toBe('cancelled');
+    // Held behind the first sheet, a third never opened: not an export.
+    const third = saveFile('c.step', new Blob(['c']), win);
+    report('cancelled');
+    report('saved');
+    vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS);
+    expect(await third).toBe('cancelled');
+    // The next sheet that opens settles the account.
+    const fourth = saveFile('d.step', new Blob(['d']), win);
+    report('presented');
+    report('saved');
+    expect(await fourth).toBe('shared');
+  });
+
   it.each([
     ['cancelled', 'cancelled'],
     ['saved', 'shared']

@@ -60,7 +60,8 @@ export function saveFile(
 /**
  * How the iPhone and iPad app says what became of the export it is showing
  * (`WorkspaceViewController.reportExport`): `presented` when its share sheet
- * opens, then `saved` or `cancelled` when it closes.
+ * opens, then `saved` or `cancelled` when it closes; or `failed`, with no
+ * sheet, when the file could not be prepared.
  */
 export const NATIVE_EXPORT_EVENT = 'openzcad-native-export';
 /** How long the app has to show its sheet before the page stops waiting. */
@@ -80,8 +81,9 @@ export const NATIVE_EXPORT_CLOSE_WAIT_MS = 3_000;
 let exporting = false;
 /**
  * A sheet the page stopped waiting for may still say how it ended. The app
- * opens the next sheet only after that, so until the next `presented` such an
- * answer belongs to the export before, never to the one now waiting.
+ * opens the next sheet only after that, so until the next `presented` a
+ * `saved` or `cancelled` belongs to the export before, never to the one now
+ * waiting.
  */
 let answerOwed = false;
 const waitingExports: (() => void)[] = [];
@@ -127,14 +129,18 @@ function nativeExport(
         answerOwed = false;
         win.clearTimeout(timer);
         win.addEventListener('pointerdown', onTouch, true);
-      } else if (answerOwed && !presented) {
-        if (state === 'saved' || state === 'cancelled') answerOwed = false;
-      } else if (state === 'saved') settle('shared');
+      } else if (state === 'failed') settle('cancelled');
+      else if (answerOwed && !presented) return;
+      else if (state === 'saved') settle('shared');
       else if (state === 'cancelled') settle('cancelled');
     };
     const start = () => {
       exporting = true;
-      timer = win.setTimeout(() => settle('downloaded'), NATIVE_EXPORT_WAIT_MS);
+      // Behind a sheet that never said how it ended, no sheet is no export.
+      timer = win.setTimeout(
+        () => settle(answerOwed ? 'cancelled' : 'downloaded'),
+        NATIVE_EXPORT_WAIT_MS
+      );
       win.addEventListener(NATIVE_EXPORT_EVENT, onReport);
       try {
         downloadBlob(name, blob);
