@@ -2,6 +2,7 @@
 
 import {
   ensureDevelopmentUser,
+  liveCredentialSql,
   releaseDevelopmentE2eeWrite
 } from './e2eeWriteAuthorization';
 import { admittedSession, sessionEnded, sessionStillLive } from './liveSession';
@@ -211,7 +212,9 @@ import {
 import {
   assistantCreditCost,
   assistantMessageFingerprint,
+  pruneCreditRequests,
   readAssistantCredits,
+  restoreAssistantBudget,
   refundAssistantCredits,
   retryBasePrompt,
   retryFeedbackFrom,
@@ -2137,16 +2140,39 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       const funded =
         settings.effectiveAssistant.source === 'deployment' &&
         env.ENVIRONMENT !== 'development';
+      const credential =
+        funded && env.AUTH_MODE === 'email-code'
+          ? await sessionWriteCredential(request)
+          : null;
+      const budgetAuthorization =
+        env.AUTH_MODE === 'email-code'
+          ? credential
+            ? liveCredentialSql(
+                credential,
+                identity.userId,
+                iosAppAttestPolicy(env)
+              )
+            : { sql: '0', binds: [] }
+          : { sql: '1', binds: [] };
       const credits =
         funded &&
         env.DB &&
         settings.effectiveAssistant.configured &&
         (await creditStorageReady(env.DB))
-          ? await readAssistantCredits(
+          ? await restoreAssistantBudget(
               env.DB,
               identity.userId,
-              creditAllowance(env, identity.email)
-            ).catch(() => undefined)
+              env.AI_IDENTITY_PEPPER ?? '',
+              budgetAuthorization
+            )
+              .then(() =>
+                readAssistantCredits(
+                  env.DB!,
+                  identity.userId,
+                  creditAllowance(env, identity.email)
+                )
+              )
+              .catch(() => undefined)
           : undefined;
       return json({
         ...settings.effectiveAssistant,
@@ -2358,11 +2384,21 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           return assistantNotConfigured();
         }
       }
-      const fingerprint = deploymentFunded
-        ? await assistantMessageFingerprint(payload, {
-            retry: readsRetryFeedback
-          })
-        : undefined;
+      const fingerprint =
+        deploymentFunded && env.ENVIRONMENT !== 'development'
+          ? await assistantMessageFingerprint(payload, {
+              secret: env.AI_IDENTITY_PEPPER ?? '',
+              retry: readsRetryFeedback
+            })
+          : undefined;
+      const legacyFingerprint =
+        fingerprint && retryOf
+          ? await assistantMessageFingerprint(payload, {
+              secret: env.AI_IDENTITY_PEPPER ?? '',
+              retry: readsRetryFeedback,
+              legacy: true
+            })
+          : undefined;
       const permit = await acquireAssistantPermit(request, userId, env, {
         cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
         leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
@@ -2374,6 +2410,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
                 requestId,
                 cost: assistantCreditCost(payload.attachments.length),
                 fingerprint,
+                ...(legacyFingerprint ? { legacyFingerprint } : {}),
                 reservedCostMicroUsd,
                 ...(retryOf ? { retryOf } : {})
               }
@@ -2418,45 +2455,56 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       const accountConsentChanged = new Error(
         'Built-in assistant consent changed.'
       );
-      const dispatch =
-        deploymentFunded || consent
-          ? async (start: () => Promise<Response>) => {
-              try {
-                const db = env.DB!;
-                const project = consent
-                  ? liveAssistantConsentRead(
-                      db,
-                      userId,
-                      payload.digest.projectId
-                    )
-                  : undefined;
-                const latest = deploymentFunded
-                  ? await readAssistantDispatchConsent(db, userId, project)
-                  : {
-                      project: await project!.first<AssistantConsentVersion>(),
-                      allowedRevision: undefined
-                    };
-                if (
-                  deploymentFunded &&
-                  latest.allowedRevision !== accountConsent!.revision
-                ) {
-                  throw accountConsentChanged;
-                }
-                const currentProject = latest.project as
-                  AssistantConsentVersion | undefined;
-                if (
-                  consent &&
-                  (!currentProject ||
-                    assistantConsentVersion(currentProject) !== expectedConsent)
-                ) {
-                  throw consentChanged;
-                }
-              } catch (error) {
-                throw new AssistantDispatchRefused(error);
-              }
-              return start();
+      const dispatchCredential =
+        env.AUTH_MODE === 'email-code'
+          ? await sessionWriteCredential(request)
+          : null;
+      const dispatchAuthority =
+        env.AUTH_MODE === 'email-code'
+          ? dispatchCredential
+            ? liveCredentialSql(
+                dispatchCredential,
+                userId,
+                iosAppAttestPolicy(env)
+              )
+            : { sql: '0', binds: [] }
+          : null;
+      const dispatch = async (start: () => Promise<Response>) => {
+        try {
+          if (deploymentFunded || consent) {
+            const db = env.DB!;
+            const project = consent
+              ? liveAssistantConsentRead(db, userId, payload.digest.projectId)
+              : undefined;
+            const latest = deploymentFunded
+              ? await readAssistantDispatchConsent(db, userId, project)
+              : {
+                  project: await project!.first<AssistantConsentVersion>(),
+                  allowedRevision: undefined
+                };
+            if (
+              deploymentFunded &&
+              latest.allowedRevision !== accountConsent!.revision
+            ) {
+              throw accountConsentChanged;
             }
-          : undefined;
+            const currentProject = latest.project as
+              AssistantConsentVersion | undefined;
+            if (
+              consent &&
+              (!currentProject ||
+                assistantConsentVersion(currentProject) !== expectedConsent)
+            ) {
+              throw consentChanged;
+            }
+          }
+          if (!(await sessionStillLive(env.DB!, dispatchAuthority)))
+            throw sessionEnded();
+        } catch (error) {
+          throw new AssistantDispatchRefused(error);
+        }
+        return start();
+      };
       let response: Response;
       try {
         response = await streamAssistantProposal(
@@ -2469,7 +2517,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
             ...(zdr ? { zdr } : {}),
             useFallback,
             settlement,
-            ...(dispatch ? { dispatch } : {})
+            dispatch
           }
         );
       } catch (error) {
@@ -4130,6 +4178,9 @@ export default {
     await purgeStaleRateLimitBuckets(env);
     // Nor does desktop sign-in start reclaim expired sign-in rows.
     await purgeExpiredAuthRows(env);
+    if (env.DB && (await creditStorageReady(env.DB))) {
+      await pruneCreditRequests(env.DB, Date.now());
+    }
     // Purges and abandons of project migrations a browser left behind, and
     // of stagings whose owner may no longer migrate (or, for a decrypt
     // staging, no longer use the reverse path, slice 7-3). Where encryption

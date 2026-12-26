@@ -78,7 +78,7 @@ describe('@openzcad/mls build', () => {
       'mls-rs': '0.58.0',
       'mls-rs-core': '0.27.0',
       'mls-rs-codec': '0.7.1',
-      'mls-rs-crypto-rustcrypto': '0.22.1'
+      'mls-rs-crypto-rustcrypto': '0.24.0'
     };
     for (const [name, version] of Object.entries(pins)) {
       expect(cargo).toMatch(

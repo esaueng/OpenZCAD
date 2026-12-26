@@ -234,11 +234,17 @@ export function CloudDataDeletionDialog({
             <div className="cloud-deletion-impact">
               <strong>This cannot be undone in OpenZCAD.</strong>
               <p>{inventory(scope, preview)}</p>
-              {scope === 'profile' ? (
+              {scope !== 'projects' ? (
                 <p>
-                  Assistant usage linked to your account will be deleted. We
-                  keep only anonymous monthly assistant costs.
+                  Account-linked assistant usage will be deleted. This month's
+                  credit, refund-limit and cost counters remain under a
+                  secret-keyed monthly marker until the allowance resets, so
+                  signing in again does not reset it. The marker contains no
+                  email, account ID, project data or request IDs.
                 </p>
+              ) : null}
+              {scope === 'profile' ? (
+                <p>Anonymous monthly assistant cost totals are retained.</p>
               ) : null}
               {scope === 'profile' && plaintextProjectCount === undefined ? (
                 <p>

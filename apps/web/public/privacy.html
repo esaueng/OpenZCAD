@@ -792,6 +792,11 @@
             <td>Assistant usage counters</td>
             <td>
               Signed in: linked to your account until you delete your profile.
+              After profile or account deletion, we keep only this month's
+              credit, refund-limit and cost counters under a secret-keyed
+              monthly marker, so signing in again does not reset your allowance.
+              It contains no email, account ID, project data or request IDs. It
+              expires at the monthly reset and is removed by scheduled cleanup.
               We retain anonymous monthly cost totals. Signed out: kept without
               a set expiry; they hold only a pseudonym derived from your IP
               address with a secret key, not the address
@@ -877,6 +882,11 @@
         delete those from the Trash on the start screen, or clear the site’s
         data. Data already sent to an AI provider and analytics totals cannot be
         recalled, and backups may keep data for the period in section 15.
+      </p>
+      <p>
+        Profile and account deletion remove account-linked assistant request
+        records. Only the limited monthly usage marker described above remains
+        until its reset, alongside anonymous cost totals.
       </p>
       <p>
         Depending on where you live, you may have the right to access, correct,
