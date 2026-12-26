@@ -376,7 +376,7 @@ describe('a staged decryption revision whose asset repair failed', () => {
       projectId: 'p1',
       document,
       revision: { revisionId, reason: 'Source before it was removed' },
-      fence: { sql: '1', binds: [] }
+      fence: { sql: '1', binds: [], live: { sql: '1', binds: [] } }
     };
     await expect(service.stageDecryptedDocument(OWNER, input)).rejects.toThrow(
       'transient re-put outage'
