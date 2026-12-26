@@ -167,35 +167,16 @@ drops the activity counts), then OpenZCAD migration `0047` and this code.
 
 ## Kernel refusal harvest (WS3)
 
-When a user edit's candidate rebuild introduces a refusal the build on screen did not
-already have, an opted-in browser sends one `kernel_refused` observation. Its
-bucket is the whole payload, eight fields joined by `|` in a fixed order:
+Kernel refusals are not counted or sent. An earlier version sent an opted-in
+`kernel_refused` event: the refusing operation, the kernel's family, category
+and code, and the surface types around the picked face. The consent text and
+the privacy policy never named it, and Glimpse never reviewed or stored it, so
+it was removed. The client has no code for it, the relay answers 400 to a tab
+that still sends it, and it cannot appear in a diagnostic report. Bringing it
+back needs a Glimpse privacy review, a consent text and privacy policy that
+name it, and a fresh consent version, in that order, before any send.
 
-`operation|family|kernelOperation|category|code|warningKind|target|neighbours`
-
-- `operation`: the refusing feature's kind, or `direct-edit.<operation kind>`.
-- `family`, `kernelOperation`, `category`, `code`: `FeatureWarning.kernelRefusal`
-  (`none` when the kernel gave no classification). The closed vocabulary includes
-  `direct-edit` and the direct-edit operation names, including
-  `resize-cylindrical-face`, in both the client and relay.
-- `warningKind`: `build-failed` or `refusal`; advisories and suppressions are
-  never reported.
-- `target`, `neighbours`: the surface types (`plane`, `cylinder`, `cone`,
-  `sphere`, `torus`, `bspline`, `other`) of the picked face and of the faces
-  sharing an edge with it, or the faces an edge modifier's edges bound. Read
-  from topology the build already published; `none` when it is not on hand.
-
-Every field except `code` is a closed list; a value outside it is sent as
-`other`. `code` is the kernel's stable identifier, which the pin does not
-enumerate: it must be lower-case words joined by underscores (no digits),
-at most 48 characters, and must not start with one of the app's id prefixes.
-Anything else is `other`. The bucket is capped at 200 characters. The client,
-the relay and the report parser share `parseKernelRefusedBucket`, which only
-accepts a bucket in canonical form, so no geometry, dimension, name, hash, id,
-file name or free text can pass. Repeated previews of one edit (same base
-document state and cell) count once per page; the de-duplication key stays in
-the page. The Glimpse service must mirror this vocabulary before it records
-the event; until then the relay forwards it and the service drops it.
+The harvester remains, in page memory only, for **Save reproduction**.
 Background copy/demo, baseline, lineage and assistant-analysis rebuilds do not
 enter the harvester and cannot replace or clear a user edit's capture. Replies
 from superseded edits, a prior project or a prior document version are ignored.

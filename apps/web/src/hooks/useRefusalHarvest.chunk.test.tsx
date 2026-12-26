@@ -18,8 +18,7 @@ describe('refusal harvester chunk', () => {
         document,
         currentDocument: () => document,
         warnings: [],
-        rebuild,
-        track: vi.fn()
+        rebuild
       })
     );
     await expect(result.current.syncCandidate(document)).resolves.toBe(
