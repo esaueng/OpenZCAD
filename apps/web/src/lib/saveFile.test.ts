@@ -5,7 +5,8 @@ import {
   NATIVE_EXPORT_CLOSE_WAIT_MS,
   NATIVE_EXPORT_WAIT_MS,
   downloadBlob,
-  saveFile
+  saveFile,
+  type NativeExportReport
 } from './saveFile';
 import { downloadText } from './model';
 import { downloadBackupFile } from './projectBackupTransfer';
@@ -87,14 +88,29 @@ describe('saveFile', () => {
     return {
       win,
       share,
-      report: (detail: string) =>
-        win.dispatchEvent(new CustomEvent(NATIVE_EXPORT_EVENT, { detail }))
+      /** Of the latest download, unless another is named. */
+      report: (
+        state: NativeExportReport['state'],
+        download: string | null = blobUrl(made)
+      ) =>
+        win.dispatchEvent(
+          new CustomEvent<NativeExportReport>(NATIVE_EXPORT_EVENT, {
+            detail: { state, download }
+          })
+        )
     };
   }
 
+  /** The blob URLs made so far in a test, and the nth of them. */
+  let made = 0;
+  const blobUrl = (nth: number) => `blob:openzcad/${nth}`;
+
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:openzcad/2');
+    made = 0;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() =>
+      blobUrl((made += 1))
+    );
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
   });
 
@@ -186,11 +202,11 @@ describe('saveFile', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
       () => undefined
     );
-    // An app that shows no sheet, or an older one that reports nothing.
+    // An app that shows no sheet: nothing is saved without one.
     const silent = nativeWindow();
     const unanswered = saveFile('a.step', new Blob(['x']), silent.win);
     vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS);
-    expect(await unanswered).toBe('downloaded');
+    expect(await unanswered).toBe('cancelled');
     // A sheet whose end was never reported: the page has the touches again.
     const lost = nativeWindow();
     const closed = saveFile('a.step', new Blob(['x']), lost.win);
@@ -201,60 +217,64 @@ describe('saveFile', () => {
     expect(await closed).toBe('cancelled');
   });
 
-  it('never gives a late answer for one native export to the next', async () => {
+  it.each(['saved', 'cancelled', 'failed', 'presented'] as const)(
+    'never gives a late %s of one native export to the next',
+    async (late) => {
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+        () => undefined
+      );
+      const { win, report } = nativeWindow();
+      // The page stops waiting for two: one closed with no word, one that
+      // never opened.
+      const closed = saveFile('a.step', new Blob(['a']), win);
+      report('presented');
+      win.dispatchEvent(new Event('pointerdown'));
+      vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
+      expect(await closed).toBe('cancelled');
+      const unopened = saveFile('b.step', new Blob(['b']), win);
+      vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS);
+      expect(await unopened).toBe('cancelled');
+      // Their word comes while each next export waits, before and after its
+      // own sheet opens.
+      const saved = saveFile('c.step', new Blob(['c']), win);
+      report(late, blobUrl(1));
+      report('presented');
+      report(late, blobUrl(2));
+      report('saved');
+      expect(await saved).toBe('shared');
+      const dismissed = saveFile('d.step', new Blob(['d']), win);
+      report(late, blobUrl(2));
+      report('presented');
+      report(late, blobUrl(1));
+      report('cancelled');
+      expect(await dismissed).toBe('cancelled');
+      // Another's sheet is not this one's: it still stops waiting in time.
+      const waiting = saveFile('e.step', new Blob(['e']), win);
+      report(late, blobUrl(1));
+      vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS);
+      expect(await waiting).toBe('cancelled');
+    }
+  );
+
+  it('ends a native export whose file could not be prepared', async () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
       () => undefined
     );
     const { win, report } = nativeWindow();
-    const first = saveFile('a.step', new Blob(['a']), win);
-    report('presented');
-    win.dispatchEvent(new Event('pointerdown'));
-    vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
-    expect(await first).toBe('cancelled');
-    const second = saveFile('b.step', new Blob(['b']), win);
-    // The first sheet's end, heard only now; the second has not opened.
-    report('saved');
-    report('presented');
-    report('cancelled');
-    expect(await second).toBe('cancelled');
-    // An answer that never comes leaves nothing for the exports after it.
-    const third = saveFile('c.step', new Blob(['c']), win);
-    report('presented');
-    win.dispatchEvent(new Event('pointerdown'));
-    vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
-    expect(await third).toBe('cancelled');
-    const fourth = saveFile('d.step', new Blob(['d']), win);
-    report('presented');
-    report('saved');
-    expect(await fourth).toBe('shared');
+    const failed = saveFile('a.step', new Blob(['a']), win);
+    report('failed');
+    expect(await failed).toBe('cancelled');
   });
 
-  it('ends a native export whose file could not be prepared, whatever is still owed', async () => {
+  it('takes a report that names no download as its own', async () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
       () => undefined
     );
     const { win, report } = nativeWindow();
-    const first = saveFile('a.step', new Blob(['a']), win);
-    report('presented');
-    win.dispatchEvent(new Event('pointerdown'));
-    vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
-    expect(await first).toBe('cancelled');
-    // The second fails before its sheet; the first sheet's answer comes after.
-    const second = saveFile('b.step', new Blob(['b']), win);
-    report('failed');
-    report('saved');
-    expect(await second).toBe('cancelled');
-    // Held behind the first sheet, a third never opened: not an export.
-    const third = saveFile('c.step', new Blob(['c']), win);
-    report('cancelled');
-    report('saved');
-    vi.advanceTimersByTime(NATIVE_EXPORT_WAIT_MS);
-    expect(await third).toBe('cancelled');
-    // The next sheet that opens settles the account.
-    const fourth = saveFile('d.step', new Blob(['d']), win);
-    report('presented');
-    report('saved');
-    expect(await fourth).toBe('shared');
+    const saved = saveFile('a.step', new Blob(['a']), win);
+    report('presented', null);
+    report('saved', null);
+    expect(await saved).toBe('shared');
   });
 
   it.each([

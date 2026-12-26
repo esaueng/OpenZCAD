@@ -1549,7 +1549,7 @@ test.describe('on a touch screen', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 375, height: 818 });
-    await stubApi(page, { panelLayout: { right: [['objects']] } });
+    await stubApi(page, { panelLayout: { right: [['bodies']] } });
     await seedDismissedWorkspaceTour(page);
     await createProject(page, 'Narrow window command');
     await createPrimitiveInPlace(page, 'box');
@@ -1583,7 +1583,7 @@ test.describe('on a touch screen', () => {
   }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width: 834, height: 1210 });
-    await stubApi(page, { panelLayout: { right: [['objects', 'history']] } });
+    await stubApi(page, { panelLayout: { right: [['bodies', 'history']] } });
     await seedDismissedWorkspaceTour(page);
     await createProject(page, 'Objects hint');
     await createPrimitiveInPlace(page, 'box');
