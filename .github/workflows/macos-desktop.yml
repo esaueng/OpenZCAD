@@ -31,7 +31,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm --filter @openzcad/web lint
-      - run: pnpm --filter @openzcad/web exec vitest run src/lib/desktopBridge.test.ts
+      - run: pnpm --filter @openzcad/web test:full src/lib/desktopBridge.test.ts
       - name: Check native host
         working-directory: apps/desktop/src-tauri
         run: |
