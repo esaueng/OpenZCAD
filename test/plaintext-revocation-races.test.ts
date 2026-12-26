@@ -2603,6 +2603,116 @@ describe('a collaboration write whose session ends while its lease is valid', ()
   });
 });
 
+describe('a purge racing a restore', () => {
+  it.each([
+    ['restored', ['active'], 'active'],
+    ['restored and trashed anew', ['active', 'deleted'], 'deleted']
+  ] as const)(
+    'keeps a project %s between the listing and the claim, and purges the rest',
+    async (_name, statuses, kept) => {
+      const erased: string[] = [];
+      const { db, document, env } = guardedFixture({
+        env: {
+          PROJECT_ROOM: {
+            getByName: (name: string) => ({
+              fetch: async (request: Request) => {
+                if (request.method === 'DELETE') erased.push(name);
+                return Response.json({ ok: true });
+              }
+            })
+          }
+        }
+      });
+      db.prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, document_version, updated_at)
+         VALUES ('proj_expired', ?, 'Trashed', '{}', 1, ?)`
+      ).run(OWNER, STAMP);
+      expireInTrash(db);
+      const call = (method: string, path: string, body?: unknown) =>
+        worker.fetch(
+          new Request(`https://example.com${path}`, {
+            method,
+            headers: sessionHeaders,
+            ...(body ? { body: JSON.stringify(body) } : {})
+          }),
+          env
+        );
+      // The owner's own request commits just before the claim runs.
+      const restored: number[] = [];
+      const database = env.DB;
+      const prepare = database.prepare.bind(database);
+      database.prepare = (sql) => {
+        const statement = prepare(sql);
+        if (!/INTO project_copy_cleanup_claims/.test(sql)) return statement;
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values) => {
+          const bound = bind(...values);
+          const run = bound.run.bind(bound);
+          bound.run = async () => {
+            for (const status of statuses)
+              restored.push(
+                (await call('PATCH', projectUrl(document), { status })).status
+              );
+            return run();
+          };
+          return bound;
+        };
+        return statement;
+      };
+
+      const purge = await call('POST', '/api/projects/purge');
+      expect(restored).toEqual(statuses.map(() => 200));
+      expect(purge.status).toBe(200);
+      expect(await purge.json()).toEqual({
+        purgedProjectIds: ['proj_expired']
+      });
+      expect(erased).toEqual(['proj_expired']);
+      expect(only(db, 'SELECT id, status FROM projects')).toEqual({
+        id: document.projectId,
+        status: kept
+      });
+      expect(
+        only(db, 'SELECT COUNT(*) AS n FROM project_copy_cleanup_claims')
+      ).toEqual({ n: 0 });
+    }
+  );
+
+  it('finishes a purge whose claim committed before the restore', async () => {
+    let failing = true;
+    const { db, document, env } = guardedFixture({
+      env: {
+        PROJECT_ROOM: {
+          getByName: () => ({
+            fetch: async () =>
+              new Response(null, { status: failing ? 500 : 204 })
+          })
+        }
+      }
+    });
+    expireInTrash(db);
+    const call = (method: string, path: string, body?: unknown) =>
+      worker.fetch(
+        new Request(`https://example.com${path}`, {
+          method,
+          headers: sessionHeaders,
+          ...(body ? { body: JSON.stringify(body) } : {})
+        }),
+        env
+      );
+    expect((await call('POST', '/api/projects/purge')).status).toBe(500);
+    expect(
+      (await call('PATCH', projectUrl(document), { status: 'active' })).status
+    ).toBe(404);
+    failing = false;
+    const resumed = await call('POST', '/api/projects/purge');
+    expect(await resumed.json()).toEqual({
+      purgedProjectIds: [document.projectId]
+    });
+    expect(only(db, 'SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 0 });
+  });
+});
+
 describe('a deletion interrupted part way', () => {
   it('keeps what a purge already destroyed and takes the rest once signed in', async () => {
     const fixed = guardedFixture({ env: { PROJECT_ROOM: erasingRoom() } });

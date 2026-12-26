@@ -13,7 +13,8 @@ trash, the sources a duplicate copies after its project is created, deletion on
 a database without the encrypted share-link tables, AI credential checks and the
 plaintext a decryption stages (`e2ee-project-migration-reverse.test.ts`). A
 workspace session is saved only while its account can still read the project
-(`workspace-sessions.test.ts`). A data download also has a
+(`workspace-sessions.test.ts`), and a purge claims only projects still past
+their time in the trash, so one restored meanwhile is kept. A data download also has a
 ten-minute total limit beside its one-minute idle limit
 (`account-export.test.ts`). Local tests only; live revocation acceptance is
 still to be recorded.

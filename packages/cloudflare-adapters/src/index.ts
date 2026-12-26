@@ -2419,6 +2419,12 @@ interface DestroyTarget {
   instance?: string;
 }
 
+/** A condition on `projects p` that a claim to destroy it carries. */
+interface DestroyCondition {
+  sql: string;
+  bindings: readonly unknown[];
+}
+
 // The copy journal names already-verified logical bytes. Quota queries still
 // use artifacts.bytes, the size of the stored object.
 export const archiveLogicalBytesSql = `CASE
@@ -4719,19 +4725,29 @@ export class D1R2PersistenceService implements PersistenceService {
       return getInMemoryPersistence().purgeExpiredProjects(userId);
     }
     const cutoff = new Date(Date.now() - TRASH_RETENTION_MS).toISOString();
+    // Judged by the listing and again by the claim itself: a project
+    // restored in between, or restored and trashed anew, is kept.
+    const due: DestroyCondition = {
+      sql: `p.user_id = ? AND p.status = 'deleted'
+         AND p.deleted_at IS NOT NULL AND p.deleted_at <= ?`,
+      bindings: [userId, cutoff]
+    };
     const targets = await this.ownedDestroyTargets(
       `SELECT p.id, ${await this.instanceColumn()} AS instance_id
-       FROM projects p WHERE p.user_id = ? AND p.status = 'deleted'
-         AND p.deleted_at IS NOT NULL AND p.deleted_at <= ? LIMIT 100`,
-      [userId, cutoff]
+       FROM projects p WHERE ${due.sql} LIMIT 100`,
+      due.bindings
     );
     // Up to 100 ids, so batched like account deletion: in one call, 51 expired
     // projects bound 102 parameters, D1 refused the statement, and because the
     // same rows were selected again next time the purge could never succeed.
     // Each batch's claim is its own commit: a session that ends between two
     // keeps what is already destroyed, and the next purge takes the rest.
-    await this.destroyProjectsInBatches(targets, options?.sessionGuard);
-    return targets.map((target) => toProjectId(target.id));
+    const purged = await this.destroyProjectsInBatches(
+      targets,
+      options?.sessionGuard,
+      due
+    );
+    return purged.map(toProjectId);
   }
 
   async loadProject(
@@ -9997,18 +10013,24 @@ export class D1R2PersistenceService implements PersistenceService {
   /** Keeps statement sizes, bound parameters and object-deletion fanout small. */
   private async destroyProjectsInBatches(
     targets: DestroyTarget[],
-    sessionGuard?: WriteSessionGuard
-  ): Promise<void> {
+    sessionGuard?: WriteSessionGuard,
+    condition?: DestroyCondition
+  ): Promise<string[]> {
+    const destroyed: string[] = [];
     for (
       let start = 0;
       start < targets.length;
       start += PROJECT_DESTROY_BATCH_SIZE
     ) {
-      await this.destroyProjects(
-        targets.slice(start, start + PROJECT_DESTROY_BATCH_SIZE),
-        sessionGuard
+      destroyed.push(
+        ...(await this.destroyProjects(
+          targets.slice(start, start + PROJECT_DESTROY_BATCH_SIZE),
+          sessionGuard,
+          condition
+        ))
       );
     }
+    return destroyed;
   }
 
   /**
@@ -10025,15 +10047,17 @@ export class D1R2PersistenceService implements PersistenceService {
    * all hold only while that very claim does.
    *
    * Takes at most {@link PROJECT_DESTROY_BATCH_SIZE} ids; larger sets go
-   * through {@link destroyProjectsInBatches}.
+   * through {@link destroyProjectsInBatches}. Returns the ids it destroyed.
    */
   private async destroyProjects(
     targets: DestroyTarget[],
     /** The session a caller's own deletion was admitted under. */
-    sessionGuard?: WriteSessionGuard
-  ): Promise<void> {
+    sessionGuard?: WriteSessionGuard,
+    /** What must still hold of a project for it to be claimed. */
+    condition?: DestroyCondition
+  ): Promise<string[]> {
     if (targets.length === 0) {
-      return;
+      return [];
     }
     const instancesReady = await isProjectInstanceReady(this.env.DB);
     // Each target as [id, instance]: the instance (migration 0056) its
@@ -10068,12 +10092,18 @@ export class D1R2PersistenceService implements PersistenceService {
         `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
          SELECT p.id, ? FROM json_each(?) g
          JOIN projects p ON p.id = json_extract(g.value, '$[0]')
-         WHERE ${sameInstance}${session.sql}`
+         WHERE ${sameInstance}${condition ? ` AND ${condition.sql}` : ''}${session.sql}`
       )
-      .bind(new Date().toISOString(), requested, ...session.bindings)
+      .bind(
+        new Date().toISOString(),
+        requested,
+        ...(condition?.bindings ?? []),
+        ...session.bindings
+      )
       .run();
-    // Nothing claimed anew: the session ended, or an earlier attempt already
-    // claimed these. Resuming that one still needs a live session.
+    // Nothing claimed anew: the session ended, the condition no longer holds,
+    // or an earlier attempt already claimed these. Resuming that one still
+    // needs a live session, but not the condition: its claim decided it.
     if (claiming.meta?.changes === 0)
       await this.refuseIfSessionEnded(sessionGuard);
     const claimed = await this.env
@@ -10099,7 +10129,7 @@ export class D1R2PersistenceService implements PersistenceService {
       instance: row.instance_id
     }));
     const projectIds = generations.map((row) => row.projectId);
-    if (projectIds.length === 0) return;
+    if (projectIds.length === 0) return [];
     const generationOf = new Map(
       generations.map((row) => [row.projectId, row.claimedAt])
     );
@@ -10457,6 +10487,7 @@ export class D1R2PersistenceService implements PersistenceService {
     } finally {
       for (const claim of claims) await claim.release();
     }
+    return projectIds;
   }
 
   private async assertProjectOwner(
