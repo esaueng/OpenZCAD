@@ -27,6 +27,7 @@ import {
 import { sourceUploadMessage } from './accountImportSources';
 import { api, ApiError, isEncryptedProject } from './api';
 import {
+  hasSourceBlob,
   loadLocalProject,
   loadSourceBlob,
   restoreDuplicateDerivedProjection,
@@ -34,7 +35,10 @@ import {
   saveLocalProjectOrganization
 } from './localProjectStore';
 import { errorMessage } from './errors';
-import { listLocalOnlyImportSources } from './importArchival';
+import {
+  listLocalOnlyImportSources,
+  type LocalOnlyImportSource
+} from './importArchival';
 import { withSavedVersion } from './projectShelf';
 import type { CopySourceHold } from './copySourceHold';
 
@@ -99,23 +103,26 @@ function loadSealedShelf() {
 }
 
 /**
- * The sources of `copy` nothing but this device has. A plaintext copy names
- * every import by a device-local id until the account has copied it, so the
- * ones it was asked to copy (`archived`) are not among them.
+ * What a failed create leaves to say. The account may have stored the copy
+ * all the same: `held` are its sources this device keeps for a day. Being
+ * asked to copy the `archived` ones does not show the account did: a copy
+ * edited in another tab outlives the failure of its imports.
  */
-function deviceOnlyChecksums(
-  copy: ProjectDocument,
+function unconfirmedCopyMessage(
+  name: string,
+  held: readonly LocalOnlyImportSource[],
   archived: readonly ImportSourceCopyRef[] = []
-): string[] {
-  const copiedThere = new Set(
+): string {
+  const asked = new Set(
     archived.map((ref) => `${ref.kind}:${ref.checksumSha256}`)
   );
-  return listLocalOnlyImportSources(copy)
-    .filter(({ kind, checksumSha256 }) => {
-      const archiveKind = kind === 'step-source' ? 'step-import' : kind;
-      return !copiedThere.has(`${archiveKind}:${checksumSha256}`);
-    })
-    .map((source) => source.checksumSha256);
+  const onlyHere = held.some(({ kind, checksumSha256 }) => {
+    const archiveKind = kind === 'step-source' ? 'step-import' : kind;
+    return !asked.has(`${archiveKind}:${checksumSha256}`);
+  });
+  return onlyHere
+    ? `Your account may still have stored “${name}”. If it is among your projects, open and save it within a day: some of its files are only on this device.`
+    : `Your account may still have stored “${name}” without its imported files. If it is among your projects, open and save it on this device within a day to upload any that are missing.`;
 }
 
 /**
@@ -173,20 +180,25 @@ export async function duplicateInAccount(
     await import('./archiveArtifact');
   // Once sent, the account may store the copy and this device still fail:
   // the answer can be lost, or the version pin not written. Nothing here
-  // tells that from a refusal, so files only this device has stay held.
-  const onlyHere = request.document
-    ? deviceOnlyChecksums(request.document, request.importSources)
-    : [];
-  host.sources.expectSave(onlyHere);
+  // tells that from a refusal, so the files here that the copy names by a
+  // device-local id stay held until an answer names the account's own.
+  const held: LocalOnlyImportSource[] = [];
+  for (const source of request.document
+    ? listLocalOnlyImportSources(request.document)
+    : []) {
+    if (await hasSourceBlob(source.checksumSha256).catch(() => true))
+      held.push(source);
+  }
+  host.sources.expectSave(held.map((source) => source.checksumSha256));
   const response = await api
     .duplicateProject(project.projectId, request)
     .catch((error: unknown) => {
       const deviceCopies =
         error instanceof ApiError &&
         (error.status === 404 || error.status === 401);
-      if (onlyHere.length === 0 || deviceCopies) throw error;
+      if (held.length === 0 || deviceCopies) throw error;
       throw new Error(
-        `${errorMessage(error, 'Could not duplicate the project.')} Your account may still have stored “${request.document!.name}”. If it is among your projects, open and save it within a day: some of its files are only on this device.`,
+        `${errorMessage(error, 'Could not duplicate the project.')} ${unconfirmedCopyMessage(request.document!.name, held, request.importSources)}`,
         { cause: error }
       );
     });
@@ -209,8 +221,9 @@ export async function duplicateInAccount(
     }
   ).catch(() => null);
   const copied = pictures?.document ?? response.document;
-  const stillOnlyHere = deviceOnlyChecksums(copied, request.importSources);
-  host.sources.expectSave(stillOnlyHere);
+  // The answer names each import the account archived by its own id.
+  const onlyHere = listLocalOnlyImportSources(copied);
+  host.sources.expectSave(onlyHere.map((source) => source.checksumSha256));
   const pictureWarning = pictures
     ? sourceUploadMessage(pictures.result)
     : 'Its images are still on this device only; open the copy and save it to upload them.';
@@ -235,7 +248,7 @@ export async function duplicateInAccount(
   );
   if (keptHere) host.sources.saved(localCopy);
   const saveWarning =
-    !keptHere && stillOnlyHere.length > 0
+    !keptHere && onlyHere.length > 0
       ? 'This device could not save the copy, and some of its files are only here; open the copy and save it within a day to upload them.'
       : null;
   // A branch starts from a save state; the readings were kept on the

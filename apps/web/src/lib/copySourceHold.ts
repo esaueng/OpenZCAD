@@ -6,6 +6,8 @@
 import type { ProjectDocument } from '@openzcad/shared';
 import { listLocalOnlyImportSources } from './importArchival';
 import {
+  listLocalSaveStateIds,
+  loadLocalSaveState,
   loadSourceBlob,
   saveLocalProject,
   scopedTransaction,
@@ -35,14 +37,17 @@ export interface CopySourceHold {
    */
   cacheLocalOnly(copy: ProjectDocument): Promise<void>;
   /**
-   * The account has the copy, or may, and nothing but this device has these
-   * of its sources: until a document {@link saved} here names them,
+   * The account has the copy, or may, and nothing shows it has these of its
+   * sources: until a document {@link saved} here names them,
    * {@link release} leaves their claims to lapse after a day. Replaces what
    * an earlier call named.
    */
   expectSave(checksums: Iterable<string>): void;
-  /** This device saved `document`, which now names its sources itself. */
-  saved(document: ProjectDocument): void;
+  /**
+   * This device saved `document`, which now names its sources itself.
+   * Whether any that {@link expectSave} named is still named by none.
+   */
+  saved(document: ProjectDocument): boolean;
   /**
    * Lets go, once the copy is saved or given up. Never rejects: like the
    * claims of a tab that closed, any left lapse after a day.
@@ -114,6 +119,7 @@ export function holdCopySources(projectId?: string): CopySourceHold {
     saved(document) {
       for (const checksum of importSourceChecksums(document))
         awaitingSave.delete(checksum);
+      return awaitingSave.size > 0;
     },
     async release() {
       const done = [...held].filter((checksum) => !awaitingSave.has(checksum));
@@ -129,8 +135,10 @@ export function holdCopySources(projectId?: string): CopySourceHold {
 
 /**
  * Saves a copy this device made, then its save states, and only then has
- * `sources` let go of what the copy names: an account copy that failed before
- * it may have left some held for a day. A failure leaves them held.
+ * `sources` let go of what they name: an account copy that failed before it
+ * may have left some held for a day. The save states are read back, since
+ * storing them is best effort and one may name a file the copy no longer
+ * does. A failure leaves held what nothing stored here names.
  */
 export async function saveDeviceCopy(
   sources: Pick<CopySourceHold, 'saved'>,
@@ -140,5 +148,15 @@ export async function saveDeviceCopy(
 ): Promise<void> {
   await saveLocalProject(copy, options);
   await copySaveStates();
-  sources.saved(copy);
+  if (!sources.saved(copy)) return;
+  const saveStates = await listLocalSaveStateIds(copy.projectId).catch(
+    () => new Set<string>()
+  );
+  for (const checkpointId of saveStates) {
+    const saveState = await loadLocalSaveState(
+      copy.projectId,
+      checkpointId
+    ).catch(() => null);
+    if (saveState && !sources.saved(saveState)) return;
+  }
 }

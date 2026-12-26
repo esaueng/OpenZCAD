@@ -181,13 +181,17 @@ async function duplicate(
 }
 
 /** The account stores what it is sent, once `meanwhile` has happened. */
-function account(source: ProjectDocument, meanwhile: () => Promise<void>) {
+function account(
+  source: ProjectDocument,
+  meanwhile: () => Promise<void>,
+  stored = (document: ProjectDocument) => document
+) {
   vi.spyOn(api, 'loadProject').mockResolvedValue(source);
   return vi
     .spyOn(api, 'duplicateProject')
     .mockImplementation(async (_projectId, request) => {
       await meanwhile();
-      const document = request!.document!;
+      const document = stored(request!.document!);
       return {
         document,
         project: {
@@ -314,6 +318,55 @@ describe.each(KINDS)('an encrypted copy with a device-only %s', (kind) => {
     expect(await here()).toEqual([false, false, false]);
   });
 
+  it('lets go of it when only a save state of the device copy names it', async () => {
+    const ref = await putSourceBlob(bytesOf(`diverged: ${kind}`));
+    await putSourceBlob(uploadedBytes);
+    // The account's head names the file; this device's no longer does.
+    const plain = archivedSource();
+    rememberEncryptedProject(plain.projectId);
+    const inAccount = createSavedRevision(
+      withDeviceOnly(plain, kind, ref),
+      'Earlier'
+    );
+    await localStore.saveLocalSaveStates([inAccount]);
+    const here = {
+      ...plain,
+      revisions: inAccount.revisions,
+      checkpoints: inAccount.checkpoints,
+      version: inAccount.version + 1
+    };
+    await saveLocalProject(here);
+    account(inAccount, () => Promise.reject(new ApiError(401, 'Signed out.')));
+
+    const fallback = async (withSaveStates: boolean) => {
+      const copy = duplicateProjectDocument(here, 'Bracket (copy)', USER);
+      await duplicate(inAccount, async (sources) => {
+        await sources.cache(here);
+        await saveDeviceCopy(sources, copy, {}, async () => {
+          if (withSaveStates)
+            await copyLocalSaveStates(here.projectId, copy, (snapshot) =>
+              sources.cache(snapshot)
+            );
+        });
+      });
+      return copy.projectId;
+    };
+    const complete = await fallback(true);
+    expect(await copyClaims()).toEqual([]);
+    // Without the save state, nothing stored here names it: it stays held.
+    const partial = await fallback(false);
+    expect(await copyClaims()).toEqual([
+      expect.stringContaining(ref.checksumSha256)
+    ]);
+    await destroy(partial);
+    await destroy(here.projectId);
+    await sweepOrphanedSources(Date.now() + 25 * HOUR);
+    expect(await copyClaims()).toEqual([]);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+    await destroy(complete);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+  });
+
   it('still holds it when the device copy could not be saved either', async () => {
     const ref = await putSourceBlob(bytesOf(`no fallback: ${kind}`));
     await putSourceBlob(uploadedBytes);
@@ -366,29 +419,47 @@ it('holds nothing after a refusal when the account has every file', async () => 
 describe('a plaintext copy, whose archived imports the account copies', () => {
   const lost = new TypeError('Failed to fetch');
 
-  it('keeps the error of a lost answer and holds nothing', async () => {
+  it('holds an import until the account shows it was archived', async () => {
     const source = archivedSource();
     await putSourceBlob(uploadedBytes);
     await saveLocalProject(source);
     const sent = account(source, () => Promise.reject(lost));
-    await expect(duplicate(source)).rejects.toBe(lost);
-    // Device-local in the copy as sent, though the account was told to copy it.
-    const request = sent.mock.calls[0]![1]!;
-    expect(JSON.stringify(request.document)).toContain(
-      `artifact_local_${uploaded.checksumSha256}`
+    // Not said to be only here: the account has the original's.
+    await expect(duplicate(source)).rejects.toThrow(
+      /^Failed to fetch .*without its imported files.*on this device within a day to upload any that are missing\.$/
     );
-    expect(request.importSources).toHaveLength(1);
-    expect(await copyClaims()).toEqual([]);
+    expect(sent.mock.calls[0]![1]!.importSources).toHaveLength(1);
     await destroy(source.projectId);
+    expect(await hasSourceBlob(uploaded.checksumSha256)).toBe(true);
+    await sweepOrphanedSources(Date.now() + 25 * HOUR);
     expect(await hasSourceBlob(uploaded.checksumSha256)).toBe(false);
+  });
+
+  it('keeps the error of a lost answer when this device has no file to hold', async () => {
+    const source = archivedSource();
+    account(source, () => Promise.reject(lost));
+    await expect(duplicate(source)).rejects.toBe(lost);
+    expect(await copyClaims()).toEqual([]);
   });
 
   it('warns of nothing when only this device could not save the copy', async () => {
     const source = archivedSource();
+    await putSourceBlob(uploadedBytes);
     await saveLocalProject(source);
-    account(source, async () => {
-      saving.fails = true;
-    });
+    account(
+      source,
+      async () => {
+        saving.fails = true;
+      },
+      // The answer names the copy's own archive.
+      (document) =>
+        JSON.parse(
+          JSON.stringify(document).replaceAll(
+            `artifact_local_${uploaded.checksumSha256}`,
+            'artifact_of_the_copy'
+          )
+        ) as ProjectDocument
+    );
     expect(await duplicate(source)).not.toContain('could not save the copy');
     expect(await copyClaims()).toEqual([]);
   });
@@ -402,11 +473,7 @@ describe('a plaintext copy, whose archived imports the account copies', () => {
     await expect(duplicate(source)).rejects.toThrow(
       /^Failed to fetch .*may still have stored .*within a day/
     );
-    expect(await copyClaims()).toEqual([
-      expect.stringContaining(ref.checksumSha256)
-    ]);
     await destroy(source.projectId);
     expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
-    expect(await hasSourceBlob(uploaded.checksumSha256)).toBe(false);
   });
 });
