@@ -20,6 +20,12 @@ const { duplicateInAccount } = await import('./projectDuplicateRun');
 function host() {
   return {
     projectNames: ['Bracket'],
+    sources: {
+      cachePictures: vi.fn(async () => undefined),
+      cacheLocalOnly: vi.fn(async () => undefined),
+      expectSave: vi.fn(),
+      saved: vi.fn()
+    },
     syncOnce: vi.fn(),
     copyDuplicateMeasurements: vi.fn(),
     copyDuplicateSaveStates: vi.fn(),
@@ -60,6 +66,7 @@ describe('an account Duplicate after its run module loads', () => {
       'user_account_copy',
       ['Bracket'],
       expect.anything(),
+      expect.any(Function),
       expect.any(Function)
     );
     expect(run.landProjectCopy).not.toHaveBeenCalled();

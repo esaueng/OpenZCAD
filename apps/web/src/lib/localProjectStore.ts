@@ -31,6 +31,7 @@ import { withQuotaRelief } from './stepTranslationEviction';
 import { retireKernelSession } from './kernelSessionStore';
 import { demoWorkingProjectId } from './demoDefinitions';
 import {
+  LOCAL_PROJECT_ALIAS_STORE,
   LOCAL_PROJECT_BLOB_STORE,
   LOCAL_PROJECT_CHECKPOINT_STORE,
   LOCAL_PROJECT_CLAIM_STORE,
@@ -44,7 +45,7 @@ import {
 // `projectIdentityTransfer.ts`, which holds the account identity transfer.
 // That rare path is loaded on demand so it stays out of the entry chunk.
 export const BACKUP_STORE_NAME = 'projectBackupFiles';
-export const ALIAS_STORE_NAME = 'projectIdentityAliases';
+export const ALIAS_STORE_NAME = LOCAL_PROJECT_ALIAS_STORE;
 export const ACCOUNT_IDENTITY_STORE_NAME = 'accountProjectIdentities';
 
 const DATABASE_NAME = LOCAL_PROJECT_DATABASE_NAME;
@@ -786,6 +787,8 @@ export async function putSourceBlobIfAbsent(
   source: Blob | Uint8Array<ArrayBuffer>,
   options: {
     claimId?: string;
+    /** The project the claim is for ({@link SourceBlobClaim.projectId}). */
+    projectId?: string;
     /** Read progress, for a caller with somewhere to show it. */
     onBytesRead?(read: number, total: number): void;
     /**
@@ -823,7 +826,8 @@ export async function putSourceBlobIfAbsent(
             claimKey: sourceBlobClaimKey(checksumSha256, options.claimId),
             checksumSha256,
             claimId: options.claimId,
-            createdAt
+            createdAt,
+            ...(options.projectId ? { projectId: options.projectId } : {})
           };
           await settled(store(CLAIM_STORE_NAME).put(claim));
         }
@@ -863,8 +867,8 @@ export function releaseSourceBlobClaim(
 /**
  * Deletes one source blob only when the whole device says it is abandoned.
  *
- * Claims, every persisted project document, and the delete share one readwrite
- * transaction. No other tab can land a claim or autosave a document in a gap
+ * Claims, every persisted project document and save state, and the delete share
+ * one readwrite transaction. No other tab can land a claim or autosave a document in a gap
  * between the proof and the deletion. Documents are cursor-walked one at a time
  * because each can carry large derived meshes; the walk stops on the first
  * reference.
@@ -929,37 +933,6 @@ export function deleteSourceBlob(checksumSha256: string): Promise<void> {
     (store) => store.delete(checksumSha256),
     BLOB_STORE_NAME
   ).then(() => undefined);
-}
-
-/**
- * Removes every blob whose checksum is not in `referencedChecksums`. Callers
- * assemble the referenced set from every local document plus any in-flight
- * import, so a sweep during an import must be avoided by the caller, not here.
- */
-export async function pruneUnreferencedSourceBlobs(
-  referencedChecksums: ReadonlySet<string>
-): Promise<string[]> {
-  const keys = await transaction<IDBValidKey[]>(
-    'readonly',
-    (store) => store.getAllKeys(),
-    BLOB_STORE_NAME
-  );
-  const removed: string[] = [];
-  for (const key of keys) {
-    if (typeof key !== 'string') {
-      continue;
-    }
-    const checksum = key;
-    if (!referencedChecksums.has(checksum)) {
-      await transaction(
-        'readwrite',
-        (store) => store.delete(checksum),
-        BLOB_STORE_NAME
-      );
-      removed.push(checksum);
-    }
-  }
-  return removed;
 }
 
 /**
@@ -1911,7 +1884,8 @@ export function clearAllLastSyncedVersions(): Promise<void> {
 
 /**
  * Destroys a project's document, its shelf state, its shelf projection, its
- * cached preview, and its sync baseline in a single transaction.
+ * cached preview, and its sync baseline in a single transaction, which also
+ * notes the source files to let go of afterwards ({@link localDeletionCleanup}).
  *
  * Split across several, a crash between them can leave a baseline behind that
  * describes a document this device no longer holds. Should that project id
@@ -1939,12 +1913,28 @@ export function localDeletionFence(projectId: string): number {
   return localDeletions.get(projectId) ?? 0;
 }
 
-function deleteLocalProjectWhen(
+/**
+ * Lets go of what deleted projects leave outside their own records: sources
+ * no other project uses, their translations, and recorded edit attempts. Runs
+ * after the deletion, which it never fails; anything left is retried by the
+ * next deletion or sweep.
+ */
+let deletionCleanup: Promise<void> = Promise.resolve();
+
+/** Resolves once the cleanup after the deletions made so far has run. */
+export function localDeletionCleanup(): Promise<void> {
+  return deletionCleanup;
+}
+
+async function deleteLocalProjectWhen(
   projectId: string,
   eligible?: (record: ProjectMetaRecord | undefined) => boolean,
   retainPendingOrganization = false
 ): Promise<boolean> {
   localDeletions.set(projectId, localDeletionFence(projectId) + 1);
+  // Loaded first: a transaction cannot wait for it. Without it the project
+  // still goes, and a later sweep finds its sources.
+  const cleanup = await import('./sourceBlobCleanup').catch(() => null);
   const storeNames = [
     BACKUP_STORE_NAME,
     STORE_NAME,
@@ -1961,7 +1951,8 @@ function deleteLocalProjectWhen(
       ...storeNames,
       CHECKPOINT_STORE_NAME,
       LOCAL_PROJECT_CHECKPOINT_THUMBNAIL_STORE,
-      ALIAS_STORE_NAME
+      ALIAS_STORE_NAME,
+      CLAIM_STORE_NAME
     ],
     async (store) => {
       await assertCurrentProjectId(store(ALIAS_STORE_NAME), projectId);
@@ -1971,6 +1962,11 @@ function deleteLocalProjectWhen(
               ProjectMetaRecord | undefined)
           : undefined;
       if (eligible && !eligible(metadata)) return false;
+      await cleanup?.markDeletedProject(
+        store,
+        projectId,
+        checkpointKeyRange(projectId)
+      );
       for (const name of storeNames) {
         if (
           name === META_STORE_NAME &&
@@ -1998,7 +1994,10 @@ function deleteLocalProjectWhen(
   // (eviction bounds what an orphan can hold). Retiring rather than deleting
   // it also refuses a capture of this project still in flight.
   return deleted.then((removed) => {
-    if (removed) void retireKernelSession(projectId).catch(() => undefined);
+    if (removed) {
+      void retireKernelSession(projectId).catch(() => undefined);
+      if (cleanup) deletionCleanup = cleanup.releaseDeletedProjects();
+    }
     return removed;
   });
 }
@@ -2171,6 +2170,9 @@ export async function purgeExpiredLocalProjects(
     )
       purged.push(projectId);
   }
+  void import('./sourceBlobCleanup')
+    .then((cleanup) => cleanup.sweepOrphanedSources())
+    .catch(() => undefined);
   return purged;
 }
 

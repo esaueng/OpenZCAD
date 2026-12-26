@@ -232,7 +232,8 @@ export async function importStlFile(
       parsed,
       doc.units,
       host.importMarks(),
-      reading
+      reading,
+      doc.projectId
     );
     let outcome:
       Awaited<ReturnType<typeof host.validatedFeature.run>> | 'failed' =
@@ -479,7 +480,9 @@ async function commitImportedMesh(
   const hold = await meshImport.holdMeshImport(
     mesh,
     doc.units,
-    host.importMarks()
+    host.importMarks(),
+    undefined,
+    doc.projectId
   );
   let created = false;
   let meshArchive: Awaited<

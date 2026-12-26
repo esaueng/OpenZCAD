@@ -43,6 +43,19 @@ import {
 import { archiveAccountImportSources } from '../apps/web/src/lib/accountImportSources';
 import { buildCloudProjectCopy } from '../apps/web/src/lib/cloudProjectCopy';
 import { listLocalOnlyImportSources } from '../apps/web/src/lib/importArchival';
+import { api, ApiError } from '../apps/web/src/lib/api';
+import { holdCopySources } from '../apps/web/src/lib/copySourceHold';
+import {
+  deleteLocalProject,
+  hasSourceBlob,
+  loadSourceBlob,
+  localDeletionCleanup,
+  putSourceBlob,
+  saveLocalProject
+} from '../apps/web/src/lib/localProjectStore';
+import { duplicateInAccount } from '../apps/web/src/lib/projectDuplicateRun';
+import { sweepOrphanedSources } from '../apps/web/src/lib/sourceBlobCleanup';
+import * as fakeIndexedDb from '../apps/web/node_modules/fake-indexeddb';
 
 const owner = toUserId('user_copy_owner');
 const mesh = encodeImportedMeshPayload({
@@ -2103,4 +2116,138 @@ it('rolls back a failed browser-built copy in the room against the client digest
       .prepare('SELECT status FROM projects WHERE id = ?')
       .get(request.document!.projectId)
   ).toBeUndefined();
+});
+
+it('keeps an import here for a copy whose edits outlived its failed archival', async ({
+  onTestFinished
+}) => {
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  for (const [name, value] of Object.entries(fakeIndexedDb))
+    vi.stubGlobal(name, value);
+  vi.stubGlobal('indexedDB', new fakeIndexedDb.IDBFactory());
+  const { service } = d1Service();
+  const { document: source } = await importedProject(service);
+  const checksum = reference(mesh).checksumSha256;
+  await putSourceBlob(mesh);
+  await saveLocalProject(source);
+
+  // Another tab edits the copy before its import is archived, which then
+  // fails: the rollback leaves the edited copy, naming a device-local id.
+  let copyId = '';
+  const download = service.downloadArtifact.bind(service);
+  vi.spyOn(service, 'downloadArtifact').mockImplementationOnce(
+    async (...args) => {
+      copyId = (await service.listProjects(owner)).projects.find(
+        (project) => project.projectId !== source.projectId
+      )!.projectId;
+      const pending = (await service.loadProject(owner, copyId))!;
+      const editor = new CommandManager(pending);
+      editor.execute(
+        commandFactories.addPrimitive({
+          name: 'Concurrent work',
+          primitiveKind: 'box',
+          dimensions: { width: 1, height: 2, depth: 3 }
+        })
+      );
+      await service.saveDocument(owner, {
+        projectId: pending.projectId,
+        expectedVersion: pending.version,
+        document: editor.document
+      });
+      const damaged = mesh.slice();
+      damaged[0] = damaged[0]! ^ 0xff;
+      return { ...(await download(...args))!, body: damaged.buffer };
+    }
+  );
+  vi.spyOn(api, 'loadProject').mockImplementation(
+    async (id) => (await service.loadProject(owner, id))!
+  );
+  const create = vi
+    .spyOn(api, 'duplicateProject')
+    .mockImplementation((projectId, request) =>
+      service
+        .duplicateProject(owner, {
+          projectId: toProjectId(projectId),
+          ...request
+        })
+        .catch((error: unknown) => {
+          // As the Worker answers it.
+          expect(error).toBeInstanceOf(RevisionConflictError);
+          throw new ApiError(409, (error as Error).message);
+        })
+    );
+  const sources = holdCopySources();
+  await expect(
+    duplicateInAccount(
+      {
+        projectNames: [source.name],
+        sources,
+        syncOnce: async (document) => document.derived,
+        copyDuplicateMeasurements: async () => null,
+        copyDuplicateSaveStates: async () => undefined,
+        seedCopyThumbnail: async () => undefined,
+        landProjectCopy: () => undefined,
+        setStatus: () => undefined
+      },
+      {
+        session: { userId: owner },
+        madeBy: owner,
+        openDocument: undefined,
+        measurementsFlushed: true
+      },
+      { projectId: source.projectId, name: source.name },
+      undefined,
+      {}
+    ).finally(() => sources.release())
+  ).rejects.toThrow(/without its imported files.*on this device within a day/);
+  expect(create.mock.calls[0]![1]!.importSources).toHaveLength(1);
+  const survivor = (await service.loadProject(owner, copyId))!;
+  expect(survivor.featureOrder).toHaveLength(2);
+  expect(importArtifactId(survivor)).toBe(`artifact_local_${checksum}`);
+
+  // The original goes for good, here and from the account.
+  await service.deleteProject(owner, source.projectId);
+  await deleteLocalProject(source.projectId);
+  await localDeletionCleanup();
+  expect(await hasSourceBlob(checksum)).toBe(true);
+
+  // Opening and saving the copy uploads the import from this device.
+  const prepared = await archiveAccountImportSources(survivor, {
+    loadSourceBytes: loadSourceBlob,
+    archive: async (input) => {
+      const { session } = await service.createUploadSession(owner, {
+        projectId: survivor.projectId,
+        ...input
+      });
+      await service.putUpload(
+        owner,
+        session.uploadSessionId,
+        await input.body.arrayBuffer()
+      );
+      return (await service.finalizeArtifact(owner, {
+        projectId: survivor.projectId,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      }))!.artifactId;
+    }
+  });
+  expect(prepared.result.archived).toHaveLength(1);
+  await service.saveDocument(owner, {
+    projectId: survivor.projectId,
+    expectedVersion: survivor.version,
+    document: prepared.document
+  });
+  const recovered = await service.downloadArtifact(
+    owner,
+    importArtifactId((await service.loadProject(owner, copyId))!)
+  );
+  expect(
+    new Uint8Array(await new Response(recovered!.body).arrayBuffer())
+  ).toEqual(mesh);
+  // Nothing here names it, so the hold ends with its day.
+  await sweepOrphanedSources(Date.now() + 25 * 60 * 60 * 1000);
+  expect(await hasSourceBlob(checksum)).toBe(false);
 });

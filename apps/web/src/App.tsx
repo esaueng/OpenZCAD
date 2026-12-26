@@ -2485,6 +2485,7 @@ import {
   projectsHaveSameRebuildInputs,
   clearAllLastSyncedVersions,
   deleteLocalProject,
+  localDeletionCleanup,
   isLocalStorageBlockedError,
   listLocalProjectOrganizations,
   listLocalProjectOrganizationSnapshots,
@@ -2500,7 +2501,6 @@ import {
   loadProjectMeasurements,
   copyProjectMeasurements,
   loadProjectThumbnail,
-  loadSourceBlob,
   purgeExpiredLocalProjects,
   saveLastSyncedVersion,
   saveLocalProjectOrganization,
@@ -2511,11 +2511,15 @@ import {
   saveProjectThumbnail,
   ThumbnailWriteCancelledError,
   saveLocalProject,
-  sha256Hex,
   withMatchingLocalDerived,
   type LocalProjectOrganizationSnapshot
 } from './lib/localProjectStore';
-import { cacheCopySources } from './lib/sourceBlobClaims';
+import {
+  holdCopySources,
+  saveDeviceCopy,
+  type CopySourceHold
+} from './lib/copySourceHold';
+import { useSharedSourceRelease } from './hooks/useSharedSourceRelease';
 import {
   mirrorPendingOrganization,
   mirrorPendingReorder,
@@ -3788,9 +3792,12 @@ export function App() {
      * owner-signed comment grant this browser verified.
      */
     encryptedComments?: LinkCommentsAccess | null;
+    /** Ends this session's hold on its source files. */
+    releaseSources?: () => void;
   } | null>(null);
   const shareSessionRef = useRef(shareSession);
   shareSessionRef.current = shareSession;
+  useSharedSourceRelease(shareSession);
   const shareOpenAttemptRef = useRef<string | null>(null);
   const [shareNavigation, setShareNavigation] = useState(0);
   const [pendingInvitationError, setPendingInvitationError] = useState<
@@ -6238,7 +6245,9 @@ export function App() {
     void interactionDiagnostics()
       .then((diagnostics) =>
         diagnostics.recordInteractionDiagnostic(
-          diagnostics.buildDirectEditFixture(fixture)
+          diagnostics.buildDirectEditFixture(fixture),
+          undefined,
+          document.projectId
         )
       )
       .catch(() => false);
@@ -20575,6 +20584,8 @@ export function App() {
       () => null
     );
     void (async () => {
+      // Until a session takes it over: a link that never opens holds nothing.
+      let releaseSources: (() => void) | undefined;
       try {
         let shared: {
           name: string;
@@ -20594,6 +20605,7 @@ export function App() {
             pendingShareToken,
             isCurrent
           );
+          releaseSources = opened?.releaseSources;
           shared = opened && {
             name: opened.name,
             document: opened.document,
@@ -20609,6 +20621,7 @@ export function App() {
             pendingShareToken,
             isCurrent
           );
+          releaseSources = plaintext?.releaseSources;
           shared = plaintext && {
             name: plaintext.project.name,
             document: plaintext.document,
@@ -20668,8 +20681,13 @@ export function App() {
               mode: shared.mode,
               ...(shared.comments ? { comments: true } : {})
             };
-        setShareSession(opened);
-        shareSessionRef.current = opened;
+        const entered = {
+          ...opened,
+          ...(releaseSources ? { releaseSources } : {})
+        };
+        releaseSources = undefined;
+        setShareSession(entered);
+        shareSessionRef.current = entered;
         setSharePage(null);
         hydrateSharedDocumentRef.current(opening.document, {
           rememberProject: false
@@ -20716,6 +20734,7 @@ export function App() {
           });
         }
       } finally {
+        releaseSources?.();
         finishBusy();
         endPause();
         showDepartureNotice();
@@ -21602,14 +21621,13 @@ export function App() {
   /** Best effort: a save state left behind still reads "not stored". */
   async function copyDuplicateSaveStates(
     sourceProjectId: string,
-    copy: ProjectDocument
+    copy: ProjectDocument,
+    sources: CopySourceHold
   ) {
     try {
       const { copyLocalSaveStates } = await import('./lib/duplicateSaveStates');
-      // One import shared by many saves is loaded and hashed once.
-      const verified = new Set<string>();
       await copyLocalSaveStates(sourceProjectId, copy, (snapshot) =>
-        cacheCopySources(snapshot, loadSourceBlob, sha256Hex, verified)
+        sources.cache(snapshot)
       );
     } catch {
       // The copy itself is saved; its inherited saves stay records.
@@ -21738,6 +21756,9 @@ export function App() {
     } = {}
   ): Promise<string | null> {
     const madeBy = session?.userId ?? null;
+    // Held until the copy and its save states are saved: another tab may
+    // delete the original meanwhile.
+    const sources = holdCopySources();
     setBusy(true);
     try {
       await flushPendingLocalSave();
@@ -21765,8 +21786,10 @@ export function App() {
             {
               projectNames: projects.map((summary) => summary.name),
               syncOnce: (document) => geometry.syncOnce(document),
+              sources,
               copyDuplicateMeasurements,
-              copyDuplicateSaveStates,
+              copyDuplicateSaveStates: (sourceProjectId, copy) =>
+                copyDuplicateSaveStates(sourceProjectId, copy, sources),
               seedCopyThumbnail,
               landProjectCopy,
               setStatus
@@ -21808,7 +21831,7 @@ export function App() {
           'That save state is not stored on this device, and your account could not be reached to fetch it.'
         );
       }
-      await cacheCopySources(source, loadSourceBlob, sha256Hex);
+      await sources.cache(source);
       const built = duplicateProjectDocument(
         source,
         duplicateProjectName(
@@ -21844,11 +21867,21 @@ export function App() {
         ...DEFAULT_PROJECT_ORGANIZATION,
         sortOrder: projectOrganization(project).sortOrder
       };
-      await saveLocalProject(copy, {
-        inheritedSaveStates: demoSeed?.saveStates.map((snapshot) =>
-          duplicateSaveStateDocument(snapshot, copy)
-        )
-      });
+      // The copy lists the source's saves; store their documents with it, so
+      // they open here as they do in the source (F018).
+      await saveDeviceCopy(
+        sources,
+        copy,
+        {
+          inheritedSaveStates: demoSeed?.saveStates.map((snapshot) =>
+            duplicateSaveStateDocument(snapshot, copy)
+          )
+        },
+        async () => {
+          if (!demoSeed)
+            await copyDuplicateSaveStates(project.projectId, copy, sources);
+        }
+      );
       const measurementWarning =
         saveState || demoSeed
           ? null
@@ -21857,9 +21890,6 @@ export function App() {
             });
       if (measurementWarning)
         options.onMeasurementWarning?.(measurementWarning);
-      // The copy lists the source's saves; store their documents with it, so
-      // they open here as they do in the source (F018).
-      if (!demoSeed) await copyDuplicateSaveStates(project.projectId, copy);
       await saveLocalProjectOrganization(copy.projectId, organization, {
         mirrorPending: true
       }).catch(() => undefined);
@@ -21888,6 +21918,7 @@ export function App() {
       );
       return null;
     } finally {
+      void sources.release();
       setBusy(false);
     }
   }
@@ -22327,6 +22358,8 @@ export function App() {
         return { projectId: project.projectId, failure };
       })
     );
+    // Their imported files and other leftovers go before this reports back.
+    await localDeletionCleanup();
     const destroyed = new Set(
       outcomes
         .filter((outcome) => outcome.failure === undefined)

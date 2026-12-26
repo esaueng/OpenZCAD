@@ -10,6 +10,7 @@ mod desktop_auth;
 mod device_keys;
 mod external_links;
 mod native_files;
+mod navigation;
 mod slicer_handoff;
 #[cfg(target_os = "macos")]
 mod spacemouse;
@@ -334,6 +335,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
     let app = builder
         .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(navigation::guard())
         .on_page_load(|_webview, _payload| {
             #[cfg(target_os = "macos")]
             if _webview.label() == "main"

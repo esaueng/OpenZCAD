@@ -15,6 +15,7 @@
  */
 import type {
   AuthSession,
+  ImportSourceCopyRef,
   ProjectCheckpoint,
   ProjectDocument,
   ProjectSummary
@@ -26,20 +27,30 @@ import {
 import { sourceUploadMessage } from './accountImportSources';
 import { api, ApiError, isEncryptedProject } from './api';
 import {
+  hasSourceBlob,
   loadLocalProject,
   loadSourceBlob,
   restoreDuplicateDerivedProjection,
   saveLocalProject,
-  saveLocalProjectOrganization,
-  sha256Hex
+  saveLocalProjectOrganization
 } from './localProjectStore';
+import { errorMessage } from './errors';
+import {
+  listLocalOnlyImportSources,
+  type LocalOnlyImportSource
+} from './importArchival';
 import { withSavedVersion } from './projectShelf';
-import { cacheCopyPictures } from './sourceBlobClaims';
+import type { CopySourceHold } from './copySourceHold';
 
 /** What an account copy needs from the workspace that started it. */
 export interface AccountDuplicateHost {
   /** The names on the shelf, so the copy's name is not one of them. */
   readonly projectNames: readonly string[];
+  /** Holds the copy's sources; the workspace lets go when the copy is done. */
+  readonly sources: Pick<
+    CopySourceHold,
+    'cachePictures' | 'cacheLocalOnly' | 'expectSave' | 'saved'
+  >;
   /** One exact rebuild, for a copy whose derived state was not cached. */
   syncOnce(document: ProjectDocument): Promise<ProjectDocument['derived']>;
   /** Resolves the sentence to add when the readings were not copied. */
@@ -92,6 +103,29 @@ function loadSealedShelf() {
 }
 
 /**
+ * What a failed create leaves to say. The account may have stored the copy
+ * all the same: `held` are its sources this device keeps for a day. Being
+ * asked to copy the `archived` ones does not show the account did: a copy
+ * edited in another tab outlives the failure of its imports.
+ */
+function unconfirmedCopyMessage(
+  name: string,
+  held: readonly LocalOnlyImportSource[],
+  archived: readonly ImportSourceCopyRef[] = []
+): string {
+  const asked = new Set(
+    archived.map((ref) => `${ref.kind}:${ref.checksumSha256}`)
+  );
+  const onlyHere = held.some(({ kind, checksumSha256 }) => {
+    const archiveKind = kind === 'step-source' ? 'step-import' : kind;
+    return !asked.has(`${archiveKind}:${checksumSha256}`);
+  });
+  return onlyHere
+    ? `Your account may still have stored “${name}”. If it is among your projects, open and save it within a day: some of its files are only on this device.`
+    : `Your account may still have stored “${name}” without its imported files. If it is among your projects, open and save it on this device within a day to upload any that are missing.`;
+}
+
+/**
  * Copies `project` (or branches `saveState`) through the account and
  * resolves the copy's id. Rejects with the account's `ApiError` (a 404 or
  * 401 means the device must make the copy) or any other failure.
@@ -135,18 +169,42 @@ export async function duplicateInAccount(
           loadRevision: api.recoverRevision
         }
       : api,
-    (document) => cacheCopyPictures(document, loadSourceBlob, sha256Hex)
+    (document) => host.sources.cachePictures(document),
+    (copy) => host.sources.cacheLocalOnly(copy)
   );
   if (!request) {
     // The account no longer stores that save state; this device may.
     throw new ApiError(404, 'That save state is no longer stored.');
   }
-  const response = await api.duplicateProject(project.projectId, request);
+  const { archiveArtifact: archiveArtifactBody } =
+    await import('./archiveArtifact');
+  // Once sent, the account may store the copy and this device still fail:
+  // the answer can be lost, or the version pin not written. Nothing here
+  // tells that from a refusal, so the files here that the copy names by a
+  // device-local id stay held until an answer names the account's own.
+  const held: LocalOnlyImportSource[] = [];
+  for (const source of request.document
+    ? listLocalOnlyImportSources(request.document)
+    : []) {
+    if (await hasSourceBlob(source.checksumSha256).catch(() => true))
+      held.push(source);
+  }
+  host.sources.expectSave(held.map((source) => source.checksumSha256));
+  const response = await api
+    .duplicateProject(project.projectId, request)
+    .catch((error: unknown) => {
+      const deviceCopies =
+        error instanceof ApiError &&
+        (error.status === 404 || error.status === 401);
+      if (held.length === 0 || deviceCopies) throw error;
+      throw new Error(
+        `${errorMessage(error, 'Could not duplicate the project.')} ${unconfirmedCopyMessage(request.document!.name, held, request.importSources)}`,
+        { cause: error }
+      );
+    });
   // Reference images arrive under device-local ids (the account
   // copies import sources only): upload them into the copy now, so
   // no other device opens it without its pictures.
-  const { archiveArtifact: archiveArtifactBody } =
-    await import('./archiveArtifact');
   const pictures = await publishCopyPictures(
     response.document,
     response.project.documentVersion ?? response.document.version,
@@ -163,6 +221,9 @@ export async function duplicateInAccount(
     }
   ).catch(() => null);
   const copied = pictures?.document ?? response.document;
+  // The answer names each import the account archived by its own id.
+  const onlyHere = listLocalOnlyImportSources(copied);
+  host.sources.expectSave(onlyHere.map((source) => source.checksumSha256));
   const pictureWarning = pictures
     ? sourceUploadMessage(pictures.result)
     : 'Its images are still on this device only; open the copy and save it to upload them.';
@@ -181,7 +242,15 @@ export async function duplicateInAccount(
   }
   // Kept on the device too, so the copy opens offline exactly like the
   // original it was made from.
-  await saveLocalProject(localCopy).catch(() => undefined);
+  const keptHere = await saveLocalProject(localCopy).then(
+    () => true,
+    () => false
+  );
+  if (keptHere) host.sources.saved(localCopy);
+  const saveWarning =
+    !keptHere && onlyHere.length > 0
+      ? 'This device could not save the copy, and some of its files are only here; open the copy and save it within a day to upload them.'
+      : null;
   // A branch starts from a save state; the readings were kept on the
   // head, so only a plain copy of the head carries them.
   const measurementWarning = saveState
@@ -242,6 +311,7 @@ export async function duplicateInAccount(
         ? `Branched ${project.name} from “${saveState.reason}” as ${response.project.name}.`
         : `Duplicated ${project.name} as ${response.project.name}.`,
       ...(pictureWarning ? [pictureWarning] : []),
+      ...(saveWarning ? [saveWarning] : []),
       ...(measurementWarning ? [measurementWarning] : [])
     ].join(' ')
   );

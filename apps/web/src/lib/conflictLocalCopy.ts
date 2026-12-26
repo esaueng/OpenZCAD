@@ -13,10 +13,13 @@ import {
   type ProjectDocument,
   type UserId
 } from '@openzcad/shared';
-import { cacheCopySources } from './sourceBlobClaims';
-import { loadSourceBlob, sha256Hex } from './localProjectStore';
+import { holdCopySources } from './copySourceHold';
 
-/** An ordinary local copy owned by its creator, including when the source is shared. */
+/**
+ * An ordinary local copy owned by its creator, including when the source is
+ * shared. The caller saves it, so its sources stay claimed as an import's do
+ * after its commit, until the claim lapses a day later.
+ */
 export async function localConflictCopy(
   source: ProjectDocument,
   existingNames: Iterable<string>,
@@ -26,16 +29,18 @@ export async function localConflictCopy(
   // that retained history as well as every STEP/mesh source before detaching
   // the original project's artifact identities. A failed fetch leaves both
   // sides of the conflict in place and never creates a partial copy.
-  await cacheCopySources(
-    {
+  const projectId = toProjectId(`proj_local_${crypto.randomUUID()}`);
+  const sources = holdCopySources(projectId);
+  try {
+    await sources.cache({
       ...source,
       referenceImages: { images: [...referenceImagesWithHistory(source)] }
-    },
-    loadSourceBlob,
-    sha256Hex
-  );
+    });
+  } catch (error) {
+    await sources.release();
+    throw error;
+  }
   const copy = structuredClone(source);
-  const projectId = toProjectId(`proj_local_${crypto.randomUUID()}`);
   const name = duplicateProjectName(source.name, existingNames);
   copy.projectId = projectId;
   copy.ownerUserId = ownerUserId;

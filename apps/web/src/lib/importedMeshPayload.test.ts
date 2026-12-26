@@ -150,6 +150,27 @@ describe('holding a mesh import payload', () => {
     expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
   });
 
+  it('says which project the payload is for', async () => {
+    const putSourceBlobIfAbsent = vi
+      .fn<MeshPayloadStore['putSourceBlobIfAbsent']>()
+      .mockRejectedValue(new Error('Quota exceeded'));
+    await holdImportedMeshPayload({
+      triangles,
+      marks: marks(),
+      newId: () => 'one',
+      projectId: 'project_mesh',
+      store: {
+        ensureLocalProjectStorage: async () => 'ready',
+        putSourceBlobIfAbsent,
+        deleteSourceBlobIfUnreferenced: async () => false,
+        releaseSourceBlobClaim: async () => undefined
+      }
+    });
+    expect(putSourceBlobIfAbsent.mock.calls[0]?.[1]).toMatchObject({
+      projectId: 'project_mesh'
+    });
+  });
+
   it('embeds the triangles when this browser has no usable blob storage', async () => {
     const store: MeshPayloadStore = {
       ensureLocalProjectStorage: async () => 'unavailable',
