@@ -29,8 +29,9 @@ those shortcuts is implemented.
    in memory and are never exposed through localStorage.
 8. Desktop HTTP API requests pass through a fixed-origin Rust proxy that adds
    the scoped bearer credential outside the WebView. Logout
-   deletes the Keychain item and clears in-memory access first, then revokes
-   the server session, and leaves unsaved local documents intact.
+   deletes the Keychain item and clears in-memory access first, waiting for
+   nothing, then revokes the server session (exchanging an expired access
+   token for one to ask with, which is never stored), and leaves unsaved local documents intact.
 
 Each sign-in and sign-out starts a new session generation. A token refresh
 belongs to the generation it started in: its answer, whether new tokens or a

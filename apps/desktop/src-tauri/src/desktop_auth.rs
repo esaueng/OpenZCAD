@@ -716,11 +716,81 @@ fn end_session_locally(state: &DesktopAuthState, session: u64) -> Result<(), Str
     if state.session.load(Ordering::SeqCst) != session {
         return Ok(());
     }
+    end_saved_session(state, &mut saved)
+}
+
+fn end_saved_session(state: &DesktopAuthState, saved: &mut SavedCredential) -> Result<(), String> {
     end_session(state)?;
     saved.ended = true;
     saved.store.delete()?;
     saved.ended = false;
     Ok(())
+}
+
+/// The credentials of a session that has ended here, kept only to tell the
+/// account so.
+#[derive(Default)]
+struct EndedCredentials {
+    access: Option<String>,
+    refresh: Option<String>,
+}
+
+/// Signs `session` out on this device before anything is awaited, and hands
+/// back what it held. The credentials are read and dropped under one lock, so
+/// no refresh can install others in between.
+fn take_ended_session(
+    state: &DesktopAuthState,
+    session: u64,
+) -> Result<(EndedCredentials, Result<(), String>), String> {
+    let mut saved = state
+        .saved
+        .lock()
+        .map_err(|_| "Desktop auth state is unavailable.")?;
+    if state.session.load(Ordering::SeqCst) != session {
+        return Ok((EndedCredentials::default(), Ok(())));
+    }
+    // One that cannot be read is still ended; the account is just not told.
+    let held = EndedCredentials {
+        access: live_access(state, session).ok().flatten(),
+        refresh: if saved.ended {
+            None
+        } else {
+            saved.store.load().ok().flatten()
+        },
+    };
+    let ended = end_saved_session(state, &mut saved);
+    Ok((held, ended))
+}
+
+/// Signs out here first, then asks the account to revoke the session. An
+/// expired access credential is exchanged for one to ask with, which is never
+/// installed; neither that nor a refresh under way holds the sign-out up.
+async fn sign_out(
+    state: &DesktopAuthState,
+    request: &NativeApiRequest,
+    url: &Url,
+    session: u64,
+) -> Result<NativeApiResponse, String> {
+    let (held, ended) = take_ended_session(state, session)?;
+    let token = match (held.access, held.refresh) {
+        (Some(token), _) => Some(token),
+        (None, Some(refresh_token)) => match request_refresh(&state.client, refresh_token).await {
+            Ok(RefreshAnswer::Issued(tokens)) => Some(tokens.access_token),
+            _ => None,
+        },
+        (None, None) => None,
+    };
+    let response = match token {
+        Some(token) => send_api_request(state, request, url, Some(&token))
+            .await
+            .ok(),
+        None => None,
+    };
+    ended?;
+    match response {
+        Some(response) => buffer_api_response(response).await,
+        None => Ok(local_signed_out_response()),
+    }
 }
 
 /// The refresh credential saved for `session`; none once it has ended.
@@ -1333,21 +1403,7 @@ async fn renderer_api_request(
     // Signing out, or deleting the profile, ends the session it was asked in.
     let session = state.session.load(Ordering::SeqCst);
     if destination.logout {
-        let token = current_access(state, session).await.ok().flatten();
-        // Signed out here before the account is told, so no other request
-        // can refresh the session while the revocation is on its way.
-        let ended = end_session_locally(state, session);
-        let response = match token {
-            Some(token) => send_api_request(state, &request, url, Some(&token))
-                .await
-                .ok(),
-            None => None,
-        };
-        ended?;
-        return match response {
-            Some(response) => buffer_api_response(response).await,
-            None => Ok(local_signed_out_response()),
-        };
+        return sign_out(state, &request, url, session).await;
     }
     let response = if destination.public {
         send_api_request(state, &request, url, None).await?
@@ -1750,18 +1806,18 @@ mod tests {
         admit_blob_stream, api_request_builder, api_url, approved_browser_url,
         blob_request_builder, blob_stream_destination, cancel_blob_stream, collaboration_api_url,
         collaboration_socket_url, commit_sign_in, current_access, end_session, end_session_locally,
-        forget_access, now_seconds, pkce_challenge, prepare_access, pump_blob_stream,
-        read_blob_stream, refresh_access_with, renderer_api_destination, renderer_api_request,
-        request_deletes_cloud_profile, request_destination, saved_credential, send_authenticated,
-        share_link_blob_stream_destination, take_prepared_access, AccessCredential, AccessSource,
-        Authenticated, BlobChunkSource, BlobStream, BlobStreamEvent, BlobStreamReader,
-        CredentialStore, DesktopAuthSession, DesktopAuthState, NativeApiRequest,
-        PendingAuthorization, RefreshAnswer, TokenResponse, BLOB_STREAM_STOPPED,
-        BLOB_STREAM_TOO_LARGE, MAX_NATIVE_BLOB_STREAMS, MAX_PREPARED_ACCESS,
+        forget_access, local_signed_out_response, now_seconds, pkce_challenge, prepare_access,
+        pump_blob_stream, read_blob_stream, refresh_access_with, renderer_api_destination,
+        renderer_api_request, request_deletes_cloud_profile, request_destination, saved_credential,
+        send_authenticated, share_link_blob_stream_destination, take_ended_session,
+        take_prepared_access, AccessCredential, AccessSource, Authenticated, BlobChunkSource,
+        BlobStream, BlobStreamEvent, BlobStreamReader, CredentialStore, DesktopAuthSession,
+        DesktopAuthState, NativeApiRequest, PendingAuthorization, RefreshAnswer, TokenResponse,
+        BLOB_STREAM_STOPPED, BLOB_STREAM_TOO_LARGE, MAX_NATIVE_BLOB_STREAMS, MAX_PREPARED_ACCESS,
         NATIVE_BLOB_BUFFERED_CHUNKS, NATIVE_BLOB_READ_BYTES, NATIVE_BLOB_STREAM_UNREAD,
         SHARE_TOKEN_HEADER,
     };
-    use reqwest::StatusCode;
+    use reqwest::{Client, StatusCode};
     use std::{
         collections::{HashMap, VecDeque},
         sync::{
@@ -2944,25 +3000,16 @@ mod tests {
     ) -> (Result<Option<String>, String>, Vec<String>) {
         let discarded = Mutex::new(Vec::new());
         let session = state.session.load(Ordering::SeqCst);
-        let (asked, was_asked) = oneshot::channel();
-        let (reply, replied) = oneshot::channel();
-        let result = runtime().block_on(async {
-            let refresh = refresh_access_with(
-                state,
-                session,
-                |refresh_token| async move {
-                    asked.send(refresh_token).unwrap();
-                    replied.await.unwrap()
-                },
-                |token| discarded.lock().unwrap().push(token),
-            );
-            let account = async {
-                assert_eq!(was_asked.await.unwrap(), "first-refresh");
+        let result = runtime().block_on(refresh_access_with(
+            state,
+            session,
+            |refresh_token| async move {
+                assert_eq!(refresh_token, "first-refresh");
                 meanwhile();
-                assert!(reply.send(answer).is_ok());
-            };
-            tokio::join!(refresh, account).0
-        });
+                answer
+            },
+            |token| discarded.lock().unwrap().push(token),
+        ));
         (result, discarded.into_inner().unwrap())
     }
 
@@ -3000,6 +3047,91 @@ mod tests {
         assert_eq!(discarded, [issued('1').access_token]);
         // Nor does a later request bring the session back.
         assert_eq!(runtime().block_on(prepare_access(&state)), Ok(None));
+    }
+
+    fn logout() -> NativeApiRequest {
+        NativeApiRequest {
+            method: "POST".to_string(),
+            path: "/api/auth/logout".to_string(),
+            content_type: None,
+            body: None,
+            share_token: None,
+            prepared: None,
+        }
+    }
+
+    /// Sends what `state` asks of the account to a port on this machine.
+    fn redirect_account(state: &mut DesktopAuthState) -> std::net::TcpListener {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        state.client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .resolve("zcad.app", listener.local_addr().unwrap())
+            .build()
+            .unwrap();
+        listener
+    }
+
+    #[test]
+    fn signs_out_here_before_anything_is_sent() {
+        // An expired access credential has to be exchanged before the account
+        // can be told; one still valid tells it at once.
+        for access in [None, Some("first-access")] {
+            let (mut state, store) = due_for_refresh();
+            let listener = redirect_account(&mut state);
+            *state.access.lock().unwrap() = access.map(|token| AccessCredential {
+                token: token.to_string(),
+                expires_at: now_seconds().unwrap() + 3_600,
+            });
+            let state = &state;
+            std::thread::scope(|scope| {
+                let account = scope.spawn(move || {
+                    let connection = listener.accept().unwrap();
+                    let seen = (
+                        store.saved(),
+                        held_access(state),
+                        state.session.load(Ordering::SeqCst),
+                    );
+                    // Hangs up: the account was never told.
+                    drop(connection);
+                    drop(listener);
+                    seen
+                });
+                let response = runtime()
+                    .block_on(renderer_api_request(state, logout()))
+                    .unwrap();
+                assert_eq!(response.status, local_signed_out_response().status);
+                assert_eq!(account.join().unwrap(), (None, None, 1));
+            });
+        }
+    }
+
+    #[test]
+    fn signs_out_while_a_refresh_is_still_unanswered() {
+        let (mut state, store) = due_for_refresh();
+        drop(redirect_account(&mut state));
+        let signed_out = runtime().block_on(async {
+            // A refresh holds this until the account answers it.
+            let _refreshing = state.refresh_guard.lock().await;
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                renderer_api_request(&state, logout()),
+            )
+            .await
+        });
+        assert!(signed_out.expect("waited for the refresh").is_ok());
+        assert_eq!(store.saved(), None);
+        assert_eq!(held_access(&state), None);
+    }
+
+    #[test]
+    fn leaves_a_later_session_alone_when_signing_out_an_earlier_one() {
+        let (state, store) = due_for_refresh();
+        assert_eq!(sign_in(&state, '2'), Ok(true));
+        let (held, ended) = take_ended_session(&state, 0).unwrap();
+        assert_eq!(ended, Ok(()));
+        assert!(held.access.is_none() && held.refresh.is_none());
+        assert_eq!(store.saved(), Some(issued('2').refresh_token));
     }
 
     #[test]
