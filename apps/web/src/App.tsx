@@ -345,6 +345,7 @@ import type {
   LiveAgentCheck,
   LiveAgentHost
 } from './lib/agent/liveAgentWorkspace';
+import { liveAgentConsentRequired } from './lib/agent/liveAgentConsentRequired';
 import {
   agentConnectActive,
   agentConnectState,
@@ -11052,6 +11053,8 @@ export function App() {
         // opens, like autosave: a write delayed (by quota relief, say) past
         // a takeover must not land on the next owner's save. Refused, the
         // pull neither hydrates nor acknowledges the account version.
+        // The pulled copy's own write also asks `isActive` there: a move to
+        // encrypted storage can start during that wait too.
         saveLocal: refresh.ownedRefreshWrite(refreshClaim, saveLocalProject),
         apply: (document) => {
           controller.adoptAccountVersion(document.projectId, document.version);
@@ -23602,11 +23605,13 @@ export function App() {
   // agent always acts through this render's guards.
   const openProjectIdForAgent = doc?.projectId ?? null;
   const agentProjectEpochRef = useRef(0);
-  // The same project turning encrypted in place is another project to a
-  // session: a call it still has running answers nothing from the new copy.
+  // The same project turning encrypted in place (or starting to, which only
+  // the migration lock says at first) is another project to a session: a
+  // call it still has running answers nothing from the new copy.
+  const agentProjectEncrypted = encryptedProjectOpen || projectMigrating;
   useEffect(() => {
     agentProjectEpochRef.current += 1;
-  }, [openProjectIdForAgent, encryptedProjectOpen]);
+  }, [openProjectIdForAgent, agentProjectEncrypted]);
   const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
   // A render holding the assistant preview's token holds its `previewDoc`
   // update too: from here `previewDoc` says whether it is still shown.
@@ -23615,11 +23620,10 @@ export function App() {
   liveAgentHostRef.current = {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
-    // The device's own pins first: they change before the next render does.
+    // What this page knows now first: it changes before the next render.
     consentRequired: (projectId) =>
-      isEncryptedProject(projectId) ||
-      assistantHeldUnsettled(projectId) ||
-      (encryptedProjectOpen && doc?.projectId === projectId),
+      liveAgentConsentRequired(projectId) ||
+      (agentProjectEncrypted && doc?.projectId === projectId),
     userBusy: () =>
       // A plain face or edge pick is only a selection, which get_selection
       // reads; a refusal it holds is the user's to settle.
@@ -43535,7 +43539,7 @@ export function App() {
             ? {
                 id: doc.projectId,
                 name: doc.name,
-                encrypted: encryptedProjectOpen
+                encrypted: agentProjectEncrypted
               }
             : null
         }

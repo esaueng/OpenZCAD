@@ -97,7 +97,7 @@ export const LIVE_AGENT_CONSENT_RECHECK_MS = 60_000;
 const CONSENT_WITHDRAWN =
   'Disconnected: access to this encrypted project was withdrawn.';
 const CONSENT_NEEDED =
-  'Disconnected: this project is now encrypted, so an agent needs your permission to read it. Ask the agent to connect again.';
+  'Disconnected: this project is now encrypted or being encrypted, so an agent needs your permission to read it. Ask the agent to connect again.';
 
 export interface LiveAgentConnectionsOptions {
   loadRelay?: () => Promise<RelayAgentPipeModule | null>;

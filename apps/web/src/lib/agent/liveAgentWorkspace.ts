@@ -71,7 +71,8 @@ export interface LiveAgentHost {
   projectEpoch(): number;
   /**
    * Whether an agent needs the user's consent to read `projectId` now: this
-   * device holds it as encrypted, settled or not.
+   * device holds it as encrypted, settled or not, or knows it is being
+   * moved to encrypted storage (`liveAgentConsentRequired`).
    */
   consentRequired(projectId: string): boolean;
   /**

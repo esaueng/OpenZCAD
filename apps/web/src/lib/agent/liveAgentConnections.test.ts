@@ -9,6 +9,9 @@ import {
   cleanClientName,
   initializeClientName
 } from './liveAgentConnections';
+import { isEncryptedProject } from '../api';
+import { watchProjectMigration } from '../projectMigrationWatch';
+import { liveAgentConsentRequired } from './liveAgentConsentRequired';
 import type { LiveAgentSession } from './liveAgentSession';
 import type { LiveAgentHost } from './liveAgentWorkspace';
 
@@ -522,6 +525,58 @@ describe('a plaintext project encrypted while an agent is connected', () => {
     expect(relay.relays[0]!.sent).toEqual([]);
     expect(manager.list()[0]).toMatchObject(needsPermission);
   });
+
+  it.each(['staging', 'cutover', 'done'] as const)(
+    'ends it when only the migration watch says so (%s): no pin, listing or render yet',
+    async (state) => {
+      const { relay, made, manager } = setup();
+      const id = await manager.open({
+        path: 'link',
+        slotId: SLOT,
+        secret: pairingSecret()
+      });
+      manager.approve(id, 'read', { id: 'p1', name: 'P', consent: false });
+      await manager.release(id, host('p1', liveAgentConsentRequired));
+      const fake = relay.relays[0]!;
+      await fake.agentSends(toolsList);
+      expect(fake.sent).toHaveLength(1);
+
+      const status = vi.fn(async () => ({
+        migration: { projectId: 'p1', direction: 'encrypt', state } as never
+      }));
+      const stop = watchProjectMigration({
+        projectId: 'p1',
+        status,
+        migrationOpen: async () => true,
+        focusTarget: null,
+        visibilityTarget: null
+      });
+      try {
+        await vi.waitFor(() =>
+          expect(liveAgentConsentRequired('p1')).toBe(true)
+        );
+        expect(isEncryptedProject('p1')).toBe(false);
+        await fake.agentSends(toolsList);
+        expect(made[0]?.received).toHaveLength(1);
+        expect(fake.sent).toHaveLength(1);
+        expect(manager.list()[0]).toMatchObject(needsPermission);
+
+        // Connecting again under the lock asks for consent first.
+        const again = await manager.open({
+          path: 'link',
+          slotId: SLOT,
+          secret: pairingSecret()
+        });
+        manager.approve(again, 'read', { id: 'p1', name: 'P', consent: false });
+        await manager.release(again, host('p1', liveAgentConsentRequired));
+        expect(manager.list().at(-1)?.phase).toBe('consenting');
+        expect(made).toHaveLength(1);
+      } finally {
+        stop();
+      }
+      expect(liveAgentConsentRequired('p1')).toBe(false);
+    }
+  );
 
   it('ends an idle session once the workspace shows the project encrypted', async () => {
     const { manager } = await plaintextSession();
