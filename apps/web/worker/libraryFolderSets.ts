@@ -1,5 +1,10 @@
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
+import {
   currentAccountKey,
   sealedFolderSetHeader,
   sealedSuccessorAllowed
@@ -178,7 +183,9 @@ export async function saveLibraryFolderSet(
   db: D1Database,
   userId: string,
   input: SaveLibraryFolderSetInput,
-  now = new Date().toISOString()
+  now = new Date().toISOString(),
+  /** The admitting session; the write lands only while it is live. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<LibraryFolderSetSnapshot> {
   const revision = input.expectedRevision + 1;
   const header =
@@ -208,26 +215,36 @@ export async function saveLibraryFolderSet(
           ? sealedFolderSetHeader(current.record)
           : null;
       if (!sealedSuccessorAllowed(stored, header, key.commitment)) {
+        if (!(await sessionStillLive(db, liveSession))) throw sessionEnded();
         throw new LibraryFolderRevisionConflictError(current);
       }
     }
   }
+  const session = liveSession ?? { sql: '1', binds: [] };
   const result =
     input.expectedRevision === 0
       ? await db
           .prepare(
             `INSERT INTO library_folder_sets
                (user_id, format, revision, record, updated_at)
-             SELECT ?, ?, 1, ?, ? WHERE ${keyFence.sql}
+             SELECT ?, ?, 1, ?, ? WHERE ${keyFence.sql} AND ${session.sql}
              ON CONFLICT(user_id) DO NOTHING`
           )
-          .bind(userId, input.format, input.record, now, ...keyFence.binds)
+          .bind(
+            userId,
+            input.format,
+            input.record,
+            now,
+            ...keyFence.binds,
+            ...session.binds
+          )
           .run()
       : await db
           .prepare(
             `UPDATE library_folder_sets
              SET format = ?, revision = ?, record = ?, updated_at = ?
-             WHERE user_id = ? AND revision = ? AND ${keyFence.sql}`
+             WHERE user_id = ? AND revision = ? AND ${keyFence.sql}
+               AND ${session.sql}`
           )
           .bind(
             input.format,
@@ -236,10 +253,12 @@ export async function saveLibraryFolderSet(
             now,
             userId,
             input.expectedRevision,
-            ...keyFence.binds
+            ...keyFence.binds,
+            ...session.binds
           )
           .run();
   if (result.meta?.changes !== 1) {
+    if (!(await sessionStillLive(db, liveSession))) throw sessionEnded();
     throw new LibraryFolderRevisionConflictError(
       await loadLibraryFolderSet(db, userId)
     );

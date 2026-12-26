@@ -123,6 +123,7 @@ import {
 } from './projectMeasurements';
 import { parseWorkspaceSession } from './workspaceSessions';
 import { HttpError } from './validation';
+import type { WriteSessionGuard } from '@openzcad/persistence';
 import {
   RouteError,
   idField,
@@ -3343,15 +3344,19 @@ export async function recordDecryptStagedHead(
   lease: StagingLease,
   device: DecryptLeaseDevice,
   version: number,
-  checksumSha256: string
+  checksumSha256: string,
+  /** The admitting session; the head is recorded only while it is live. */
+  session?: WriteSessionGuard
 ): Promise<void> {
-  const fence = decryptStagingFence(projectId, userId, lease, device);
+  // One statement, so the lease is judged as it runs.
+  const fence = decryptStagingFence(projectId, userId, lease, device).live;
   const results = await runBatch(db, [
     db
       .prepare(
         `UPDATE e2ee_project_migrations
          SET staged_version = ?, staged_hash = ?, updated_at = ?
-         WHERE project_id = ? AND source_version < ? AND ${fence.sql}`
+         WHERE project_id = ? AND source_version < ? AND ${fence.sql}
+           AND ${session?.sql ?? '1'}`
       )
       .bind(
         version,
@@ -3359,7 +3364,8 @@ export async function recordDecryptStagedHead(
         new Date().toISOString(),
         projectId,
         version,
-        ...fence.binds
+        ...fence.binds,
+        ...(session?.bindings ?? [])
       )
   ]);
   if ((results[0]?.meta?.changes ?? 0) !== 1) {

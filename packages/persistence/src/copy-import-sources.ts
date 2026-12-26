@@ -14,7 +14,11 @@ import {
   type ProjectId,
   type UserId
 } from '@openzcad/shared';
-import { ArtifactStorageError, type PersistenceService } from './index';
+import {
+  ArtifactStorageError,
+  type GuardedWriteOptions,
+  type PersistenceService
+} from './index';
 import { SavePointRequestError } from './client-save-point';
 import {
   artifactLogicalBytes,
@@ -205,7 +209,9 @@ export async function copyImportSourceArtifacts(
   refs: readonly ImportSourceCopyRef[],
   createDigest?: () => ImportCopyDigest,
   onVerifiedArchive?: (archive: CopiedImportArchive) => Promise<void>,
-  sourceProjectId?: ProjectId
+  sourceProjectId?: ProjectId,
+  /** Carried into every write, each of which can follow a slow read. */
+  options?: GuardedWriteOptions
 ): Promise<CopiedImportArchive[]> {
   if (refs.length > MAX_IMPORT_SOURCE_COPY_REFS)
     throw new ArtifactStorageError('The project has too many import sources.');
@@ -280,22 +286,27 @@ export async function copyImportSourceArtifacts(
         // An invalid gzip can reject while the destination is writing a part.
         void verified.catch(() => undefined);
       }
-      const { session } = await service.createUploadSession(userId, {
-        projectId: copyProjectId,
-        ...copiedArchiveName(kind, download.artifact),
-        kind,
-        metadata: {
-          source: 'project-copy',
-          checksumSha256: ref.checksumSha256,
-          logicalBytes: ref.logicalBytes,
-          ...(compressed
-            ? { stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING }
-            : {})
-        }
-      });
+      const { session } = await service.createUploadSession(
+        userId,
+        {
+          projectId: copyProjectId,
+          ...copiedArchiveName(kind, download.artifact),
+          kind,
+          metadata: {
+            source: 'project-copy',
+            checksumSha256: ref.checksumSha256,
+            logicalBytes: ref.logicalBytes,
+            ...(compressed
+              ? { stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING }
+              : {})
+          }
+        },
+        options
+      );
       const { uploadId } = await service.createMultipartUpload(
         userId,
-        session.uploadSessionId
+        session.uploadSessionId,
+        options
       );
       const buffer = new Uint8Array(
         Math.min(ARTIFACT_UPLOAD_PART_BYTES, storedBytes)
@@ -310,7 +321,8 @@ export async function copyImportSourceArtifacts(
           session.uploadSessionId,
           uploadId,
           parts.length + 1,
-          buffer.buffer.slice(0, buffered)
+          buffer.buffer.slice(0, buffered),
+          options
         );
         parts.push(part);
         buffered = 0;
@@ -348,15 +360,21 @@ export async function copyImportSourceArtifacts(
           'The imported source is missing or damaged.'
         );
       await flush();
-      await service.completeMultipartUpload(userId, session.uploadSessionId, {
-        uploadId,
-        parts
-      });
-      const artifact = await service.finalizeArtifact(userId, {
-        projectId: copyProjectId,
-        uploadSessionId: session.uploadSessionId,
-        artifactId: session.artifactId
-      });
+      await service.completeMultipartUpload(
+        userId,
+        session.uploadSessionId,
+        { uploadId, parts },
+        options
+      );
+      const artifact = await service.finalizeArtifact(
+        userId,
+        {
+          projectId: copyProjectId,
+          uploadSessionId: session.uploadSessionId,
+          artifactId: session.artifactId
+        },
+        options
+      );
       if (!artifact || artifact.projectId !== copyProjectId)
         throw new ArtifactStorageError(
           'The copied import source could not be finalized.'

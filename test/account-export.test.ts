@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { DatabaseSync } from 'node:sqlite';
 import { toUserId } from '@openzcad/shared';
-import { exportAccountData } from '../apps/web/worker/accountExport';
+import {
+  ACCOUNT_EXPORT_MAX_MS,
+  exportAccountData
+} from '../apps/web/worker/accountExport';
 import { d1Database, migratedDatabase } from './d1-sqlite';
 import { sqliteD1 } from './support/sqlite-d1';
 import worker from '../apps/web/worker/index';
@@ -235,5 +238,207 @@ it('expires a stalled export and frees its isolate slot', async () => {
       await response.body?.cancel().catch(() => undefined);
     }
     vi.useRealTimers();
+  }
+});
+
+/** An account whose export takes more chunks than its lifetime has reads. */
+function longExport(userId: string) {
+  db = migratedDatabase();
+  db.prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)').run(
+    userId,
+    'owner@example.com',
+    '2026-10-28'
+  );
+  db.prepare(
+    `WITH RECURSIVE sessions(n) AS (
+       VALUES (1) UNION ALL SELECT n + 1 FROM sessions WHERE n < 200
+     )
+     INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+     SELECT 'session-' || n, ?, n, n + 1 FROM sessions`
+  ).run(userId);
+  return {
+    ENVIRONMENT: 'development',
+    AUTH_MODE: 'development',
+    DB: d1Database(db)
+  } as const;
+}
+
+const exportFor = (
+  env: ReturnType<typeof longExport>,
+  userId: string
+): Promise<Response> =>
+  worker.fetch(
+    new Request('https://example.com/api/account/export', {
+      headers: { 'x-openzcad-development-user': userId }
+    }),
+    env
+  );
+
+it('ends an export read just inside the idle deadline once its lifetime is over', async () => {
+  const env = longExport('user_slow');
+  vi.useFakeTimers();
+  const responses: Response[] = [];
+  try {
+    const slow = await exportFor(env, 'user_slow');
+    responses.push(slow);
+    expect(slow.status).toBe(200);
+    const reader = slow.body!.getReader();
+    // Every read is within the idle deadline, so only the total can end it.
+    const step = 50_000;
+    let elapsed = 0;
+    for (; elapsed + step < ACCOUNT_EXPORT_MAX_MS; elapsed += step) {
+      expect((await reader.read()).done).toBe(false);
+      await vi.advanceTimersByTimeAsync(step);
+    }
+    expect((await reader.read()).done).toBe(false);
+    // The account still holds its slot until the last moment.
+    await vi.advanceTimersByTimeAsync(ACCOUNT_EXPORT_MAX_MS - elapsed - 1);
+    expect((await exportFor(env, 'user_slow')).status).toBe(429);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(
+      (async () => {
+        while (!(await reader.read()).done);
+      })()
+    ).rejects.toThrow(/timed out before it ended/);
+    reader.releaseLock();
+    const again = await exportFor(env, 'user_slow');
+    responses.push(again);
+    expect(again.status).toBe(200);
+    // The ended export's timers do not reach the one that took its slot.
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect((await exportFor(env, 'user_slow')).status).toBe(429);
+  } finally {
+    for (const response of responses)
+      await response.body?.cancel().catch(() => undefined);
+    vi.useRealTimers();
+  }
+});
+
+it.each(['read to its end', 'cancelled'] as const)(
+  'leaves no deadline running for an export that was %s',
+  async (ending) => {
+    const env = longExport('user_done');
+    vi.useFakeTimers();
+    try {
+      const response = await exportFor(env, 'user_done');
+      expect(vi.getTimerCount()).toBe(2);
+      if (ending === 'cancelled') await response.body!.cancel();
+      else
+        expect(
+          ((await response.json()) as { records: Record<string, unknown[]> })
+            .records.auth_sessions
+        ).toHaveLength(200);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+/** An account's export whose first read of the schema waits for `release`. */
+function pausedSetup(userId: string) {
+  const env = longExport(userId);
+  const statements: string[] = [];
+  const paused: { release: () => void; fail: (error: Error) => void }[] = [];
+  const database = sqliteD1(db!, {
+    onStatement: (sql) => void statements.push(sql)
+  });
+  const prepare = database.prepare.bind(database);
+  let pausing = true;
+  database.prepare = (sql) => {
+    const statement = prepare(sql);
+    if (!pausing || !/^SELECT name FROM sqlite_master/.test(sql))
+      return statement;
+    const all = statement.all.bind(statement);
+    statement.all = async () => {
+      await new Promise<void>((release, fail) =>
+        paused.push({ release, fail })
+      );
+      return all();
+    };
+    return statement;
+  };
+  return {
+    env: { ...env, DB: database },
+    statements,
+    paused,
+    resumeReads: () => void (pausing = false)
+  };
+}
+
+it('refuses an export whose setup outlasts its lifetime, frees its slot and opens no stream later', async () => {
+  const { env, statements, paused, resumeReads } = pausedSetup('user_paused');
+  vi.useFakeTimers();
+  const responses: Response[] = [];
+  try {
+    const pending = exportFor(env, 'user_paused');
+    await vi.advanceTimersByTimeAsync(ACCOUNT_EXPORT_MAX_MS - 1);
+    expect(paused).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(1);
+    expect((await exportFor(env, 'user_paused')).status).toBe(429);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const refused = await pending;
+    expect(refused.status).toBe(503);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // The slot is free, and the late read does not touch who has it now.
+    resumeReads();
+    const again = await exportFor(env, 'user_paused');
+    responses.push(again);
+    expect(again.status).toBe(200);
+    expect(vi.getTimerCount()).toBe(2);
+    const started = statements.length;
+    paused[0]!.release();
+    await vi.advanceTimersByTimeAsync(0);
+    // Only the read that was already under way: nothing follows it.
+    expect(statements.slice(started)).toEqual([
+      expect.stringMatching(/^SELECT name FROM sqlite_master/)
+    ]);
+    expect(vi.getTimerCount()).toBe(2);
+    expect((await exportFor(env, 'user_paused')).status).toBe(429);
+  } finally {
+    for (const response of responses) await response.body?.cancel();
+    vi.useRealTimers();
+  }
+});
+
+it('counts a slow setup toward the lifetime of the stream it opens', async () => {
+  const { env, paused } = pausedSetup('user_slow_setup');
+  vi.useFakeTimers();
+  try {
+    const pending = exportFor(env, 'user_slow_setup');
+    await vi.advanceTimersByTimeAsync(ACCOUNT_EXPORT_MAX_MS - 1_000);
+    paused[0]!.release();
+    const response = await pending;
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(reader.read()).rejects.toThrow(/timed out before it ended/);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('frees the slot and its deadline when the setup fails', async () => {
+  const { env, paused, resumeReads } = pausedSetup('user_failed');
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.useFakeTimers();
+  try {
+    const pending = exportFor(env, 'user_failed');
+    await vi.advanceTimersByTimeAsync(0);
+    paused[0]!.fail(new Error('D1 is unavailable.'));
+    expect((await pending).status).toBe(500);
+    expect(vi.getTimerCount()).toBe(0);
+    resumeReads();
+    const again = await exportFor(env, 'user_failed');
+    expect(again.status).toBe(200);
+    await again.body?.cancel();
+  } finally {
+    vi.useRealTimers();
+    log.mockRestore();
   }
 });

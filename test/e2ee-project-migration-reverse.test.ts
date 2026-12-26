@@ -557,6 +557,8 @@ function reverseOn(
     beforeStep?: (step: string, projectId: string) => void | Promise<void>;
     /** Wraps the device's migration routes (a lost cutover answer). */
     migrations?: (api: ProjectMigrationsApi) => ProjectMigrationsApi;
+    /** Headers every request of the device carries (a session cookie). */
+    headers?: Record<string, string>;
   } = {}
 ): ReverseDevice {
   const d = device(
@@ -565,7 +567,18 @@ function reverseOn(
     deviceId,
     options.from ? { mls: options.from.mls, pins: options.from.pins } : {}
   );
-  const base = d.fetcher;
+  const bare = d.fetcher;
+  const base: typeof bare = options.headers
+    ? (path, init = {}) =>
+        bare(path, {
+          ...init,
+          headers: {
+            ...Object.fromEntries(new Headers(init.headers).entries()),
+            ...options.headers
+          }
+        })
+    : bare;
+  d.fetcher = base;
   const progress: MigrationProgress[] = [];
   const flushed: string[] = [];
   const cutover: string[] = [];
@@ -3670,5 +3683,270 @@ describe('a browser retry near the storage limit after a failed asset repair (PR
       `/api/projects/${projectId}/revisions/${revisionIds[0]}`
     );
     expect(opened.status).toBe(200);
+  });
+});
+
+describe('a decryption whose session ends while it stages', () => {
+  const TOKEN = 'reverse-session-token'.padEnd(43, '0');
+  const headers = {
+    origin: 'https://example.com',
+    cookie: `__Host-openzcad_session=${TOKEN}`
+  };
+
+  /** The server past encryption, signed in through a real session row. */
+  async function signedInServer() {
+    const srv = roomServer();
+    const encrypted = await encryptedProject(srv, { revisions: 1 });
+    const now = Math.floor(Date.now() / 1000);
+    srv.db
+      .prepare('UPDATE users SET email = ? WHERE id = ?')
+      .run('owner@example.com', OWNER);
+    srv.db
+      .prepare(
+        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(sha256(text(TOKEN)), OWNER, now, now + 86_400);
+    const hook: { before: ((sql: string) => void) | null } = { before: null };
+    srv.env.AUTH_MODE = 'email-code';
+    // The database reports each statement here just before it runs.
+    srv.statements.push = (sql) => {
+      hook.before?.(sql);
+      return srv.statements.length;
+    };
+    // The database clock every session is judged by.
+    let clock = now;
+    srv.db.function('unixepoch', () => clock);
+    return {
+      srv,
+      hook,
+      ...encrypted,
+      // Past any renewal its use brought.
+      expire: () => void (clock = now + 10 * 365 * 86_400),
+      signInAgain: () => void (clock = now)
+    };
+  }
+
+  it.each([
+    [
+      'a staged file is opened',
+      /INSERT INTO upload_sessions/,
+      'upload_sessions'
+    ],
+    ['a staged file is published', /INSERT INTO artifacts/, 'artifacts'],
+    ['a save state is staged', /INSERT INTO revisions/, 'revisions'],
+    [
+      'the staged head is recorded',
+      /UPDATE e2ee_project_migrations\s+SET staged_version/,
+      'e2ee_project_migrations'
+    ]
+  ])(
+    'lands nothing as %s, and resumes once signed in',
+    async (_name, commit, table) => {
+      const { srv, hook, projectId, expire, signInAgain, ...encrypted } =
+        await signedInServer();
+      const stored = () =>
+        rows(srv, `SELECT * FROM ${table} WHERE project_id = ?`, projectId);
+      const leases = memoryLeaseStore();
+      const first = reverseOn(srv, owner, 'owner_desktop', { leases, headers });
+      let before: unknown;
+      hook.before = (sql) => {
+        if (!commit.test(sql)) return;
+        hook.before = null;
+        before = stored();
+        expire();
+      };
+      expect(await errorOf(decryptFully(first, projectId))).toMatchObject({
+        status: 401
+      });
+      expect(before).toBeDefined();
+      expect(stored()).toEqual(before);
+      expect(formatOf(srv, projectId)).toBe(2);
+
+      signInAgain();
+      await decryptFully(
+        reverseOn(srv, owner, 'owner_desktop', {
+          from: first.d,
+          leases,
+          headers
+        }),
+        projectId
+      );
+      expect(formatOf(srv, projectId)).toBe(1);
+      expect(count(srv, 'revisions', projectId)).toBe(
+        encrypted.revisionIds.length
+      );
+    }
+  );
+
+  /** `document` with a STEP source large enough to be stored apart. */
+  function withEmbeddedSource(original: ProjectDocument): ProjectDocument {
+    const manager = new CommandManager(original);
+    manager.execute(
+      commandFactories.importStep({
+        name: 'Embedded source',
+        sourceName: 'old.step',
+        artifactId: 'artifact_local_historical',
+        stepText: `ISO-10303-21;\n${'CLOSED_SHELL'.repeat(20_000)}\nEND-ISO-10303-21;`
+      })
+    );
+    return {
+      ...manager.document,
+      version: original.version,
+      revisions: original.revisions
+    };
+  }
+
+  /**
+   * A decryption stopped with everything staged, and the request that
+   * staged a save state or the head, ready to be sent again.
+   */
+  async function stagedOnce(path: RegExp) {
+    const { srv, hook, projectId, expire, signInAgain } =
+      await signedInServer();
+    const first = reverseOn(srv, owner, 'owner_desktop', {
+      headers,
+      beforeStep: (step) => {
+        if (step === 'cutover') throw new Error('Stop here.');
+      }
+    });
+    const { store } = first.d;
+    const loadProject = store.loadProject.bind(store);
+    store.loadProject = async (id: string) =>
+      withEmbeddedSource(await loadProject(id));
+    const loadRevision = store.loadRevision.bind(store);
+    store.loadRevision = async (id: string, revisionId: string) => {
+      const original = await loadRevision(id, revisionId);
+      return original && withEmbeddedSource(original);
+    };
+    let sent: RequestInit | undefined;
+    let url = '';
+    first.d.before = async (requested, init) => {
+      if (!path.test(requested) || !init?.body) return;
+      url = requested;
+      sent = init;
+    };
+    await expect(decryptFully(first, projectId)).rejects.toThrow('Stop');
+    expect(sent).toBeDefined();
+    const [key] = [...srv.bucket.objects.keys()].filter((name) =>
+      name.includes('/assets/')
+    );
+    const lease = migrationRow(srv, projectId)!.lease_id as string;
+    const holdLease = (id: string) =>
+      srv.db
+        .prepare(
+          'UPDATE e2ee_project_migrations SET lease_id = ? WHERE project_id = ?'
+        )
+        .run(id, projectId);
+    const again = (at: RegExp, withdraw?: () => void) => {
+      let reached = false;
+      hook.before = (sql) => {
+        if (!at.test(sql)) return;
+        reached = true;
+        hook.before = null;
+        withdraw?.();
+      };
+      return first.d.fetcher(url, sent).then((response) => {
+        expect(reached).toBe(true);
+        return response;
+      });
+    };
+
+    // The database clock a lease is judged by, in seconds with a fraction.
+    let lapsed: number | null = null;
+    srv.db.function('unixepoch', (_subsec) => (lapsed ?? Date.now()) / 1000);
+    return {
+      srv,
+      projectId,
+      key: key!,
+      again,
+      expire,
+      signInAgain,
+      holdLease,
+      lease,
+      /** The lease's own time runs out; its row, id included, stays. */
+      lapse: () =>
+        void (lapsed = migrationRow(srv, projectId)!
+          .lease_expires_at as number),
+      rewind: () => void (lapsed = null),
+      puts: () => vi.mocked(srv.bucket.put).mock.calls.length
+    };
+  }
+
+  const STAGED = [
+    ['save state', /\/revisions$/, /SELECT r\.project_id, o\.id AS object_id/],
+    [
+      'head',
+      /\/document$/,
+      /SELECT id FROM project_document_objects\s+WHERE project_id = \? AND checksum_sha256/
+    ]
+  ] as const;
+
+  it.each(STAGED)(
+    'neither repairs nor acknowledges a staged %s sent again once its session or lease is gone',
+    async (_name, path, lookup) => {
+      const staged = await stagedOnce(path);
+      const { srv, projectId, key, again, holdLease } = staged;
+      for (const stored of ['present', 'missing'] as const) {
+        if (stored === 'missing') srv.bucket.objects.delete(key);
+        const before = migrationRow(srv, projectId);
+        const puts = staged.puts();
+        expect((await again(lookup, staged.expire)).status).toBe(401);
+        staged.signInAgain();
+        const lapsed = await again(lookup, staged.lapse);
+        expect(lapsed.status).toBe(409);
+        expect(await codeOf(lapsed)).toBe(E2EE_MIGRATION_CODES.leaseLost);
+        staged.rewind();
+        const lost = await again(lookup, () => holdLease('L'.repeat(43)));
+        expect(lost.status).toBe(409);
+        expect(await codeOf(lost)).toBe(E2EE_MIGRATION_CODES.leaseLost);
+        holdLease(staged.lease);
+        expect(staged.puts()).toBe(puts);
+        expect(srv.bucket.objects.has(key)).toBe(stored === 'present');
+        expect(migrationRow(srv, projectId)).toEqual(before);
+      }
+
+      // The live session and lease still repair it, once, and are answered.
+      const puts = staged.puts();
+      expect((await again(lookup)).status).toBe(200);
+      expect(staged.puts()).toBe(puts + 1);
+      expect(srv.bucket.objects.has(key)).toBe(true);
+    }
+  );
+
+  it('journals no save state once its lease lapses as the row is written', async () => {
+    const { srv, projectId, again, lapse, rewind } =
+      await stagedOnce(/\/revisions$/);
+    // As an attempt that stored the document and then failed leaves it.
+    srv.db.prepare('DELETE FROM revisions WHERE project_id = ?').run(projectId);
+    const journal = /INSERT INTO revisions/;
+    const refused = await again(journal, lapse);
+    expect(refused.status).toBe(409);
+    expect(await codeOf(refused)).toBe(E2EE_MIGRATION_CODES.leaseLost);
+    expect(count(srv, 'revisions', projectId)).toBe(0);
+    rewind();
+    expect((await again(journal)).status).toBe(200);
+    expect(count(srv, 'revisions', projectId)).toBe(1);
+  });
+
+  it('journals no head once its lease lapses as the row is written', async () => {
+    const { srv, projectId, again, lapse, rewind } =
+      await stagedOnce(/\/document$/);
+    // As an attempt that stored the head and then failed leaves it.
+    srv.db
+      .prepare(
+        `UPDATE e2ee_project_migrations SET staged_version = 0, staged_hash = NULL
+         WHERE project_id = ?`
+      )
+      .run(projectId);
+    const before = migrationRow(srv, projectId);
+    const journal = /UPDATE e2ee_project_migrations\s+SET staged_version/;
+    const refused = await again(journal, lapse);
+    expect(refused.status).toBe(409);
+    expect(await codeOf(refused)).toBe(E2EE_MIGRATION_CODES.leaseLost);
+    expect(migrationRow(srv, projectId)).toEqual(before);
+    rewind();
+    expect((await again(journal)).status).toBe(200);
+    expect(migrationRow(srv, projectId)!.staged_version).toBeGreaterThan(0);
   });
 });

@@ -86,6 +86,13 @@ export interface SessionWriteCredential {
   tokenHash: string;
 }
 
+/** A session as a collaboration room is told of it: a hash, never a token. */
+export function roomCredentialHeader(
+  credential: SessionWriteCredential
+): string {
+  return `${credential.table}:${credential.tokenHash}`;
+}
+
 /** Private write authority; never attach credential hashes to public AuthSession. */
 export async function sessionWriteCredential(
   request: Request

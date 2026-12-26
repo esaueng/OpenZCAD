@@ -12,8 +12,16 @@ import type { AuthSession } from '@openzcad/shared';
 import { isConsentVersionReady } from './glimpseCensus';
 import { isSealedSettingsStorageReady } from './settings';
 import { DEVICE_LAST_USED_EXPORT_SQL } from './e2eeDeviceLastUsed';
+import { HttpError } from './validation';
 
 const ACCOUNT_EXPORT_IDLE_MS = 60_000;
+/**
+ * How long one export may hold its isolate's slot in all. The idle deadline
+ * restarts with every chunk, so a reader taking one just inside it would
+ * otherwise keep the slot from every other account indefinitely. It starts
+ * with the slot, so the reads before the stream count toward it.
+ */
+export const ACCOUNT_EXPORT_MAX_MS = 10 * 60_000;
 
 // These tables are WITHOUT ROWID. The export's WHERE already fixes the
 // account, so the remaining key columns uniquely order its rows.
@@ -53,6 +61,117 @@ export async function exportAccountData(
     });
   }
   const db = env.DB;
+  const deadline = Date.now() + ACCOUNT_EXPORT_MAX_MS;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  // What the total deadline ends: the reads below, then the stream.
+  let onDeadline: () => void = () => undefined;
+  const lifetimeTimer = setTimeout(() => onDeadline(), ACCOUNT_EXPORT_MAX_MS);
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearTimeout(idleTimer);
+    clearTimeout(lifetimeTimer);
+    onFinish?.();
+  };
+  let prepared: AccountExportPlan;
+  try {
+    prepared = await new Promise<AccountExportPlan>((resolve, reject) => {
+      const late = () =>
+        new HttpError(503, 'The account export timed out. Try again later.');
+      onDeadline = () => {
+        finish();
+        reject(late());
+      };
+      // Asked after every read: one still in flight at the deadline neither
+      // starts another nor opens a stream when it answers.
+      const assertInTime = () => {
+        if (finished || Date.now() >= deadline) throw late();
+      };
+      accountExportPlan(db, session, assertInTime).then(resolve, reject);
+    });
+  } catch (error) {
+    finish();
+    throw error;
+  }
+  const chunks = accountExportChunks(
+    db,
+    session,
+    persistence,
+    prepared.tables,
+    prepared.queries
+  );
+  const encoder = new TextEncoder();
+  const expire = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    message: string
+  ) => {
+    if (finished) return;
+    finish();
+    controller.error(new Error(message));
+    // An in-flight D1 read can finish after the deadline. Stop the
+    // generator without waiting to release the response and its permit.
+    void chunks.return(undefined).catch(() => undefined);
+  };
+  const resetIdleDeadline = (
+    controller: ReadableStreamDefaultController<Uint8Array>
+  ) => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(
+      () =>
+        expire(
+          controller,
+          'The account export timed out waiting for progress.'
+        ),
+      ACCOUNT_EXPORT_IDLE_MS
+    );
+  };
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        onDeadline = () =>
+          expire(controller, 'The account export timed out before it ended.');
+        resetIdleDeadline(controller);
+      },
+      async pull(controller) {
+        try {
+          const chunk = await chunks.next();
+          if (finished) return;
+          if (!chunk.done) {
+            controller.enqueue(encoder.encode(chunk.value));
+            resetIdleDeadline(controller);
+            return;
+          }
+          finish();
+          controller.close();
+        } catch (error) {
+          if (finished) return;
+          finish();
+          controller.error(error);
+        }
+      },
+      async cancel() {
+        finish();
+        await chunks.return(undefined);
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  return new Response(body, { headers });
+}
+
+/** The tables this database has, and one query per exported table. */
+interface AccountExportPlan {
+  tables: ReadonlySet<string>;
+  queries: readonly [string, string, unknown[]][];
+}
+
+async function accountExportPlan(
+  db: D1Database,
+  session: AuthSession,
+  /** Throws once the export is out of time. */
+  assertInTime: () => void
+): Promise<AccountExportPlan> {
   const tables = new Set(
     (
       await db
@@ -60,13 +179,18 @@ export async function exportAccountData(
         .all<{ name: string }>()
     ).results?.map((row) => row.name) ?? []
   );
+  assertInTime();
   const owned = 'SELECT id FROM projects WHERE user_id = ?';
   const shareLinkLabel = (await isShareLinkLabelReady(db)) ? 'label, ' : '';
+  assertInTime();
   // Exported as stored: an encrypted library's settings stay sealed here and
   // open only in the browser (ADR-024 amendment 2026-11-14).
   const sealedSettings = (await isSealedSettingsStorageReady(db))
     ? ', sealed_settings'
     : '';
+  assertInTime();
+  const consentVersion = (await isConsentVersionReady(db)) ? ', version' : '';
+  assertInTime();
   const queries: [string, string, unknown[]][] = [
     [
       'users',
@@ -137,7 +261,7 @@ export async function exportAccountData(
     ],
     [
       'glimpse_account_consent',
-      `SELECT expires_at${(await isConsentVersionReady(db)) ? ', version' : ''} FROM glimpse_account_consent WHERE user_id = ?`,
+      `SELECT expires_at${consentVersion} FROM glimpse_account_consent WHERE user_id = ?`,
       [session.userId]
     ],
     [
@@ -181,58 +305,7 @@ export async function exportAccountData(
       [session.userId]
     ]
   ];
-  const chunks = accountExportChunks(db, session, persistence, tables, queries);
-  const encoder = new TextEncoder();
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
-  let finished = false;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    clearTimeout(idleTimer);
-    onFinish?.();
-  };
-  const resetIdleDeadline = (
-    controller: ReadableStreamDefaultController<Uint8Array>
-  ) => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      finish();
-      controller.error(
-        new Error('The account export timed out waiting for progress.')
-      );
-      // An in-flight D1 read can finish after the deadline. Stop the
-      // generator without waiting to release the response and its permit.
-      void chunks.return(undefined).catch(() => undefined);
-    }, ACCOUNT_EXPORT_IDLE_MS);
-  };
-  const body = new ReadableStream<Uint8Array>(
-    {
-      start: resetIdleDeadline,
-      async pull(controller) {
-        try {
-          const chunk = await chunks.next();
-          if (finished) return;
-          if (!chunk.done) {
-            controller.enqueue(encoder.encode(chunk.value));
-            resetIdleDeadline(controller);
-            return;
-          }
-          finish();
-          controller.close();
-        } catch (error) {
-          if (finished) return;
-          finish();
-          controller.error(error);
-        }
-      },
-      async cancel() {
-        finish();
-        await chunks.return(undefined);
-      }
-    },
-    { highWaterMark: 0 }
-  );
-  return new Response(body, { headers });
+  return { tables, queries };
 }
 
 async function* accountExportChunks(
