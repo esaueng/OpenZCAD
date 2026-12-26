@@ -59,10 +59,12 @@ export async function saveShareLinkCopy(
   carryEncryptionRequirement(source.projectId, copy.projectId, {
     account: false
   });
-  // The link's own hold ends when its session does, which can be mid-save.
+  // The link's own hold ends when its session does, which can be mid-save, or
+  // before this claim: another tab may then have swept its files already. So
+  // each is claimed, then read back, and a copy missing one is not saved.
   const sources = holdCopySources(copy.projectId);
   try {
-    await sources.claim(copy);
+    await sources.cache(copy);
     await save(copy);
   } finally {
     await sources.release();

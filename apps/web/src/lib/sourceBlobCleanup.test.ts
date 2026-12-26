@@ -678,6 +678,7 @@ describe('sources a shared link brought', () => {
   }
   const source = bytesOf('decrypted for a visitor');
   let shared: ProjectDocument;
+  let sharedRef: ImportedSourceReference;
   let checksum: string;
 
   beforeEach(async () => {
@@ -685,13 +686,14 @@ describe('sources a shared link brought', () => {
     checksum = Array.from(new Uint8Array(digest), (byte) =>
       byte.toString(16).padStart(2, '0')
     ).join('');
-    shared = importing('proj-shared', {
+    sharedRef = {
       marker: 'openzcad-source-ref',
       version: 1,
       hashAlgorithm: 'sha256',
       checksumSha256: checksum,
       logicalBytes: source.byteLength
-    });
+    };
+    shared = importing('proj-shared', sharedRef);
   });
 
   it('stay while the page is open and go the day after it closes', async () => {
@@ -749,6 +751,32 @@ describe('sources a shared link brought', () => {
     await sweepOrphanedSources(Date.now() + 30 * 24 * HOUR);
     expect(await hasSourceBlob(checksum)).toBe(true);
   });
+
+  it.each(['import', 'picture'] as const)(
+    'are not promised to a copy (%s) made after another tab swept them',
+    async (kind) => {
+      const held: string[] = [];
+      stubLocks(held);
+      const document = (kind === 'import' ? importing : picturing)(
+        'proj-shared',
+        sharedRef
+      );
+      await open(document, source);
+      held.length = 0;
+      await sweepOrphanedSources(Date.now() + 25 * HOUR);
+      expect(await hasSourceBlob(checksum)).toBe(false);
+
+      const fetched = vi.fn();
+      vi.stubGlobal('fetch', fetched);
+      const save = vi.fn(async () => undefined);
+      await expect(
+        saveShareLinkCopy(document, 'Mine', toUserId('user-1'), save)
+      ).rejects.toThrow('not in local storage');
+      expect(save).not.toHaveBeenCalled();
+      expect(fetched).not.toHaveBeenCalled();
+      expect(await claimKeys()).toEqual(['source-sweep']);
+    }
+  );
 
   it('are kept for the page when a project using the same file is deleted', async () => {
     stubLocks();

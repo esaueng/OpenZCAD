@@ -4,6 +4,7 @@
  * deleting it for good would take them with it.
  */
 import type { ProjectDocument } from '@openzcad/shared';
+import { listLocalOnlyImportSources } from './importArchival';
 import {
   loadSourceBlob,
   scopedTransaction,
@@ -26,6 +27,20 @@ export interface CopySourceHold {
   /** {@link cacheCopyPictures}, likewise. */
   cachePictures(document: ProjectDocument): Promise<void>;
   /**
+   * Claims every source `copy` names and checks the ones only this device
+   * can hold (`artifact_local_*`), rejecting when one is missing or damaged.
+   * The others stay with the account, so none is fetched.
+   */
+  cacheLocalOnly(copy: ProjectDocument): Promise<void>;
+  /**
+   * The account has the copy and this device does not yet: until
+   * {@link saved}, {@link release} leaves the claims to lapse after a day,
+   * since the copy may name files nothing else holds.
+   */
+  expectSave(): void;
+  /** This device saved the copy, which now names its sources itself. */
+  saved(): void;
+  /**
    * Lets go, once the copy is saved or given up. Never rejects: like the
    * claims of a tab that closed, any left lapse after a day.
    */
@@ -38,6 +53,7 @@ export function holdCopySources(projectId?: string): CopySourceHold {
   const held = new Set<string>();
   // One import shared by many saves is loaded and hashed once.
   const verified = new Set<string>();
+  let awaitingSave = false;
   const claimKey = (checksumSha256: string) => `${checksumSha256}:${claimId}`;
   async function claim(document: ProjectDocument): Promise<void> {
     const checksums = [...importSourceChecksums(document)].filter(
@@ -69,8 +85,31 @@ export function holdCopySources(projectId?: string): CopySourceHold {
       await claim(document);
       await cacheCopyPictures(document, loadSourceBlob, sha256Hex, verified);
     },
+    async cacheLocalOnly(copy) {
+      await claim(copy);
+      for (const source of listLocalOnlyImportSources(copy)) {
+        const bytes = await loadSourceBlob(source.checksumSha256);
+        if (!bytes)
+          throw new Error(
+            `The file "${source.sourceName}" was never uploaded and is not on this device. The copy was not created.`
+          );
+        if (
+          bytes.byteLength !== source.logicalBytes ||
+          (await sha256Hex(bytes)) !== source.checksumSha256
+        )
+          throw new Error(
+            `The file "${source.sourceName}" failed its integrity check. The copy was not created.`
+          );
+      }
+    },
+    expectSave() {
+      awaitingSave = true;
+    },
+    saved() {
+      awaitingSave = false;
+    },
     async release() {
-      if (held.size === 0) return;
+      if (awaitingSave || held.size === 0) return;
       const keys = [...held].map(claimKey);
       held.clear();
       await scopedTransaction('readwrite', [CLAIM_STORE], async (store) => {

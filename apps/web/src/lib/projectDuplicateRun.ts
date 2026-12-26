@@ -32,6 +32,7 @@ import {
   saveLocalProject,
   saveLocalProjectOrganization
 } from './localProjectStore';
+import { listLocalOnlyImportSources } from './importArchival';
 import { withSavedVersion } from './projectShelf';
 import type { CopySourceHold } from './copySourceHold';
 
@@ -40,7 +41,10 @@ export interface AccountDuplicateHost {
   /** The names on the shelf, so the copy's name is not one of them. */
   readonly projectNames: readonly string[];
   /** Holds the copy's sources; the workspace lets go when the copy is done. */
-  readonly sources: Pick<CopySourceHold, 'cachePictures'>;
+  readonly sources: Pick<
+    CopySourceHold,
+    'cachePictures' | 'cacheLocalOnly' | 'expectSave' | 'saved'
+  >;
   /** One exact rebuild, for a copy whose derived state was not cached. */
   syncOnce(document: ProjectDocument): Promise<ProjectDocument['derived']>;
   /** Resolves the sentence to add when the readings were not copied. */
@@ -136,13 +140,15 @@ export async function duplicateInAccount(
           loadRevision: api.recoverRevision
         }
       : api,
-    (document) => host.sources.cachePictures(document)
+    (document) => host.sources.cachePictures(document),
+    (copy) => host.sources.cacheLocalOnly(copy)
   );
   if (!request) {
     // The account no longer stores that save state; this device may.
     throw new ApiError(404, 'That save state is no longer stored.');
   }
   const response = await api.duplicateProject(project.projectId, request);
+  host.sources.expectSave();
   // Reference images arrive under device-local ids (the account
   // copies import sources only): upload them into the copy now, so
   // no other device opens it without its pictures.
@@ -182,7 +188,15 @@ export async function duplicateInAccount(
   }
   // Kept on the device too, so the copy opens offline exactly like the
   // original it was made from.
-  await saveLocalProject(localCopy).catch(() => undefined);
+  const keptHere = await saveLocalProject(localCopy).then(
+    () => true,
+    () => false
+  );
+  if (keptHere) host.sources.saved();
+  const saveWarning =
+    !keptHere && listLocalOnlyImportSources(localCopy).length > 0
+      ? 'This device could not save the copy, and some of its files are only here; open the copy and save it within a day to upload them.'
+      : null;
   // A branch starts from a save state; the readings were kept on the
   // head, so only a plain copy of the head carries them.
   const measurementWarning = saveState
@@ -243,6 +257,7 @@ export async function duplicateInAccount(
         ? `Branched ${project.name} from “${saveState.reason}” as ${response.project.name}.`
         : `Duplicated ${project.name} as ${response.project.name}.`,
       ...(pictureWarning ? [pictureWarning] : []),
+      ...(saveWarning ? [saveWarning] : []),
       ...(measurementWarning ? [measurementWarning] : [])
     ].join(' ')
   );
