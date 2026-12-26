@@ -56,7 +56,7 @@ fn bounded_records(anchor: &js_sys::Uint8Array, records: &js_sys::Array, extra: 
 #[wasm_bindgen(js_name = buildInfo)]
 pub fn build_info() -> String {
     format!(
-        "{{\"crate\":\"openzcad-mls {}\",\"mls\":\"mls-rs 0.58.0\",\"crypto\":\"mls-rs-crypto-rustcrypto 0.22.1\",\"cipherSuite\":2}}",
+        "{{\"crate\":\"openzcad-mls {}\",\"mls\":\"mls-rs 0.58.0\",\"crypto\":\"mls-rs-crypto-rustcrypto 0.24.0\",\"cipherSuite\":2}}",
         env!("CARGO_PKG_VERSION")
     )
 }

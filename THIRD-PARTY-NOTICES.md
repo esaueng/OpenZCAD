@@ -81,8 +81,8 @@ same license — Roboto Slab is Apache-2.0, not OFL.
 yet. `packages/mls/crate/Cargo.lock` is the authoritative inventory.
 
 - **`mls-rs` 0.58.0, `mls-rs-core` 0.27.0, `mls-rs-codec` 0.7.1,
-  `mls-rs-crypto-rustcrypto` 0.22.1, `mls-rs-crypto-hpke` 0.21.1,
-  `mls-rs-crypto-traits` 0.22.0** — Copyright Amazon.com, Inc. or its
+  `mls-rs-crypto-rustcrypto` 0.24.0, `mls-rs-crypto-hpke` 0.22.1,
+  `mls-rs-crypto-traits` 0.22.1** — Copyright Amazon.com, Inc. or its
   affiliates and contributors; Apache-2.0 OR MIT. Source:
   <https://github.com/awslabs/mls-rs>. The vendored `mls-rs` crate carries
   both upstream license texts in `packages/mls/crate/vendor/mls-rs/`.
