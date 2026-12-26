@@ -2482,6 +2482,7 @@ import {
   projectsHaveSameRebuildInputs,
   clearAllLastSyncedVersions,
   deleteLocalProject,
+  localDeletionCleanup,
   isLocalStorageBlockedError,
   listLocalProjectOrganizations,
   listLocalProjectOrganizationSnapshots,
@@ -6235,7 +6236,9 @@ export function App() {
     void interactionDiagnostics()
       .then((diagnostics) =>
         diagnostics.recordInteractionDiagnostic(
-          diagnostics.buildDirectEditFixture(fixture)
+          diagnostics.buildDirectEditFixture(fixture),
+          undefined,
+          document.projectId
         )
       )
       .catch(() => false);
@@ -22307,6 +22310,8 @@ export function App() {
         return { projectId: project.projectId, failure };
       })
     );
+    // Their imported files and other leftovers go before this reports back.
+    await localDeletionCleanup();
     const destroyed = new Set(
       outcomes
         .filter((outcome) => outcome.failure === undefined)

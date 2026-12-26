@@ -106,6 +106,11 @@ export async function preloadSharedImportSources(
   token: string,
   fetcher: typeof fetch = fetch
 ): Promise<void> {
+  // Claimed before any is looked for, so none goes while the page shows it.
+  await import('./sharedSourceHold').then(
+    ({ holdSharedSources }) => holdSharedSources(document),
+    () => undefined
+  );
   const seen = new Set<string>();
   for (const node of documentNodesWithHistory(document)) {
     if (node.kind !== 'feature') {

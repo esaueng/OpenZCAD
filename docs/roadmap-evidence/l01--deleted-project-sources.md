@@ -1,0 +1,14 @@
+---
+row: L01
+---
+
+Permanently deleting a project, from the Trash or on expiry, now also deletes
+the imported sources, mesh payloads and reference pictures only it used,
+their stored STEP translations and its interaction diagnostics. The deletion
+records what to release in its own transaction; each release then proves in one
+transaction that no other project, save state, undo history, running import or
+open share link names the bytes. A closed share link's sources, and those left
+by earlier deletions (after a seven-day grace period), go in a daily sweep of
+at most 64 sources, one tab at a time. Regression coverage in
+`apps/web/src/lib/sourceBlobCleanup.test.ts` and
+`apps/web/src/lib/exactSourceResolver.test.ts`.

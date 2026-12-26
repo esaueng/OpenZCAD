@@ -92,6 +92,12 @@ export interface InteractionDiagnosticBundle {
 
 interface StoredEntry {
   entryId: number;
+  /**
+   * The project the attempt was made in, so deleting it deletes the entry.
+   * Kept beside the fixture, never in it: an exported log carries no project
+   * identity. Absent on entries recorded before it was.
+   */
+  projectId?: string;
   fixture: DirectEditFixture;
   bytes: number;
 }
@@ -421,7 +427,8 @@ async function evictOverflow(store: IDBObjectStore): Promise<void> {
  */
 export async function recordInteractionDiagnostic(
   fixture: DirectEditFixture,
-  factory?: IDBFactory
+  factory?: IDBFactory,
+  projectId?: string
 ): Promise<boolean> {
   const resolved = resolveFactory(factory);
   if (!resolved) {
@@ -430,7 +437,9 @@ export async function recordInteractionDiagnostic(
   try {
     const bytes = fixtureBytes(fixture);
     await withStore(resolved, 'readwrite', async (store) => {
-      await settled(store.add({ fixture, bytes }));
+      await settled(
+        store.add({ fixture, bytes, ...(projectId ? { projectId } : {}) })
+      );
       await evictOverflow(store);
     });
     return true;
@@ -458,6 +467,29 @@ export async function listInteractionDiagnostics(
     }));
   } catch {
     return [];
+  }
+}
+
+/**
+ * Deletes the attempts recorded in projects that were deleted. An entry that
+ * does not say which project it came from may hold one of their models, so it
+ * goes too; the log is disposable. False when the store could not be reached.
+ */
+export async function forgetProjectInteractionDiagnostics(
+  projectIds: ReadonlySet<string>,
+  factory?: IDBFactory
+): Promise<boolean> {
+  const resolved = resolveFactory(factory);
+  if (!resolved) return false;
+  try {
+    await withStore(resolved, 'readwrite', async (store) => {
+      for (const { entryId, projectId } of await readEntries(store))
+        if (projectId === undefined || projectIds.has(projectId))
+          await settled(store.delete(entryId));
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 

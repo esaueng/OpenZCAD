@@ -1,22 +1,93 @@
+/**
+ * Deleting source bytes this device no longer needs: the sources of a project
+ * deleted for good, of a shared link nobody is viewing any more, of a refused
+ * import, and what earlier versions left behind.
+ *
+ * The blob store is shared by every project, tab and worker, so nothing here
+ * decides from memory. Every deletion proves, in one readwrite transaction
+ * over the project, save-state, claim and blob stores, that no saved project
+ * (its undo history and reference images included), no save state and no live
+ * claim names the bytes. What the proof cannot see is a document held only in
+ * a tab's memory; claims cover those, and the sweep's grace period covers a
+ * claim that lapsed first.
+ *
+ * Intent is durable: a project's deletion writes, in its own transaction,
+ * what is then to be released ({@link markDeletedProject}). A tab closed
+ * before the release runs leaves it to the next one.
+ */
 import type { ProjectDocument } from '@openzcad/shared';
 import type { SourceBlobDeleteInput } from './localProjectStore';
 import {
   importSourceChecksums,
+  SOURCE_VIEW_LOCK_PREFIX,
   sourceBlobClaimExpired,
-  sourceBlobClaimHolds,
   type SourceBlobClaim
 } from './sourceBlobClaims';
 import {
   LOCAL_PROJECT_BLOB_STORE as BLOB_STORE,
+  LOCAL_PROJECT_CHECKPOINT_STORE as CHECKPOINT_STORE,
   LOCAL_PROJECT_CLAIM_STORE as CLAIM_STORE,
   LOCAL_PROJECT_DATABASE_NAME,
   LOCAL_PROJECT_DATABASE_VERSION,
   LOCAL_PROJECT_DOCUMENT_STORE as DOCUMENT_STORE
 } from './localProjectSchema';
 
+/**
+ * How long bytes nothing names are left alone once a sweep first notices
+ * them, for a tab that has held its document unsaved past its claim.
+ */
+export const ORPHAN_SOURCE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+/** At most one sweep in this long, however many tabs are open. */
+export const SOURCE_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** Sources one sweep deletes, and newly notes, at most; the rest wait. */
+export const MAX_SOURCES_PER_SWEEP = 64;
+/** A shared view's hold where the browser cannot say whether it is open. */
+const VIEW_CLAIM_FALLBACK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SWEEP_LOCK = 'openzcad-source-sweep';
+const SWEEP_KEY = 'source-sweep';
+
 interface SourceBlobClaimRecord extends SourceBlobClaim {
   claimKey: string;
 }
+
+/**
+ * Bytes to delete once proven unreferenced, kept in the claim store beside
+ * the claims it has to be weighed against. It holds nothing: a build that
+ * predates it reads it as a lapsed claim and drops it, which only leaves the
+ * bytes to a later sweep.
+ */
+interface ReleaseRecord {
+  claimKey: string;
+  releases: string;
+  /**
+   * To be released at the next pass: a deleted project named the bytes, or a
+   * shared link that is closed brought them. Otherwise a sweep found nothing
+   * naming them, and they wait out {@link ORPHAN_SOURCE_GRACE_MS}.
+   */
+  due: boolean;
+  since: string;
+}
+
+/** A deleted project whose records elsewhere are still to be cleared. */
+interface DeletedProjectRecord {
+  claimKey: string;
+  deletedProjectId: string;
+}
+
+interface SweepRecord {
+  claimKey: typeof SWEEP_KEY;
+  ranAt: string;
+}
+
+type ClaimStoreRecord =
+  SourceBlobClaimRecord | ReleaseRecord | DeletedProjectRecord | SweepRecord;
+
+function isClaim(record: ClaimStoreRecord): record is SourceBlobClaimRecord {
+  return 'checksumSha256' in record;
+}
+
+const releaseKey = (checksumSha256: string) => `release:${checksumSha256}`;
+const deletedProjectKey = (projectId: string) => `deleted:${projectId}`;
 
 function claimKey(checksumSha256: string, claimId: string): string {
   return `${checksumSha256}:${claimId}`;
@@ -48,12 +119,15 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
+type Stores = (name: string) => IDBObjectStore;
+
 function scopedTransaction<T>(
   storeNames: readonly string[],
-  action: (store: (name: string) => IDBObjectStore) => Promise<T>
+  action: (store: Stores) => Promise<T>,
+  mode: IDBTransactionMode = 'readwrite'
 ): Promise<T> {
   return openDatabase().then(async (database) => {
-    const transaction = database.transaction([...storeNames], 'readwrite');
+    const transaction = database.transaction([...storeNames], mode);
     const committed = new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       const fail = () =>
@@ -82,10 +156,11 @@ function scopedTransaction<T>(
 /** Walks a store inside the caller's transaction, stopping when asked. */
 function forEachRecord<T>(
   store: IDBObjectStore,
-  visit: (value: T) => boolean | void
+  visit: (value: T) => boolean | void,
+  range?: IDBKeyRange
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const request = store.openCursor();
+    const request = store.openCursor(range);
     request.onsuccess = () => {
       try {
         const cursor = request.result;
@@ -103,57 +178,354 @@ function forEachRecord<T>(
   });
 }
 
-/** The atomic, device-wide proof and deletion behind refused-import cleanup. */
-export function run(input: SourceBlobDeleteInput): Promise<boolean> {
-  const { checksumSha256 } = input;
-  const ownClaimId = input.claimId ?? null;
-  const now = input.now ?? Date.now();
-  return scopedTransaction(
-    [DOCUMENT_STORE, BLOB_STORE, CLAIM_STORE],
-    async (store) => {
-      const claims = store(CLAIM_STORE);
-      let claimed = false;
-      const expiredClaimKeys: string[] = [];
-      await forEachRecord<SourceBlobClaimRecord>(claims, (claim) => {
-        if (sourceBlobClaimHolds(claim, { checksumSha256, ownClaimId, now })) {
-          claimed = true;
-          return false;
-        }
-        if (
-          claim.claimId !== ownClaimId &&
-          sourceBlobClaimExpired(claim, now)
-        ) {
-          expiredClaimKeys.push(claim.claimKey);
-        }
-        return true;
-      });
-      for (const expiredClaimKey of expiredClaimKeys) {
-        await settled(claims.delete(expiredClaimKey));
-      }
-      if (claimed) {
-        return false;
-      }
+/**
+ * The shared views open in any tab right now, by claim id, or null when the
+ * browser cannot say. Read before the transaction that relies on it: a view
+ * opened since has a claim too fresh to have lapsed.
+ */
+async function openViews(): Promise<ReadonlySet<string> | null> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return null;
+  try {
+    const { held = [] } = await locks.query();
+    return new Set(
+      held.flatMap(({ name }) =>
+        name?.startsWith(SOURCE_VIEW_LOCK_PREFIX)
+          ? [name.slice(SOURCE_VIEW_LOCK_PREFIX.length)]
+          : []
+      )
+    );
+  } catch {
+    return null;
+  }
+}
 
-      let referenced = false;
-      await forEachRecord<ProjectDocument>(
-        store(DOCUMENT_STORE),
-        (document) => {
-          if (importSourceChecksums(document).has(checksumSha256)) {
-            referenced = true;
-            return false;
-          }
-          return true;
-        }
-      );
-      if (referenced) {
-        return false;
-      }
+interface ClaimScope {
+  ownClaimId: string | null;
+  now: number;
+  views: ReadonlySet<string> | null;
+}
 
-      if (ownClaimId !== null) {
-        await settled(claims.delete(claimKey(checksumSha256, ownClaimId)));
-      }
-      await settled(store(BLOB_STORE).delete(checksumSha256));
-      return true;
+function claimLapsed(claim: SourceBlobClaim, scope: ClaimScope): boolean {
+  if (!sourceBlobClaimExpired(claim, scope.now)) return false;
+  if (!claim.view) return true;
+  return scope.views
+    ? !scope.views.has(claim.claimId)
+    : !(Date.parse(claim.createdAt) + VIEW_CLAIM_FALLBACK_TTL_MS > scope.now);
+}
+
+function claimHolds(claim: SourceBlobClaim, scope: ClaimScope): boolean {
+  return claim.claimId !== scope.ownClaimId && !claimLapsed(claim, scope);
+}
+
+function releaseRecord(
+  checksum: string,
+  due: boolean,
+  now: number
+): ReleaseRecord {
+  return {
+    claimKey: releaseKey(checksum),
+    releases: checksum,
+    due,
+    since: new Date(now).toISOString()
+  };
+}
+
+const PROOF_STORES = [
+  DOCUMENT_STORE,
+  CHECKPOINT_STORE,
+  BLOB_STORE,
+  CLAIM_STORE
+] as const;
+
+/**
+ * The atomic, device-wide proof and deletion. Returns the checksums it
+ * released: nothing names them, and any bytes stored under them are gone. A
+ * document that cannot be read fails the whole proof and deletes nothing.
+ */
+function release(
+  checksums: readonly string[],
+  scope: ClaimScope
+): Promise<Set<string>> {
+  return scopedTransaction(PROOF_STORES, async (store) => {
+    const released = new Set(checksums);
+    const claims = store(CLAIM_STORE);
+    const lapsed: SourceBlobClaimRecord[] = [];
+    await forEachRecord<ClaimStoreRecord>(claims, (record) => {
+      if (!isClaim(record)) return;
+      if (claimHolds(record, scope)) released.delete(record.checksumSha256);
+      else if (record.claimId !== scope.ownClaimId) lapsed.push(record);
+    });
+    for (const claim of lapsed) {
+      await settled(claims.delete(claim.claimKey));
+      if (claim.view && claim.fetched)
+        await settled(
+          claims.put(releaseRecord(claim.checksumSha256, true, scope.now))
+        );
     }
+
+    const claimed = new Set(checksums);
+    for (const checksum of released) claimed.delete(checksum);
+    const keepNamed = (document: ProjectDocument) => {
+      for (const checksum of importSourceChecksums(document))
+        released.delete(checksum);
+      return released.size > 0;
+    };
+    if (released.size > 0)
+      await forEachRecord<ProjectDocument>(store(DOCUMENT_STORE), keepNamed);
+    if (released.size > 0)
+      await forEachRecord<{ document: ProjectDocument }>(
+        store(CHECKPOINT_STORE),
+        (saveState) => keepNamed(saveState.document)
+      );
+
+    for (const checksum of checksums) {
+      // Named by a project again, or gone: either way, no longer due. Held
+      // only by a claim, it stays due until the claim lets go.
+      if (!claimed.has(checksum))
+        await settled(claims.delete(releaseKey(checksum)));
+    }
+    for (const checksum of released) {
+      if (scope.ownClaimId !== null)
+        await settled(claims.delete(claimKey(checksum, scope.ownClaimId)));
+      await settled(store(BLOB_STORE).delete(checksum));
+    }
+    return released;
+  });
+}
+
+/** Refused-import cleanup: one checksum, asked about by one import run. */
+export async function run(input: SourceBlobDeleteInput): Promise<boolean> {
+  const released = await release([input.checksumSha256], {
+    ownClaimId: input.claimId ?? null,
+    now: input.now ?? Date.now(),
+    views: await openViews()
+  });
+  return released.size > 0;
+}
+
+/**
+ * Notes, inside the transaction that deletes a project, the sources to
+ * release once it commits, and drops the claims its own imports still hold.
+ * Called before the project's records go. A record that cannot be read names
+ * nothing here and never stops the deletion; its bytes are left to a sweep.
+ */
+export async function markDeletedProject(
+  store: Stores,
+  projectId: string,
+  saveStates: IDBKeyRange
+): Promise<void> {
+  const checksums = new Set<string>();
+  const collect = (document: ProjectDocument | undefined) => {
+    if (!document) return;
+    try {
+      for (const checksum of importSourceChecksums(document))
+        checksums.add(checksum);
+    } catch {
+      // Malformed: see above.
+    }
+  };
+  collect(
+    (await settled(store(DOCUMENT_STORE).get(projectId))) as
+      ProjectDocument | undefined
   );
+  await forEachRecord<{ document?: ProjectDocument }>(
+    store(CHECKPOINT_STORE),
+    (saveState) => collect(saveState.document),
+    saveStates
+  );
+  const claims = store(CLAIM_STORE);
+  const own: string[] = [];
+  await forEachRecord<ClaimStoreRecord>(claims, (record) => {
+    if (isClaim(record) && record.projectId === projectId)
+      own.push(record.claimKey);
+  });
+  for (const key of own) claims.delete(key);
+  for (const checksum of checksums)
+    claims.put(releaseRecord(checksum, true, Date.now()));
+  claims.put({
+    claimKey: deletedProjectKey(projectId),
+    deletedProjectId: projectId
+  } satisfies DeletedProjectRecord);
+}
+
+function readClaimStore(): Promise<ClaimStoreRecord[]> {
+  return scopedTransaction(
+    [CLAIM_STORE],
+    (store) =>
+      settled(store(CLAIM_STORE).getAll() as IDBRequest<ClaimStoreRecord[]>),
+    'readonly'
+  );
+}
+
+/** Drops the translated copies of sources that were released. */
+async function forgetTranslations(
+  released: ReadonlySet<string>
+): Promise<void> {
+  if (released.size === 0) return;
+  const { forgetStepTranslations } = await import('./stepTranslationStore');
+  await forgetStepTranslations(released);
+}
+
+async function releaseMarked(now: number): Promise<void> {
+  const records = await readClaimStore();
+  const due = records.flatMap((record) =>
+    'releases' in record && record.due ? [record.releases] : []
+  );
+  if (due.length > 0) {
+    const released = await release(due, {
+      ownClaimId: null,
+      now,
+      views: await openViews()
+    });
+    await forgetTranslations(released).catch(() => undefined);
+  }
+  const deleted = records.flatMap((record) =>
+    'deletedProjectId' in record ? [record.deletedProjectId] : []
+  );
+  if (deleted.length === 0) return;
+  const { forgetProjectInteractionDiagnostics } =
+    await import('./interactionDiagnostics');
+  if (!(await forgetProjectInteractionDiagnostics(new Set(deleted)))) return;
+  await scopedTransaction([CLAIM_STORE], async (store) => {
+    for (const projectId of deleted)
+      store(CLAIM_STORE).delete(deletedProjectKey(projectId));
+  });
+}
+
+let releasing: Promise<void> = Promise.resolve();
+let releaseQueued = false;
+
+/**
+ * Clears what the projects deleted so far left behind. Deletions that arrive
+ * together share one pass over the saved projects. Never rejects: whatever a
+ * pass could not do stays marked for the next.
+ */
+export function releaseDeletedProjects(): Promise<void> {
+  if (!releaseQueued) {
+    releaseQueued = true;
+    releasing = releasing
+      .then(() => {
+        releaseQueued = false;
+        return releaseMarked(Date.now());
+      })
+      .catch(() => undefined);
+  }
+  return releasing;
+}
+
+/** What is left of `wanted` once every saved project and save state is read. */
+async function keepReferenced(wanted: Set<string>): Promise<void> {
+  // One record per transaction, so a save never waits on the whole walk.
+  const { projects, saveStates } = await scopedTransaction(
+    [DOCUMENT_STORE, CHECKPOINT_STORE],
+    async (store) => ({
+      projects: await settled(store(DOCUMENT_STORE).getAllKeys()),
+      saveStates: await settled(store(CHECKPOINT_STORE).getAllKeys())
+    }),
+    'readonly'
+  );
+  const read = (name: string, key: IDBValidKey) =>
+    scopedTransaction(
+      [name],
+      (store) => settled(store(name).get(key) as IDBRequest<unknown>),
+      'readonly'
+    );
+  const keep = (document: ProjectDocument | undefined) => {
+    if (document)
+      for (const checksum of importSourceChecksums(document))
+        wanted.delete(checksum);
+  };
+  for (const key of projects) {
+    if (wanted.size === 0) break;
+    keep((await read(DOCUMENT_STORE, key)) as ProjectDocument | undefined);
+  }
+  for (const key of saveStates) {
+    if (wanted.size === 0) break;
+    keep(
+      (
+        (await read(CHECKPOINT_STORE, key)) as
+          { document?: ProjectDocument } | undefined
+      )?.document
+    );
+  }
+}
+
+/** Takes the day's sweep, or false when another already has. */
+function takeSweep(now: number): Promise<boolean> {
+  return scopedTransaction([CLAIM_STORE], async (store) => {
+    const last = (await settled(store(CLAIM_STORE).get(SWEEP_KEY))) as
+      SweepRecord | undefined;
+    const elapsed = last ? now - Date.parse(last.ranAt) : NaN;
+    // A clock set back does not put the sweep off until it catches up.
+    if (elapsed >= 0 && elapsed < SOURCE_SWEEP_INTERVAL_MS) return false;
+    store(CLAIM_STORE).put({
+      claimKey: SWEEP_KEY,
+      ranAt: new Date(now).toISOString()
+    } satisfies SweepRecord);
+    return true;
+  });
+}
+
+async function sweep(now: number): Promise<void> {
+  if (!(await takeSweep(now))) return;
+  const scope: ClaimScope = { ownClaimId: null, now, views: await openViews() };
+  // Lets go of lapsed claims, so what closed shared links brought is due.
+  await release([], scope);
+  await releaseMarked(now);
+
+  // A translation can outlive its source, or arrive without one.
+  const { listStepTranslations } = await import('./stepTranslationStore');
+  const translated = await listStepTranslations().catch(() => []);
+  const stored = await scopedTransaction(
+    [BLOB_STORE],
+    (store) => settled(store(BLOB_STORE).getAllKeys()),
+    'readonly'
+  );
+  const orphans = new Set<string>(translated.map((row) => row.checksumSha256));
+  for (const key of stored) if (typeof key === 'string') orphans.add(key);
+  await keepReferenced(orphans);
+
+  const noted: ReleaseRecord[] = [];
+  for (const record of await readClaimStore()) {
+    if (isClaim(record)) orphans.delete(record.checksumSha256);
+    else if ('releases' in record && !record.due) noted.push(record);
+  }
+  // In use again: its wait starts over if it is ever let go.
+  const reused = noted.filter((record) => !orphans.has(record.releases));
+  const waiting = new Set<string>();
+  const due: string[] = [];
+  for (const { releases, since } of noted) {
+    if (!orphans.has(releases)) continue;
+    waiting.add(releases);
+    if (now - Date.parse(since) >= ORPHAN_SOURCE_GRACE_MS) due.push(releases);
+  }
+  const found = [...orphans].filter((checksum) => !waiting.has(checksum));
+  await scopedTransaction([CLAIM_STORE], async (store) => {
+    for (const record of reused) store(CLAIM_STORE).delete(record.claimKey);
+    for (const checksum of found.slice(0, MAX_SOURCES_PER_SWEEP))
+      store(CLAIM_STORE).put(releaseRecord(checksum, false, now));
+  });
+  const batch = due.slice(0, MAX_SOURCES_PER_SWEEP);
+  if (batch.length > 0) await forgetTranslations(await release(batch, scope));
+}
+
+/**
+ * Finds sources nothing on this device names: what versions before deletion
+ * released them left behind, and what a closed shared link brought here.
+ * Runs at most once a day across tabs and deletes only what
+ * {@link release} proves: a closed link's sources at once, anything else after
+ * {@link ORPHAN_SOURCE_GRACE_MS}. Never rejects.
+ */
+export async function sweepOrphanedSources(now = Date.now()): Promise<void> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  try {
+    if (!locks) await sweep(now);
+    else
+      await locks.request(SWEEP_LOCK, { ifAvailable: true }, async (lock) => {
+        if (lock) await sweep(now);
+      });
+  } catch {
+    // Left for the next sweep.
+  }
 }

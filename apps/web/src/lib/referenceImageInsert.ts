@@ -76,6 +76,17 @@ function imageName(fileName: string, document: ProjectDocument): string {
   }
 }
 
+let pageClaimId: string | undefined;
+
+/**
+ * This page's claim on the pictures it stores, until the project that names
+ * them is saved. One for all of them: a picture chosen again takes over the
+ * bytes of the earlier choice, and must be able to let them go.
+ */
+function pictureClaimId(): string {
+  return (pageClaimId ??= `picture:${crypto.randomUUID()}`);
+}
+
 /**
  * Checks, stores and (where it can) archives a picture, and returns the
  * image record to insert. The bytes go to the content-addressed source blob
@@ -160,8 +171,13 @@ export async function prepareReferenceImage({
       'This browser is not letting OpenZCAD store files, so the picture cannot be kept with the project.'
     );
   }
-  const { ref: source, created: bytesCreated } =
-    await putSourceBlobIfAbsent(bytes);
+  const { ref: source, created: bytesCreated } = await putSourceBlobIfAbsent(
+    bytes,
+    {
+      claimId: pictureClaimId(),
+      projectId: document.projectId
+    }
+  );
   let artifactId: string = candidate.artifactId;
   try {
     artifactId = await archive({
@@ -216,7 +232,10 @@ export async function discardReferenceImageBytes(
     )
   )
     return;
-  await deleteSourceBlobIfUnreferenced({ checksumSha256 }).catch(() => false);
+  await deleteSourceBlobIfUnreferenced({
+    checksumSha256,
+    claimId: pictureClaimId()
+  }).catch(() => false);
 }
 
 /**

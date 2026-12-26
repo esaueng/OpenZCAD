@@ -64,6 +64,11 @@ the source blob store, and it is always disposable while they never are:
   the whole cache database and runs once more
   (`stepTranslationEviction.ts`). The failed transaction wrote nothing.
 
+Permanently deleting a project also deletes the translations of each source
+its deletion released (`forgetStepTranslations`, called by
+`sourceBlobCleanup.ts`). A source another project, save state, open link or
+running import still uses keeps both its bytes and its translations.
+
 The source bytes are already stored unencrypted in this device's blob store
 (an encrypted project's source is decrypted into it before a rebuild reads
 it), so their translation is stored the same way.

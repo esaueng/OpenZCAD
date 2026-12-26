@@ -393,6 +393,12 @@ export async function loadEncryptedSharedProject(
       deps.loadSourceBlob && deps.putSourceBlob
         ? null
         : await import('../localProjectStore');
+    // Claimed before any is looked for, so none goes while the page shows it.
+    if (store)
+      await import('../sharedSourceHold').then(
+        ({ holdSharedSources }) => holdSharedSources(opened.document),
+        () => undefined
+      );
     await preloadSharedBlobs(
       parts.token,
       opened.document,

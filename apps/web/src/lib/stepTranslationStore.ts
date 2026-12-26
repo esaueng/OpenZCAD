@@ -651,7 +651,33 @@ export function deviceStepTranslationStore(
     : undefined;
 }
 
-/** Every index row, for tests and diagnostics. */
+/**
+ * Deletes every translation, of any build or reader, of the sources in
+ * `checksums`: their bytes were deleted, and what was derived from them goes
+ * with them.
+ */
+export function forgetStepTranslations(
+  checksums: ReadonlySet<string>
+): Promise<void> {
+  return withDatabase(async (database) => {
+    const transaction = database.transaction(
+      [INDEX_STORE, ENTRY_STORE],
+      'readwrite'
+    );
+    const completed = done(transaction);
+    const index = transaction.objectStore(INDEX_STORE);
+    for (const row of (await request(
+      index.getAll()
+    )) as StepTranslationIndexRecord[]) {
+      if (!checksums.has(row.checksumSha256)) continue;
+      index.delete(row.key);
+      transaction.objectStore(ENTRY_STORE).delete(row.key);
+    }
+    await completed;
+  });
+}
+
+/** Every index row, for cleanup, tests and diagnostics. */
 export function listStepTranslations(): Promise<StepTranslationIndexRecord[]> {
   return withDatabase(async (database) => {
     const transaction = database.transaction(INDEX_STORE, 'readonly');

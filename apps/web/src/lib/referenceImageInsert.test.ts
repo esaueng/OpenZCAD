@@ -271,6 +271,16 @@ describe('reference-image capacity', () => {
     });
     await discardReferenceImageBytes(prepared, [null]);
     expect(store.deleted).toEqual([prepared.image.source.checksumSha256]);
+    // Released under the claim it was stored under, or the claim would
+    // keep the bytes it was meant to give up.
+    const { putSourceBlobIfAbsent, deleteSourceBlobIfUnreferenced } =
+      await import('./localProjectStore');
+    const stored = vi.mocked(putSourceBlobIfAbsent).mock.lastCall?.[1];
+    expect(stored?.claimId).toMatch(/^picture:/);
+    expect(stored?.projectId).toBeTruthy();
+    expect(
+      vi.mocked(deleteSourceBlobIfUnreferenced).mock.lastCall?.[0].claimId
+    ).toBe(stored?.claimId);
     // Bytes the device already held (another image placed the same file)
     // are not this insert's to release.
     store.deleted = [];

@@ -135,7 +135,20 @@ export interface SourceBlobClaim {
   /** Unique per import run, so a run never blocks its own cleanup. */
   claimId: string;
   createdAt: string;
+  /** The project the import is for; deleting that project drops the claim. */
+  projectId?: string;
+  /**
+   * A page showing a shared link's project, which no document on this device
+   * names. The page holds the {@link SOURCE_VIEW_LOCK_PREFIX} Web Lock for as
+   * long as it is open, and the claim holds with it past the usual expiry.
+   */
+  view?: true;
+  /** The bytes were not on this device until that view fetched them. */
+  fetched?: true;
 }
+
+/** The Web Lock a shared view holds: this, then its claim id. */
+export const SOURCE_VIEW_LOCK_PREFIX = 'openzcad-source-view:';
 
 /**
  * How long a claim keeps bytes safe from another tab's cleanup.

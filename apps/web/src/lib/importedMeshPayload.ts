@@ -40,7 +40,7 @@ export interface MeshPayloadStore {
   ensureLocalProjectStorage(): Promise<LocalStorageReadiness>;
   putSourceBlobIfAbsent(
     source: Uint8Array<ArrayBuffer>,
-    options: { claimId: string }
+    options: { claimId: string; projectId?: string }
   ): Promise<StoredSourceBlob>;
   deleteSourceBlobIfUnreferenced(input: {
     checksumSha256: string;
@@ -97,6 +97,8 @@ export async function holdImportedMeshPayload(deps: {
   marks: { inFlight: InFlightImportChecksums; abandoned: Set<string> };
   /** Unique per call. `crypto.randomUUID` in the app. */
   newId(): string;
+  /** The project the import is for. */
+  projectId?: string;
   store?: MeshPayloadStore;
   requireReference?: boolean;
 }): Promise<MeshPayloadHold> {
@@ -118,7 +120,10 @@ export async function holdImportedMeshPayload(deps: {
       return embedded;
     }
     bytes = encodeImportedMeshPayload(deps.triangles);
-    stored = await store.putSourceBlobIfAbsent(bytes, { claimId });
+    stored = await store.putSourceBlobIfAbsent(bytes, {
+      claimId,
+      ...(deps.projectId ? { projectId: deps.projectId } : {})
+    });
   } catch (cause) {
     if (deps.requireReference) {
       throw new Error(
@@ -167,13 +172,15 @@ export function holdMeshImport(
   mesh: MillimetreMesh,
   units: UnitSystem,
   marks: { inFlight: InFlightImportChecksums; abandoned: Set<string> },
-  reading: UnitSystem = 'mm'
+  reading: UnitSystem = 'mm',
+  projectId?: string
 ): Promise<MeshPayloadHold> {
   return holdImportedMeshPayload({
     triangles: meshInDocumentUnits(mesh, units, reading),
     requireReference: mesh.triangleCount > MAX_MESH_SOLID_CONVERSION_TRIANGLES,
     marks,
-    newId: () => crypto.randomUUID()
+    newId: () => crypto.randomUUID(),
+    ...(projectId ? { projectId } : {})
   });
 }
 

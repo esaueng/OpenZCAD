@@ -127,6 +127,7 @@ export interface StepImportSourceStore {
     source: Blob,
     options?: {
       claimId?: string;
+      projectId?: string;
       onBytesRead?(read: number, total: number): void;
       signal?: AbortSignal;
     }
@@ -773,8 +774,10 @@ export async function runStepImport(
     if (readiness !== 'unavailable') {
       try {
         progress?.update({ phase: 'saving', fraction: 0 });
+        const projectId = deps.currentDocument()?.projectId;
         const stored = await store.putSourceBlobIfAbsent(file, {
           claimId: sourceClaimId,
+          ...(projectId ? { projectId } : {}),
           ...(signal ? { signal } : {}),
           // Covers the read and hash. The IndexedDB write that follows
           // reports nothing, so the bar parks at the end of this phase for
@@ -1170,7 +1173,7 @@ export async function runStepImport(
         ? 'committed'
         : outcome === 'cancelled'
           ? // Pruned, not kept. Nobody is waiting on the bytes of an import
-            // the user withdrew, nothing sweeps unreferenced blobs, and the
+            // the user withdrew, the sweep takes a week to notice, and the
             // re-read a retry costs is measured in tenths of a second.
             'cancelled'
           : outcome === 'busy' || outcome === 'superseded'
