@@ -506,6 +506,14 @@ const tileNames = (page: Page) => page.locator('.start-tile-name');
 const openShelf = (page: Page, name: 'Projects' | 'Trash') =>
   page.getByRole('tab', { name: new RegExp(`^${name}`) }).click();
 
+/**
+ * Clicks the card's own button: it is disabled until startup is ready, which
+ * Playwright waits out for the button but not for the card around it, where
+ * the click was lost.
+ */
+const openFirstProject = (page: Page) =>
+  page.locator('.start-tile-project .start-tile-open').first().click();
+
 async function makeExistingPart(page: Page) {
   await page.getByLabel('Project name').fill('Existing part');
   await page.getByRole('button', { name: 'New project' }).click();
@@ -665,7 +673,7 @@ for (const place of ['another device', 'another tab'] as const) {
       await expect(tileNames(page)).toHaveText(['spline edited']);
       if (place === 'another tab') {
         // The document itself, not only its tile.
-        await page.locator('.start-tile-project').first().click();
+        await openFirstProject(page);
         await expect(
           page.getByRole('button', { name: 'Rename project spline edited' })
         ).toBeVisible();
@@ -735,6 +743,11 @@ test(
     const library = await stubAccountLibrary(page);
     await page.goto('/');
     await libraryShown(page);
+    // Startup reads the listing too: held before that read, it kept startup
+    // from finishing, and the import never asked where to keep the project.
+    await expect(
+      page.getByRole('button', { name: 'New project' })
+    ).toBeEnabled();
     let answerListing = () => {};
     const listing = new Promise<void>((resolve) => (answerListing = resolve));
     let answerOpening = () => {};
@@ -749,7 +762,7 @@ test(
     });
     await dropRefusedSpline(page, true);
     await expect(tileNames(page)).toHaveText(['spline'], { timeout: 30_000 });
-    await page.locator('.start-tile-project').first().click();
+    await openFirstProject(page);
     await expect.poll(() => opened).toBe(true);
 
     // The listing answers while the project is still loading.
