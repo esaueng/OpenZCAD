@@ -465,6 +465,16 @@ function Turn({
   );
 }
 
+/** The opener last picked, and the model and selection it was offered for. */
+interface ChosenSuggestion extends AssistantSuggestion {
+  projectId: string;
+  version: number;
+  selectionKey: string;
+}
+
+const LOST_RECIPE_NOTICE =
+  'That verified recipe no longer fits the model or selection. Nothing was sent. Pick a recipe again, or reword it to ask the AI.';
+
 /**
  * The assistant as a stream standing on the prompt line.
  *
@@ -524,9 +534,8 @@ export function AssistantPanel({
     assistantReducer,
     EMPTY_CONVERSATION
   );
-  const [chosenSuggestionId, setChosenSuggestionId] = useState<string | null>(
-    null
-  );
+  const [chosenSuggestion, setChosenSuggestion] =
+    useState<ChosenSuggestion | null>(null);
   const [pending, setPending] = useState<AssistantAttachmentPreview[]>([]);
   // Attachments arrive from async conversions that can overlap — a paste while
   // a dropped PDF is still rasterizing. The ref is what those readers count
@@ -749,12 +758,39 @@ export function AssistantPanel({
       const matching = requestSuggestions.filter(
         (suggestion) => suggestion.proposal && suggestion.label === text
       );
-      return (
-        matching.find((suggestion) => suggestion.id === chosenSuggestionId) ??
-        (matching.length === 1 ? matching[0] : undefined)
-      );
+      const offered =
+        matching.find((suggestion) => suggestion.id === chosenSuggestion?.id) ??
+        (matching.length === 1 ? matching[0] : undefined);
+      if (offered) return offered;
+      // Offers come and go while the app re-measures a part it has already
+      // measured. The recipe picked for this very model and selection still
+      // holds then, and its exact preflight still decides.
+      return chosenSuggestion?.proposal &&
+        chosenSuggestion.label === text &&
+        chosenSuggestion.projectId === doc.projectId &&
+        chosenSuggestion.version === doc.version &&
+        chosenSuggestion.selectionKey === JSON.stringify(selection)
+        ? chosenSuggestion
+        : undefined;
     },
-    [requestSuggestions, chosenSuggestionId]
+    [
+      requestSuggestions,
+      chosenSuggestion,
+      doc.projectId,
+      doc.version,
+      selection
+    ]
+  );
+  /**
+   * `text` is a verified recipe the user picked that no longer fits. It was
+   * offered as the app's own work, so it is never sent to the AI instead.
+   */
+  const isLostRecipe = useCallback(
+    (text: string) =>
+      Boolean(chosenSuggestion?.proposal) &&
+      chosenSuggestion?.label === text &&
+      !findDirectSuggestion(text),
+    [chosenSuggestion, findDirectSuggestion]
   );
   /** The last thing the user asked, which is what "try again" repeats. */
   const lastAsk = useMemo(() => {
@@ -1214,6 +1250,9 @@ export function AssistantPanel({
           setAnnouncement('Proposal ready to review.');
           return;
         }
+        if (attachments.length === 0 && !answers && isLostRecipe(text)) {
+          throw new Error(LOST_RECIPE_NOTICE);
+        }
         // An encrypted project sends only with this account's verified
         // consent for it (ADR-024 Phase 6); a plaintext one has no gate.
         const consented = await ensureConsent(controller.signal);
@@ -1364,6 +1403,7 @@ export function AssistantPanel({
       selection,
       drawingDigest,
       findDirectSuggestion,
+      isLostRecipe,
       ensureConsent,
       effectiveAssistant,
       refreshCredits,
@@ -1381,6 +1421,11 @@ export function AssistantPanel({
     handledRequestId.current = request.id;
     const text = request.text.trim();
     if (!text) {
+      return;
+    }
+    if (!thinking && pendingRef.current.length === 0 && isLostRecipe(text)) {
+      onDraft?.(text);
+      setNotice(LOST_RECIPE_NOTICE);
       return;
     }
     const verified = Boolean(
@@ -1427,7 +1472,12 @@ export function AssistantPanel({
   function applySuggestion(suggestion: AssistantSuggestion) {
     // Offered, not sent: the opener is a starting point to edit, and a click
     // that fires a request the user has not read yet is a trap.
-    setChosenSuggestionId(suggestion.id);
+    setChosenSuggestion({
+      ...suggestion,
+      projectId: doc.projectId,
+      version: doc.version,
+      selectionKey: JSON.stringify(selection)
+    });
     onDraft?.(suggestion.label);
   }
 

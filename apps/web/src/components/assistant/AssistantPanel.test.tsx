@@ -1867,3 +1867,96 @@ describe('the assistant thread', () => {
     expect(document.querySelector('.assistant-actions-row')).toBeNull();
   });
 });
+
+/**
+ * A recipe marked Verified is the app's own work: no model summary leaves
+ * the device and no credit is spent. Its offer can drop out between the pick
+ * and Enter (the part is being measured again), and the label then went to
+ * the AI as an ordinary question.
+ */
+describe('a verified recipe whose offer drops out before Enter', () => {
+  const RECIPE = 'Auto-parameterize model';
+  const asked = () =>
+    vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')
+      .length;
+
+  async function pickRecipe() {
+    window.localStorage.clear();
+    const props: ComponentProps<typeof AssistantPanel> = {
+      document: allEdgeDocument(),
+      selection: { bodyIds: [], featureIds: [], topologies: [] },
+      onApply: vi.fn().mockResolvedValue(true),
+      onPreview: vi.fn().mockResolvedValue({ ok: true }),
+      onDraft: vi.fn(),
+      collapsed: false,
+      onCollapsedChange: vi.fn(),
+      confirmDestructive: false,
+      effectiveAssistant: {
+        configured: true,
+        provider: 'openai',
+        model: 'test-model',
+        reasoningEffort: 'high'
+      }
+    };
+    const view = render(<AssistantPanel {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Auto-param/ }));
+    expect(props.onDraft).toHaveBeenLastCalledWith(RECIPE);
+    const send = (next: Partial<typeof props>) =>
+      act(async () => {
+        view.rerender(
+          <AssistantPanel
+            {...props}
+            {...next}
+            request={{ id: 1, text: RECIPE }}
+          />
+        );
+      });
+    return { props, send };
+  }
+
+  it('still runs on the device for the model it was picked for', async () => {
+    const { props, send } = await pickRecipe();
+    // The same model re-measured: a new object, the same version.
+    await send({ document: { ...props.document } });
+    await waitFor(() =>
+      expect(props.onPreview).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          proposalId: `auto_parameterize_v2_${props.document.version}`
+        })
+      )
+    );
+    expect(asked()).toBe(0);
+  });
+
+  it.each([
+    [
+      'the model',
+      (props: ComponentProps<typeof AssistantPanel>) => ({
+        document: { ...props.document, version: props.document.version + 1 }
+      })
+    ],
+    [
+      'the selection',
+      (props: ComponentProps<typeof AssistantPanel>) => ({
+        selection: {
+          bodyIds: [...props.document.bodyOrder],
+          featureIds: [],
+          topologies: []
+        }
+      })
+    ]
+  ])('hands it back and asks nobody once %s changed', async (_, change) => {
+    const { props, send } = await pickRecipe();
+    await send(change(props));
+    expect(
+      screen.getByText(/verified recipe no longer fits.*Nothing was sent/)
+    ).toBeInTheDocument();
+    expect(props.onDraft).toHaveBeenLastCalledWith(RECIPE);
+    expect(props.onDraft).toHaveBeenCalledTimes(2);
+    // No proposal was previewed.
+    expect(
+      vi.mocked(props.onPreview).mock.calls.filter(([shown]) => shown)
+    ).toEqual([]);
+    expect(asked()).toBe(0);
+  });
+});
