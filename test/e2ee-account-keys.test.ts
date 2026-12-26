@@ -5279,6 +5279,75 @@ describe('erasure and sign-out', () => {
     expect(ready(await loadEncryption(laptop)).deviceStatus).toBe('none');
   });
 
+  /** This browser's MLS state and invited addresses for the account. */
+  async function deviceState() {
+    const mls = mlsStores.memoryMlsSessionStore();
+    await mls.getOrCreateStateKey(
+      USER,
+      await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+        'encrypt'
+      ])
+    );
+    vi.spyOn(mlsStores, 'indexedDbMlsSessionStore').mockReturnValue(mls);
+    const { invitationStore } =
+      await import('../apps/web/src/lib/e2ee/invitationStore');
+    const invitations = invitationStore();
+    await invitations.rememberEmail(USER, {
+      projectId: 'proj_a',
+      invitationId: 'inv_a',
+      email: 'guest@example.com'
+    });
+    await invitations.rememberCancelled(USER, {
+      invitationId: 'inv_b',
+      cancelledAt: 1
+    });
+    await invitations.rememberRemoved(USER, {
+      projectId: 'proj_a',
+      userId: 'user_removed',
+      removedAt: 1
+    });
+    return { mls, invitations };
+  }
+
+  it('forgets the MLS state and invited addresses with the device keys, and keeps the safety marks', async () => {
+    const srv = server();
+    const { laptop } = await setUp(srv);
+    const { mls, invitations } = await deviceState();
+    try {
+      await forgetThisDevice(laptop);
+      expect(await laptop.store.loadDevice(USER)).toBeNull();
+      expect(await mls.loadStateKey(USER)).toBeNull();
+      expect(await invitations.emails(USER)).toEqual([]);
+      expect(await invitations.cancelledHere(USER)).toHaveLength(1);
+      expect(await invitations.removedMembers(USER)).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it.each(['MLS state', 'invited addresses'])(
+    'keeps the device record to retry when its %s cannot be forgotten',
+    async (failing) => {
+      const srv = server();
+      const { laptop } = await setUp(srv);
+      const { mls, invitations } = await deviceState();
+      try {
+        const busy =
+          failing === 'MLS state'
+            ? vi.spyOn(mls, 'deleteAccount')
+            : vi.spyOn(invitations, 'forgetEmails');
+        busy.mockRejectedValueOnce(new Error('Storage busy'));
+        await expect(forgetThisDevice(laptop)).rejects.toThrow('Storage busy');
+        expect(await laptop.store.loadDevice(USER)).not.toBeNull();
+        await forgetThisDevice(laptop);
+        expect(await laptop.store.loadDevice(USER)).toBeNull();
+        expect(await mls.loadStateKey(USER)).toBeNull();
+      } finally {
+        vi.restoreAllMocks();
+      }
+    }
+  );
+
   it('builds scan codes from both device keys', async () => {
     const srv = server();
     const { laptop } = await setUp(srv);
@@ -5496,9 +5565,23 @@ describe('profile deletion', () => {
       expect(erased.kind).toBe('fork');
       const offer = await earlierAccountTrustOffer(laptop, erased);
       expect(offer).toMatchObject({ pin: oldPin });
+      // The reset takes the MLS state too, before the trust: a failure
+      // leaves the whole offer standing.
+      const mls = mlsStores.memoryMlsSessionStore();
+      const forget = vi.spyOn(mls, 'deleteAccount');
+      forget.mockRejectedValueOnce(new Error('MLS state busy'));
+      const opened = vi
+        .spyOn(mlsStores, 'indexedDbMlsSessionStore')
+        .mockReturnValue(mls);
+      await expect(forgetEarlierAccountTrust(laptop, offer!)).rejects.toThrow(
+        'MLS state busy'
+      );
+      expect(await laptop.store.loadPin(USER)).toEqual(oldPin);
       expect(await forgetEarlierAccountTrust(laptop, offer!)).toMatchObject({
         kind: 'not-set-up'
       });
+      expect(forget).toHaveBeenCalledTimes(2);
+      opened.mockRestore();
       expect(await laptop.store.loadPin(USER)).toBeNull();
       const recovery = await generateRecoveryKey();
       expect(

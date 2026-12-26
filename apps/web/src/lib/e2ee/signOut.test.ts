@@ -7,6 +7,7 @@ import {
 import * as deviceStores from './deviceStore';
 import * as e2eeApis from './e2eeApi';
 import * as mlsStores from './mls/sessionStore';
+import { invitationStore } from './invitationStore';
 import { shareWorkStore } from './shareWorkStore';
 import { signOutAfterSaving } from './signOut';
 import { SHELF_NAMES_PREFIX } from '../projectShelfNames';
@@ -64,40 +65,91 @@ async function fixture() {
 }
 
 describe('saving before device-key sign-out', () => {
-  it.each([undefined, false, true])('removes cached titles when signing out with keepDevice %s', async (keepDevice) => {
-    const { userId } = await fixture();
-    const key = SHELF_NAMES_PREFIX + userId;
-    localStorage.setItem(key, JSON.stringify([['proj_title', 'Verified name', '2026-10-28']]));
-    await signOutAfterSaving({ userId, keepDevice, isCurrentSession: () => true, savePending: async () => {}, revokeSession: async () => {} });
-    expect(localStorage.getItem(key)).toBeNull();
-  });
-  it.each([undefined, false, true])('forgets listed shelf rows but keeps unsynced shelf edits when signing out with keepDevice %s', async (keepDevice) => {
-    const { userId } = await fixture();
-    const edits = JSON.stringify({ proj_a: { before: { pinned: false, sortOrder: 0, archived: false }, after: { pinned: true, sortOrder: 0, archived: false } } });
-    localStorage.setItem(accountRowsKey(userId), JSON.stringify({ proj_a: { s: 'a', o: 7 } }));
-    localStorage.setItem(shelfEditsKey(userId), edits);
-    await signOutAfterSaving({ userId, keepDevice, isCurrentSession: () => true, savePending: async () => {}, revokeSession: async () => {} });
-    expect(localStorage.getItem(accountRowsKey(userId))).toBeNull();
-    expect(localStorage.getItem(shelfEditsKey(userId))).toBe(edits);
-    localStorage.removeItem(shelfEditsKey(userId));
-  });
+  it.each([undefined, false, true])(
+    'removes cached titles when signing out with keepDevice %s',
+    async (keepDevice) => {
+      const { userId } = await fixture();
+      const key = SHELF_NAMES_PREFIX + userId;
+      localStorage.setItem(
+        key,
+        JSON.stringify([['proj_title', 'Verified name', '2026-10-28']])
+      );
+      await signOutAfterSaving({
+        userId,
+        keepDevice,
+        isCurrentSession: () => true,
+        savePending: async () => {},
+        revokeSession: async () => {}
+      });
+      expect(localStorage.getItem(key)).toBeNull();
+    }
+  );
+  it.each([undefined, false, true])(
+    'forgets listed shelf rows but keeps unsynced shelf edits when signing out with keepDevice %s',
+    async (keepDevice) => {
+      const { userId } = await fixture();
+      const edits = JSON.stringify({
+        proj_a: {
+          before: { pinned: false, sortOrder: 0, archived: false },
+          after: { pinned: true, sortOrder: 0, archived: false }
+        }
+      });
+      localStorage.setItem(
+        accountRowsKey(userId),
+        JSON.stringify({ proj_a: { s: 'a', o: 7 } })
+      );
+      localStorage.setItem(shelfEditsKey(userId), edits);
+      await signOutAfterSaving({
+        userId,
+        keepDevice,
+        isCurrentSession: () => true,
+        savePending: async () => {},
+        revokeSession: async () => {}
+      });
+      expect(localStorage.getItem(accountRowsKey(userId))).toBeNull();
+      expect(localStorage.getItem(shelfEditsKey(userId))).toBe(edits);
+      localStorage.removeItem(shelfEditsKey(userId));
+    }
+  );
   it('keeps device keys available for retry if the share journal cannot be erased', async () => {
     const { userId, store } = await fixture();
-    vi.spyOn(shareWorkStore(), 'deleteAccount').mockRejectedValueOnce(new Error('Share work busy'));
+    vi.spyOn(shareWorkStore(), 'deleteAccount').mockRejectedValueOnce(
+      new Error('Share work busy')
+    );
     const revokeSession = vi.fn();
-    await expect(signOutAfterSaving({ userId, keepDevice: false, isCurrentSession: () => true,
-      savePending: async () => {}, revokeSession })).rejects.toThrow('Share work busy');
+    await expect(
+      signOutAfterSaving({
+        userId,
+        keepDevice: false,
+        isCurrentSession: () => true,
+        savePending: async () => {},
+        revokeSession
+      })
+    ).rejects.toThrow('Share work busy');
     expect(await store.loadDevice(userId)).not.toBeNull();
     expect(revokeSession).not.toHaveBeenCalled();
   });
-  it.each([false, true])('discards pending share work only when keepDevice is %s', async (keepDevice) => {
-    const { userId } = await fixture();
-    const work = shareWorkStore();
-    await work.update(userId, 'project', (current) => ({ ...current, notice: 'saved' }));
-    await signOutAfterSaving({ userId, keepDevice, isCurrentSession: () => true,
-      savePending: async () => {}, revokeSession: async () => {} });
-    expect((await work.read(userId, 'project')).notice).toBe(keepDevice ? 'saved' : null);
-  });
+  it.each([false, true])(
+    'discards pending share work only when keepDevice is %s',
+    async (keepDevice) => {
+      const { userId } = await fixture();
+      const work = shareWorkStore();
+      await work.update(userId, 'project', (current) => ({
+        ...current,
+        notice: 'saved'
+      }));
+      await signOutAfterSaving({
+        userId,
+        keepDevice,
+        isCurrentSession: () => true,
+        savePending: async () => {},
+        revokeSession: async () => {}
+      });
+      expect((await work.read(userId, 'project')).notice).toBe(
+        keepDevice ? 'saved' : null
+      );
+    }
+  );
   async function pendingApproval() {
     const current = await fixture();
     const device = (await current.store.loadDevice(current.userId))!;
@@ -438,6 +490,71 @@ describe('saving before device-key sign-out', () => {
       expect((await mls.loadStateKey(userId)) !== null).toBe(
         keepDevice !== false
       );
+    }
+  );
+
+  it('forgets state left without a device record when there is no key choice', async () => {
+    const { userId, store, mls } = await fixture();
+    await store.deleteDevice(userId);
+    const invitations = invitationStore();
+    await invitations.rememberEmail(userId, {
+      projectId: 'proj_a',
+      invitationId: 'inv_a',
+      email: 'guest@example.com'
+    });
+    await invitations.beginRemovalCheck(userId, {
+      projectId: 'proj_a',
+      checkId: 'check_a',
+      startedAt: 1
+    });
+    const revokeSession = vi.fn(async () => {
+      expect(await mls.loadStateKey(userId)).toBeNull();
+    });
+    await signOutAfterSaving({
+      userId,
+      isCurrentSession: () => true,
+      savePending: async () => {},
+      revokeSession
+    });
+    expect(revokeSession).toHaveBeenCalledOnce();
+    expect(await invitations.emails(userId)).toEqual([]);
+    expect(await invitations.removalChecks(userId)).toHaveLength(1);
+  });
+
+  it('still signs out when state without a device record cannot be forgotten', async () => {
+    const { userId, store, mls } = await fixture();
+    await store.deleteDevice(userId);
+    vi.spyOn(mls, 'deleteAccount').mockRejectedValueOnce(
+      new Error('MLS state busy')
+    );
+    const revokeSession = vi.fn(async () => {});
+    await signOutAfterSaving({
+      userId,
+      isCurrentSession: () => true,
+      savePending: async () => {},
+      revokeSession
+    });
+    expect(revokeSession).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'forgets invited addresses only when keepDevice is %s',
+    async (keepDevice) => {
+      const { userId } = await fixture();
+      const invitations = invitationStore();
+      await invitations.rememberEmail(userId, {
+        projectId: 'proj_a',
+        invitationId: 'inv_a',
+        email: 'guest@example.com'
+      });
+      await signOutAfterSaving({
+        userId,
+        keepDevice,
+        isCurrentSession: () => true,
+        savePending: async () => {},
+        revokeSession: async () => {}
+      });
+      expect(await invitations.emails(userId)).toHaveLength(keepDevice ? 1 : 0);
     }
   );
 });

@@ -3137,7 +3137,28 @@ export async function openAccountKeyChain(
   }
 }
 
-/** Sign-out without keeping this device unlocked: its keys are deleted. */
+/**
+ * Forgets the account's MLS state (its state key and every sealed project
+ * session) and the addresses this browser invited, before the device keys
+ * they belong to: a failure keeps the device record, so the removal can be
+ * retried. Called under the device lock. The MLS store's account lock waits
+ * for project operations already running in any tab.
+ */
+async function forgetDeviceState(ctx: E2eeContext): Promise<void> {
+  const [{ indexedDbMlsSessionStore }, { invitationStore }] = await Promise.all(
+    [import('./mls/sessionStore'), import('./invitationStore')]
+  );
+  requireActiveKeyContext(ctx);
+  await indexedDbMlsSessionStore().deleteAccount(ctx.userId);
+  requireActiveKeyContext(ctx);
+  await invitationStore().forgetEmails(ctx.userId);
+  requireActiveKeyContext(ctx);
+}
+
+/**
+ * Removes this browser's device for the account: its keys, its MLS state
+ * and its journals. The projects saved on this device are not touched.
+ */
 export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
   lockAccount(ctx.userId);
   await ctx.store.withDeviceLock(ctx.userId, async () => {
@@ -3161,6 +3182,7 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
       .projectAuthorityStore()
       .deleteAccount(ctx.userId);
     requireActiveKeyContext(ctx);
+    await forgetDeviceState(ctx);
     // This device's PQ keys (ADR-024) go with the keys they belong to.
     await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
     requireActiveKeyContext(ctx);
@@ -3183,6 +3205,10 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
  * certifies are never removed here, and a Keychain that still holds the
  * certified PQ keys is never replaced at all (`checkPqDeviceKeys`).
  * Writes nothing to the server but withdrawing an open request.
+ *
+ * The old device's MLS sessions are kept here too: each project's is
+ * replaced only once the new device joins that project
+ * (`MlsProjectSessions`), so nothing is lost if it never does.
  */
 export async function replaceThisDevice(
   ctx: E2eeContext,
@@ -3437,7 +3463,9 @@ const markerOnlyInThisPage = () =>
  * lock every pin and marker writer takes (#2660), so no list is adopted and
  * no device set up between its check and its deletion. Under both, in this
  * order, so a failure at any step leaves the offer standing and the reset
- * retryable:
+ * retryable. The account's MLS state goes first, under the device lock
+ * alone: its deletion waits for running project operations, and one of
+ * those may be waiting for the trust lock to save a pin. Then, under both:
  *
  * 1. this device's open approval request is canceled, confirmed by the
  *    server (a failure keeps the request and its id on the device record);
@@ -3473,8 +3501,12 @@ export async function forgetEarlierAccountTrust(
   lockAccount(ctx.userId);
   // The device lock, then the trust lock: never the other way round, and
   // nothing under the trust lock asks for the device lock.
-  await ctx.store.withDeviceLock(ctx.userId, () =>
-    ctx.store.withTrustLock(ctx.userId, async () => {
+  await ctx.store.withDeviceLock(ctx.userId, async () => {
+    if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
+      throw markerOnlyInThisPage();
+    await unchanged();
+    await forgetDeviceState(ctx);
+    await ctx.store.withTrustLock(ctx.userId, async () => {
       if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
         throw markerOnlyInThisPage();
       await unchanged();
@@ -3506,8 +3538,8 @@ export async function forgetEarlierAccountTrust(
         if (offer.marker) markers.restoreIfAbsent(offer.marker);
         throw trustMoved();
       }
-    })
-  );
+    });
+  });
   requireActiveKeyContext(ctx);
   return loadEncryption(ctx);
 }

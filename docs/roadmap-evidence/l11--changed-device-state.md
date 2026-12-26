@@ -1,0 +1,5 @@
+---
+row: L11
+---
+
+Encryption state follows this browser's device record. A browser whose device id changed joins an encrypted project again and saves, where it used to be refused because the project's stored state belonged to its earlier device. Only an operation that makes the current device's own new leaf replaces that state, by compare-and-swap at the stored revision, so a join that fails leaves it as it was. Removing the device keys, resetting an earlier account's trust and signing out with no device record left also remove the account's group state and the invited addresses kept on the device; cancelled-invitation and removed-member records stay. Sign-out now says that projects saved on the device can still be opened after the keys are removed. Regression evidence: `apps/web/src/lib/e2ee/mls/projectSessionsRejoin.test.ts`, `test/e2ee-project-documents.test.ts`, `test/e2ee-account-keys.test.ts`, `apps/web/src/lib/e2ee/signOut.test.ts`, `apps/web/src/lib/e2ee/invitationStore.test.ts`.

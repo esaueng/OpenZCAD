@@ -13,8 +13,8 @@
  * A failed operation drops the in-memory session, which may be ahead of
  * what was stored, so the next one starts from storage. Key-session
  * teardown (sign-out, expiry, another account, a teardown in another tab)
- * frees every session, forgets the state keys and stops the Worker; an
- * operation in flight then fails instead of writing.
+ * frees every session and stops the Worker; an operation in flight then
+ * fails instead of writing.
  *
  * Only types come from `@openzcad/mls` here: the package itself loads with
  * the Worker (`loader.ts`).
@@ -188,11 +188,16 @@ async function materialOf(session: MlsSession): Promise<EpochMaterial> {
   };
 }
 
+/**
+ * Whether `ref.deviceId` is the device this browser holds for the account
+ * now, read from the device store at call time (one device per account).
+ */
+export type CurrentDeviceCheck = (ref: MlsProjectRef) => Promise<boolean>;
+
 const live = new Set<MlsProjectSessions>();
 
 export class MlsProjectSessions {
   private readonly sessions = new Map<string, Entry>();
-  private readonly stateKeys = new Map<string, CryptoKey>();
   private generation = 0;
   /**
    * Set only on the view `exclusive` hands its caller: the project whose
@@ -207,7 +212,13 @@ export class MlsProjectSessions {
 
   constructor(
     private readonly store: MlsSessionStore,
-    private readonly loader: MlsLoader
+    private readonly loader: MlsLoader,
+    /**
+     * Lets an operation that makes this device's own new leaf (`create` or
+     * `fresh`) replace the state a device id this browser no longer holds
+     * left behind (`supersededBy`). Without it such state is only refused.
+     */
+    private readonly isCurrentDevice?: CurrentDeviceCheck
   ) {
     live.add(this);
   }
@@ -743,8 +754,8 @@ export class MlsProjectSessions {
     return this.locked(ref, async () => {
       guard();
       signal?.throwIfAborted();
-      // Shares every field of this object (its session cache, state keys
-      // and teardown generation) through the prototype; only `holding`,
+      // Shares every field of this object (its session cache and teardown
+      // generation) through the prototype; only `holding`,
       // `inFlight` and `onIdle` are its own.
       const view = Object.create(this) as MlsProjectSessions;
       view.holding = id;
@@ -796,13 +807,12 @@ export class MlsProjectSessions {
     return this.sessions.size;
   }
 
-  /** Free every session, forget the state keys and stop the Worker. */
+  /** Free every session and stop the Worker. */
   clear(): void {
     this.generation++;
     for (const entry of this.sessions.values())
       void entry.session.free().catch(() => undefined);
     this.sessions.clear();
-    this.stateKeys.clear();
     this.loader.close();
   }
 
@@ -812,9 +822,12 @@ export class MlsProjectSessions {
     void entry?.session.free().catch(() => undefined);
   }
 
+  /**
+   * Read from the store every time, never kept: removing the device's keys
+   * deletes it (`deleteAccount`), in any tab, and a session sealed under a
+   * remembered copy could not be opened after a reload.
+   */
   private async stateKey(userId: string, create: boolean): Promise<CryptoKey> {
-    const cached = this.stateKeys.get(userId);
-    if (cached) return cached;
     let key = await this.store.loadStateKey(userId);
     if (!key && create) {
       key = await this.store.getOrCreateStateKey(
@@ -826,8 +839,31 @@ export class MlsProjectSessions {
       throw new Error(
         'This device’s encryption state key is missing; the project must be rejoined.'
       );
-    this.stateKeys.set(userId, key);
     return key;
+  }
+
+  /**
+   * Whether `stored` was left by a device this browser no longer holds, and
+   * `op` may put this device's first leaf in its place. A browser that is
+   * enrolled again after its removal, or that replaced a device which lost
+   * its keys, keeps its MLS database but has a new device id. Its old state
+   * can sign nothing any more, and until it is replaced it blocks the
+   * project (a rejoin, a KeyPackage or a new group).
+   *
+   * Only an operation that makes a leaf may replace it, and only for the
+   * device the store holds now: a stale tab still acting as the old device
+   * is refused. Nothing is deleted ahead of time. The old state stays until
+   * the new one is written over it, in one compare-and-swap, which for a
+   * rejoin is after the project's keys were read back from the account; a
+   * join that fails first leaves it as it was, to be tried again.
+   */
+  private async supersededBy(
+    ref: MlsProjectRef,
+    stored: StoredMlsSession,
+    op: Pick<Operation<unknown>, 'create' | 'fresh'>
+  ): Promise<boolean> {
+    if (stored.userId !== ref.userId || !(op.create ?? op.fresh)) return false;
+    return (await this.isCurrentDevice?.(ref)) === true;
   }
 
   /** Checks that this page's key session (and these sessions) still hold. */
@@ -890,20 +926,27 @@ export class MlsProjectSessions {
     guard();
     try {
       const mls = await this.loader.get();
-      const stored = await this.store.loadSession(ref.userId, ref.projectId);
+      const found = await this.store.loadSession(ref.userId, ref.projectId);
       guard();
-      if (stored && stored.deviceId !== ref.deviceId)
-        throw new Error(
-          'This project’s encryption state belongs to another device.'
-        );
+      const superseded = found !== null && found.deviceId !== ref.deviceId;
+      if (superseded) {
+        if (!(await this.supersededBy(ref, found, op)))
+          throw new Error(
+            'This project’s encryption state belongs to another device.'
+          );
+        guard();
+      }
+      // State of a device this browser replaced is no state of this one's;
+      // its revision still fences the write that takes its place.
+      const stored = superseded ? null : found;
       let entry = this.sessions.get(id);
-      if (op.fresh && entry) {
+      if ((op.fresh || superseded) && entry) {
         this.drop(id);
         entry = undefined;
       }
       if (
         entry &&
-        (entry.revision !== (stored?.revision ?? 0) ||
+        (entry.revision !== (found?.revision ?? 0) ||
           (stored !== null &&
             !sameBytes(entry.leafKey, stored.leaf.signatureKey)))
       ) {
@@ -921,7 +964,7 @@ export class MlsProjectSessions {
         leaf = opened.leaf;
         entry = {
           session: opened.session,
-          revision: stored?.revision ?? 0,
+          revision: found?.revision ?? 0,
           leafKey: new Uint8Array(opened.leaf.signatureKey)
         };
         this.sessions.set(id, entry);
@@ -1034,11 +1077,19 @@ function withOwnLeaf(
 
 let pageSessions: MlsProjectSessions | null = null;
 
+/** The device record's own word, read without its lock (a holder waits here). */
+const holdsDevice: CurrentDeviceCheck = async (ref) => {
+  const { deviceKeyStore } = await import('../keychainDeviceKeys');
+  const device = await deviceKeyStore().loadDevice(ref.userId);
+  return device?.deviceId === ref.deviceId;
+};
+
 /** The page's MLS sessions over IndexedDB and the real Worker. */
 export function mlsProjectSessions(): MlsProjectSessions {
   pageSessions ??= new MlsProjectSessions(
     indexedDbMlsSessionStore(),
-    mlsLoader()
+    mlsLoader(),
+    holdsDevice
   );
   return pageSessions;
 }

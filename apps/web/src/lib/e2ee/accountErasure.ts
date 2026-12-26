@@ -5,6 +5,7 @@ import { lockAccount } from './unlockedKeys';
 import { confirmKeySessionEnded } from './keySession';
 import { shareWorkStore } from './shareWorkStore';
 import { projectAuthorityStore } from './projectAuthorityStore';
+import { invitationStore } from './invitationStore';
 import { forgetShelfNames } from '../projectShelfNames';
 import { forgetAccountShelf } from '../sealedShelfCore';
 import { forgetShareLinkNames } from './sealedShareLinkNames';
@@ -59,6 +60,9 @@ export async function eraseAccountWithKeyCleanup<
           mlsStores.indexedDbMlsSessionStore().deleteAccount(userId),
           shareWorkStore().deleteAccount(userId),
           projectAuthorityStore().deleteAccount(userId),
+          // The invited addresses only: the marks of cancelled invitations
+          // and removed members stay, as the pins above do.
+          invitationStore().forgetEmails(userId),
           // The erased account's device keys open nothing any more. On
           // desktop the Keychain keys go before the record, so a refused
           // native removal keeps the record and its key id. User ids are

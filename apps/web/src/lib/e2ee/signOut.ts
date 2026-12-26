@@ -6,6 +6,7 @@ import { createE2eeApi } from './e2eeApi';
 import { confirmApprovalCancellation } from './approvalCancellation';
 import { shareWorkStore } from './shareWorkStore';
 import { projectAuthorityStore } from './projectAuthorityStore';
+import { invitationStore } from './invitationStore';
 import { forgetShelfNames } from '../projectShelfNames';
 import { forgetShareLinkNames } from './sealedShareLinkNames';
 import { forgetAccountShelf } from '../sealedShelfCore';
@@ -68,9 +69,38 @@ async function clearDeviceUnderLock(
     requireCurrentSession();
     await projectAuthorityStore().deleteAccount(userId);
     requireCurrentSession();
+    await invitationStore().forgetEmails(userId);
+    requireCurrentSession();
     await mlsStores.indexedDbMlsSessionStore().deleteAccount(userId);
     requireCurrentSession();
     await store.deleteDevice(userId);
+  }
+}
+
+/**
+ * MLS state left for an account this browser holds no device for (its keys
+ * were removed before that also removed the state). Sign-out asks nothing
+ * then, since there is no device to keep, so the leftovers go with it. A
+ * device record found under the lock (another tab enrolled one) keeps
+ * everything. Best effort: nobody chose a removal that has to be retried,
+ * and a failure must not keep the user signed in.
+ */
+async function clearStateWithoutDevice(
+  userId: string,
+  requireCurrentSession: () => void
+): Promise<void> {
+  const store = deviceKeyStore();
+  try {
+    await store.withDeviceLock(userId, async () => {
+      requireCurrentSession();
+      if (await store.loadDevice(userId)) return;
+      requireCurrentSession();
+      await mlsStores.indexedDbMlsSessionStore().deleteAccount(userId);
+      requireCurrentSession();
+      await invitationStore().forgetEmails(userId);
+    });
+  } catch {
+    // Tried again at the next sign-out, or by the next enrollment's joins.
   }
 }
 
@@ -109,6 +139,8 @@ export async function signOutAfterSaving(input: {
         finishKeySessionTeardown(teardown.operation, true);
       });
     } else {
+      if (input.userId)
+        await clearStateWithoutDevice(input.userId, requireCurrentSession);
       requireCurrentSession();
       await input.revokeSession();
       if (input.userId) {

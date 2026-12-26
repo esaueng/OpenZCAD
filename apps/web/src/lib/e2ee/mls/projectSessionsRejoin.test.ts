@@ -155,6 +155,59 @@ describe('MLS project sessions: rejoin and previews', () => {
     );
   });
 
+  it('replaces state of a device this browser no longer holds only with a new leaf', async () => {
+    const { projectId, laptop, phone } = refs();
+    const store = memoryMlsSessionStore();
+    const old = tab(store);
+    await old.createGroup(laptop, device(alice, 'alice_laptop'), {
+      lists: [alice.list],
+      certifications: []
+    });
+    const before = await store.loadSession(alice.userId, projectId);
+    let held = 'alice_laptop';
+    const next = new MlsProjectSessions(
+      store,
+      createMlsLoader(async () => inProcessMls()),
+      async (ref) => ref.deviceId === held
+    );
+    const keyPackage = () =>
+      next.keyPackage(phone, device(alice, 'alice_phone'), 0);
+    const refused = 'belongs to another device';
+    // Not this browser's device: a stale tab.
+    await expect(keyPackage()).rejects.toThrow(refused);
+    held = 'alice_phone';
+    // Nothing but a new leaf ever takes its place.
+    await expect(next.status(phone)).rejects.toThrow(refused);
+    await expect(next.projectKey(phone)).rejects.toThrow(refused);
+    await expect(next.discardSession(phone)).rejects.toThrow(refused);
+    expect(await store.loadSession(alice.userId, projectId)).toEqual(before);
+
+    await keyPackage();
+    const after = (await store.loadSession(alice.userId, projectId))!;
+    expect(after.deviceId).toBe('alice_phone');
+    expect(after.revision).toBe(before!.revision + 1);
+    expect((await next.status(phone)).inGroup).toBe(false);
+    // The old device's page cannot take it back.
+    await expect(old.status(laptop)).rejects.toThrow(refused);
+  });
+
+  it('seals under a key a reload can read after the account state was removed', async () => {
+    const { laptop } = refs();
+    const store = memoryMlsSessionStore();
+    const page = tab(store);
+    const create = () =>
+      page.createGroup(laptop, device(alice, 'alice_laptop'), {
+        lists: [alice.list],
+        certifications: []
+      });
+    await create();
+    // The device keys were removed, here or in another tab, and a device
+    // enrolled again without the page reloading.
+    await store.deleteAccount(alice.userId);
+    await create();
+    expect((await tab(store).status(laptop)).inGroup).toBe(true);
+  });
+
   it('replaces a leaf this same device left behind when it lost its state', async () => {
     const { laptop, phone } = refs();
     const lost = tab();
