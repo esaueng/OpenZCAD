@@ -243,6 +243,8 @@ const PROOF_STORES = [
  * The atomic, device-wide proof and deletion. Returns the checksums it
  * released: nothing names them, and any bytes stored under them are gone. A
  * document that cannot be read fails the whole proof and deletes nothing.
+ * Their release records stay: {@link finishRelease} drops them once the
+ * translations, in a database of their own, are gone too.
  */
 function release(
   checksums: readonly string[],
@@ -281,9 +283,9 @@ function release(
       );
 
     for (const checksum of checksums) {
-      // Named by a project again, or gone: either way, no longer due. Held
-      // only by a claim, it stays due until the claim lets go.
-      if (!claimed.has(checksum))
+      // Named by a project again: no longer due. Held only by a claim, it
+      // stays due until the claim lets go.
+      if (!claimed.has(checksum) && !released.has(checksum))
         await settled(claims.delete(releaseKey(checksum)));
     }
     for (const checksum of released) {
@@ -388,27 +390,52 @@ function readClaimStore(): Promise<ClaimStoreRecord[]> {
   );
 }
 
-/** Drops the translated copies of sources that were released. */
-async function forgetTranslations(
-  released: ReadonlySet<string>
+/**
+ * Drops the translated copies of the sources in `records` that were
+ * released, then the records. In that order: a page closed in between leaves
+ * a record, and the next pass proves the source unneeded again before it
+ * comes back here. One marked again since is another deletion's, and stays.
+ * A source stored again since keeps the translation it may be using.
+ */
+async function finishRelease(
+  released: ReadonlySet<string>,
+  records: readonly ReleaseRecord[]
 ): Promise<void> {
-  if (released.size === 0) return;
+  const done = records.filter((record) => released.has(record.releases));
+  if (done.length === 0) return;
   const { forgetStepTranslations } = await import('./stepTranslationStore');
-  await forgetStepTranslations(released);
+  const gone = new Set(released);
+  await scopedTransaction(
+    [BLOB_STORE],
+    async (store) => {
+      for (const checksum of released)
+        if (await settled(store(BLOB_STORE).count(checksum)))
+          gone.delete(checksum);
+    },
+    'readonly'
+  );
+  await forgetStepTranslations(gone);
+  await scopedTransaction([CLAIM_STORE], async (store) => {
+    for (const { claimKey, since } of done) {
+      const current = (await settled(store(CLAIM_STORE).get(claimKey))) as
+        ReleaseRecord | undefined;
+      if (current?.since === since)
+        await settled(store(CLAIM_STORE).delete(claimKey));
+    }
+  });
 }
 
 async function releaseMarked(now: number): Promise<void> {
   const records = await readClaimStore();
-  const due = records.flatMap((record) =>
-    'releases' in record && record.due ? [record.releases] : []
+  const due = records.filter(
+    (record): record is ReleaseRecord => 'releases' in record && record.due
   );
   if (due.length > 0) {
-    const released = await release(due, {
-      ownClaimId: null,
-      now,
-      views: await openViews()
-    });
-    await forgetTranslations(released).catch(() => undefined);
+    const released = await release(
+      due.map((record) => record.releases),
+      { ownClaimId: null, now, views: await openViews() }
+    );
+    await finishRelease(released, due).catch(() => undefined);
   }
   const deleted = records.flatMap((record) =>
     'deletedProjectId' in record ? [record.deletedProjectId] : []
@@ -524,11 +551,12 @@ async function sweep(now: number): Promise<void> {
   // In use again: its wait starts over if it is ever let go.
   const reused = noted.filter((record) => !orphans.has(record.releases));
   const waiting = new Set<string>();
-  const due: string[] = [];
-  for (const { releases, since } of noted) {
-    if (!orphans.has(releases)) continue;
-    waiting.add(releases);
-    if (now - Date.parse(since) >= ORPHAN_SOURCE_GRACE_MS) due.push(releases);
+  const due: ReleaseRecord[] = [];
+  for (const record of noted) {
+    if (!orphans.has(record.releases)) continue;
+    waiting.add(record.releases);
+    if (now - Date.parse(record.since) >= ORPHAN_SOURCE_GRACE_MS)
+      due.push(record);
   }
   const found = [...orphans].filter((checksum) => !waiting.has(checksum));
   await scopedTransaction([CLAIM_STORE], async (store) => {
@@ -537,7 +565,9 @@ async function sweep(now: number): Promise<void> {
       store(CLAIM_STORE).put(releaseRecord(checksum, false, now));
   });
   const batch = due.slice(0, MAX_SOURCES_PER_SWEEP);
-  if (batch.length > 0) await forgetTranslations(await release(batch, scope));
+  if (batch.length === 0) return;
+  const checksums = batch.map((record) => record.releases);
+  await finishRelease(await release(checksums, scope), batch);
 }
 
 /**

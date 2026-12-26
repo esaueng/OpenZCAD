@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { Blob as NodeBlob } from 'node:buffer';
 import { IDBFactory } from 'fake-indexeddb';
 import {
   addReferenceImage,
@@ -36,7 +37,13 @@ import {
   settled
 } from './localProjectStore';
 import { rekeyLocalProject } from './projectIdentityTransfer';
-import { SOURCE_VIEW_LOCK_PREFIX } from './sourceBlobClaims';
+import {
+  importSourceChecksums,
+  SOURCE_VIEW_LOCK_PREFIX
+} from './sourceBlobClaims';
+import { holdCopySources } from './copySourceHold';
+import { localConflictCopy } from './conflictLocalCopy';
+import { saveShareLinkCopy } from './shareLinkCopy';
 import {
   MAX_SOURCES_PER_SWEEP,
   ORPHAN_SOURCE_GRACE_MS,
@@ -108,9 +115,9 @@ function saveState(projectId: string, document: ProjectDocument) {
   );
 }
 
-function claimKeys(): Promise<IDBValidKey[]> {
+function claimKeys(): Promise<string[]> {
   return scopedTransaction('readonly', [CLAIMS], (store) =>
-    settled(store(CLAIMS).getAllKeys())
+    settled(store(CLAIMS).getAllKeys() as IDBRequest<string[]>)
   );
 }
 
@@ -144,8 +151,34 @@ function stubLocks(held: string[] = []): void {
   );
 }
 
+/** Web Locks that are held until the request's callback settles. */
+function stubHeldLocks(): Set<string> {
+  const held = new Set<string>();
+  vi.stubGlobal(
+    'navigator',
+    Object.create(navigator, {
+      locks: {
+        value: {
+          query: async () => ({ held: [...held].map((name) => ({ name })) }),
+          request: async (name: string, ...rest: unknown[]) => {
+            const action = rest.at(-1) as (lock: unknown) => Promise<unknown>;
+            held.add(name);
+            try {
+              return await action({ name });
+            } finally {
+              held.delete(name);
+            }
+          }
+        }
+      }
+    }) as Navigator
+  );
+  return held;
+}
+
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
+  vi.stubGlobal('Blob', NodeBlob);
 });
 
 afterEach(async () => {
@@ -357,6 +390,198 @@ describe('deleting a project for good', () => {
   });
 });
 
+describe('an attempt still being recorded when its project goes', () => {
+  const attempt = (name: string) => ({ name }) as DirectEditFixture;
+  const recorded = async () =>
+    (await listInteractionDiagnostics()).map((entry) => entry.fixture.name);
+
+  it('is not stored, under the ID it has or one it had', async () => {
+    const device = blank('device-id');
+    await saveLocalProject(device);
+    await rekeyLocalProject(device, 'account-id');
+    await destroy('account-id');
+    // The marks that drove the clearing are used up.
+    expect(
+      (await claimKeys()).filter((key) => key.startsWith('deleted:'))
+    ).toEqual([]);
+
+    expect(
+      await recordInteractionDiagnostic(
+        attempt('late'),
+        undefined,
+        'account-id'
+      )
+    ).toBe(false);
+    expect(
+      await recordInteractionDiagnostic(
+        attempt('later'),
+        undefined,
+        'device-id'
+      )
+    ).toBe(false);
+    expect(
+      await recordInteractionDiagnostic(attempt('other'), undefined, 'proj-b')
+    ).toBe(true);
+    expect(await recorded()).toEqual(['other']);
+  });
+
+  it('is not stored when the deletion runs in the middle of the write', async () => {
+    await saveLocalProject(blank('proj-a'));
+    const writes = Array.from({ length: 12 }, (_, index) =>
+      recordInteractionDiagnostic(attempt(`${index}`), undefined, 'proj-a')
+    );
+    await destroy('proj-a');
+    await Promise.all(writes);
+    expect(await recorded()).toEqual([]);
+  });
+
+  it('is stored again for a project this device has again', async () => {
+    await saveLocalProject(blank('proj-a'));
+    await destroy('proj-a');
+    await saveLocalProject(blank('proj-a'));
+    expect(
+      await recordInteractionDiagnostic(attempt('back'), undefined, 'proj-a')
+    ).toBe(true);
+    // Deleted for good between the look at the project and the write.
+    const store = await import('./localProjectStore');
+    const look = store.scopedTransaction;
+    const looking = vi
+      .spyOn(store, 'scopedTransaction')
+      .mockImplementationOnce(async (mode, names, action) => {
+        const stored = await look(mode, names, action);
+        await destroy('proj-a');
+        return stored;
+      });
+    expect(
+      await recordInteractionDiagnostic(attempt('late'), undefined, 'proj-a')
+    ).toBe(false);
+    expect(looking).toHaveBeenCalled();
+    looking.mockRestore();
+    expect(await recorded()).toEqual([]);
+  });
+});
+
+describe('a release interrupted before the translations go', () => {
+  const translate = (checksumSha256: string) =>
+    createStepTranslationStore({ identity: 'build' }).save(
+      { checksumSha256, logicalBytes: 1, reader: 'flat' },
+      { document: bytesOf('arena'), report: '{}' }
+    );
+  const releases = async () =>
+    (await claimKeys()).filter((key) => key.startsWith('release:'));
+
+  /** Deletes `proj-a` while the translation database cannot be written. */
+  async function interrupted(ref: ImportedSourceReference): Promise<void> {
+    const translations = await import('./stepTranslationStore');
+    const failing = vi
+      .spyOn(translations, 'forgetStepTranslations')
+      .mockRejectedValue(new Error('page closed'));
+    await saveLocalProject(importing('proj-a', ref));
+    await translate(ref.checksumSha256);
+    await destroy('proj-a');
+    expect(failing).toHaveBeenCalled();
+    failing.mockRestore();
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+    expect(await listStepTranslations()).toHaveLength(1);
+    expect(await releases()).toHaveLength(1);
+  }
+
+  it('is finished by the next pass, not after a week', async () => {
+    await interrupted(await putSourceBlob(bytesOf('closed too soon')));
+    await sweepOrphanedSources();
+    expect(await listStepTranslations()).toEqual([]);
+    expect(await releases()).toEqual([]);
+  });
+
+  it('leaves a source used again since, and its translation', async () => {
+    const ref = await putSourceBlob(bytesOf('imported again'));
+    await interrupted(ref);
+    await putSourceBlob(bytesOf('imported again'));
+    await saveLocalProject(importing('proj-b', ref));
+    await sweepOrphanedSources();
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+    expect(await listStepTranslations()).toHaveLength(1);
+    expect(await releases()).toEqual([]);
+  });
+});
+
+describe('copying a project another tab is deleting', () => {
+  it.each(['import', 'picture'] as const)(
+    'keeps the %s until the copy is saved, then no longer',
+    async (kind) => {
+      const ref = await putSourceBlob(bytesOf(`copied ${kind}`));
+      const project = kind === 'import' ? importing : picturing;
+      const original = project('proj-a', ref);
+      await saveLocalProject(original);
+
+      const sources = holdCopySources();
+      await sources.cache(original);
+      await destroy('proj-a');
+      expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+      await saveLocalProject(project('proj-copy', ref));
+      await sources.release();
+      await sweepOrphanedSources();
+      expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+
+      await destroy('proj-copy');
+      expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+      expect(await claimKeys()).toEqual(['source-sweep']);
+    }
+  );
+
+  it('is refused when the original went before it was checked', async () => {
+    const ref = await putSourceBlob(bytesOf('gone first'));
+    const original = importing('proj-a', ref);
+    await saveLocalProject(original);
+    await destroy('proj-a');
+    const sources = holdCopySources();
+    await expect(sources.cache(original)).rejects.toThrow();
+    await sources.release();
+  });
+
+  it('lets go a day after a tab that closed mid-copy', async () => {
+    const ref = await putSourceBlob(bytesOf('abandoned'));
+    const original = importing('proj-a', ref);
+    await saveLocalProject(original);
+    await holdCopySources().cache(original);
+    await destroy('proj-a');
+    await sweepOrphanedSources(Date.now() + 25 * HOUR);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+  });
+
+  it('holds a kept-both copy until its caller saves it, or deletes it', async () => {
+    const ref = await putSourceBlob(bytesOf('conflicted'));
+    const original = importing('proj-a', ref);
+    await saveLocalProject(original);
+    const copy = await localConflictCopy(original, [], toUserId('user-1'));
+    await destroy('proj-a');
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+    await saveLocalProject(copy);
+    await destroy(copy.projectId);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+  });
+
+  it('holds a share link copy through its save', async () => {
+    const ref = await putSourceBlob(bytesOf('shared'));
+    const original = importing('proj-a', ref);
+    await saveLocalProject(original);
+    const copy = await saveShareLinkCopy(
+      original,
+      'Mine',
+      toUserId('user-1'),
+      async (document) => {
+        await destroy('proj-a');
+        expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+        await saveLocalProject(document);
+      }
+    );
+    await sweepOrphanedSources();
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+    await destroy(copy.projectId);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+  });
+});
+
 describe('sweeping what nothing names', () => {
   const start = Date.now();
 
@@ -465,6 +690,34 @@ describe('sources a shared link brought', () => {
     await sweepOrphanedSources(now + 32 * 24 * HOUR);
     expect(await hasSourceBlob(checksum)).toBe(false);
     expect(await claimKeys()).toEqual(['source-sweep']);
+  });
+
+  it('go the day after the workspace leaves the link, page still open', async () => {
+    const held = stubHeldLocks();
+    const views = () =>
+      [...held].filter((name) => name.startsWith(SOURCE_VIEW_LOCK_PREFIX))
+        .length;
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const leaveFirst = await holdSharedSources(shared);
+    await putSourceBlob(source);
+    const other = importing(
+      'proj-other',
+      await putSourceBlob(bytesOf('another link'))
+    );
+    const leaveOther = await holdSharedSources(other);
+    expect(views()).toBe(2);
+
+    leaveFirst();
+    await vi.waitFor(() => expect(views()).toBe(1));
+    const now = Date.now();
+    await sweepOrphanedSources(now + 25 * HOUR);
+    expect(await hasSourceBlob(checksum)).toBe(false);
+    // The link opened in its place is still on screen.
+    await sweepOrphanedSources(now + 30 * 24 * HOUR);
+    const [ref] = importSourceChecksums(other);
+    expect(await hasSourceBlob(ref!)).toBe(true);
+    leaveOther();
+    await vi.waitFor(() => expect(views()).toBe(0));
   });
 
   it('stay for a copy the visitor saved', async () => {

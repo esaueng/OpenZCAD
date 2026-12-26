@@ -8,6 +8,7 @@ import {
   MAX_PROJECT_NAME_LENGTH
 } from '@openzcad/shared';
 import { carryEncryptionRequirement } from './api';
+import { holdCopySources } from './copySourceHold';
 import { saveLocalProject } from './localProjectStore';
 
 /**
@@ -58,6 +59,13 @@ export async function saveShareLinkCopy(
   carryEncryptionRequirement(source.projectId, copy.projectId, {
     account: false
   });
-  await save(copy);
+  // The link's own hold ends when its session does, which can be mid-save.
+  const sources = holdCopySources(copy.projectId);
+  try {
+    await sources.claim(copy);
+    await save(copy);
+  } finally {
+    await sources.release();
+  }
   return copy;
 }

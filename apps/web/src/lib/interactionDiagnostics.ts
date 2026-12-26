@@ -31,8 +31,15 @@ export const INTERACTION_DIAGNOSTICS_MAX_ENTRIES = 40;
 export const INTERACTION_DIAGNOSTICS_MAX_BYTES = 8 * 1024 * 1024;
 
 const DATABASE_NAME = 'openzcad-interaction-diagnostics';
-const DATABASE_VERSION = 1;
+/** 2 added {@link DELETION_STORE}. */
+const DATABASE_VERSION = 2;
 const ENTRY_STORE = 'entries';
+/**
+ * Projects deleted for good, kept so that an attempt still being recorded, or
+ * one made in a tab that has the project open, is not stored after the
+ * deletion cleared the rest. IDs only, and never exported.
+ */
+const DELETION_STORE = 'deletedProjects';
 
 /** A topology pick as the gesture saw it, before the fixture resolves it. */
 export interface InteractionDiagnosticPick {
@@ -100,6 +107,12 @@ interface StoredEntry {
   projectId?: string;
   fixture: DirectEditFixture;
   bytes: number;
+}
+
+interface DeletionRecord {
+  projectId: string;
+  /** New at each deletion, so a write can tell one that ran meanwhile. */
+  deletion: string;
 }
 
 const ORIGIN_UNKNOWN: Vector3 = { x: 0, y: 0, z: 0 };
@@ -329,6 +342,8 @@ function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
           autoIncrement: true
         });
       }
+      if (!database.objectStoreNames.contains(DELETION_STORE))
+        database.createObjectStore(DELETION_STORE, { keyPath: 'projectId' });
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => request.result.close();
@@ -342,10 +357,13 @@ function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
 function withStore<T>(
   factory: IDBFactory,
   mode: IDBTransactionMode,
-  action: (store: IDBObjectStore) => Promise<T>
+  action: (store: IDBObjectStore, deletions: IDBObjectStore) => Promise<T>
 ): Promise<T> {
   return openDatabase(factory).then(async (database) => {
-    const transaction = database.transaction(ENTRY_STORE, mode);
+    const transaction = database.transaction(
+      [ENTRY_STORE, DELETION_STORE],
+      mode
+    );
     const committed = new Promise<void>((resolve, reject) => {
       transaction.oncomplete = () => resolve();
       const fail = () =>
@@ -357,7 +375,10 @@ function withStore<T>(
     });
     committed.catch(() => undefined);
     try {
-      const value = await action(transaction.objectStore(ENTRY_STORE));
+      const value = await action(
+        transaction.objectStore(ENTRY_STORE),
+        transaction.objectStore(DELETION_STORE)
+      );
       await committed;
       return value;
     } catch (error) {
@@ -420,10 +441,39 @@ async function evictOverflow(store: IDBObjectStore): Promise<void> {
   }
 }
 
+function readDeletion(
+  deletions: IDBObjectStore,
+  projectId: string
+): Promise<DeletionRecord | undefined> {
+  return settled(
+    deletions.get(projectId) as IDBRequest<DeletionRecord | undefined>
+  );
+}
+
+/** Whether this device stores the project (again). */
+async function projectIsStored(projectId: string): Promise<boolean> {
+  const [{ scopedTransaction }, { LOCAL_PROJECT_DOCUMENT_STORE }] =
+    await Promise.all([
+      import('./localProjectStore'),
+      import('./localProjectSchema')
+    ]);
+  return scopedTransaction(
+    'readonly',
+    [LOCAL_PROJECT_DOCUMENT_STORE],
+    async (store) =>
+      (await settled(store(LOCAL_PROJECT_DOCUMENT_STORE).count(projectId))) > 0
+  );
+}
+
 /**
  * Appends one capture, then evicts the oldest entries until the log is within
  * both bounds. Resolves false rather than rejecting: diagnostics storage is
  * never allowed to surface as a failure of the interaction it recorded.
+ *
+ * False too for a project deleted for good. The project lives in another
+ * database, so its deletion is read before the project is looked for and
+ * again in the transaction that writes: a deletion in between changes the
+ * record, and one that has yet to clear this log clears the entry as well.
  */
 export async function recordInteractionDiagnostic(
   fixture: DirectEditFixture,
@@ -436,13 +486,23 @@ export async function recordInteractionDiagnostic(
   }
   try {
     const bytes = fixtureBytes(fixture);
-    await withStore(resolved, 'readwrite', async (store) => {
+    const known = projectId
+      ? await withStore(resolved, 'readonly', (_, deletions) =>
+          readDeletion(deletions, projectId)
+        )
+      : undefined;
+    if (known && !(await projectIsStored(known.projectId))) return false;
+    return await withStore(resolved, 'readwrite', async (store, deletions) => {
+      if (projectId) {
+        const latest = await readDeletion(deletions, projectId);
+        if (latest?.deletion !== known?.deletion) return false;
+      }
       await settled(
         store.add({ fixture, bytes, ...(projectId ? { projectId } : {}) })
       );
       await evictOverflow(store);
+      return true;
     });
-    return true;
   } catch {
     return false;
   }
@@ -473,7 +533,8 @@ export async function listInteractionDiagnostics(
 /**
  * Deletes the attempts recorded in projects that were deleted. An entry that
  * does not say which project it came from may hold one of their models, so it
- * goes too; the log is disposable. False when the store could not be reached.
+ * goes too; the log is disposable. One still being recorded is refused from
+ * here on. False when the store could not be reached.
  */
 export async function forgetProjectInteractionDiagnostics(
   projectIds: ReadonlySet<string>,
@@ -482,10 +543,17 @@ export async function forgetProjectInteractionDiagnostics(
   const resolved = resolveFactory(factory);
   if (!resolved) return false;
   try {
-    await withStore(resolved, 'readwrite', async (store) => {
+    await withStore(resolved, 'readwrite', async (store, deletions) => {
       for (const { entryId, projectId } of await readEntries(store))
         if (projectId === undefined || projectIds.has(projectId))
           await settled(store.delete(entryId));
+      for (const projectId of projectIds)
+        await settled(
+          deletions.put({
+            projectId,
+            deletion: crypto.randomUUID()
+          } satisfies DeletionRecord)
+        );
     });
     return true;
   } catch {

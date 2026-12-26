@@ -5,9 +5,10 @@
  * encrypted link, into this device's blob store, where the geometry workers
  * read them. No document here names them, so without a claim the deletion of
  * another project using the same file could take them from under the page,
- * and without an end they would stay after it closes. Each page therefore
- * claims what it shows and holds a Web Lock for its own lifetime; once the
- * lock is gone and the claim is a day old, a sweep (`sourceBlobCleanup.ts`)
+ * and without an end they would stay after it closes. Each opened link
+ * therefore claims what it shows and holds a Web Lock until the workspace
+ * leaves it or the page closes; once the lock is gone and the claim is a day
+ * old, a sweep (`sourceBlobCleanup.ts`)
  * deletes the files only the link brought here. A copy the visitor made
  * names its sources like any project and keeps them.
  */
@@ -23,35 +24,34 @@ import {
   type SourceBlobClaim
 } from './sourceBlobClaims';
 
-let pageView: string | undefined;
-
-/** This page's claim id; the lock is let go by the browser with the page. */
-function viewClaimId(): string {
-  if (pageView) return pageView;
-  const claimId = `view:${crypto.randomUUID()}`;
-  pageView = claimId;
+/** A view's lock, held until it is let go or the browser drops it with the page. */
+function holdView(claimId: string): () => void {
+  let release = () => {};
+  const closed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   void locks
-    ?.request(
-      `${SOURCE_VIEW_LOCK_PREFIX}${claimId}`,
-      () => new Promise<never>(() => undefined)
-    )
+    ?.request(`${SOURCE_VIEW_LOCK_PREFIX}${claimId}`, () => closed)
     .catch(() => undefined);
-  return claimId;
+  return release;
 }
 
 /**
  * Claims every source `document` names, before the caller looks for or
  * fetches any of them. Never rejects: storage that cannot take a claim does
- * not stop a link from opening.
+ * not stop a link from opening. Resolves what ends the hold: call it when the
+ * link failed to open or the workspace leaves it.
  */
 export async function holdSharedSources(
   document: ProjectDocument
-): Promise<void> {
+): Promise<() => void> {
+  let release = () => {};
   try {
     const checksums = importSourceChecksums(document);
-    if (checksums.size === 0) return;
-    const claimId = viewClaimId();
+    if (checksums.size === 0) return release;
+    const claimId = `view:${crypto.randomUUID()}`;
+    release = holdView(claimId);
     const createdAt = new Date().toISOString();
     await scopedTransaction(
       'readwrite',
@@ -60,8 +60,6 @@ export async function holdSharedSources(
         const claims = store(LOCAL_PROJECT_CLAIM_STORE);
         for (const checksumSha256 of checksums) {
           const claimKey = `${checksumSha256}:${claimId}`;
-          const earlier = (await settled(claims.get(claimKey))) as
-            SourceBlobClaim | undefined;
           // What a closed link brought, still waiting to be swept, stays
           // this one's to bring: nothing but a link ever needed it.
           const due = (await settled(
@@ -76,9 +74,7 @@ export async function holdSharedSources(
             claimId,
             createdAt,
             view: true,
-            ...(earlier?.fetched || due?.due || here === 0
-              ? { fetched: true }
-              : {})
+            ...(due?.due || here === 0 ? { fetched: true } : {})
           } satisfies SourceBlobClaim & { claimKey: string });
         }
       }
@@ -90,4 +86,5 @@ export async function holdSharedSources(
   void import('./sourceBlobCleanup')
     .then((cleanup) => cleanup.sweepOrphanedSources())
     .catch(() => undefined);
+  return release;
 }

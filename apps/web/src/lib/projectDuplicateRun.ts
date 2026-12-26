@@ -30,16 +30,17 @@ import {
   loadSourceBlob,
   restoreDuplicateDerivedProjection,
   saveLocalProject,
-  saveLocalProjectOrganization,
-  sha256Hex
+  saveLocalProjectOrganization
 } from './localProjectStore';
 import { withSavedVersion } from './projectShelf';
-import { cacheCopyPictures } from './sourceBlobClaims';
+import type { CopySourceHold } from './copySourceHold';
 
 /** What an account copy needs from the workspace that started it. */
 export interface AccountDuplicateHost {
   /** The names on the shelf, so the copy's name is not one of them. */
   readonly projectNames: readonly string[];
+  /** Holds the copy's sources; the workspace lets go when the copy is done. */
+  readonly sources: Pick<CopySourceHold, 'cachePictures'>;
   /** One exact rebuild, for a copy whose derived state was not cached. */
   syncOnce(document: ProjectDocument): Promise<ProjectDocument['derived']>;
   /** Resolves the sentence to add when the readings were not copied. */
@@ -135,7 +136,7 @@ export async function duplicateInAccount(
           loadRevision: api.recoverRevision
         }
       : api,
-    (document) => cacheCopyPictures(document, loadSourceBlob, sha256Hex)
+    (document) => host.sources.cachePictures(document)
   );
   if (!request) {
     // The account no longer stores that save state; this device may.

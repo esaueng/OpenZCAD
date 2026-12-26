@@ -20,6 +20,7 @@ const { duplicateInAccount } = await import('./projectDuplicateRun');
 function host() {
   return {
     projectNames: ['Bracket'],
+    sources: { cachePictures: vi.fn(async () => undefined) },
     syncOnce: vi.fn(),
     copyDuplicateMeasurements: vi.fn(),
     copyDuplicateSaveStates: vi.fn(),
