@@ -1788,34 +1788,70 @@ describe('assistant authorization and funding at dispatch', () => {
     ).toEqual({ credits_used: 0, cost_microusd: 0 });
   });
 
-  it('does not recreate usage when admission resumes after profile deletion', async () => {
-    const route = setup(ZDR_VARS);
-    const paused = pausingAt(route.env.DB, 'INSERT INTO ai_credit_usage');
-    const pending = propose({ ...route.env, DB: paused.db });
-    await paused.paused;
-    try {
-      const deleted = await call(route.env, '/api/account/delete-data', {
-        method: 'POST',
-        body: { scope: 'profile', confirmation: EMAIL }
-      });
-      expect(deleted.status, await deleted.clone().text()).toBe(200);
-    } finally {
-      paused.release();
+  it.each([
+    ['profile', 'admission'],
+    ['all', 'admission'],
+    ['profile', 'status'],
+    ['all', 'status']
+  ] as const)(
+    'does not restore erased usage when delayed %s %s resumes',
+    async (scope, flow) => {
+      const route = setup(ZDR_VARS);
+      const env = {
+        ...route.env,
+        PROJECT_STORAGE: emptyBucket,
+        PROJECT_ROOM: idleRooms
+      };
+      sqlite!
+        .prepare(
+          `INSERT INTO ai_credit_usage (user_id, period, credits_used, cost_microusd)
+      VALUES (?, ?, 5, 100000)`
+        )
+        .run(USER, new Date().toISOString().slice(0, 7));
+      const paused = pausingAt(env.DB, 'INSERT INTO ai_credit_usage');
+      const pending =
+        flow === 'admission'
+          ? propose({ ...env, DB: paused.db })
+          : call({ ...env, DB: paused.db }, '/api/assistant/status');
+      await paused.paused;
+      let marker: unknown;
+      const markerId: unknown = expect.stringMatching(/^budget-v1:/);
+      try {
+        const deleted = await call(env, '/api/account/delete-data', {
+          method: 'POST',
+          body: { scope, confirmation: EMAIL }
+        });
+        expect(deleted.status, await deleted.clone().text()).toBe(200);
+        marker = sqlite!.prepare('SELECT * FROM ai_credit_usage').all();
+        expect(marker).toEqual([
+          expect.objectContaining({
+            user_id: markerId,
+            credits_used: 5,
+            cost_microusd: 100000
+          })
+        ]);
+        // A later sign-in must not revive the old request's authority.
+        signInAgain('returning-session');
+      } finally {
+        paused.release();
+      }
+      const response = await pending;
+      if (flow === 'admission') expect(response.status).toBe(401);
+      expect(route.sent).toHaveLength(0);
+      expect(sqlite!.prepare('SELECT * FROM ai_credit_usage').all()).toEqual(
+        marker
+      );
+      for (const table of [
+        'ai_credit_requests',
+        'ai_rate_limits',
+        'ai_concurrency_leases'
+      ]) {
+        expect(
+          sqlite!.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()
+        ).toEqual({ n: 0 });
+      }
     }
-    const response = await pending;
-    expect(response.ok).toBe(false);
-    expect(route.sent).toHaveLength(0);
-    for (const table of [
-      'ai_credit_usage',
-      'ai_credit_requests',
-      'ai_rate_limits',
-      'ai_concurrency_leases'
-    ]) {
-      expect(
-        sqlite!.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()
-      ).toEqual({ n: 0 });
-    }
-  });
+  );
 
   it.each(['ai_credit_usage', 'ai_credit_requests'])(
     'marks the hosted ledger unready and refuses funding if %s disappears',

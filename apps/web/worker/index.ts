@@ -2,6 +2,7 @@
 
 import {
   ensureDevelopmentUser,
+  liveCredentialSql,
   releaseDevelopmentE2eeWrite
 } from './e2eeWriteAuthorization';
 import { admittedSession, sessionEnded, sessionStillLive } from './liveSession';
@@ -2139,6 +2140,20 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       const funded =
         settings.effectiveAssistant.source === 'deployment' &&
         env.ENVIRONMENT !== 'development';
+      const credential =
+        funded && env.AUTH_MODE === 'email-code'
+          ? await sessionWriteCredential(request)
+          : null;
+      const budgetAuthorization =
+        env.AUTH_MODE === 'email-code'
+          ? credential
+            ? liveCredentialSql(
+                credential,
+                identity.userId,
+                iosAppAttestPolicy(env)
+              )
+            : { sql: '0', binds: [] }
+          : { sql: '1', binds: [] };
       const credits =
         funded &&
         env.DB &&
@@ -2147,7 +2162,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           ? await restoreAssistantBudget(
               env.DB,
               identity.userId,
-              env.AI_IDENTITY_PEPPER ?? ''
+              env.AI_IDENTITY_PEPPER ?? '',
+              budgetAuthorization
             )
               .then(() =>
                 readAssistantCredits(

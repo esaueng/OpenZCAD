@@ -153,6 +153,9 @@ export function creditResetAt(now: number): number {
 }
 
 const BUDGET_MARKER_PREFIX = 'budget-v1:';
+// A fixed retention flag, never an actual request ID. Profile deletion
+// retains anonymous cost totals; full deletion does not.
+const PROFILE_COST_ROLLUP = 'budget-profile-cost-v1';
 const CLEARED_FINGERPRINT = '0'.repeat(64);
 
 async function assistantMetadataKey(secret: string): Promise<CryptoKey> {
@@ -202,6 +205,7 @@ export async function restoreAssistantBudget(
   db: D1Database,
   userId: UserId,
   secret: string,
+  authorization: { readonly sql: string; readonly binds: readonly unknown[] },
   now = Date.now()
 ): Promise<void> {
   const marker = await assistantMonthlyBudgetMarker(userId, secret, now);
@@ -213,12 +217,13 @@ export async function restoreAssistantBudget(
        SELECT ?, period, credits_used, capped_refunds, cost_microusd
        FROM ai_credit_usage WHERE user_id = ? AND period = ?
          AND NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+         AND (${authorization.sql})
        ON CONFLICT(user_id, period) DO UPDATE SET
          credits_used = ai_credit_usage.credits_used + excluded.credits_used,
          capped_refunds = ai_credit_usage.capped_refunds + excluded.capped_refunds,
          cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
       )
-      .bind(userId, marker, creditPeriod(now), userId),
+      .bind(userId, marker, creditPeriod(now), userId, ...authorization.binds),
     db
       .prepare(
         `DELETE FROM ai_credit_usage
@@ -621,15 +626,28 @@ export async function pruneCreditRequests(
     .run();
   // A marker has no authority in the next month. Scheduled maintenance
   // removes the expired counters even if no further assistant request runs.
-  await db
-    .prepare(
-      `DELETE FROM ai_credit_usage WHERE (user_id, period) IN (
-       SELECT user_id, period FROM ai_credit_usage
-       WHERE user_id LIKE ? AND period < ? LIMIT 1000
+  const expiredMarkers = `SELECT user_id, period FROM ai_credit_usage
+       WHERE user_id LIKE ? AND period < ? ORDER BY user_id, period LIMIT 1000`;
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
+       SELECT '', period, SUM(cost_microusd) FROM ai_credit_usage
+       WHERE (user_id, period) IN (${expiredMarkers})
+         AND last_request_id = ? AND cost_microusd > 0
+       GROUP BY period
+       ON CONFLICT(user_id, period) DO UPDATE SET
+         cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
+      )
+      .bind(`${BUDGET_MARKER_PREFIX}%`, creditPeriod(now), PROFILE_COST_ROLLUP),
+    db
+      .prepare(
+        `DELETE FROM ai_credit_usage WHERE (user_id, period) IN (
+       ${expiredMarkers}
      )`
-    )
-    .bind(`${BUDGET_MARKER_PREFIX}%`, creditPeriod(now))
-    .run();
+      )
+      .bind(`${BUDGET_MARKER_PREFIX}%`, creditPeriod(now))
+  ]);
 }
 
 /** What happened to one admitted attempt, as the Worker saw it. */
@@ -933,15 +951,21 @@ export async function aiCreditErasureStatements(
         db
           .prepare(
             `INSERT INTO ai_credit_usage
-           (user_id, period, credits_used, capped_refunds, cost_microusd)
-         SELECT ?, period, credits_used, capped_refunds, cost_microusd
+           (user_id, period, credits_used, capped_refunds, cost_microusd, last_request_id)
+         SELECT ?, period, credits_used, capped_refunds, cost_microusd, ?
          FROM ai_credit_usage WHERE user_id = ? AND period = ?
          ON CONFLICT(user_id, period) DO UPDATE SET
            credits_used = ai_credit_usage.credits_used + excluded.credits_used,
            capped_refunds = ai_credit_usage.capped_refunds + excluded.capped_refunds,
-           cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
+           cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd,
+           last_request_id = excluded.last_request_id`
           )
-          .bind(marker, userId, period)
+          .bind(
+            marker,
+            scope === 'profile' ? PROFILE_COST_ROLLUP : null,
+            userId,
+            period
+          )
       );
     }
     if (scope === 'profile') {
@@ -950,11 +974,11 @@ export async function aiCreditErasureStatements(
           .prepare(
             `INSERT INTO ai_credit_usage (user_id, period, cost_microusd)
            SELECT '', period, cost_microusd FROM ai_credit_usage
-           WHERE user_id = ? AND cost_microusd > 0
+           WHERE user_id = ? AND period != ? AND cost_microusd > 0
            ON CONFLICT(user_id, period) DO UPDATE SET
              cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
           )
-          .bind(userId)
+          .bind(userId, period)
       );
     }
     statements.push(

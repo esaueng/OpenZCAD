@@ -18,6 +18,7 @@ import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 const NOW = Date.UTC(2026, 11, 26, 12);
 const NEXT_MONTH = Date.UTC(2027, 0, 1);
 const SECRET = 'monthly-budget-test-only';
+const AUTHORIZATION = { sql: '1', binds: [] };
 const USER = toUserId('user_monthly_budget');
 const ALLOWANCE = {
   plan: 'free' as const,
@@ -148,12 +149,12 @@ describe('monthly assistant usage across profile erasure', () => {
         credits_used: 25,
         capped_refunds: 3,
         cost_microusd: 300_000,
-        last_request_id: null,
+        last_request_id: scope === 'profile' ? 'budget-profile-cost-v1' : null,
         last_refund_id: null
       });
       await Promise.all([
-        restoreAssistantBudget(db, USER, SECRET, NOW),
-        restoreAssistantBudget(db, USER, SECRET, NOW)
+        restoreAssistantBudget(db, USER, SECRET, AUTHORIZATION, NOW),
+        restoreAssistantBudget(db, USER, SECRET, AUTHORIZATION, NOW)
       ]);
       expect(
         await readAssistantCredits(db, USER, ALLOWANCE, NOW)
@@ -174,19 +175,69 @@ describe('monthly assistant usage across profile erasure', () => {
           .get(USER)
       ).toEqual({ capped_refunds: 3 });
 
-      // Repeating erasure and return cannot discard or double the counters.
-      await db.batch(
-        await aiCreditErasureStatements(db, USER, scope, {
-          secret: SECRET,
-          now: NOW
-        })
-      );
-      await restoreAssistantBudget(db, USER, SECRET, NOW);
+      // Neither returning nor erasing again rolls the same cost up twice.
+      for (let cycle = 0; cycle < 3; cycle++) {
+        await db.batch(
+          await aiCreditErasureStatements(db, USER, scope, {
+            secret: SECRET,
+            now: NOW
+          })
+        );
+        expect(
+          raw.prepare("SELECT * FROM ai_credit_usage WHERE user_id = ''").get()
+        ).toBeUndefined();
+        if (cycle < 2) {
+          await restoreAssistantBudget(db, USER, SECRET, AUTHORIZATION, NOW);
+          expect(
+            await readAssistantCredits(db, USER, ALLOWANCE, NOW)
+          ).toMatchObject({ used: 25, remaining: 0 });
+        }
+      }
+      await pruneCreditRequests(db, NEXT_MONTH);
+      await pruneCreditRequests(db, NEXT_MONTH);
       expect(
-        await readAssistantCredits(db, USER, ALLOWANCE, NOW)
-      ).toMatchObject({ used: 25, remaining: 0 });
+        raw
+          .prepare(
+            "SELECT cost_microusd FROM ai_credit_usage WHERE user_id = ''"
+          )
+          .get()
+      ).toEqual(scope === 'profile' ? { cost_microusd: 300_000 } : undefined);
+      expect(
+        raw
+          .prepare('SELECT * FROM ai_credit_usage WHERE user_id = ?')
+          .get(marker)
+      ).toBeUndefined();
     }
   );
+
+  it('rolls up and expires the same bounded batch of markers once', async () => {
+    using raw = migratedDatabase();
+    const db = sqliteD1(raw);
+    const insert = raw.prepare(`INSERT INTO ai_credit_usage
+      (user_id, period, cost_microusd, last_request_id) VALUES (?, ?, 1, 'budget-profile-cost-v1')`);
+    for (let i = 0; i < 1001; i++)
+      insert.run(`budget-v1:${String(i).padStart(64, '0')}`, creditPeriod(NOW));
+    await pruneCreditRequests(db, NEXT_MONTH);
+    expect(
+      raw
+        .prepare("SELECT cost_microusd FROM ai_credit_usage WHERE user_id = ''")
+        .get()
+    ).toEqual({ cost_microusd: 1000 });
+    expect(
+      raw
+        .prepare(
+          "SELECT COUNT(*) AS n FROM ai_credit_usage WHERE user_id LIKE 'budget-v1:%'"
+        )
+        .get()
+    ).toEqual({ n: 1 });
+    await pruneCreditRequests(db, NEXT_MONTH);
+    await pruneCreditRequests(db, NEXT_MONTH);
+    expect(
+      raw
+        .prepare("SELECT cost_microusd FROM ai_credit_usage WHERE user_id = ''")
+        .get()
+    ).toEqual({ cost_microusd: 1001 });
+  });
 
   it('keeps different accounts and months independent and expires markers at reset', async () => {
     using raw = migratedDatabase();
@@ -207,7 +258,7 @@ describe('monthly assistant usage across profile erasure', () => {
         'INSERT INTO ai_credit_usage (user_id, period, credits_used, cost_microusd) VALUES (?, ?, 25, 300000)'
       )
       .run(marker, creditPeriod(NOW));
-    await restoreAssistantBudget(db, USER, SECRET, NEXT_MONTH);
+    await restoreAssistantBudget(db, USER, SECRET, AUTHORIZATION, NEXT_MONTH);
     expect(
       await readAssistantCredits(db, USER, ALLOWANCE, NEXT_MONTH)
     ).toMatchObject({ used: 0, remaining: 25 });
@@ -232,7 +283,7 @@ describe('monthly assistant usage across profile erasure', () => {
        VALUES (?, 'profile', 1, 1)`
       )
       .run(USER);
-    await restoreAssistantBudget(db, USER, SECRET, NOW);
+    await restoreAssistantBudget(db, USER, SECRET, AUTHORIZATION, NOW);
     expect(
       raw
         .prepare('SELECT credits_used FROM ai_credit_usage WHERE user_id = ?')
@@ -257,7 +308,7 @@ describe('monthly assistant usage across profile erasure', () => {
         'INSERT INTO ai_credit_usage (user_id, period, credits_used) VALUES (?, ?, 2)'
       )
       .run(USER, creditPeriod(NOW));
-    await restoreAssistantBudget(db, USER, SECRET, NOW);
+    await restoreAssistantBudget(db, USER, SECRET, AUTHORIZATION, NOW);
     expect(await readAssistantCredits(db, USER, ALLOWANCE, NOW)).toMatchObject({
       used: 12,
       remaining: 13

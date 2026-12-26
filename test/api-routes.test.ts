@@ -259,7 +259,12 @@ function withEnabledDeploymentAssistant<T extends Record<string, unknown>>(
   settings.assistant.enabled = true;
   const { sqlite, db } = assistantDatabase('user_beta_dev', settings);
   if (missingUsageGuard) sqlite.exec('DROP TABLE ai_concurrency_leases');
-  return { ...env, ...overrides, DB: db } as never;
+  return {
+    ...env,
+    AI_IDENTITY_PEPPER: 'api-test-only',
+    ...overrides,
+    DB: db
+  } as never;
 }
 
 async function personalAssistantFixture(provider: 'openai' | 'openrouter') {

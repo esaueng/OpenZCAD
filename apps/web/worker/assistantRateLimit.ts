@@ -330,28 +330,9 @@ export async function acquireAssistantPermit(
 
   let releaseOnError: (() => Promise<void>) | undefined;
   try {
-    if (options.deploymentFunded !== false && options.credits) {
-      await restoreAssistantBudget(
-        env.DB,
-        userId,
-        env.AI_IDENTITY_PEPPER ?? '',
-        now
-      );
-    }
-    await env.DB.prepare(
-      `DELETE FROM ai_concurrency_leases
-       WHERE lease_id IN (
-         SELECT lease_id
-         FROM ai_concurrency_leases
-         WHERE expires_at <= ?
-         LIMIT 100
-       )`
-    )
-      .bind(nowSeconds)
-      .run();
     // Profile deletion removes the admitting credential and its leases.
     // A previously authenticated request can resume after the erasure
-    // fence is gone, so the lease insert checks the original credential.
+    // fence is gone, so restoration and the lease insert check the original credential.
     const credential =
       env.AUTH_MODE === 'email-code'
         ? await sessionWriteCredential(request)
@@ -367,6 +348,26 @@ export async function acquireAssistantPermit(
     const live = credential
       ? liveCredentialSql(credential, userId, iosPolicy)
       : null;
+    if (options.deploymentFunded !== false && options.credits) {
+      await restoreAssistantBudget(
+        env.DB,
+        userId,
+        env.AI_IDENTITY_PEPPER ?? '',
+        live ?? { sql: '1', binds: [] },
+        now
+      );
+    }
+    await env.DB.prepare(
+      `DELETE FROM ai_concurrency_leases
+       WHERE lease_id IN (
+         SELECT lease_id
+         FROM ai_concurrency_leases
+         WHERE expires_at <= ?
+         LIMIT 100
+       )`
+    )
+      .bind(nowSeconds)
+      .run();
     // The old schema requires ip_bucket; use the account bucket because
     // concurrency is now limited by account only.
     const lease = await env.DB.prepare(
