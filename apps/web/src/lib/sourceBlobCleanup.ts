@@ -24,6 +24,7 @@ import {
   type SourceBlobClaim
 } from './sourceBlobClaims';
 import {
+  LOCAL_PROJECT_ALIAS_STORE as ALIAS_STORE,
   LOCAL_PROJECT_BLOB_STORE as BLOB_STORE,
   LOCAL_PROJECT_CHECKPOINT_STORE as CHECKPOINT_STORE,
   LOCAL_PROJECT_CLAIM_STORE as CLAIM_STORE,
@@ -305,6 +306,33 @@ export async function run(input: SourceBlobDeleteInput): Promise<boolean> {
 }
 
 /**
+ * The project's ID and every one it had before, such as the device-only ID an
+ * account adoption replaced, for what still carries those. A project kept
+ * beside its adopted copy has no alias and is not followed, nor is an ID that
+ * has a document of its own.
+ */
+async function projectIdentities(
+  store: Stores,
+  projectId: string
+): Promise<Set<string>> {
+  const aliases = (await settled(store(ALIAS_STORE).getAll())) as {
+    projectId: string;
+    targetProjectId: string;
+  }[];
+  // A set grows while it is walked, and never revisits: a cycle ends.
+  const identities = new Set([projectId]);
+  for (const current of identities)
+    for (const { projectId: earlier, targetProjectId } of aliases)
+      if (
+        targetProjectId === current &&
+        !identities.has(earlier) &&
+        (await settled(store(DOCUMENT_STORE).count(earlier))) === 0
+      )
+        identities.add(earlier);
+  return identities;
+}
+
+/**
  * Notes, inside the transaction that deletes a project, the sources to
  * release once it commits, and drops the claims its own imports still hold.
  * Called before the project's records go. A record that cannot be read names
@@ -334,19 +362,21 @@ export async function markDeletedProject(
     (saveState) => collect(saveState.document),
     saveStates
   );
+  const identities = await projectIdentities(store, projectId);
   const claims = store(CLAIM_STORE);
   const own: string[] = [];
   await forEachRecord<ClaimStoreRecord>(claims, (record) => {
-    if (isClaim(record) && record.projectId === projectId)
+    if (isClaim(record) && record.projectId && identities.has(record.projectId))
       own.push(record.claimKey);
   });
   for (const key of own) claims.delete(key);
   for (const checksum of checksums)
     claims.put(releaseRecord(checksum, true, Date.now()));
-  claims.put({
-    claimKey: deletedProjectKey(projectId),
-    deletedProjectId: projectId
-  } satisfies DeletedProjectRecord);
+  for (const deletedProjectId of identities)
+    claims.put({
+      claimKey: deletedProjectKey(deletedProjectId),
+      deletedProjectId
+    } satisfies DeletedProjectRecord);
 }
 
 function readClaimStore(): Promise<ClaimStoreRecord[]> {

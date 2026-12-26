@@ -31,6 +31,7 @@ import { withQuotaRelief } from './stepTranslationEviction';
 import { retireKernelSession } from './kernelSessionStore';
 import { demoWorkingProjectId } from './demoDefinitions';
 import {
+  LOCAL_PROJECT_ALIAS_STORE,
   LOCAL_PROJECT_BLOB_STORE,
   LOCAL_PROJECT_CHECKPOINT_STORE,
   LOCAL_PROJECT_CLAIM_STORE,
@@ -44,7 +45,7 @@ import {
 // `projectIdentityTransfer.ts`, which holds the account identity transfer.
 // That rare path is loaded on demand so it stays out of the entry chunk.
 export const BACKUP_STORE_NAME = 'projectBackupFiles';
-export const ALIAS_STORE_NAME = 'projectIdentityAliases';
+export const ALIAS_STORE_NAME = LOCAL_PROJECT_ALIAS_STORE;
 export const ACCOUNT_IDENTITY_STORE_NAME = 'accountProjectIdentities';
 
 const DATABASE_NAME = LOCAL_PROJECT_DATABASE_NAME;

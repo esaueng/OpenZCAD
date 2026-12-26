@@ -21,6 +21,7 @@ import {
   recordInteractionDiagnostic
 } from './interactionDiagnostics';
 import {
+  ALIAS_STORE_NAME,
   deleteLocalProject,
   hasSourceBlob,
   loadLocalProject,
@@ -34,6 +35,7 @@ import {
   scopedTransaction,
   settled
 } from './localProjectStore';
+import { rekeyLocalProject } from './projectIdentityTransfer';
 import { SOURCE_VIEW_LOCK_PREFIX } from './sourceBlobClaims';
 import {
   MAX_SOURCES_PER_SWEEP,
@@ -277,6 +279,81 @@ describe('deleting a project for good', () => {
     expect(
       (await listInteractionDiagnostics()).map((entry) => entry.fixture.name)
     ).toEqual(['b']);
+  });
+
+  it('takes what was recorded before an account adopted it', async () => {
+    const attempt = (name: string) => ({ name }) as DirectEditFixture;
+    for (const id of ['device-id', 'account-id', 'other'])
+      await recordInteractionDiagnostic(attempt(id), undefined, id);
+    await recordInteractionDiagnostic(attempt('moved'), undefined, 'moved');
+    const { ref } = await putSourceBlobIfAbsent(bytesOf('just imported'), {
+      claimId: 'import',
+      projectId: 'device-id'
+    });
+    const device = importing('device-id', ref);
+    await saveLocalProject(device);
+    await rekeyLocalProject(device, 'account-id');
+    // Another project's own mapping, which is none of this one's.
+    const moved = blank('moved');
+    await saveLocalProject(moved);
+    await rekeyLocalProject(moved, 'other');
+    const aliases = () =>
+      scopedTransaction('readonly', [ALIAS_STORE_NAME], (store) =>
+        settled(store(ALIAS_STORE_NAME).getAll())
+      );
+    const mapped = await aliases();
+    expect(mapped).toHaveLength(2);
+
+    await destroy('account-id');
+
+    expect(
+      (await listInteractionDiagnostics())
+        .map((entry) => entry.fixture.name)
+        .sort()
+    ).toEqual(['moved', 'other']);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+    expect(await loadLocalProject('other')).not.toBeNull();
+    // They stay as fences against the old IDs coming back.
+    expect(await aliases()).toEqual(mapped);
+  });
+
+  it('leaves the attempts of an original kept beside its adopted copy', async () => {
+    const attempt = (name: string) => ({ name }) as DirectEditFixture;
+    await recordInteractionDiagnostic(attempt('kept'), undefined, 'account-a');
+    await recordInteractionDiagnostic(attempt('copy'), undefined, 'account-b');
+    const kept = blank('account-a');
+    await saveLocalProject(kept);
+    await rekeyLocalProject(kept, 'account-b', { retainSource: true });
+
+    await destroy('account-b');
+
+    expect(
+      (await listInteractionDiagnostics()).map((entry) => entry.fixture.name)
+    ).toEqual(['kept']);
+    expect(await loadLocalProject('account-a')).not.toBeNull();
+  });
+
+  it('deletes a project whose stored mappings loop or name a live project', async () => {
+    const attempt = (name: string) => ({ name }) as DirectEditFixture;
+    for (const id of ['proj-a', 'old', 'older', 'live'])
+      await recordInteractionDiagnostic(attempt(id), undefined, id);
+    await saveLocalProject(blank('proj-a'));
+    await saveLocalProject(blank('live'));
+    await scopedTransaction('readwrite', [ALIAS_STORE_NAME], async (store) => {
+      const map = (projectId: string, targetProjectId: string) =>
+        settled(store(ALIAS_STORE_NAME).put({ projectId, targetProjectId }));
+      await map('old', 'proj-a');
+      await map('older', 'old');
+      await map('live', 'proj-a');
+      await map('unrelated', 'loop');
+      await map('loop', 'unrelated');
+    });
+
+    await destroy('proj-a');
+
+    expect(
+      (await listInteractionDiagnostics()).map((entry) => entry.fixture.name)
+    ).toEqual(['live']);
   });
 });
 

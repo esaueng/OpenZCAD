@@ -4,7 +4,8 @@ row: L01
 
 Permanently deleting a project, from the Trash or on expiry, now also deletes
 the imported sources, mesh payloads and reference pictures only it used,
-their stored STEP translations and its interaction diagnostics. The deletion
+their stored STEP translations and its interaction diagnostics, including those
+recorded before an account adopted the project under a new ID. The deletion
 records what to release in its own transaction; each release then proves in one
 transaction that no other project, save state, undo history, running import or
 open share link names the bytes. A closed share link's sources, and those left
