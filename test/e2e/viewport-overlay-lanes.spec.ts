@@ -1544,6 +1544,40 @@ test.describe('on a touch screen', () => {
     }
   );
 
+  test('an open Objects stands clear of the import card over a running command at 375 × 818', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 375, height: 818 });
+    await stubApi(page, { panelLayout: { right: [['objects']] } });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Narrow window command');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    await revealModelPanel(page, 'Objects');
+    const objects = page.getByRole('region', { name: 'Objects', exact: true });
+    await expect(objects).toBeVisible();
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: 'broken.step',
+      mimeType: 'application/step',
+      buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+    });
+    const card = page.locator('.activity-pill.error');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await page.keyboard.press('b');
+    const command = page.getByRole('group', { name: 'Box command' });
+    await expect(command).toBeVisible();
+    await expect(card).toBeVisible();
+    await expect(objects).toBeVisible();
+    for (const other of [card, command]) {
+      await expect
+        .poll(async () =>
+          overlap((await other.boundingBox())!, (await objects.boundingBox())!)
+        )
+        .toBe(false);
+    }
+  });
+
   test('the Objects search shows its whole hint on an upright iPad', async ({
     page
   }) => {

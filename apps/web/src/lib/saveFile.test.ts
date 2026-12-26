@@ -201,6 +201,34 @@ describe('saveFile', () => {
     expect(await closed).toBe('cancelled');
   });
 
+  it('never gives a late answer for one native export to the next', async () => {
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(
+      () => undefined
+    );
+    const { win, report } = nativeWindow();
+    const first = saveFile('a.step', new Blob(['a']), win);
+    report('presented');
+    win.dispatchEvent(new Event('pointerdown'));
+    vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
+    expect(await first).toBe('cancelled');
+    const second = saveFile('b.step', new Blob(['b']), win);
+    // The first sheet's end, heard only now; the second has not opened.
+    report('saved');
+    report('presented');
+    report('cancelled');
+    expect(await second).toBe('cancelled');
+    // An answer that never comes leaves nothing for the exports after it.
+    const third = saveFile('c.step', new Blob(['c']), win);
+    report('presented');
+    win.dispatchEvent(new Event('pointerdown'));
+    vi.advanceTimersByTime(NATIVE_EXPORT_CLOSE_WAIT_MS);
+    expect(await third).toBe('cancelled');
+    const fourth = saveFile('d.step', new Blob(['d']), win);
+    report('presented');
+    report('saved');
+    expect(await fourth).toBe('shared');
+  });
+
   it.each([
     ['cancelled', 'cancelled'],
     ['saved', 'shared']

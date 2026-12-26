@@ -4190,6 +4190,19 @@ button.command-rail.is-suggested {
     );
   }
 
+  /* The import and export card stands on that bar, 10px over it: the panel
+     ends above both. */
+  .viewer-area:has(.in-place-command):has(.activity-lane > .activity-pill)
+    .stage-right:has(> .panel-lane-float) {
+    --panel-lane-bottom: max(
+      calc(
+        var(--lane-base) + var(--in-place-command-h, 38px) + 10px +
+          var(--activity-pill-live-h, 58px) + var(--island-gap)
+      ),
+      calc(var(--stage-foot-claim) + var(--island-gap))
+    );
+  }
+
   /* A command card in that lane may take the stage up to the top islands,
      not the panel's 40dvh, and shrinks into it, its list scrolling. Held
      at its full height inside the shorter lane, Build's measurement

@@ -78,6 +78,12 @@ export const NATIVE_EXPORT_CLOSE_WAIT_MS = 3_000;
  * the one before it is settled.
  */
 let exporting = false;
+/**
+ * A sheet the page stopped waiting for may still say how it ended. The app
+ * opens the next sheet only after that, so until the next `presented` such an
+ * answer belongs to the export before, never to the one now waiting.
+ */
+let answerOwed = false;
 const waitingExports: (() => void)[] = [];
 
 /**
@@ -95,6 +101,7 @@ function nativeExport(
 ): Promise<SaveOutcome> {
   return new Promise((resolve, reject) => {
     let timer = 0;
+    let presented = false;
     const end = () => {
       win.clearTimeout(timer);
       win.removeEventListener(NATIVE_EXPORT_EVENT, onReport);
@@ -108,16 +115,20 @@ function nativeExport(
     };
     const onTouch = () => {
       win.removeEventListener('pointerdown', onTouch, true);
-      timer = win.setTimeout(
-        () => settle('cancelled'),
-        NATIVE_EXPORT_CLOSE_WAIT_MS
-      );
+      timer = win.setTimeout(() => {
+        answerOwed = true;
+        settle('cancelled');
+      }, NATIVE_EXPORT_CLOSE_WAIT_MS);
     };
     const onReport = (event: Event) => {
       const state = (event as CustomEvent<unknown>).detail;
       if (state === 'presented') {
+        presented = true;
+        answerOwed = false;
         win.clearTimeout(timer);
         win.addEventListener('pointerdown', onTouch, true);
+      } else if (answerOwed && !presented) {
+        if (state === 'saved' || state === 'cancelled') answerOwed = false;
       } else if (state === 'saved') settle('shared');
       else if (state === 'cancelled') settle('cancelled');
     };
