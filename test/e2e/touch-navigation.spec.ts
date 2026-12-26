@@ -639,8 +639,17 @@ test.describe('touch stand-ins for keys and right-click', () => {
     await row.evaluate((element) => element.scrollIntoView({ block: 'end' }));
     await expect(row).toBeInViewport({ ratio: 0.9 });
     const box = (await row.boundingBox())!;
+    const grip = (await row.locator('.feature-row-grip').boundingBox())!;
     const cdp = await page.context().newCDPSession(page);
-    const at: Point = [box.x + 40, box.y + box.height / 2];
+    // On the step's name: a hold on the grip lifts the step to reorder it,
+    // and opens no menu.
+    const at: Point = [box.x + box.width / 2, box.y + box.height / 2];
+    expect(at[0]).toBeGreaterThan(grip.x + grip.width);
+    const onGrip: Point = [grip.x + grip.width / 2, at[1]];
+    await touch(cdp, 'touchStart', [onGrip]);
+    await page.waitForTimeout(800);
+    await touch(cdp, 'touchEnd', []);
+    await expect(page.getByRole('menu')).toHaveCount(0);
     await touch(cdp, 'touchStart', [at]);
     await page.waitForTimeout(800);
     await touch(cdp, 'touchEnd', []);
