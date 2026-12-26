@@ -20,6 +20,7 @@ import {
   isAssistantCreditStorageReady,
   pruneCreditRequests,
   readAssistantCredits,
+  restoreAssistantBudget,
   retryAwaitsFirstAttempt,
   retryNotAllowedResponse,
   retryPendingResponse,
@@ -276,6 +277,7 @@ export async function acquireAssistantPermit(
       requestId: string;
       cost: number;
       fingerprint: string;
+      legacyFingerprint?: string;
       reservedCostMicroUsd?: number;
       retryOf?: string;
     };
@@ -328,6 +330,14 @@ export async function acquireAssistantPermit(
 
   let releaseOnError: (() => Promise<void>) | undefined;
   try {
+    if (options.deploymentFunded !== false && options.credits) {
+      await restoreAssistantBudget(
+        env.DB,
+        userId,
+        env.AI_IDENTITY_PEPPER ?? '',
+        now
+      );
+    }
     await env.DB.prepare(
       `DELETE FROM ai_concurrency_leases
        WHERE lease_id IN (
@@ -436,6 +446,7 @@ export async function acquireAssistantPermit(
             userId,
             retryOf: credits.retryOf,
             fingerprint: credits.fingerprint,
+            legacyFingerprint: credits.legacyFingerprint,
             now
           })
         : undefined;
@@ -475,6 +486,7 @@ export async function acquireAssistantPermit(
                 retryOf: credits.retryOf,
                 requestId: credits.requestId,
                 fingerprint: credits.fingerprint,
+                legacyFingerprint: credits.legacyFingerprint,
                 allowance,
                 burst,
                 now,

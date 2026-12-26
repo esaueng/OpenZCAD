@@ -910,7 +910,9 @@ export async function deleteAccountData(
         // Devices' last-used days (migration 0069), when the table exists.
         ...(await deviceLastUsedErasureStatements(db, session.userId)),
         // Erase the assistant ledger. Profile deletion rolls spend into anonymous monthly totals.
-        ...(await aiCreditErasureStatements(db, session.userId, input.scope)),
+        ...(await aiCreditErasureStatements(db, session.userId, input.scope, {
+          secret: env.AI_IDENTITY_PEPPER
+        })),
         // The built-in assistant's opt-in (migration 0071) is profile data.
         ...(await assistantDataConsentErasureStatements(db, session.userId)),
         // L08 encrypted comment logs this account wrote (migration 0060),

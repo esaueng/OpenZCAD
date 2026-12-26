@@ -211,7 +211,9 @@ import {
 import {
   assistantCreditCost,
   assistantMessageFingerprint,
+  pruneCreditRequests,
   readAssistantCredits,
+  restoreAssistantBudget,
   refundAssistantCredits,
   retryBasePrompt,
   retryFeedbackFrom,
@@ -2142,11 +2144,19 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         env.DB &&
         settings.effectiveAssistant.configured &&
         (await creditStorageReady(env.DB))
-          ? await readAssistantCredits(
+          ? await restoreAssistantBudget(
               env.DB,
               identity.userId,
-              creditAllowance(env, identity.email)
-            ).catch(() => undefined)
+              env.AI_IDENTITY_PEPPER ?? ''
+            )
+              .then(() =>
+                readAssistantCredits(
+                  env.DB!,
+                  identity.userId,
+                  creditAllowance(env, identity.email)
+                )
+              )
+              .catch(() => undefined)
           : undefined;
       return json({
         ...settings.effectiveAssistant,
@@ -2358,11 +2368,21 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           return assistantNotConfigured();
         }
       }
-      const fingerprint = deploymentFunded
-        ? await assistantMessageFingerprint(payload, {
-            retry: readsRetryFeedback
-          })
-        : undefined;
+      const fingerprint =
+        deploymentFunded && env.ENVIRONMENT !== 'development'
+          ? await assistantMessageFingerprint(payload, {
+              secret: env.AI_IDENTITY_PEPPER ?? '',
+              retry: readsRetryFeedback
+            })
+          : undefined;
+      const legacyFingerprint =
+        fingerprint && retryOf
+          ? await assistantMessageFingerprint(payload, {
+              secret: env.AI_IDENTITY_PEPPER ?? '',
+              retry: readsRetryFeedback,
+              legacy: true
+            })
+          : undefined;
       const permit = await acquireAssistantPermit(request, userId, env, {
         cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
         leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
@@ -2374,6 +2394,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
                 requestId,
                 cost: assistantCreditCost(payload.attachments.length),
                 fingerprint,
+                ...(legacyFingerprint ? { legacyFingerprint } : {}),
                 reservedCostMicroUsd,
                 ...(retryOf ? { retryOf } : {})
               }
@@ -4130,6 +4151,9 @@ export default {
     await purgeStaleRateLimitBuckets(env);
     // Nor does desktop sign-in start reclaim expired sign-in rows.
     await purgeExpiredAuthRows(env);
+    if (env.DB && (await creditStorageReady(env.DB))) {
+      await pruneCreditRequests(env.DB, Date.now());
+    }
     // Purges and abandons of project migrations a browser left behind, and
     // of stagings whose owner may no longer migrate (or, for a decrypt
     // staging, no longer use the reverse path, slice 7-3). Where encryption

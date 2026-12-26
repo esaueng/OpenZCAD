@@ -2140,6 +2140,7 @@ describe('Free spend ceiling', () => {
     const env: CloudflareEnv = {
       ENVIRONMENT: 'beta',
       DB: db,
+      AI_IDENTITY_PEPPER: 'free-ceiling-metadata-test-only',
       AI_ACCOUNT_RATE_LIMIT_REQUESTS: '1000',
       AI_ACCOUNT_COST_LIMIT_UNITS: '10000',
       AI_ACCOUNT_CONCURRENCY_LIMIT: '100',

@@ -68,7 +68,7 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * What a message sends, as a SHA-256 hex digest computed by the Worker: the
+ * What a message sends, as a keyed SHA-256 fingerprint computed by the Worker: the
  * prompt without a retry's appended failure text, the project digest, the
  * history, the attachments and the operation kinds the client parses (which
  * change the instructions the provider is sent). A retry binds only to a
@@ -89,18 +89,29 @@ export async function assistantMessageFingerprint(
     attachments: unknown;
     operations?: unknown;
   },
-  options: { retry?: boolean } = {}
+  options: {
+    secret: string;
+    retry?: boolean;
+    /** Read compatibility for a request charged before keyed fingerprints shipped. */
+    legacy?: boolean;
+  }
 ): Promise<string> {
+  const key = await assistantMetadataKey(options.secret);
   const bytes = new TextEncoder().encode(
-    canonicalJson({
-      prompt: options.retry ? retryBasePrompt(request.prompt) : request.prompt,
-      digest: request.digest,
-      history: request.history,
-      attachments: request.attachments,
-      operations: request.operations
-    })
+    (options.legacy ? '' : 'OpenZCAD assistant request v1\0') +
+      canonicalJson({
+        prompt: options.retry
+          ? retryBasePrompt(request.prompt)
+          : request.prompt,
+        digest: request.digest,
+        history: request.history,
+        attachments: request.attachments,
+        operations: request.operations
+      })
   );
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const digest = options.legacy
+    ? await crypto.subtle.digest('SHA-256', bytes)
+    : await crypto.subtle.sign('HMAC', key, bytes);
   return Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, '0')
   ).join('');
@@ -139,6 +150,82 @@ export function creditPeriod(now: number): string {
 export function creditResetAt(now: number): number {
   const date = new Date(now);
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1);
+}
+
+const BUDGET_MARKER_PREFIX = 'budget-v1:';
+const CLEARED_FINGERPRINT = '0'.repeat(64);
+
+async function assistantMetadataKey(secret: string): Promise<CryptoKey> {
+  if (!secret.trim())
+    throw new Error('Assistant usage protection is unavailable.');
+  return crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+}
+
+/** A month-scoped usage slot, separate from every account and request ID. */
+export async function assistantMonthlyBudgetMarker(
+  userId: UserId,
+  secret: string,
+  now = Date.now()
+): Promise<string> {
+  const key = await assistantMetadataKey(secret);
+  const digest = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(
+      JSON.stringify([
+        'OpenZCAD assistant monthly usage v1',
+        userId,
+        creditPeriod(now)
+      ])
+    )
+  );
+  return (
+    BUDGET_MARKER_PREFIX +
+    Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, '0')
+    ).join('')
+  );
+}
+
+/**
+ * Reattaches this month's retained counters once, in the same transaction
+ * that consumes the marker. Concurrent requests cannot count them twice.
+ * Erasure fences the destination just as it does a charge.
+ */
+export async function restoreAssistantBudget(
+  db: D1Database,
+  userId: UserId,
+  secret: string,
+  now = Date.now()
+): Promise<void> {
+  const marker = await assistantMonthlyBudgetMarker(userId, secret, now);
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO ai_credit_usage
+         (user_id, period, credits_used, capped_refunds, cost_microusd)
+       SELECT ?, period, credits_used, capped_refunds, cost_microusd
+       FROM ai_credit_usage WHERE user_id = ? AND period = ?
+         AND NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+       ON CONFLICT(user_id, period) DO UPDATE SET
+         credits_used = ai_credit_usage.credits_used + excluded.credits_used,
+         capped_refunds = ai_credit_usage.capped_refunds + excluded.capped_refunds,
+         cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
+      )
+      .bind(userId, marker, creditPeriod(now), userId),
+    db
+      .prepare(
+        `DELETE FROM ai_credit_usage
+       WHERE user_id = ? AND period = ? AND changes() = 1`
+      )
+      .bind(marker, creditPeriod(now))
+  ]);
 }
 
 export interface AssistantCreditAllowance {
@@ -393,6 +480,7 @@ export function creditRetryStatements(
     retryOf: string;
     requestId: string;
     fingerprint: string;
+    legacyFingerprint?: string;
     allowance: AssistantCreditAllowance;
     burst: BurstGuard;
     reservedCostMicroUsd: number;
@@ -404,8 +492,8 @@ export function creditRetryStatements(
   return [
     db
       .prepare(
-        `UPDATE ai_credit_requests SET retry_request_id = ?
-       WHERE request_id = ? AND user_id = ? AND fingerprint = ?
+        `UPDATE ai_credit_requests SET retry_request_id = ?, fingerprint = ?
+       WHERE request_id = ? AND user_id = ? AND fingerprint IN (?, ?)
          AND retry_request_id IS NULL AND refunded = 0
          AND first_outcome IN (${ANY_FAILURE})
          AND created_at >= ? AND ${BURST_OK}
@@ -419,9 +507,11 @@ export function creditRetryStatements(
       )
       .bind(
         input.requestId,
+        input.fingerprint,
         input.retryOf,
         input.userId,
         input.fingerprint,
+        input.legacyFingerprint ?? input.fingerprint,
         input.now - RETRY_WINDOW_MS,
         input.burst.requestLimit,
         input.burst.costLimit,
@@ -474,23 +564,26 @@ export async function retryAwaitsFirstAttempt(
     userId: UserId;
     retryOf: string;
     fingerprint: string;
+    legacyFingerprint?: string;
     now: number;
   }
 ): Promise<'pending' | 'limited' | undefined> {
   const row = await db
     .prepare(
       `UPDATE ai_credit_requests
-       SET pending_polls = MIN(pending_polls + 1, ?)
-       WHERE request_id = ? AND user_id = ? AND fingerprint = ?
+       SET pending_polls = MIN(pending_polls + 1, ?), fingerprint = ?
+       WHERE request_id = ? AND user_id = ? AND fingerprint IN (?, ?)
          AND retry_request_id IS NULL AND refunded = 0
          AND first_outcome IS NULL AND created_at >= ?
        RETURNING pending_polls`
     )
     .bind(
       MAX_RETRY_PENDING_POLLS + 1,
+      input.fingerprint,
       input.retryOf,
       input.userId,
       input.fingerprint,
+      input.legacyFingerprint ?? input.fingerprint,
       input.now - RETRY_WINDOW_MS
     )
     .first<{ pending_polls: number }>();
@@ -505,6 +598,18 @@ export async function pruneCreditRequests(
   db: D1Database,
   now: number
 ): Promise<void> {
+  // The retry window is the only reason to keep content-derived metadata.
+  // Preserve request rows for settlement/refunds, but clear that metadata.
+  await db
+    .prepare(
+      `UPDATE ai_credit_requests SET fingerprint = ?
+     WHERE request_id IN (
+       SELECT request_id FROM ai_credit_requests
+       WHERE created_at < ? AND fingerprint != ? LIMIT 1000
+     )`
+    )
+    .bind(CLEARED_FINGERPRINT, now - RETRY_WINDOW_MS, CLEARED_FINGERPRINT)
+    .run();
   await db
     .prepare(
       `DELETE FROM ai_credit_requests WHERE request_id IN (
@@ -513,6 +618,17 @@ export async function pruneCreditRequests(
        )`
     )
     .bind(now - REQUEST_RETENTION_MS)
+    .run();
+  // A marker has no authority in the next month. Scheduled maintenance
+  // removes the expired counters even if no further assistant request runs.
+  await db
+    .prepare(
+      `DELETE FROM ai_credit_usage WHERE (user_id, period) IN (
+       SELECT user_id, period FROM ai_credit_usage
+       WHERE user_id LIKE ? AND period < ? LIMIT 1000
+     )`
+    )
+    .bind(`${BUDGET_MARKER_PREFIX}%`, creditPeriod(now))
     .run();
 }
 
@@ -768,15 +884,19 @@ export async function isAssistantCreditStorageReady(
 }
 
 /**
- * Profile erasure puts only provider spend in a shared monthly rollup.
+ * Profile erasure puts provider spend in a shared monthly rollup. The
+ * current month's usage counters also survive under a keyed month marker
+ * so returning in that month does not reset the allowance.
  * The empty user-ID slot cannot be an account and is shared by every
- * erasure. No request identifiers, fingerprints or account counters
- * transfer. The caller runs these statements in the fenced erasure batch.
+ * erasure. No request identifiers or fingerprints transfer. The marker
+ * contains no account ID and expires at the monthly reset. The caller runs
+ * these statements in the fenced erasure batch.
  */
 export async function aiCreditErasureStatements(
   db: D1Database,
   userId: UserId,
-  scope: 'all' | 'profile'
+  scope: 'all' | 'profile',
+  options: { secret?: string; now?: number } = {}
 ): Promise<D1PreparedStatement[]> {
   const { results: tables } = await db
     .prepare(
@@ -795,6 +915,35 @@ export async function aiCreditErasureStatements(
     );
   }
   if (tables.some(({ name }) => name === 'ai_credit_usage')) {
+    const period = creditPeriod(options.now ?? Date.now());
+    const current = await db
+      .prepare(
+        `SELECT 1 AS used FROM ai_credit_usage WHERE user_id = ? AND period = ?
+       AND (credits_used > 0 OR capped_refunds > 0 OR cost_microusd > 0)`
+      )
+      .bind(userId, period)
+      .first<{ used: number }>();
+    if (current) {
+      const marker = await assistantMonthlyBudgetMarker(
+        userId,
+        options.secret ?? '',
+        options.now ?? Date.now()
+      );
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO ai_credit_usage
+           (user_id, period, credits_used, capped_refunds, cost_microusd)
+         SELECT ?, period, credits_used, capped_refunds, cost_microusd
+         FROM ai_credit_usage WHERE user_id = ? AND period = ?
+         ON CONFLICT(user_id, period) DO UPDATE SET
+           credits_used = ai_credit_usage.credits_used + excluded.credits_used,
+           capped_refunds = ai_credit_usage.capped_refunds + excluded.capped_refunds,
+           cost_microusd = ai_credit_usage.cost_microusd + excluded.cost_microusd`
+          )
+          .bind(marker, userId, period)
+      );
+    }
     if (scope === 'profile') {
       statements.push(
         db
