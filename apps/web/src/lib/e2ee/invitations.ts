@@ -124,6 +124,7 @@ import {
   type RemovalChecks
 } from './projectGroups';
 import type {
+  InvitationEmail,
   InvitationIntent,
   InvitationStore,
   RemovedMember
@@ -185,6 +186,12 @@ export interface InvitationContext {
   readonly api: E2eeInvitationsApi;
   readonly people: InvitationPeople;
   readonly store: InvitationStore;
+  /**
+   * Keeps a sent invitation's address, unless the device or session that
+   * sent it is gone by then (`sentInvitationEmails`). The page always has
+   * one; without it the address goes straight to `store`.
+   */
+  readonly rememberEmail?: (entry: InvitationEmail) => Promise<void>;
   /** The signed-in account's email, for checking a statement's hash. */
   readonly email?: string | null;
   /**
@@ -800,13 +807,15 @@ export async function inviteToEncryptedProject(
     signature: signed.signature,
     token
   });
-  await ctx.store
-    .rememberEmail(ctx.groups.account.userId, {
-      projectId,
-      invitationId: invitation.invitationId,
-      email: address
-    })
-    .catch(() => undefined);
+  const entry: InvitationEmail = {
+    projectId,
+    invitationId: invitation.invitationId,
+    email: address
+  };
+  await (
+    ctx.rememberEmail?.(entry) ??
+    ctx.store.rememberEmail(ctx.groups.account.userId, entry)
+  ).catch(() => undefined);
   return invitation;
 }
 

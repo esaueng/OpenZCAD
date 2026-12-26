@@ -64,6 +64,9 @@ import {
   type InvitationContext,
   type InvitationPerson
 } from '../apps/web/src/lib/e2ee/invitations';
+import type { StoredDevice } from '../apps/web/src/lib/e2ee/deviceStore';
+import { sentInvitationEmails } from '../apps/web/src/lib/e2ee/invitationEmails';
+import { getKeySessionRevision } from '../apps/web/src/lib/e2ee/keySession';
 import {
   memoryInvitationStore,
   type InvitationStore
@@ -373,6 +376,60 @@ async function invited(
   await acceptEncryptedInvitation(inviteeCtx, w.mail.at(-1)!.token);
   return { ...project, ownerCtx, invitation, invitee: laptop, inviteeCtx };
 }
+
+describe('the address of a sent invitation', () => {
+  it.each([false, true])(
+    'is kept only if its device is still here when the answer comes (removed: %s)',
+    async (removed) => {
+      const w = world();
+      const { laptop, projectId, store } = await ownersProject(w);
+      let held: string | null = 'owner_laptop';
+      const ctx: InvitationContext = {
+        ...invitationsOf(w, laptop, store),
+        rememberEmail: sentInvitationEmails({
+          userId: OWNER,
+          deviceId: 'owner_laptop',
+          revision: getKeySessionRevision(),
+          devices: {
+            withDeviceLock: (_, run) => run(),
+            loadDevice: async () =>
+              held === null ? null : ({ deviceId: held } as StoredDevice)
+          },
+          store
+        })
+      };
+      laptop.answer = async (path, init, response) => {
+        if (
+          removed &&
+          init.method === 'POST' &&
+          path.endsWith('/invitations')
+        ) {
+          held = null;
+          await store.forgetEmails(OWNER);
+        }
+        return response;
+      };
+      const invitation = await inviteToEncryptedProject(
+        ctx,
+        projectId,
+        INVITEE_EMAIL,
+        'editor'
+      );
+      // The invitation itself was sent, and is listed either way.
+      expect(w.mail).toHaveLength(1);
+      expect((await store.emails(OWNER)).map((e) => e.email)).toEqual(
+        removed ? [] : [INVITEE_EMAIL]
+      );
+      expect(await projectInvitations(ctx, projectId)).toMatchObject([
+        {
+          record: { invitationId: invitation.invitationId },
+          email: removed ? null : INVITEE_EMAIL
+        }
+      ]);
+      expect(held).toBe(removed ? null : 'owner_laptop');
+    }
+  );
+});
 
 describe('the invitation flow in the browser (slice 5-3b)', () => {
   it('invites and adds an invitee on first use, with no code comparison, whose devices join by Welcome or rejoin', async () => {

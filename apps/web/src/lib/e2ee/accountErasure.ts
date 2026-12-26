@@ -56,13 +56,15 @@ export async function eraseAccountWithKeyCleanup<
         // erasure answer is the server's word, and a false one must leave
         // the live account verifiable here. Only the user's reset in
         // Settings forgets them (`forgetEarlierAccountTrust`, #2618).
+        const removedKeys = store.withDeviceLock(userId, async () => {
+          await store.deleteDevice(userId);
+          const { pqKeyStore } = await import('./pqKeyStore');
+          await pqKeyStore().deleteKeys(userId);
+        });
         cleanup = await Promise.allSettled([
           mlsStores.indexedDbMlsSessionStore().deleteAccount(userId),
           shareWorkStore().deleteAccount(userId),
           projectAuthorityStore().deleteAccount(userId),
-          // The invited addresses only: the marks of cancelled invitations
-          // and removed members stay, as the pins above do.
-          invitationStore().forgetEmails(userId),
           // The erased account's device keys open nothing any more. On
           // desktop the Keychain keys go before the record, so a refused
           // native removal keeps the record and its key id. User ids are
@@ -75,11 +77,15 @@ export async function eraseAccountWithKeyCleanup<
           // cleanup failed or timed out may have left them with no device
           // record. Erasure waits for this deletion, and a failure rejects
           // the erasure so it can be retried.
-          store.withDeviceLock(userId, async () => {
-            await store.deleteDevice(userId);
-            const { pqKeyStore } = await import('./pqKeyStore');
-            await pqKeyStore().deleteKeys(userId);
-          })
+          removedKeys,
+          // The invited addresses only: the marks of cancelled invitations
+          // and removed members stay, as the pins above do. After the device
+          // record, whatever became of it: an invitation another tab still
+          // had out can save its address until that record is gone
+          // (`sentInvitationEmails`).
+          removedKeys
+            .catch(() => undefined)
+            .then(() => invitationStore().forgetEmails(userId))
         ]);
       }
     }

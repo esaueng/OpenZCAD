@@ -7,12 +7,17 @@ import {
 import * as deviceStores from './deviceStore';
 import * as e2eeApis from './e2eeApi';
 import * as mlsStores from './mls/sessionStore';
+import { sentInvitationEmails } from './invitationEmails';
 import { invitationStore } from './invitationStore';
 import { shareWorkStore } from './shareWorkStore';
 import { signOutAfterSaving } from './signOut';
 import { SHELF_NAMES_PREFIX } from '../projectShelfNames';
 import { accountRowsKey, shelfEditsKey } from '../sealedShelfState';
-import { allowKeySession, getKeySessionRevision } from './keySession';
+import {
+  allowKeySession,
+  announceKeySessionChange,
+  getKeySessionRevision
+} from './keySession';
 import {
   keyOperationGuard,
   lockAccountsExcept,
@@ -557,4 +562,115 @@ describe('saving before device-key sign-out', () => {
       expect(await invitations.emails(userId)).toHaveLength(keepDevice ? 1 : 0);
     }
   );
+
+  describe('an invitation still being sent', () => {
+    const sent = (invitationId: string) => ({
+      projectId: 'proj_a',
+      invitationId,
+      email: `${invitationId}@example.com`
+    });
+    /** The page's writer of sent addresses, opened now for `deviceId`. */
+    const writer = (
+      userId: string,
+      store: deviceStores.DeviceKeyStore,
+      deviceId = 'sign_out_device'
+    ) =>
+      sentInvitationEmails({
+        userId,
+        deviceId,
+        revision: getKeySessionRevision(),
+        devices: store,
+        store: invitationStore()
+      });
+    const saved = async (userId: string) =>
+      (await invitationStore().emails(userId)).map((e) => e.invitationId);
+    const signIn = () => allowKeySession(getKeySessionRevision());
+
+    it('writes no address back after the keys were removed, and a later sign-in keeps its own', async () => {
+      const { userId, store } = await fixture();
+      const invitations = invitationStore();
+      const old = (await store.loadDevice(userId))!;
+      await writer(userId, store)(sent('inv_before'));
+      expect(await saved(userId)).toContain('inv_before');
+      await invitations.rememberCancelled(userId, {
+        invitationId: 'inv_cancelled',
+        cancelledAt: 1
+      });
+      await invitations.beginRemovalCheck(userId, {
+        projectId: 'proj_a',
+        checkId: 'check_in_flight',
+        startedAt: 1
+      });
+
+      const inFlight = writer(userId, store);
+      let queued: Promise<void> | undefined;
+      await signOutAfterSaving({
+        userId,
+        keepDevice: false,
+        isCurrentSession: () => true,
+        savePending: async () => {},
+        revokeSession: async () => {
+          // One answer arrives while the sign-out still holds the lock.
+          queued = inFlight(sent('inv_queued'));
+        }
+      });
+      await queued;
+      await inFlight(sent('inv_late'));
+      expect(await saved(userId)).toEqual([]);
+
+      // Signed in again, with a new device: the old answer stays out.
+      await store.saveDevice({ ...old, deviceId: 'next_device' });
+      signIn();
+      await inFlight(sent('inv_late'));
+      expect(await saved(userId)).toEqual([]);
+      await writer(userId, store, 'next_device')(sent('inv_next'));
+      expect(await saved(userId)).toEqual(['inv_next']);
+      expect(await invitations.cancelledHere(userId)).toContainEqual({
+        invitationId: 'inv_cancelled',
+        cancelledAt: 1
+      });
+      expect(
+        (await invitations.removalChecks(userId)).map((c) => c.checkId)
+      ).toContain('check_in_flight');
+      await invitations.forgetEmails(userId);
+    });
+
+    it('saves nothing for a session that signed out keeping its device', async () => {
+      const { userId, store } = await fixture();
+      await writer(userId, store)(sent('inv_kept'));
+      const inFlight = writer(userId, store);
+      await signOutAfterSaving({
+        userId,
+        keepDevice: true,
+        isCurrentSession: () => true,
+        savePending: async () => {},
+        revokeSession: async () => {}
+      });
+      await inFlight(sent('inv_late'));
+      expect(await saved(userId)).toEqual(['inv_kept']);
+      signIn();
+      await inFlight(sent('inv_late'));
+      await writer(userId, store)(sent('inv_next'));
+      expect((await saved(userId)).sort()).toEqual(['inv_kept', 'inv_next']);
+      await invitationStore().forgetEmails(userId);
+    });
+
+    it('saves nothing once another account took over the page', async () => {
+      const { userId, store } = await fixture();
+      const inFlight = writer(userId, store);
+      const next = 'user_next_account';
+      await store.saveDevice({
+        ...(await store.loadDevice(userId))!,
+        userId: next,
+        deviceId: 'next_account_device'
+      });
+      allowKeySession(announceKeySessionChange());
+      await inFlight(sent('inv_late'));
+      expect(await saved(userId)).toEqual([]);
+      await writer(next, store, 'next_account_device')(sent('inv_next'));
+      expect(await saved(next)).toEqual(['inv_next']);
+      expect(await saved(userId)).toEqual([]);
+      await invitationStore().forgetEmails(next);
+    });
+  });
 });

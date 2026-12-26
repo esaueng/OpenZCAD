@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { eraseAccountWithKeyCleanup } from './accountErasure';
 import { memoryDeviceStore } from './deviceStore';
 import {
@@ -78,5 +78,30 @@ describe('forgetting invited addresses', () => {
     });
     expect(await store.emails(userId)).toEqual([]);
     await expectSafetyMarks(store, userId);
+  });
+
+  it('takes an address another tab saved before the erased device was gone', async () => {
+    const userId = 'user_inviter_other_tab';
+    const store = invitationStore();
+    const devices = memoryDeviceStore();
+    const remove = devices.deleteDevice.bind(devices);
+    vi.spyOn(devices, 'deleteDevice').mockImplementation(async (id) => {
+      // Long enough for an erasure that does not wait for the record.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await store.rememberEmail(id, {
+        projectId: 'proj_a',
+        invitationId: 'inv_late',
+        email: 'late@example.com'
+      });
+      await remove(id);
+    });
+    await eraseAccountWithKeyCleanup({
+      userId,
+      isCurrentSession: () => true,
+      store: devices,
+      erase: async () => ({ signedOut: true }),
+      onSignedOut: () => {}
+    });
+    expect(await store.emails(userId)).toEqual([]);
   });
 });

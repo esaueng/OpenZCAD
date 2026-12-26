@@ -5325,6 +5325,49 @@ describe('erasure and sign-out', () => {
     }
   });
 
+  it('keeps out the address of an invitation sent before the device keys were removed', async () => {
+    const srv = server();
+    const { laptop } = await setUp(srv);
+    const { invitations } = await deviceState();
+    try {
+      const { sentInvitationEmails } =
+        await import('../apps/web/src/lib/e2ee/invitationEmails');
+      const { getKeySessionRevision } =
+        await import('../apps/web/src/lib/e2ee/keySession');
+      // Removing the keys in Settings ends no session, here or in the other
+      // tab this one stands for.
+      const inFlight = sentInvitationEmails({
+        userId: USER,
+        deviceId: (await laptop.store.loadDevice(USER))!.deviceId,
+        revision: getKeySessionRevision(),
+        devices: laptop.store,
+        store: invitations
+      });
+      const late = {
+        projectId: 'proj_a',
+        invitationId: 'inv_late',
+        email: 'late@example.com'
+      };
+      await inFlight(late);
+      expect(await invitations.emails(USER)).toContainEqual(late);
+      const forget = invitations.forgetEmails.bind(invitations);
+      let during: Promise<void> | undefined;
+      vi.spyOn(invitations, 'forgetEmails').mockImplementation(async (id) => {
+        await forget(id);
+        during = inFlight(late);
+      });
+      await forgetThisDevice(laptop);
+      await during;
+      await inFlight(late);
+      expect(during).toBeDefined();
+      expect(await invitations.emails(USER)).toEqual([]);
+      expect(await invitations.cancelledHere(USER)).toHaveLength(1);
+      expect(await invitations.removedMembers(USER)).toHaveLength(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each(['MLS state', 'invited addresses'])(
     'keeps the device record to retry when its %s cannot be forgotten',
     async (failing) => {
