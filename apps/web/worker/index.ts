@@ -3135,14 +3135,19 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     // next listing; letting it throw here answered every arrival with a 500
     // for as long as the failure lasted.
     try {
-      await persistence.purgeExpiredProjects(userId);
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: 'trash_purge_failed',
-          errorName: error instanceof Error ? error.name : 'UnknownError'
-        })
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.purgeExpiredProjects(userId, { sessionGuard })
       );
+    } catch (error) {
+      // Not a failure when the session may no longer delete anything, as
+      // while its account is being erased: the listing still answers.
+      if (!(error instanceof AuthenticationError))
+        console.error(
+          JSON.stringify({
+            event: 'trash_purge_failed',
+            errorName: error instanceof Error ? error.name : 'UnknownError'
+          })
+        );
     }
     // Each project's sharing rides along for the shelf's Shared tab.
     const listing = await withProjectSharing(
@@ -3489,7 +3494,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   if (request.method === 'POST' && pathname === '/api/projects/purge') {
     return json({
-      purgedProjectIds: await persistence.purgeExpiredProjects(userId)
+      purgedProjectIds: await sessionGuardedWrite((sessionGuard) =>
+        persistence.purgeExpiredProjects(userId, { sessionGuard })
+      )
     });
   }
 
@@ -3658,6 +3665,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       env.DB,
       userId,
       input,
+      liveProjectAccess(
+        projectId,
+        'read',
+        await isProjectStorageFormatReady(env.DB)
+      ),
       await admittedSession(request, session, env)
     );
     return new Response(null, { status: 204 });

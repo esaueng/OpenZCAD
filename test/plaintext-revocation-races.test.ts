@@ -46,6 +46,7 @@ import {
 } from 'vitest';
 import worker from '../apps/web/worker/index';
 import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   createProjectDocument,
   frozenShareDocument
@@ -53,6 +54,7 @@ import {
 import { ProjectNotFoundError } from '@openzcad/persistence';
 import {
   DEFAULT_APP_SETTINGS,
+  encodeImportedMeshPayload,
   PROJECT_SHARE_LINK_TTL_SECONDS,
   toUserId,
   type ProjectDocument
@@ -1682,6 +1684,38 @@ const frozenModel = (document: ProjectDocument, name: string) =>
     }
   ]);
 
+const workspaceBody = (
+  document: ProjectDocument,
+  sequence: number,
+  sessionId = 'session_race'
+) =>
+  JSON.stringify({
+    schemaVersion: 1,
+    projectId: document.projectId,
+    deviceId: 'device_race',
+    sessionId,
+    deviceLabel: 'Desktop',
+    documentVersion: 1,
+    sequence,
+    state: {
+      camera: {
+        position: [10, 20, 30],
+        target: [0, 0, 0],
+        orthographicZoom: 1
+      },
+      projection: 'orthographic',
+      settings: { showGrid: false, displayMode: 'shaded' },
+      hiddenBodyIds: [],
+      selectedBodyIds: [],
+      workspaceMode: 'build',
+      panels: {
+        sidebarSections: { history: false },
+        assistantCollapsed: true,
+        viewModeRailOpen: true
+      }
+    }
+  });
+
 const guardedRoutes: GuardedRoute[] = [
   {
     name: 'a member role change',
@@ -2029,32 +2063,7 @@ const guardedRoutes: GuardedRoute[] = [
     prepare: async ({ document }) => ({
       method: 'PUT',
       url: `${projectUrl(document)}/workspace-sessions`,
-      body: JSON.stringify({
-        schemaVersion: 1,
-        projectId: document.projectId,
-        deviceId: 'device_race',
-        sessionId: 'session_race',
-        deviceLabel: 'Desktop',
-        documentVersion: 1,
-        sequence: 1,
-        state: {
-          camera: {
-            position: [10, 20, 30],
-            target: [0, 0, 0],
-            orthographicZoom: 1
-          },
-          projection: 'orthographic',
-          settings: { showGrid: false, displayMode: 'shaded' },
-          hiddenBodyIds: [],
-          selectedBodyIds: [],
-          workspaceMode: 'build',
-          panels: {
-            sidebarSections: { history: false },
-            assistantCollapsed: true,
-            viewModeRailOpen: true
-          }
-        }
-      })
+      body: workspaceBody(document, 1)
     }),
     commit: /INSERT INTO project_workspace_sessions/,
     status: 204,
@@ -2100,6 +2109,52 @@ const guardedRoutes: GuardedRoute[] = [
   }
 ];
 
+/** A room namespace whose erasures succeed. */
+function erasingRoom() {
+  return {
+    getByName: () => ({ fetch: async () => Response.json({ ok: true }) })
+  };
+}
+
+/** The database as it is before migration 0040 and its later changes. */
+function dropShareLinkStorage(db: DatabaseSync) {
+  for (const { name } of db
+    .prepare(
+      `SELECT name FROM sqlite_schema WHERE type = 'trigger'
+       AND sql LIKE '%e2ee_share_%'`
+    )
+    .all() as { name: string }[])
+    db.exec(`DROP TRIGGER "${name}"`);
+  for (const table of [
+    'e2ee_share_delegations',
+    'e2ee_share_snapshots',
+    'e2ee_share_keys',
+    'e2ee_share_links'
+  ])
+    db.exec(`DROP TABLE ${table}`);
+}
+
+/** Every project in the trash past its retention. */
+const expireInTrash = (db: DatabaseSync) =>
+  db
+    .prepare("UPDATE projects SET status = 'deleted', deleted_at = ?")
+    .run('2020-01-01T00:00:00.000Z');
+
+/** Lets the database clock pass the session's end, and come back. */
+function sessionClock(db: DatabaseSync) {
+  const { expires_at: expiresAt } = only(
+    db,
+    'SELECT expires_at FROM auth_sessions'
+  ) as { expires_at: number };
+  let clock = expiresAt - 60;
+  db.function('unixepoch', () => clock);
+  return {
+    // Past any renewal its use brought.
+    expire: () => void (clock = expiresAt + 10 * 365 * 86_400),
+    restore: () => void (clock = expiresAt - 60)
+  };
+}
+
 /** A request without a body, committed by one statement. */
 const bodyless = (
   route: Omit<GuardedRoute, 'bodyless' | 'landed'> & {
@@ -2115,17 +2170,36 @@ const bodyless = (
 guardedRoutes.push(
   bodyless({
     name: 'a project’s deletion',
-    env: {
-      PROJECT_ROOM: {
-        getByName: () => ({ fetch: async () => Response.json({ ok: true }) })
-      }
-    },
+    env: { PROJECT_ROOM: erasingRoom() },
     prepare: async ({ document }) => ({
       method: 'DELETE',
       url: projectUrl(document)
     }),
     commit: /INTO project_copy_cleanup_claims/,
     status: 204,
+    removes: 'SELECT COUNT(*) AS n FROM projects'
+  }),
+  bodyless({
+    // A database still short of the encrypted share-link tables.
+    name: 'a project’s deletion before migration 0040',
+    env: { PROJECT_ROOM: erasingRoom() },
+    prepare: async ({ db, document }) => {
+      dropShareLinkStorage(db);
+      return { method: 'DELETE', url: projectUrl(document) };
+    },
+    commit: /INTO project_copy_cleanup_claims/,
+    status: 204,
+    removes: 'SELECT COUNT(*) AS n FROM projects'
+  }),
+  bodyless({
+    name: 'a purge of the expired trash',
+    env: { PROJECT_ROOM: erasingRoom() },
+    prepare: async ({ db }) => {
+      expireInTrash(db);
+      return { method: 'POST', url: '/api/projects/purge' };
+    },
+    commit: /INTO project_copy_cleanup_claims/,
+    status: 200,
     removes: 'SELECT COUNT(*) AS n FROM projects'
   }),
   bodyless({
@@ -2526,5 +2600,485 @@ describe('a collaboration write whose session ends while its lease is valid', ()
       deleted: true
     });
     expect(fixed.bucket.objects.size).toBe(0);
+  });
+});
+
+describe('a deletion interrupted part way', () => {
+  it('keeps what a purge already destroyed and takes the rest once signed in', async () => {
+    const fixed = guardedFixture({ env: { PROJECT_ROOM: erasingRoom() } });
+    const { db, env, hook } = fixed;
+    const insert = db.prepare(
+      `INSERT INTO projects
+         (id, user_id, name, document_json, document_version, updated_at)
+       VALUES (?, ?, 'Trashed', '{}', 1, ?)`
+    );
+    // With the fixture's own project, one more than a claim takes at once.
+    for (let index = 0; index < 50; index += 1)
+      insert.run(`proj_trashed_${index}`, OWNER, STAMP);
+    expireInTrash(db);
+    const clock = sessionClock(db);
+    let claims = 0;
+    hook.before = (sql) => {
+      if (!/INTO project_copy_cleanup_claims/.test(sql)) return;
+      claims += 1;
+      if (claims === 2) clock.expire();
+    };
+    const purge = () =>
+      worker.fetch(
+        new Request('https://example.com/api/projects/purge', {
+          method: 'POST',
+          headers: sessionHeaders
+        }),
+        env
+      );
+    expect((await purge()).status).toBe(401);
+    expect(claims).toBe(2);
+    expect(only(db, 'SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 1 });
+    expect(
+      only(db, 'SELECT COUNT(*) AS n FROM project_copy_cleanup_claims')
+    ).toEqual({ n: 0 });
+
+    clock.restore();
+    const resumed = await purge();
+    expect(resumed.status).toBe(200);
+    expect(
+      ((await resumed.json()) as { purgedProjectIds: string[] })
+        .purgedProjectIds
+    ).toHaveLength(1);
+    expect(only(db, 'SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 0 });
+  });
+
+  it.each(['with', 'without'] as const)(
+    'stays claimed after a failed erasure %s share-link storage, and resumes only for a live session',
+    async (storage) => {
+      let failing = true;
+      const fixed = guardedFixture({
+        env: {
+          PROJECT_ROOM: {
+            getByName: () => ({
+              fetch: async () =>
+                new Response(null, { status: failing ? 500 : 204 })
+            })
+          }
+        }
+      });
+      const { db, document, env, hook } = fixed;
+      if (storage === 'without') dropShareLinkStorage(db);
+      const clock = sessionClock(db);
+      const request = (method: string, body?: unknown) =>
+        worker.fetch(
+          new Request(`https://example.com${projectUrl(document)}`, {
+            method,
+            headers: sessionHeaders,
+            ...(body ? { body: JSON.stringify(body) } : {})
+          }),
+          env
+        );
+      expect((await request('DELETE')).status).toBe(500);
+      const kept = storedRows(db);
+      expect(kept.project_copy_cleanup_claims).toHaveLength(1);
+      expect(kept.projects).toHaveLength(1);
+      // The claim keeps it from being changed under the deletion.
+      expect((await request('PATCH', { status: 'archived' })).status).toBe(404);
+
+      failing = false;
+      hook.before = (sql) => {
+        if (!/INTO project_copy_cleanup_claims/.test(sql)) return;
+        hook.before = null;
+        clock.expire();
+      };
+      expect((await request('DELETE')).status).toBe(401);
+      expect(storedRows(db)).toEqual(kept);
+
+      clock.restore();
+      expect((await request('DELETE')).status).toBe(204);
+      expect(only(db, 'SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 0 });
+      expect(
+        only(db, 'SELECT COUNT(*) AS n FROM project_copy_cleanup_claims')
+      ).toEqual({ n: 0 });
+    }
+  );
+
+  it('still lists projects, without purging, while the account is being erased', async () => {
+    const { db, env } = guardedFixture({
+      env: { PROJECT_ROOM: erasingRoom() }
+    });
+    expireInTrash(db);
+    db.prepare(
+      `INSERT INTO account_erasure_requests
+         (user_id, scope, started_at, updated_at) VALUES (?, 'profile', 1, 1)`
+    ).run(OWNER);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const listed = await worker.fetch(
+      new Request('https://example.com/api/projects', {
+        headers: sessionHeaders
+      }),
+      env
+    );
+    expect(listed.status).toBe(200);
+    expect(log).not.toHaveBeenCalled();
+    expect(only(db, 'SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 1 });
+  });
+});
+
+describe('a duplicate whose session ends while its sources are copied', () => {
+  const mesh = encodeImportedMeshPayload({
+    vertices: [0, 0, 0, 1, 0, 0, 0, 1, 0],
+    indices: [0, 1, 2]
+  });
+
+  /** A project holding one archived import, over a real room when asked. */
+  async function importedProject(withRoom: boolean) {
+    const rooms = new Map<string, ProjectCollaborationRoom>();
+    const fixed = guardedFixture({ env: {} });
+    const { document, env } = fixed;
+    if (withRoom)
+      env.PROJECT_ROOM = {
+        getByName: (name: string) => {
+          let room = rooms.get(name);
+          if (!room) {
+            const { context } = createRoomContext();
+            room = new ProjectCollaborationRoom(context, env);
+            context.activate(room);
+            rooms.set(name, room);
+          }
+          return { fetch: (request: Request) => room.fetch(request) };
+        }
+      };
+    const service = new D1R2PersistenceService(env);
+    const { session } = await service.createUploadSession(OWNER, {
+      projectId: document.projectId,
+      fileName: 'scan.stl.ozmesh',
+      kind: 'mesh-payload',
+      contentType: 'application/vnd.openzcad.mesh-payload'
+    });
+    await service.putUpload(OWNER, session.uploadSessionId, mesh.buffer);
+    await service.finalizeArtifact(OWNER, {
+      projectId: document.projectId,
+      uploadSessionId: session.uploadSessionId,
+      artifactId: session.artifactId
+    });
+    const manager = new CommandManager(document);
+    manager.execute(
+      commandFactories.importMesh({
+        name: 'Scan',
+        sourceName: 'scan.stl',
+        triangleCount: 1,
+        meshPayloadRef: {
+          marker: 'openzcad-source-ref',
+          version: 1,
+          hashAlgorithm: 'sha256',
+          checksumSha256: createHash('sha256').update(mesh).digest('hex'),
+          logicalBytes: mesh.byteLength
+        },
+        artifactId: session.artifactId
+      })
+    );
+    await service.saveDocument(OWNER, {
+      projectId: document.projectId,
+      expectedVersion: document.version,
+      document: manager.document
+    });
+    const duplicate = () =>
+      worker.fetch(
+        new Request(`https://example.com${projectUrl(document)}/duplicate`, {
+          method: 'POST',
+          headers: sessionHeaders,
+          body: '{}'
+        }),
+        env
+      );
+    return { ...fixed, clock: sessionClock(fixed.db), duplicate };
+  }
+
+  /** What the account owns; usage rows keep their time of last change. */
+  const owned = ({ db, bucket }: GuardedFixture) => ({
+    rows: Object.fromEntries(
+      Object.entries(storedRows(db)).map(([table, stored]) => [
+        table,
+        stored.map((row) => {
+          const { updated_at: _changed, ...rest } = row as Record<
+            string,
+            unknown
+          >;
+          return table === 'artifact_account_usage' ? rest : row;
+        })
+      ])
+    ),
+    objects: [...bucket.objects.keys()].sort(),
+    uploads: bucket.multipart.size
+  });
+
+  const steps = {
+    'its upload is opened': /INSERT INTO upload_sessions/,
+    'its multipart upload starts': /SET reservation_state = 'uploading'/,
+    'a part is stored': /artifact_upload_parts/,
+    'its upload completes': /reservation_state = 'completing'/,
+    'its archive is published': /INSERT INTO artifacts/,
+    'its archive is recorded': /INSERT INTO project_copy_source_archives/
+  };
+
+  for (const withRoom of [false, true]) {
+    const where = withRoom ? 'through its room' : 'without a room';
+
+    for (const [step, commit] of Object.entries(steps))
+      it(`leaves no copy once the session expires as ${step}, ${where}`, async () => {
+        const fixed = await importedProject(withRoom);
+        const before = owned(fixed);
+        let inserted = false;
+        let reached = false;
+        fixed.hook.before = (sql) => {
+          if (/INSERT INTO projects/.test(sql)) inserted = true;
+          if (!inserted || !commit.test(sql)) return;
+          reached = true;
+          fixed.hook.before = null;
+          fixed.clock.expire();
+        };
+        const response = await fixed.duplicate();
+        expect(reached).toBe(true);
+        expect(response.status).toBe(401);
+        expect(owned(fixed)).toEqual(before);
+      });
+
+    it(`copies the project for a live session, ${where}`, async () => {
+      const fixed = await importedProject(withRoom);
+      const response = await fixed.duplicate();
+      expect(response.status, await response.clone().text()).toBe(201);
+      const { document } = (await response.json()) as {
+        document: ProjectDocument;
+      };
+      expect(
+        fixed.db
+          .prepare('SELECT document_version FROM projects WHERE id = ?')
+          .get(document.projectId)
+      ).toEqual({ document_version: document.version });
+      expect(only(fixed.db, 'SELECT COUNT(*) AS n FROM artifacts')).toEqual({
+        n: 2
+      });
+    });
+  }
+
+  it('removes the copy when its final save is refused without a room', async () => {
+    const fixed = await importedProject(false);
+    const before = owned(fixed);
+    let reached = false;
+    fixed.hook.before = (sql) => {
+      if (!/UPDATE projects\s+SET document_json/.test(sql)) return;
+      reached = true;
+      fixed.hook.before = null;
+      fixed.clock.expire();
+    };
+    expect((await fixed.duplicate()).status).toBe(401);
+    expect(reached).toBe(true);
+    expect(owned(fixed)).toEqual(before);
+  });
+
+  it('removes the copy when the session ends before its room journals the sources', async () => {
+    const fixed = await importedProject(true);
+    const before = owned(fixed);
+    let recorded = false;
+    fixed.hook.before = (sql) => {
+      if (/INSERT INTO project_copy_source_archives/.test(sql)) {
+        recorded = true;
+        return;
+      }
+      if (!recorded) return;
+      fixed.hook.before = null;
+      fixed.clock.expire();
+    };
+    expect((await fixed.duplicate()).status).toBe(401);
+    expect(fixed.hook.before).toBeNull();
+    expect(owned(fixed)).toEqual(before);
+  });
+
+  it('keeps a journaled copy at its first version, with its sources, for recovery', async () => {
+    const fixed = await importedProject(true);
+    let reached = false;
+    fixed.hook.before = (sql) => {
+      if (!/UPDATE projects\s+SET document_json/.test(sql)) return;
+      reached = true;
+      fixed.hook.before = null;
+      fixed.clock.expire();
+    };
+    const source = fixed.document.projectId;
+    expect((await fixed.duplicate()).status).toBe(401);
+    expect(reached).toBe(true);
+    const copy = fixed.db
+      .prepare('SELECT id, status, document_json FROM projects WHERE id != ?')
+      .get(source) as { id: string; status: string; document_json: string };
+    expect(copy.status).toBe('active');
+    const archived = fixed.db
+      .prepare(
+        `SELECT artifact_id FROM project_copy_source_archives
+         WHERE project_id = ?`
+      )
+      .get(copy.id) as { artifact_id: string };
+    // Unpublished: the stored head does not name the archive yet.
+    expect(copy.document_json).not.toContain(archived.artifact_id);
+    const { object_key: archive } = fixed.db
+      .prepare('SELECT object_key FROM artifacts WHERE id = ?')
+      .get(archived.artifact_id) as { object_key: string };
+    expect(fixed.bucket.objects.has(archive)).toBe(true);
+
+    fixed.clock.restore();
+    const opened = await worker.fetch(
+      new Request(`https://example.com/api/projects/${copy.id}`, {
+        headers: sessionHeaders
+      }),
+      fixed.env
+    );
+    expect(opened.status).toBe(200);
+    expect(await opened.text()).toContain(archived.artifact_id);
+  });
+});
+
+describe('a workspace session saved as its member loses access', () => {
+  const save = (
+    { document, env }: Fixture,
+    sequence: number,
+    sessionId = 'session_race'
+  ) =>
+    worker.fetch(
+      new Request(
+        `https://example.com${projectUrl(document)}/workspace-sessions`,
+        {
+          method: 'PUT',
+          headers: member(EDITOR),
+          body: workspaceBody(document, sequence, sessionId)
+        }
+      ),
+      env
+    );
+  const atInsert = (fixed: Fixture, withdraw: () => void) => {
+    fixed.hook.before = (sql) => {
+      if (!/INSERT INTO project_workspace_sessions/.test(sql)) return;
+      fixed.hook.before = null;
+      withdraw();
+    };
+  };
+
+  for (const name of ['removed', 'sharing switched off'] as const) {
+    it(`stores nothing once the member is cut off (${name})`, async () => {
+      const fixed = fixture();
+      atInsert(fixed, () => withdrawals[name](fixed.db));
+      expect((await save(fixed, 1)).status).toBe(404);
+      expect(fixed.hook.before).toBeNull();
+      expect(storedRows(fixed.db).project_workspace_sessions).toEqual([]);
+    });
+
+    it(`updates nothing, and does not acknowledge a repeat, once ${name}`, async () => {
+      const fixed = fixture();
+      expect((await save(fixed, 1)).status).toBe(204);
+      const { project_workspace_sessions: before } = storedRows(fixed.db);
+      atInsert(fixed, () => withdrawals[name](fixed.db));
+      expect((await save(fixed, 2)).status).toBe(404);
+      expect(storedRows(fixed.db).project_workspace_sessions).toEqual(before);
+    });
+  }
+
+  it('answers a repeated sequence 404 once the member is removed', async () => {
+    const fixed = fixture();
+    expect((await save(fixed, 1)).status).toBe(204);
+    atInsert(fixed, () => withdrawals.removed(fixed.db));
+    expect((await save(fixed, 1)).status).toBe(404);
+  });
+
+  it('still lands for a member demoted to viewer, who may read', async () => {
+    const fixed = fixture();
+    atInsert(fixed, () => withdrawals.demoted(fixed.db));
+    expect((await save(fixed, 1)).status).toBe(204);
+    expect((await save(fixed, 1)).status).toBe(204);
+    expect(storedRows(fixed.db).project_workspace_sessions).toHaveLength(1);
+  });
+});
+
+describe('an AI credential test the session does not outlast', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const EARLIER = '2026-12-01T00:00:00.000Z';
+
+  /** Tests a stored credential against a provider that answers `reply`. */
+  async function testConnection(reply: () => Response, ends: boolean) {
+    const fixed = guardedFixture({ env: {} });
+    const settings = structuredClone(DEFAULT_APP_SETTINGS);
+    settings.assistant.enabled = true;
+    settings.assistant.credentialSource = 'personal';
+    settings.assistant.provider = 'openai';
+    await fixed.send('PATCH', '/api/settings', {
+      settings,
+      expectedRevision: 0
+    });
+    await fixed.send('PUT', '/api/settings/assistant-credential', {
+      token: 'sk-race-credential-0000',
+      expectedRevision: 1,
+      provider: 'openai'
+    });
+    fixed.db
+      .prepare('UPDATE user_ai_credentials SET last_validated_at = ?')
+      .run(EARLIER);
+    const provider = vi.fn(async () => {
+      if (ends) sessionEndings['signed out'](fixed.db);
+      return reply();
+    });
+    vi.stubGlobal('fetch', provider);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const response = await worker.fetch(
+      new Request('https://example.com/api/settings/assistant/test', {
+        method: 'POST',
+        headers: sessionHeaders,
+        body: '{}'
+      }),
+      fixed.env
+    );
+    expect(provider).toHaveBeenCalled();
+    const { last_validated_at: validatedAt } = only(
+      fixed.db,
+      'SELECT last_validated_at FROM user_ai_credentials'
+    ) as { last_validated_at: string | null };
+    return { response, validatedAt };
+  }
+  const accepted = () =>
+    new Response(
+      [
+        {
+          type: 'response.output_text.delta',
+          delta: JSON.stringify({
+            replyKind: 'message',
+            proposal: null,
+            questions: null,
+            message: 'Ready.',
+            readings: null
+          })
+        },
+        { type: 'response.completed', response: { id: 'resp_1' } }
+      ]
+        .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+        .join(''),
+      { headers: { 'content-type': 'text/event-stream' } }
+    );
+  const refused = () =>
+    Response.json({ error: { message: 'No' } }, { status: 401 });
+
+  it('records no validation, and answers 401, once signed out', async () => {
+    const { response, validatedAt } = await testConnection(accepted, true);
+    expect(response.status).toBe(401);
+    expect(validatedAt).toBe(EARLIER);
+  });
+
+  it('clears no earlier validation once signed out', async () => {
+    const { response, validatedAt } = await testConnection(refused, true);
+    expect(response.ok).toBe(false);
+    expect(validatedAt).toBe(EARLIER);
+  });
+
+  it('records and clears it for a live session', async () => {
+    const passed = await testConnection(accepted, false);
+    expect(passed.response.status, await passed.response.clone().text()).toBe(
+      200
+    );
+    expect(passed.validatedAt! > EARLIER).toBe(true);
+    const failed = await testConnection(refused, false);
+    expect(failed.response.ok).toBe(false);
+    expect(failed.validatedAt).toBeNull();
   });
 });

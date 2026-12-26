@@ -650,6 +650,15 @@ function writeSessionFence(
     : { sql: '', bindings: [] };
 }
 
+/** Names the admitting session to a project's room (`trustedAdmittedIdentity`). */
+function roomCredentialHeaders(
+  session: WriteSessionGuard | undefined
+): Record<string, string> {
+  return session?.roomCredential
+    ? { 'x-openzcad-write-credential': session.roomCredential }
+    : {};
+}
+
 /**
  * A NOT NULL value that is missing once the session ended, so the insert
  * holding it aborts together with its whole batch. For an insert whose
@@ -3965,23 +3974,41 @@ export class D1R2PersistenceService implements PersistenceService {
             digest: () => hash.digest('hex')
           };
         },
-        (archive) => this.recordVerifiedCopiedImportArchive(userId, archive),
-        prepared.sourceProjectId
+        (archive) =>
+          this.recordVerifiedCopiedImportArchive(
+            userId,
+            archive,
+            options?.sessionGuard
+          ),
+        prepared.sourceProjectId,
+        { sessionGuard: options?.sessionGuard }
       );
       sourcesCopiedSuccessfully = true;
       if (archives.length) {
-        return await this.finalizeImportedSourceCopy(userId, {
-          projectId: document.projectId,
-          expectedVersion: document.version,
-          initialIdentity,
-          archives
-        });
+        return await this.finalizeImportedSourceCopy(
+          userId,
+          {
+            projectId: document.projectId,
+            expectedVersion: document.version,
+            initialIdentity,
+            archives
+          },
+          undefined,
+          { sessionGuard: options?.sessionGuard }
+        );
       }
       return { project, document };
     } catch (error) {
       // Publication may already have journaled archives in the room, even
       // when D1 still has its initial head. Keep those owned bytes for recovery.
-      if (sourcesCopiedSuccessfully) throw error;
+      // An ended session published nothing, so its copy is removed like any
+      // other incomplete one; once journaled, the removal is refused and the
+      // copy is kept.
+      if (
+        sourcesCopiedSuccessfully &&
+        !(error instanceof WriteSessionEndedError)
+      )
+        throw error;
       try {
         await this.discardUnmodifiedProjectCopy(
           userId,
@@ -4224,8 +4251,10 @@ export class D1R2PersistenceService implements PersistenceService {
 
   private async recordVerifiedCopiedImportArchive(
     userId: UserId,
-    archive: CopiedImportArchive
+    archive: CopiedImportArchive,
+    sessionGuard?: WriteSessionGuard
   ): Promise<void> {
+    const session = writeSessionFence(sessionGuard);
     const recorded = await this.env
       .DB!.prepare(
         `INSERT INTO project_copy_source_archives
@@ -4234,7 +4263,7 @@ export class D1R2PersistenceService implements PersistenceService {
        WHERE artifacts.id = ? AND artifacts.project_id = ? AND projects.user_id = ?
          AND artifacts.kind = ? AND (${archiveLogicalBytesSql}) = ?
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = artifacts.id)
-         AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
+         AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${session.sql}
        ON CONFLICT(project_id, kind, checksum_sha256, logical_bytes) DO NOTHING`
       )
       .bind(
@@ -4246,11 +4275,13 @@ export class D1R2PersistenceService implements PersistenceService {
         archive.projectId,
         userId,
         archive.kind,
-        archive.logicalBytes
+        archive.logicalBytes,
+        ...session.bindings
       )
       .run();
+    if (recorded.meta?.changes === 1) return;
+    await this.refuseIfSessionEnded(sessionGuard);
     if (
-      recorded.meta?.changes !== 1 &&
       !(await this.loadCopiedImportArchives(userId, archive.projectId)).some(
         (entry) =>
           entry.kind === archive.kind &&
@@ -4354,7 +4385,8 @@ export class D1R2PersistenceService implements PersistenceService {
     selected?: {
       document: ProjectDocument;
       expectedHeadIdentity: ProjectCopyCleanupIdentity;
-    }
+    },
+    options?: GuardedWriteOptions
   ): Promise<CreateProjectResponse> {
     assertPlaintextWritesAllowed(this.env);
     if (this.env.PROJECT_ROOM) {
@@ -4367,7 +4399,8 @@ export class D1R2PersistenceService implements PersistenceService {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-openzcad-internal-source-cleanup': 'v1'
+              'x-openzcad-internal-source-cleanup': 'v1',
+              ...roomCredentialHeaders(options?.sessionGuard)
             },
             body: JSON.stringify({
               action: 'complete-copy',
@@ -4392,6 +4425,7 @@ export class D1R2PersistenceService implements PersistenceService {
           body?.currentVersion ?? request.expectedVersion
         );
       }
+      if (response.status === 401) throw new WriteSessionEndedError();
       if (!response.ok)
         throw new ArtifactStorageError(
           'Copied sources could not be published. The project and its source bytes were kept.'
@@ -4426,15 +4460,25 @@ export class D1R2PersistenceService implements PersistenceService {
       ...reconciled,
       version: Math.max(reconciled.version, state.document.version) + 1
     };
-    const saved = await this.saveDocument(
-      userId,
-      {
-        projectId: request.projectId,
-        expectedVersion: state.document.version,
-        document
-      },
-      { expectedHead: state.storedHead }
-    );
+    let saved: SaveProjectDocumentResponse;
+    try {
+      saved = await this.saveDocument(
+        userId,
+        {
+          projectId: request.projectId,
+          expectedVersion: state.document.version,
+          document
+        },
+        {
+          expectedHead: state.storedHead,
+          sessionGuard: options?.sessionGuard
+        }
+      );
+    } catch (error) {
+      // A save its ended session refused reads as a version conflict.
+      await this.refuseIfSessionEnded(options?.sessionGuard);
+      throw error;
+    }
     return {
       project: {
         ...state.project,
@@ -4667,7 +4711,10 @@ export class D1R2PersistenceService implements PersistenceService {
     return targets.map((target) => toProjectId(target.id));
   }
 
-  async purgeExpiredProjects(userId: UserId): Promise<ProjectId[]> {
+  async purgeExpiredProjects(
+    userId: UserId,
+    options?: GuardedWriteOptions
+  ): Promise<ProjectId[]> {
     if (!this.env.DB) {
       return getInMemoryPersistence().purgeExpiredProjects(userId);
     }
@@ -4681,7 +4728,9 @@ export class D1R2PersistenceService implements PersistenceService {
     // Up to 100 ids, so batched like account deletion: in one call, 51 expired
     // projects bound 102 parameters, D1 refused the statement, and because the
     // same rows were selected again next time the purge could never succeed.
-    await this.destroyProjectsInBatches(targets);
+    // Each batch's claim is its own commit: a session that ends between two
+    // keeps what is already destroyed, and the next purge takes the rest.
+    await this.destroyProjectsInBatches(targets, options?.sessionGuard);
     return targets.map((target) => toProjectId(target.id));
   }
 
@@ -8614,12 +8663,7 @@ export class D1R2PersistenceService implements PersistenceService {
           headers: {
             'content-type': 'application/json',
             'x-openzcad-internal-source-cleanup': 'v1',
-            ...(options?.sessionGuard?.roomCredential
-              ? {
-                  'x-openzcad-write-credential':
-                    options.sessionGuard.roomCredential
-                }
-              : {})
+            ...roomCredentialHeaders(options?.sessionGuard)
           },
           body: JSON.stringify({
             action: 'discard-mesh',
@@ -9952,7 +9996,8 @@ export class D1R2PersistenceService implements PersistenceService {
 
   /** Keeps statement sizes, bound parameters and object-deletion fanout small. */
   private async destroyProjectsInBatches(
-    targets: DestroyTarget[]
+    targets: DestroyTarget[],
+    sessionGuard?: WriteSessionGuard
   ): Promise<void> {
     for (
       let start = 0;
@@ -9960,7 +10005,8 @@ export class D1R2PersistenceService implements PersistenceService {
       start += PROJECT_DESTROY_BATCH_SIZE
     ) {
       await this.destroyProjects(
-        targets.slice(start, start + PROJECT_DESTROY_BATCH_SIZE)
+        targets.slice(start, start + PROJECT_DESTROY_BATCH_SIZE),
+        sessionGuard
       );
     }
   }
@@ -9989,7 +10035,6 @@ export class D1R2PersistenceService implements PersistenceService {
     if (targets.length === 0) {
       return;
     }
-    let projectIds = targets.map((target) => target.id);
     const instancesReady = await isProjectInstanceReady(this.env.DB);
     // Each target as [id, instance]: the instance (migration 0056) its
     // caller saw with its owner check or listing, or null for a caller that
@@ -10012,67 +10057,63 @@ export class D1R2PersistenceService implements PersistenceService {
     // It is taken, and read back, only for the very instance requested: a
     // project created again under the id after another deletion finished is
     // never claimed here.
-    let generations:
-      { projectId: string; claimedAt: string; instance: string }[] | null =
-      null;
-    if (await isE2eeShareLinkStorageReady(this.env.DB)) {
-      // The claim commits the deletion: from here it runs to its end.
-      const session = writeSessionFence(sessionGuard);
-      await this.env
-        .DB!.prepare(
-          `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
-           SELECT p.id, ? FROM json_each(?) g
-           JOIN projects p ON p.id = json_extract(g.value, '$[0]')
-           WHERE ${sameInstance}${session.sql}`
-        )
-        .bind(new Date().toISOString(), requested, ...session.bindings)
-        .run();
-      const claimed = await this.env
-        .DB!.prepare(
-          `SELECT c.project_id, c.claimed_at,
-                  ${
-                    instancesReady
-                      ? `COALESCE((SELECT i.instance_id FROM project_instances i
-                                   WHERE i.project_id = p.id), '')`
-                      : `''`
-                  } AS instance_id
-           FROM json_each(?) g
-           JOIN projects p ON p.id = json_extract(g.value, '$[0]')
-           JOIN project_copy_cleanup_claims c ON c.project_id = p.id
-           WHERE ${sameInstance}
-           ORDER BY c.project_id`
-        )
-        .bind(requested)
-        .all<{ project_id: string; claimed_at: string; instance_id: string }>();
-      generations = (claimed.results ?? []).map((row) => ({
-        projectId: row.project_id,
-        claimedAt: row.claimed_at,
-        instance: row.instance_id
-      }));
-      projectIds = generations.map((row) => row.projectId);
-      if (projectIds.length === 0) {
-        await this.refuseIfSessionEnded(sessionGuard);
-        return;
-      }
-    }
+    // The claim commits the deletion, and only while the session that asked
+    // for it is live: from here it runs to its end, and an attempt that
+    // fails part way leaves the claim for the next one to finish under. Its
+    // table (migration 0027) is one every project write already reads, so a
+    // database still short of later migrations claims too.
+    const session = writeSessionFence(sessionGuard);
+    const claiming = await this.env
+      .DB!.prepare(
+        `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
+         SELECT p.id, ? FROM json_each(?) g
+         JOIN projects p ON p.id = json_extract(g.value, '$[0]')
+         WHERE ${sameInstance}${session.sql}`
+      )
+      .bind(new Date().toISOString(), requested, ...session.bindings)
+      .run();
+    // Nothing claimed anew: the session ended, or an earlier attempt already
+    // claimed these. Resuming that one still needs a live session.
+    if (claiming.meta?.changes === 0)
+      await this.refuseIfSessionEnded(sessionGuard);
+    const claimed = await this.env
+      .DB!.prepare(
+        `SELECT c.project_id, c.claimed_at,
+                ${
+                  instancesReady
+                    ? `COALESCE((SELECT i.instance_id FROM project_instances i
+                                 WHERE i.project_id = p.id), '')`
+                    : `''`
+                } AS instance_id
+         FROM json_each(?) g
+         JOIN projects p ON p.id = json_extract(g.value, '$[0]')
+         JOIN project_copy_cleanup_claims c ON c.project_id = p.id
+         WHERE ${sameInstance}
+         ORDER BY c.project_id`
+      )
+      .bind(requested)
+      .all<{ project_id: string; claimed_at: string; instance_id: string }>();
+    const generations = (claimed.results ?? []).map((row) => ({
+      projectId: row.project_id,
+      claimedAt: row.claimed_at,
+      instance: row.instance_id
+    }));
+    const projectIds = generations.map((row) => row.projectId);
+    if (projectIds.length === 0) return;
     const generationOf = new Map(
-      (generations ?? []).map((row) => [row.projectId, row.claimedAt])
+      generations.map((row) => [row.projectId, row.claimedAt])
     );
     const instanceOf = new Map(
-      (generations ?? []).map((row) => [row.projectId, row.instance])
+      generations.map((row) => [row.projectId, row.instance])
     );
     /** One project's generation, as a fence of one condition. */
-    const generationFence = (projectId: string) =>
-      generations
-        ? {
-            sql: `EXISTS (SELECT 1 FROM project_copy_cleanup_claims
-                  WHERE project_id = ? AND claimed_at = ?)`,
-            binds: [projectId, generationOf.get(projectId)] as const
-          }
-        : undefined;
+    const generationFence = (projectId: string) => ({
+      sql: `EXISTS (SELECT 1 FROM project_copy_cleanup_claims
+            WHERE project_id = ? AND claimed_at = ?)`,
+      binds: [projectId, generationOf.get(projectId)] as const
+    });
     const stillCurrent = async (projectId: string) => {
       const fence = generationFence(projectId);
-      if (!fence) return true;
       return !!(await this.env
         .DB!.prepare(`SELECT 1 AS current WHERE ${fence.sql}`)
         .bind(...fence.binds)
@@ -10081,17 +10122,13 @@ export class D1R2PersistenceService implements PersistenceService {
     // The projects (of the generations being destroyed) a statement may
     // touch: `IN (…)` with a single JSON bind.
     const generationIds = JSON.stringify(
-      generations
-        ? generations.map((row) => [row.projectId, row.claimedAt])
-        : projectIds.map((id) => [id, null])
+      generations.map((row) => [row.projectId, row.claimedAt])
     );
-    const fencedIds = generations
-      ? `(SELECT json_extract(g.value, '$[0]') FROM json_each(?) g
+    const fencedIds = `(SELECT json_extract(g.value, '$[0]') FROM json_each(?) g
           WHERE EXISTS (
             SELECT 1 FROM project_copy_cleanup_claims c
             WHERE c.project_id = json_extract(g.value, '$[0]')
-              AND c.claimed_at = json_extract(g.value, '$[1]')))`
-      : `(SELECT json_extract(g.value, '$[0]') FROM json_each(?) g)`;
+              AND c.claimed_at = json_extract(g.value, '$[1]')))`;
     // Collaboration rooms keep the latest document and bounded snapshot
     // history in Durable Object storage that no D1/R2 sweep reaches. Erase
     // them before anything else: a failure keeps every database row, so the
@@ -12068,6 +12105,8 @@ export class ProjectCollaborationRoom extends DurableObject {
         PROJECT_ROOM: undefined
       });
       const userId = toUserId(payload.userId as string);
+      // Named only when a signed-in request asked for this work.
+      const { credential } = trustedAdmittedIdentity(request.headers);
       // D1 access remains authoritative even for this private namespace route.
       await persistence.requireProjectEdit(userId, projectId);
       await this.restoreTrustedSourceArchives(userId, projectId);
@@ -12096,7 +12135,8 @@ export class ProjectCollaborationRoom extends DurableObject {
             },
             archives: payload.archives as CopiedImportArchive[]
           },
-          retained
+          retained,
+          credential
         );
       }
       if (payload.action === 'discard-mesh') {
@@ -12108,8 +12148,6 @@ export class ProjectCollaborationRoom extends DurableObject {
           )
         )
           return Response.json({ deleted: false });
-        // Named only when a signed-in request asked for this discard.
-        const { credential } = trustedAdmittedIdentity(request.headers);
         try {
           return Response.json(
             await persistence.discardMeshPayload(
@@ -12212,7 +12250,9 @@ export class ProjectCollaborationRoom extends DurableObject {
     persistence: D1R2PersistenceService,
     userId: UserId,
     request: ProjectCopyFinalizeRequest,
-    retained: readonly ProjectDocument[]
+    retained: readonly ProjectDocument[],
+    /** The session the copy was asked for under, when a request named one. */
+    credential?: E2eeRoomCredential
   ): Promise<Response> {
     const state = await persistence.loadProjectCopyState(
       userId,
@@ -12277,6 +12317,10 @@ export class ProjectCollaborationRoom extends DurableObject {
       throw new ArtifactStorageError(
         'Copied source ownership is too large to store.'
       );
+    // Until the journal nothing was published, so an ended session leaves a
+    // copy its caller can still remove whole.
+    if (credential && !(await this.requestSessionLive(userId, credential)))
+      return sessionEndedResponse();
     // The journal precedes either canonical write. Even if publication loses
     // its acknowledgement, a fresh room can resolve every stale local id.
     await this.roomContext.storage.put(ROOM_SOURCE_ARCHIVES_KEY, archives);
@@ -12301,7 +12345,10 @@ export class ProjectCollaborationRoom extends DurableObject {
         {
           document: selected,
           expectedHeadIdentity: state.identity
-        }
+        },
+        credential
+          ? { sessionGuard: this.requestSessionGuard(userId, credential) }
+          : undefined
       );
       const oversize = checkPersistedSize(result.document);
       if (oversize) {
@@ -12325,6 +12372,8 @@ export class ProjectCollaborationRoom extends DurableObject {
       });
       return Response.json(result);
     } catch (error) {
+      if (error instanceof WriteSessionEndedError)
+        return sessionEndedResponse();
       if (error instanceof RevisionConflictError)
         return Response.json(
           {

@@ -8,7 +8,12 @@ while the request is still being read stops the write and answers 401. This
 covers project organization, creation, duplication and deletion, members and
 invitations, share-link names and frozen models, uploads and artifacts, library
 folders, workspace sessions, account choices and collaboration snapshots with a
-valid lease (`plaintext-revocation-races.test.ts`). A data download also has a
+valid lease (`plaintext-revocation-races.test.ts`). It also covers purging the
+trash, the sources a duplicate copies after its project is created, deletion on
+a database without the encrypted share-link tables, AI credential checks and the
+plaintext a decryption stages (`e2ee-project-migration-reverse.test.ts`). A
+workspace session is saved only while its account can still read the project
+(`workspace-sessions.test.ts`). A data download also has a
 ten-minute total limit beside its one-minute idle limit
 (`account-export.test.ts`). Local tests only; live revocation acceptance is
 still to be recorded.

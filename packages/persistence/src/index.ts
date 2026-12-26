@@ -872,7 +872,10 @@ export interface PersistenceService {
     instances?: readonly OwnedProjectInstance[]
   ): Promise<ProjectId[]>;
   /** Destroys deleted projects whose retention window has run out. */
-  purgeExpiredProjects(userId: UserId): Promise<ProjectId[]>;
+  purgeExpiredProjects(
+    userId: UserId,
+    options?: GuardedWriteOptions
+  ): Promise<ProjectId[]>;
   /** Removes expired upload bytes and their tracking records. */
   purgeExpiredUploadSessions(): Promise<number>;
   loadProject(

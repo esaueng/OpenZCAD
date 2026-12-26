@@ -557,6 +557,8 @@ function reverseOn(
     beforeStep?: (step: string, projectId: string) => void | Promise<void>;
     /** Wraps the device's migration routes (a lost cutover answer). */
     migrations?: (api: ProjectMigrationsApi) => ProjectMigrationsApi;
+    /** Headers every request of the device carries (a session cookie). */
+    headers?: Record<string, string>;
   } = {}
 ): ReverseDevice {
   const d = device(
@@ -565,7 +567,18 @@ function reverseOn(
     deviceId,
     options.from ? { mls: options.from.mls, pins: options.from.pins } : {}
   );
-  const base = d.fetcher;
+  const bare = d.fetcher;
+  const base: typeof bare = options.headers
+    ? (path, init = {}) =>
+        bare(path, {
+          ...init,
+          headers: {
+            ...Object.fromEntries(new Headers(init.headers).entries()),
+            ...options.headers
+          }
+        })
+    : bare;
+  d.fetcher = base;
   const progress: MigrationProgress[] = [];
   const flushed: string[] = [];
   const cutover: string[] = [];
@@ -3671,4 +3684,98 @@ describe('a browser retry near the storage limit after a failed asset repair (PR
     );
     expect(opened.status).toBe(200);
   });
+});
+
+describe('a decryption whose session ends while it stages', () => {
+  const TOKEN = 'reverse-session-token'.padEnd(43, '0');
+  const headers = {
+    origin: 'https://example.com',
+    cookie: `__Host-openzcad_session=${TOKEN}`
+  };
+
+  /** The server past encryption, signed in through a real session row. */
+  async function signedInServer() {
+    const srv = roomServer();
+    const encrypted = await encryptedProject(srv, { revisions: 1 });
+    const now = Math.floor(Date.now() / 1000);
+    srv.db
+      .prepare('UPDATE users SET email = ? WHERE id = ?')
+      .run('owner@example.com', OWNER);
+    srv.db
+      .prepare(
+        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(sha256(text(TOKEN)), OWNER, now, now + 86_400);
+    const hook: { before: ((sql: string) => void) | null } = { before: null };
+    srv.env.AUTH_MODE = 'email-code';
+    // The database reports each statement here just before it runs.
+    srv.statements.push = (sql) => {
+      hook.before?.(sql);
+      return srv.statements.length;
+    };
+    // The database clock every session is judged by.
+    let clock = now;
+    srv.db.function('unixepoch', () => clock);
+    return {
+      srv,
+      hook,
+      ...encrypted,
+      // Past any renewal its use brought.
+      expire: () => void (clock = now + 10 * 365 * 86_400),
+      signInAgain: () => void (clock = now)
+    };
+  }
+
+  it.each([
+    [
+      'a staged file is opened',
+      /INSERT INTO upload_sessions/,
+      'upload_sessions'
+    ],
+    ['a staged file is published', /INSERT INTO artifacts/, 'artifacts'],
+    ['a save state is staged', /INSERT INTO revisions/, 'revisions'],
+    [
+      'the staged head is recorded',
+      /UPDATE e2ee_project_migrations\s+SET staged_version/,
+      'e2ee_project_migrations'
+    ]
+  ])(
+    'lands nothing as %s, and resumes once signed in',
+    async (_name, commit, table) => {
+      const { srv, hook, projectId, expire, signInAgain, ...encrypted } =
+        await signedInServer();
+      const stored = () =>
+        rows(srv, `SELECT * FROM ${table} WHERE project_id = ?`, projectId);
+      const leases = memoryLeaseStore();
+      const first = reverseOn(srv, owner, 'owner_desktop', { leases, headers });
+      let before: unknown;
+      hook.before = (sql) => {
+        if (!commit.test(sql)) return;
+        hook.before = null;
+        before = stored();
+        expire();
+      };
+      expect(await errorOf(decryptFully(first, projectId))).toMatchObject({
+        status: 401
+      });
+      expect(before).toBeDefined();
+      expect(stored()).toEqual(before);
+      expect(formatOf(srv, projectId)).toBe(2);
+
+      signInAgain();
+      await decryptFully(
+        reverseOn(srv, owner, 'owner_desktop', {
+          from: first.d,
+          leases,
+          headers
+        }),
+        projectId
+      );
+      expect(formatOf(srv, projectId)).toBe(1);
+      expect(count(srv, 'revisions', projectId)).toBe(
+        encrypted.revisionIds.length
+      );
+    }
+  );
 });

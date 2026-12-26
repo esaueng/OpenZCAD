@@ -3,9 +3,12 @@ import {
   parseWorkspaceResumeState,
   type ProjectWorkspaceSession
 } from '@openzcad/shared';
+import type { ProjectLiveAccessPredicate } from '@openzcad/cloudflare-adapters';
+import { ProjectNotFoundError } from '@openzcad/persistence';
 import {
   sessionEnded,
   sessionStillLive,
+  withLiveSession,
   type SessionLiveCondition
 } from './liveSession';
 import { HttpError } from './validation';
@@ -77,10 +80,12 @@ export async function saveWorkspaceSession(
   db: D1Database,
   userId: string,
   input: Omit<ProjectWorkspaceSession, 'updatedAt'>,
+  /** The route's access check, repeated by the write itself. */
+  access: ProjectLiveAccessPredicate,
   /** The admitting session; the write lands only while it is live. */
   liveSession?: SessionLiveCondition | null
 ): Promise<void> {
-  const session = liveSession ?? { sql: '1', binds: [] };
+  const condition = withLiveSession(access, liveSession);
   const now = new Date().toISOString();
   const result = await db
     .prepare(
@@ -88,8 +93,7 @@ export async function saveWorkspaceSession(
     (user_id, project_id, session_id, device_id, sequence, record_json, updated_at)
     SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
       SELECT 1 FROM projects WHERE id = ? AND document_version >= ?
-        AND (user_id = ? OR status != 'deleted')
-    ) AND ${session.sql}
+    ) AND ${condition.sql}
     ON CONFLICT(user_id, project_id, session_id) DO UPDATE SET
       sequence = excluded.sequence, record_json = excluded.record_json, updated_at = excluded.updated_at
     WHERE excluded.sequence > project_workspace_sessions.sequence AND excluded.device_id = project_workspace_sessions.device_id`
@@ -104,12 +108,16 @@ export async function saveWorkspaceSession(
       now,
       input.projectId,
       input.documentVersion,
-      userId,
-      ...session.binds
+      ...condition.bindings
     )
     .run();
   if (!result.meta?.changes) {
     if (!(await sessionStillLive(db, liveSession))) throw sessionEnded();
+    const allowed = await db
+      .prepare(`SELECT 1 AS allowed WHERE ${access.sql}`)
+      .bind(...access.bindings)
+      .first<{ allowed: number }>();
+    if (allowed?.allowed !== 1) throw new ProjectNotFoundError(input.projectId);
     const existing = await db
       .prepare(
         `SELECT sequence FROM project_workspace_sessions WHERE user_id = ? AND project_id = ? AND session_id = ?`
@@ -125,8 +133,15 @@ export async function saveWorkspaceSession(
   await db
     .prepare(
       `DELETE FROM project_workspace_sessions WHERE user_id = ? AND project_id = ? AND session_id NOT IN
-    (SELECT session_id FROM project_workspace_sessions WHERE user_id = ? AND project_id = ? ORDER BY updated_at DESC LIMIT 20)`
+    (SELECT session_id FROM project_workspace_sessions WHERE user_id = ? AND project_id = ? ORDER BY updated_at DESC LIMIT 20)
+    AND ${condition.sql}`
     )
-    .bind(userId, input.projectId, userId, input.projectId)
+    .bind(
+      userId,
+      input.projectId,
+      userId,
+      input.projectId,
+      ...condition.bindings
+    )
     .run();
 }

@@ -1710,12 +1710,14 @@ export async function markAssistantCredentialValidated(
     return;
   }
   const guard = sessionGuard(liveSession);
-  await env.DB.prepare(
+  const marked = await env.DB.prepare(
     `UPDATE user_ai_credentials SET last_validated_at = ?
      WHERE user_id = ? AND ${guard.sql}`
   )
     .bind(nowIso(), userId, ...guard.binds)
     .run();
+  if (!marked.meta?.changes && !(await sessionStillLive(env.DB, liveSession)))
+    throw sessionEnded();
 }
 
 export async function clearAssistantCredentialValidation(
