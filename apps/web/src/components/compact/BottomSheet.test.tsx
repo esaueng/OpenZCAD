@@ -1056,6 +1056,36 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet().dataset.detent).toBe('half');
   });
 
+  it('does not press what a raised card puts under the finger that raised it', () => {
+    // Raised, the card's Cancel stands where its lowered heading was. The
+    // browser's click for the tap can come after the sheet moved.
+    const onCancel = vi.fn();
+    render(
+      <Harness hasRoot initial={[{ type: 'set-detent', detent: 'peek' }]}>
+        <div className="panel-header">
+          <h2>Cube</h2>
+        </div>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </Harness>
+    );
+    const at = { clientX: 41, clientY: 480 };
+    const finger = { ...at, button: 0, pointerId: 1, pointerType: 'touch' };
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    const heading = screen.getByRole('heading', { name: 'Cube' });
+    fireEvent.pointerDown(heading, finger);
+    fireEvent.pointerUp(heading, finger);
+    expect(sheet().dataset.detent).toBe('half');
+    fireEvent.click(cancel, at);
+    expect(onCancel).not.toHaveBeenCalled();
+    // A press of its own reaches it.
+    fireEvent.pointerDown(cancel, finger);
+    fireEvent.pointerUp(cancel, finger);
+    fireEvent.click(cancel, at);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
   it('draws the page a pulled-up row opens as it comes up, and a pull down goes back to the row', () => {
     // The owner: pulled up, Build's row should show All tools coming in
     // under the finger, and pulled back down, its quick row again.
