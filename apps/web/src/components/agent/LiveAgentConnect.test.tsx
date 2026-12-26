@@ -18,6 +18,7 @@ import {
 import type * as AgentRelayModule from '../../lib/agent/agentRelay';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { fakeRelayModule } from '../../test/fakeRelayAgentPipe';
+import { useLiveAgentProjectEpoch } from '../../lib/agent/useLiveAgentProjectEpoch';
 import {
   LiveAgentConnect,
   type LiveAgentConnectProps
@@ -38,16 +39,23 @@ vi.mock('../../lib/agent/agentRelay', async (original) => ({
 vi.mock('../../lib/agent/liveAgentSession', () => ({
   createLiveAgentSession: ({
     scope,
-    send
+    send,
+    host
   }: {
+    host: LiveAgentHost;
     scope: AgentScope;
     send(message: string): void;
   }) => {
     const record = { scope, received: [] as string[], closed: false };
     mocks.sessions.push(record);
+    const epoch = host.projectEpoch();
     return {
       scope,
-      workspace: { isPaused: false },
+      workspace: {
+        get isPaused() {
+          return host.projectEpoch() !== epoch;
+        }
+      },
       pipe: {
         closed: false,
         close() {},
@@ -82,6 +90,7 @@ const toolsList = JSON.stringify({
 function host(projectId = 'p1'): LiveAgentHost {
   return {
     document: () => ({ projectId }),
+    projectEpoch: () => 0,
     consentRequired: () => false
   } as unknown as LiveAgentHost;
 }
@@ -502,6 +511,55 @@ describe('LiveAgentConnect', () => {
       'Paused: Bracket is no longer open'
     );
   });
+
+  it.each([
+    [false, true, true, true],
+    [true, true, true, false]
+  ] as const)(
+    'updates the pill after an epoch change with unchanged consent state (%s, %s -> %s, %s)',
+    async (encrypted, migrating, nextEncrypted, nextMigrating) => {
+      function Workspace({
+        encrypted,
+        migrating
+      }: {
+        encrypted: boolean;
+        migrating: boolean;
+      }) {
+        const epoch = useLiveAgentProjectEpoch('p1', encrypted, migrating);
+        return (
+          <LiveAgentConnect
+            {...props({
+              host: () => ({ ...host(), projectEpoch: () => epoch.current }),
+              project: {
+                id: 'p1',
+                name: 'Bracket',
+                encrypted: encrypted || migrating
+              }
+            })}
+          />
+        );
+      }
+      const user = userEvent.setup();
+      mocks.check.mockResolvedValue({ kind: 'allowed' });
+      const { rerender } = render(
+        <Workspace encrypted={encrypted} migrating={migrating} />
+      );
+      const card = await openCard();
+      await user.click(within(card).getByRole('button', { name: 'Approve' }));
+      await vi.waitFor(() =>
+        expect(liveAgentConnections.list()[0]?.phase).toBe('connected')
+      );
+      rerender(
+        <Workspace encrypted={nextEncrypted} migrating={nextMigrating} />
+      );
+      await vi.waitFor(() =>
+        expect(liveAgentConnections.list()[0]?.phase).toBe('paused')
+      );
+      expect((await screen.findByRole('status')).textContent).toContain(
+        'Paused:'
+      );
+    }
+  );
 
   it('ends a session when the same project turns encrypted, and asks the next one', async () => {
     const user = userEvent.setup();

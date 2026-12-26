@@ -27,6 +27,7 @@ import {
 } from '../../lib/agent/liveAgentConsent';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { latestLiveAgentHost } from '../../lib/agent/inProcessAgentPipe';
+import { LIVE_AGENT_PROJECT_EPOCH_CHANGED } from '../../lib/agent/useLiveAgentProjectEpoch';
 import {
   LIVE_AGENT_CONSENT_STOPPED_EVENT,
   isLiveAgentStop
@@ -133,10 +134,15 @@ export function LiveAgentConnect({
   // The same project can turn encrypted while it is open: a session that
   // started without consent ends then, and connecting again asks for it.
   const encrypted = project?.encrypted ?? false;
-  useEffect(
-    () => liveAgentConnections.refresh(projectId, encrypted),
-    [projectId, encrypted]
-  );
+  useEffect(() => {
+    const refresh = () => liveAgentConnections.refresh(projectId, encrypted);
+    refresh();
+    // Child effects can run before the App bumps its epoch. Refresh again
+    // after that bump, even when the combined consent flag stayed true.
+    window.addEventListener(LIVE_AGENT_PROJECT_EPOCH_CHANGED, refresh);
+    return () =>
+      window.removeEventListener(LIVE_AGENT_PROJECT_EPOCH_CHANGED, refresh);
+  }, [projectId, encrypted]);
   // Signing out ends every session: the relay ends them too, later.
   useEffect(() => {
     if (!userId) liveAgentConnections.closeAll();
