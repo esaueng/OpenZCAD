@@ -20,7 +20,6 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
-  SHELL_ADJACENT_OPENINGS,
   SHELL_FILLET_AT_OPENING,
   plainRefusal
 } from '../apps/web/src/lib/refusalLanguage';
@@ -28,27 +27,20 @@ import { expectPassedThrough } from './support/failed-pass-through';
 
 /**
  * Issue #1630: a 65 × 40 × 10 plate with a Ø8 through hole and an R2 fillet
- * on one top outside edge refuses a Shell opened through its top face, at
- * any wall thickness; with the fillet suppressed the same Shell builds.
+ * on one top outside edge refused a Shell opened through its top face, at
+ * any wall thickness; with the fillet suppressed the same Shell built.
  *
- * The limitation is the kernel's. Remus closes the wall an opened face
- * exposes with flat rim faces in that face's plane. A fillet that runs
- * tangent into the opened face leaves the inner skin's edge one wall
- * thickness below that plane, so that rim loop lies in no opened plane and
- * the shell is refused (`crates/operations/src/shell_op.rs`, "a free loop of
- * the shelled body lies in none of the opened faces' planes"). No smaller
- * wall can help.
+ * The kernel still refuses that plate: with a round hole through the opened
+ * face it finds no flat rim to close the wall the fillet exposes.
  *
- * Until the kernel closes that rim, the app must refuse by type, keep the
- * filleted plate, and say what is in the way rather than "try a thinner
- * wall". The outcome is pinned: a kernel that learns the configuration fails
- * here and the result is then qualified (closed, wall thickness, volume)
- * instead of absorbed.
- *
- * The kernel says the same sentence of two opened faces that share an edge
- * (#2239) and of a wall that fills a round section (#2240), so the adapter
- * reads which it was from the plate's B-rep (`shell-refusal-cause.ts`): here
- * a cylinder tangent to the opened face along an edge they share.
+ * Without the hole, Remus builds it since 2026.3.52, in two ways. From the
+ * fillet's radius up, the wall behind the fillet has its asked thickness and
+ * a flat rim (or, at the radius itself, ends in the fillet's own edge). Under
+ * the radius, the kernel runs the wall straight up through the fillet: the
+ * rim ends short of the opened face in a knife edge, and the wall there is
+ * thinner than asked. The app builds the first and refuses the second by
+ * type, keeps the filleted plate, and names the wall that builds
+ * (`wallThinnedByRound`, `shell-refusal-cause.ts`).
  */
 
 const user = toUserId('user_shell_filleted_opening');
@@ -70,37 +62,42 @@ describe('#1630 shell through a face a fillet runs into', () => {
   }, 120_000);
   afterAll(() => adapter.dispose());
 
-  /** Plate → hole → fillet on the top edge along `edge` → shell the top. */
-  async function recipe(edge: 'x' | 'y', thickness: number) {
+  /**
+   * Plate → Ø8 hole when `drilled` → fillet on the top edge along `edge` →
+   * shell the top.
+   */
+  async function recipe(edge: 'x' | 'y', thickness: number, drilled = true) {
     let document = addPrimitiveFeature(createProjectDocument('Plate', user), {
       name: 'Plate',
       primitiveKind: 'box',
       dimensions: { width: 65, height: 40, depth: 10 }
     });
     let derived = await adapter.syncDocument(document);
-    const top = topFace(derived.bodyRepresentations[last(document)]!);
-    document = holeBody(document, {
-      name: 'Hole',
-      targetBodyId: last(document),
-      faceHash: top.hash,
-      ...(top.reference ? { faceReference: top.reference } : {}),
-      style: 'simple',
-      diameter: 8,
-      depthMode: 'through',
-      position: { u: 0, v: 0 },
-      positionAnchor: 'centroid'
-    }).document;
-    derived = await adapter.syncDocument(document);
-    expect(derived.warnings).toEqual([]);
-    const drilled = derived.bodyRepresentations[last(document)]!;
+    if (drilled) {
+      const top = topFace(derived.bodyRepresentations[last(document)]!);
+      document = holeBody(document, {
+        name: 'Hole',
+        targetBodyId: last(document),
+        faceHash: top.hash,
+        ...(top.reference ? { faceReference: top.reference } : {}),
+        style: 'simple',
+        diameter: 8,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        positionAnchor: 'centroid'
+      }).document;
+      derived = await adapter.syncDocument(document);
+      expect(derived.warnings).toEqual([]);
+    }
+    const plate = derived.bodyRepresentations[last(document)]!;
     // One top outside edge: the one at the plate's minimum x (or y) side.
     const side = edge === 'x' ? 0 : 1;
-    const picked = drilled.topology!.edges.filter((candidate) => {
+    const picked = plate.topology!.edges.filter((candidate) => {
       for (let index = 0; index < candidate.points.length; index += 3) {
         if (
-          Math.abs(candidate.points[index + side]! - drilled.bbox.min[edge]) >
+          Math.abs(candidate.points[index + side]! - plate.bbox.min[edge]) >
             1e-6 ||
-          Math.abs(candidate.points[index + 2]! - drilled.bbox.max.z) > 1e-6
+          Math.abs(candidate.points[index + 2]! - plate.bbox.max.z) > 1e-6
         )
           return false;
       }
@@ -144,13 +141,52 @@ describe('#1630 shell through a face a fillet runs into', () => {
 
   it.each([
     ['x', 2],
-    ['x', 1],
-    ['x', 0.5],
+    ['x', 3],
     ['y', 2]
   ] as const)(
-    'refuses by type and keeps the filleted plate (fillet along %s, %s mm wall)',
+    'builds a wall at least as thick as the fillet (fillet along %s, %s mm wall)',
     async (edge, thickness) => {
-      const { document, filletedId, filleted } = await recipe(edge, thickness);
+      const { document, filleted } = await recipe(edge, thickness, false);
+      const derived = await adapter.syncDocument(document);
+      expect(derived.warnings).toEqual([]);
+      const body = derived.bodyRepresentations[last(document)]!;
+      const t = thickness;
+      expect(body.volume).toBeCloseTo(
+        65 * 40 * 10 -
+          2 * 2 * (1 - Math.PI / 4) * (edge === 'x' ? 40 : 65) -
+          (65 - 2 * t) * (40 - 2 * t) * (10 - t),
+        4
+      );
+      expect(body.bbox).toEqual(filleted.bbox);
+      const step = await adapter.exportStep(document, [last(document)]);
+      const read = await adapter.inspectStep(step);
+      expect(read).toMatchObject({ solid: true, valid: true });
+      expect(read.volume).toBeCloseTo(body.volume, 3);
+    },
+    300_000
+  );
+
+  const thinned =
+    'the wall is thinner than its radius, so it would thin to nothing';
+  const noRim =
+    "a free loop of the shelled body lies in none of the opened faces' planes";
+  it.each([
+    ['plain', 'x', 1, thinned],
+    ['plain', 'x', 0.5, thinned],
+    ['plain', 'y', 1, thinned],
+    ['drilled', 'x', 3, noRim],
+    ['drilled', 'x', 2, noRim],
+    ['drilled', 'x', 1, thinned],
+    ['drilled', 'x', 0.5, thinned],
+    ['drilled', 'y', 2, noRim]
+  ] as const)(
+    'refuses by type and keeps the filleted plate (%s, fillet along %s, %s mm wall)',
+    async (kind, edge, thickness, words) => {
+      const { document, filletedId, filleted } = await recipe(
+        edge,
+        thickness,
+        kind === 'drilled'
+      );
       const derived = await adapter.syncDocument(document);
       const warning = shellWarning(document, derived);
       // Typed, so the card and Done read a refusal rather than parse prose.
@@ -163,9 +199,7 @@ describe('#1630 shell through a face a fillet runs into', () => {
           reason: 'rounded_face_at_opening'
         }
       });
-      expect(warning!.message).toContain(
-        "a free loop of the shelled body lies in none of the opened faces' planes"
-      );
+      expect(warning!.message).toContain(words);
       // None of the shell's geometry is made: the filleted plate is handed
       // through under the Shell's result id, unchanged (ADR-017).
       expectPassedThrough(derived, last(document), filletedId);
@@ -178,54 +212,22 @@ describe('#1630 shell through a face a fillet runs into', () => {
         warning!.message.replace(/^Feature "Shell": /, ''),
         warning!.kernelRefusal
       );
-      expect(plain.message).toBe(SHELL_FILLET_AT_OPENING);
-      expect(plain.message).toContain(
-        'a fillet or other rounded face runs smoothly into the open face'
-      );
-      expect(plain.message).toContain('A thinner wall will not help');
+      if (kind === 'plain') {
+        expect(warning!.kernelRefusal!.builds).toBeCloseTo(2, 9);
+        expect(plain.message).toBe(
+          'This wall is thinner than a fillet or other rounded face that runs smoothly into the open face, which Shell cannot build yet. A wall of 2 builds with the same openings.'
+        );
+      } else {
+        // No wall was found to build, so none is offered.
+        expect(warning!.kernelRefusal).not.toHaveProperty('builds');
+        expect(plain.message).toBe(SHELL_FILLET_AT_OPENING);
+        expect(plain.message).toContain('A thinner wall will not help');
+      }
       expect(plain.detail).toContain('Remus shell refused');
       expect(plain.category).toBe('unsupported');
     },
     300_000
   );
-
-  it('names the shared edge, not a fillet, for a plain box opened through two adjacent faces', async () => {
-    // The kernel gives this sentence for any opening without a flat rim,
-    // and a box with its top and one side opened has no fillet to blame:
-    // the card names the cause that is there.
-    let document = addPrimitiveFeature(createProjectDocument('Box', user), {
-      name: 'Box',
-      primitiveKind: 'box',
-      dimensions: { width: 65, height: 40, depth: 10 }
-    });
-    const built = await adapter.syncDocument(document);
-    const box = built.bodyRepresentations[last(document)]!;
-    const side = box.topology!.faces.find(
-      (face) =>
-        face.geometry?.surfaceType === 'plane' &&
-        (face.geometry.normal?.x ?? 0) > 0.999
-    )!;
-    document = shellBody(document, {
-      name: 'Shell',
-      targetBodyId: last(document),
-      openingFaceHashes: [topFace(box).hash, side.hash],
-      thickness: 2
-    }).document;
-    const derived = await adapter.syncDocument(document);
-    const warning = shellWarning(document, derived);
-    expect(warning?.kernelRefusal).toMatchObject({
-      family: 'modeling',
-      category: 'unsupported',
-      code: 'shell_refused',
-      reason: 'adjacent_openings'
-    });
-    const plain = plainRefusal(
-      warning!.message.replace(/^Feature "Shell": /, ''),
-      warning!.kernelRefusal
-    );
-    expect(plain.message).toBe(SHELL_ADJACENT_OPENINGS);
-    expect(plain.message).not.toContain('fillet');
-  }, 300_000);
 
   it('shells the same plate at 2 mm once the fillet is suppressed', async () => {
     const { document } = await recipe('x', 2);

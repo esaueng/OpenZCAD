@@ -31,16 +31,15 @@ import {
 import { expectPassedThrough } from './support/failed-pass-through';
 
 /**
- * Issues #2239 and #2240: the kernel refuses two different shells with one
+ * Issues #2239 and #2240: the kernel refused two different shells with one
  * sentence, "a free loop of the shelled body lies in none of the opened
  * faces' planes", and the card said of both that a thinner wall will not
  * help.
  *
- * - #2239, a plain box opened through two or three faces that share an edge.
- *   No wall thickness builds it: Remus rims each opened plane on its own, and
- *   the loop the opening leaves spans both planes. The limitation is the
- *   kernel's, so the refusal stays; it names the adjacency, in either pick
- *   order, and still says a thinner wall will not help, which is true here.
+ * - #2239, faces opened together that share an edge. Remus builds a plain box
+ *   opened so since 2026.3.52, and every shell here is held to its closed
+ *   form. With a round bore through one of the openings it still cannot close
+ *   the rim: that refusal names the adjacency.
  * - #2240, an R22 cylinder under an R14 one, opened through both ends. A
  *   14 mm wall fills the R14 section, so no opening is left through it, and
  *   a 13.99 mm wall builds a 0.01 mm bore. The refusal is right and the
@@ -150,14 +149,14 @@ describe('a refused Shell says why (#2239, #2240)', () => {
     }
 
     it.each([
-      ['top then right', ['top', 'right'], 4],
-      ['right then top', ['right', 'top'], 4],
-      ['right then top', ['right', 'top'], 2],
-      ['right then top', ['right', 'top'], 0.5],
-      ['top, right and front', ['top', 'right', 'front'], 4]
+      ['top then right', ['top', 'right'], 4, 56 * 36 * 22],
+      ['right then top', ['right', 'top'], 4, 56 * 36 * 22],
+      ['right then top', ['right', 'top'], 2, 58 * 40 * 24],
+      ['right then top', ['right', 'top'], 0.5, 59.5 * 43 * 25.5],
+      ['top, right and front', ['top', 'right', 'front'], 4, 56 * 40 * 22]
     ] as const)(
-      'refuses %s at %s mm by cause and keeps the box',
-      async (_label, picks, thickness) => {
+      'opens %s at %s mm',
+      async (_label, picks, thickness, cavity) => {
         const made = await box();
         const document = shellOf(
           made.document,
@@ -165,35 +164,72 @@ describe('a refused Shell says why (#2239, #2240)', () => {
           thickness
         );
         const derived = await adapter.syncDocument(document);
-        const warning = shellWarning(document, derived);
-        expect(warning).toMatchObject({
-          kind: 'build-failed',
-          kernelRefusal: {
-            family: 'modeling',
-            category: 'unsupported',
-            code: 'shell_refused',
-            reason: 'adjacent_openings'
-          }
-        });
-        // No limit: no wall thickness builds this.
-        expect(warning!.kernelRefusal).not.toHaveProperty('limit');
-        expectPassedThrough(derived, last(document), last(made.document));
-        expect(derived.bodyRepresentations[last(document)]!.volume).toBeCloseTo(
-          60 * 44 * 26,
-          6
-        );
-        const plain = plainRefusal(
-          warning!.message.replace(/^Feature "Shell": /, ''),
-          warning!.kernelRefusal
-        );
-        expect(plain.message).toBe(SHELL_ADJACENT_OPENINGS);
-        expect(plain.message).toContain('share an edge');
-        expect(plain.message).toContain('A thinner wall will not help');
-        // The kernel's own words stay behind Technical details.
-        expect(plain.detail).toContain('Remus shell refused');
+        expect(derived.warnings).toEqual([]);
+        const body = derived.bodyRepresentations[last(document)]!;
+        const volume = 60 * 44 * 26 - cavity;
+        expect(body.volume).toBeCloseTo(volume, 6);
+        expect(body.bbox).toEqual(made.body.bbox);
+        await expectStepRoundTrip(document, volume);
       },
       300_000
     );
+
+    it('refuses the same two faces of a bored box by cause and keeps it', async () => {
+      const made = await box();
+      let document = addPrimitiveFeature(made.document, {
+        name: 'Bore',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 5, height: 60 }
+      });
+      document = transformBody(document, {
+        name: 'Place',
+        targetBodyId: last(document),
+        translation: { x: 25, y: 20, z: 0 }
+      }).document;
+      const bore = last(document);
+      document = booleanBodies(document, {
+        name: 'Cut',
+        operation: 'subtract',
+        targetBodyIds: [last(made.document), bore]
+      }).document;
+      const cutId = last(document);
+      const cut = (await adapter.syncDocument(document)).bodyRepresentations[
+        cutId
+      ]!;
+      const volume = 60 * 44 * 26 - Math.PI * 25 * 26;
+      expect(cut.volume).toBeCloseTo(volume, 6);
+      document = shellOf(
+        document,
+        [planeFacing(cut, 'z', 1, 26), planeFacing(cut, 'x', 1, 60)],
+        4
+      );
+      const derived = await adapter.syncDocument(document);
+      const warning = shellWarning(document, derived);
+      expect(warning).toMatchObject({
+        kind: 'build-failed',
+        kernelRefusal: {
+          family: 'modeling',
+          category: 'unsupported',
+          code: 'shell_refused',
+          reason: 'adjacent_openings'
+        }
+      });
+      expect(warning!.kernelRefusal).not.toHaveProperty('limit');
+      expect(warning!.kernelRefusal).not.toHaveProperty('builds');
+      expectPassedThrough(derived, last(document), cutId);
+      expect(derived.bodyRepresentations[last(document)]!.volume).toBeCloseTo(
+        volume,
+        6
+      );
+      const plain = plainRefusal(
+        warning!.message.replace(/^Feature "Shell": /, ''),
+        warning!.kernelRefusal
+      );
+      expect(plain.message).toBe(SHELL_ADJACENT_OPENINGS);
+      expect(plain.message).toContain('share an edge');
+      // The kernel's own words stay behind Technical details.
+      expect(plain.detail).toContain('Remus shell refused');
+    }, 300_000);
 
     it('still shells either face on its own', async () => {
       const made = await box();

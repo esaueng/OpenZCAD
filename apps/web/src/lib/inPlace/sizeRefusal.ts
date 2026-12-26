@@ -110,6 +110,15 @@ const BARE_WALL_THAT_BUILDS = new RegExp(
   String.raw`^(Shell cannot build this wall thickness yet\. A wall of )(${SIZE})( builds with the same openings\.)$`,
   'u'
 );
+/**
+ * The wall as thick as a fillet at the opening, where it has no unit yet: the
+ * whole of `shellFilletAtOpening`. A lower limit, because a wall a hair
+ * thinner is refused again.
+ */
+const BARE_WALL_AS_THICK_AS_FILLET = new RegExp(
+  String.raw`^(This wall is thinner than a fillet or other rounded face that runs smoothly into the open face, which Shell cannot build yet\. A wall of )(${SIZE})( builds with the same openings\.)$`,
+  'u'
+);
 
 /**
  * A solid offset's inside round limit ("A bore or inside round of radius
@@ -428,6 +437,13 @@ export function blendSizesWithUnit(
       BARE_WALL_THAT_BUILDS,
       (_, lead: string, size: string, tail: string) =>
         `${lead}${refusalSizeText(size, unit)}${tail}`
+    );
+  }
+  if (BARE_WALL_AS_THICK_AS_FILLET.test(adapterText)) {
+    return adapterText.replace(
+      BARE_WALL_AS_THICK_AS_FILLET,
+      (_, lead: string, size: string, tail: string) =>
+        `${lead}${refusalLimitText(size, unit, 'lower')}${tail}`
     );
   }
   if (!ADAPTER_SENTENCE.test(adapterText))

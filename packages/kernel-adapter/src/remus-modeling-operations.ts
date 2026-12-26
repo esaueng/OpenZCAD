@@ -7,6 +7,7 @@ import {
   canReadShellCause,
   openDirections,
   shellRefusalCause,
+  wallThinnedByRound,
   type ShellCauseKernel,
   type ShellRefusalCause,
   type ShellTrial
@@ -453,6 +454,13 @@ function shellWallsAlongAxis(
   );
 }
 
+/**
+ * The adapter's own refusal, in the kernel's form, for a wall the kernel
+ * would build thinner than asked ({@link wallThinnedByRound}).
+ */
+const THINNED_BY_ROUND =
+  'shell: unsupported configuration: a rounded face runs tangent into an opened face, and the wall is thinner than its radius, so it would thin to nothing at the rim';
+
 /** The kernel's refusal for an opening it has no flat rim face to close. */
 const NO_FLAT_RIM =
   /free loop of the shelled body lies in none of the opened faces' planes/;
@@ -561,12 +569,25 @@ function shellSolid(
       kernel,
       'shell',
       input.targetSolid,
-      () =>
-        kernel.shell(
+      () => {
+        if (
+          canReadShellCause(kernel) &&
+          wallThinnedByRound(
+            kernel,
+            input.targetSolid,
+            input.openingFaces,
+            thickness,
+            source.linearTolerance
+          )
+        ) {
+          throw new Error(THINNED_BY_ROUND);
+        }
+        return kernel.shell(
           input.targetSolid,
           thickness,
           Uint32Array.from(input.openingFaces)
-        ),
+        );
+      },
       (original, output) => {
         if (!boundsContain(original, output, original.linearTolerance)) {
           throw new Error(
@@ -642,7 +663,11 @@ function shellCause(
     input.openingFaces,
     input.thickness,
     original.linearTolerance,
-    NO_FLAT_RIM.test(message),
+    message === THINNED_BY_ROUND
+      ? 'thinned-by-round'
+      : NO_FLAT_RIM.test(message)
+        ? 'no-flat-rim'
+        : null,
     trial
   );
 }

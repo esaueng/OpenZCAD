@@ -1,7 +1,12 @@
 import { geometryTolerance } from '@openzcad/geometry';
 import type { UnitSystem } from '@openzcad/shared';
 import type { UnionBounds } from './union-connectivity';
-import { unifyFacesReport, type KernelUnifyReport } from './kernel-validation';
+import { mergeLosesBall } from './ball-face-merge';
+import {
+  unifyFacesReport,
+  type KernelUnifyReport,
+  type UnifyingKernel
+} from './kernel-validation';
 
 export interface TriangleMeshClosure {
   boundaryEdges: number;
@@ -544,17 +549,12 @@ export function droppedUnionOperandWarning(
   );
 }
 
-interface BooleanFaceUnifier {
-  copyAndTransformSolid(solid: number, matrix: Float64Array): number;
-  unifyFacesChecked(solid: number): unknown;
-}
-
-/** Return a strictly healed copy, or the input when no strict merge was kept.
+/** Return a strictly healed copy, or the input when no strict merge was kept
+ * or the merge would lose part of a ball.
  * A missing binding or kernel error leaves the checked-report path available. */
 export function unifyCopyIfStrict(
-  kernel: BooleanFaceUnifier & {
+  kernel: UnifyingKernel & {
     unifyFacesIfStrict?(solid: number): number;
-    deleteSolid(solid: number): void;
   },
   rawSolid: number
 ): number | undefined {
@@ -562,7 +562,10 @@ export function unifyCopyIfStrict(
   let candidate: number | undefined;
   try {
     candidate = kernel.copyAndTransformSolid(rawSolid, IDENTITY_MATRIX);
-    return kernel.unifyFacesIfStrict(candidate) > 0 ? candidate : rawSolid;
+    return kernel.unifyFacesIfStrict(candidate) > 0 &&
+      !mergeLosesBall(kernel, rawSolid, candidate)
+      ? candidate
+      : rawSolid;
   } catch {
     if (candidate !== undefined) {
       // The checked fallback creates its own copy of the raw solid.
@@ -598,7 +601,7 @@ export interface UnifiedCopy {
  * no verdict to act on, and the raw result still stands untouched.
  */
 export function unifyCopyChecked(
-  kernel: BooleanFaceUnifier,
+  kernel: UnifyingKernel,
   rawSolid: number
 ): UnifiedCopy | null {
   try {

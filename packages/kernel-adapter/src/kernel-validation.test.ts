@@ -182,8 +182,21 @@ describe('unifyFacesChecked against the pinned kernel', () => {
     ).toBe(0);
   });
 
+  /** The rest of a kernel whose solids have no ball faces to lose. */
+  const withoutBalls = {
+    copyAndTransformSolid: () => 2,
+    getSolidFaces: () => [10, 11],
+    getSurfaceType: () => 'plane',
+    faceArea: () => 1,
+    boundingBox: () => [0, 0, 0, 1, 1, 1],
+    unifyFaces: () => 0,
+    deleteSolid: () => undefined,
+    validateSolidDetailed: () => '{"errorCount":0,"warningCount":0,"issues":[]}'
+  };
+
   it('refuses with the validator reasons when the result is invalid', () => {
     const stub = {
+      ...withoutBalls,
       unifyFacesChecked: () =>
         JSON.stringify({
           facesMerged: 0,
@@ -213,7 +226,7 @@ describe('unifyFacesChecked against the pinned kernel', () => {
   });
 
   it('raises on an unreadable unification payload rather than passing', () => {
-    const stub = { unifyFacesChecked: () => 'not json' };
+    const stub = { ...withoutBalls, unifyFacesChecked: () => 'not json' };
     expect(() => unifyFacesReport(stub, 1)).toThrow(
       /unreadable face unification result/
     );
