@@ -303,8 +303,8 @@ function moveEnd(
   if (shoulder.axial + offset - fixed.axial <= GEOMETRY_EPSILON) {
     // The same refusal as a plain chamfered cylinder's end consuming its
     // wall (exact-chamfered-cylinder.ts), typed with the same code so the
-    // ledgers and analytics bucket both; the limit is the offset, signed
-    // like it, at which the wall before the shoulder reaches zero length.
+    // ledgers record both alike; the limit is the offset, signed like it,
+    // at which the wall before the shoulder reaches zero length.
     const reason =
       'That distance would leave no cylindrical wall before the shoulder.';
     throw new OffsetFaceRefusal({

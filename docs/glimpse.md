@@ -171,8 +171,8 @@ Kernel refusals are not counted or sent. An earlier version sent an opted-in
 `kernel_refused` event: the refusing operation, the kernel's family, category
 and code, and the surface types around the picked face. The consent text and
 the privacy policy never named it, and Glimpse never reviewed or stored it, so
-it was removed. The client has no code for it, the relay answers 400 to a tab
-that still sends it, and it cannot appear in a diagnostic report. Bringing it
+it was removed. The client has no code for it, the relay never forwards it from
+a tab that still sends it, and it cannot appear in a diagnostic report. Bringing it
 back needs a Glimpse privacy review, a consent text and privacy policy that
 name it, and a fresh consent version, in that order, before any send.
 
