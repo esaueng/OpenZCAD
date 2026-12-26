@@ -3,6 +3,11 @@ import {
   parseWorkspaceResumeState,
   type ProjectWorkspaceSession
 } from '@openzcad/shared';
+import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
 import { HttpError } from './validation';
 
 export function parseWorkspaceSession(
@@ -71,8 +76,11 @@ export async function loadWorkspaceSessions(
 export async function saveWorkspaceSession(
   db: D1Database,
   userId: string,
-  input: Omit<ProjectWorkspaceSession, 'updatedAt'>
+  input: Omit<ProjectWorkspaceSession, 'updatedAt'>,
+  /** The admitting session; the write lands only while it is live. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<void> {
+  const session = liveSession ?? { sql: '1', binds: [] };
   const now = new Date().toISOString();
   const result = await db
     .prepare(
@@ -81,7 +89,7 @@ export async function saveWorkspaceSession(
     SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (
       SELECT 1 FROM projects WHERE id = ? AND document_version >= ?
         AND (user_id = ? OR status != 'deleted')
-    )
+    ) AND ${session.sql}
     ON CONFLICT(user_id, project_id, session_id) DO UPDATE SET
       sequence = excluded.sequence, record_json = excluded.record_json, updated_at = excluded.updated_at
     WHERE excluded.sequence > project_workspace_sessions.sequence AND excluded.device_id = project_workspace_sessions.device_id`
@@ -96,10 +104,12 @@ export async function saveWorkspaceSession(
       now,
       input.projectId,
       input.documentVersion,
-      userId
+      userId,
+      ...session.binds
     )
     .run();
   if (!result.meta?.changes) {
+    if (!(await sessionStillLive(db, liveSession))) throw sessionEnded();
     const existing = await db
       .prepare(
         `SELECT sequence FROM project_workspace_sessions WHERE user_id = ? AND project_id = ? AND session_id = ?`

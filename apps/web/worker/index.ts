@@ -4,7 +4,13 @@ import {
   ensureDevelopmentUser,
   releaseDevelopmentE2eeWrite
 } from './e2eeWriteAuthorization';
-import { admittedSession, sessionEnded, sessionStillLive } from './liveSession';
+import {
+  admittedErasureSession,
+  admittedSession,
+  sessionEnded,
+  sessionStillLive,
+  sessionWriteGuard
+} from './liveSession';
 import { accountConsent, publishCensus } from './glimpseCensus';
 import { publishAdoption } from './glimpseAdoption';
 import {
@@ -57,7 +63,8 @@ import {
   decryptStagingRouteProject,
   stageDecryptedHead,
   stageDecryptedRevision,
-  stagedRevisionAuthor
+  stagedRevisionAuthor,
+  underSession
 } from './e2eeReverseStaging';
 import { collaborationRoomHeaders, notifyEncryptedRoom } from './e2eeRoom';
 import {
@@ -150,6 +157,7 @@ import {
   ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
   type ProjectWriteOptions,
+  WriteSessionEndedError,
   ProjectFormatUnsupportedError,
   ProjectMigratingError,
   ProjectAdoptionError,
@@ -2603,7 +2611,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
   if (pathname === '/api/glimpse/account-consent') {
     await assertAccountNotErasing(env.DB, userId);
-    return accountConsent(request, env, userId);
+    return accountConsent(
+      request,
+      env,
+      userId,
+      request.method === 'GET'
+        ? null
+        : await admittedSession(request, session, env)
+    );
   }
   const collaborationRollout = projectCollaborationRollout(env, session.email);
   const rolloutEnv = envForCollaborationRollout(env, collaborationRollout);
@@ -2629,13 +2644,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   ): Promise<T> => {
     const liveSession = await admittedSession(request, session, env);
     try {
-      return await write(
-        liveSession
-          ? { sql: liveSession.sql, bindings: liveSession.binds }
-          : undefined
-      );
+      return await write(sessionWriteGuard(liveSession));
     } catch (error) {
-      if (liveSession && !(await sessionStillLive(env.DB!, liveSession)))
+      if (
+        error instanceof WriteSessionEndedError ||
+        (liveSession && !(await sessionStillLive(env.DB!, liveSession)))
+      )
         throw sessionEnded();
       throw error;
     }
@@ -2885,7 +2899,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           409
         );
       }
-      return json(await saveLibraryFolderSet(env.DB!, userId, input));
+      return json(
+        await saveLibraryFolderSet(
+          env.DB!,
+          userId,
+          input,
+          undefined,
+          await admittedSession(request, session, env)
+        )
+      );
     }
   }
 
@@ -2918,7 +2940,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       const input = parseSaveShareLinkNamesRequest(
         await readJsonBody(request, MAX_SHARE_LINK_NAMES_RECORD_CHARS + 1024)
       );
-      return json(await saveShareLinkNames(env.DB!, userId, input));
+      return json(
+        await saveShareLinkNames(
+          env.DB!,
+          userId,
+          input,
+          undefined,
+          await admittedSession(request, session, env)
+        )
+      );
     }
   }
 
@@ -2989,7 +3019,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     if (request.method === 'DELETE') {
-      return json(await deleteAssistantCredential(userId, env, session.email));
+      return json(
+        await deleteAssistantCredential(
+          userId,
+          env,
+          session.email,
+          await admittedSession(request, session, env)
+        )
+      );
     }
   }
 
@@ -3004,15 +3041,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         'Save and select a personal AI credential before testing it.'
       );
     }
+    const liveSession = await admittedSession(request, session, env);
     try {
       const result = await testAssistantConnection(assistant.runtime, env);
-      await markAssistantCredentialValidated(userId, env);
+      await markAssistantCredentialValidated(userId, env, liveSession);
       return json(result, 200, {
         'x-openzcad-request-id': result.requestId
       });
     } catch (error) {
       try {
-        await clearAssistantCredentialValidation(userId, env);
+        await clearAssistantCredentialValidation(userId, env, liveSession);
       } catch {
         console.error('Assistant credential validation reset failed:', {
           requestId:
@@ -3075,7 +3113,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       session,
       await readJsonBody(request),
       env,
-      persistence
+      persistence,
+      await admittedErasureSession(request, session, env)
     );
     return json(
       deleted,
@@ -3139,10 +3178,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return json(
-      await persistence.createProject(userId, payload, {
-        storage: opened.storage,
-        ...guarded
-      }),
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.createProject(userId, payload, {
+          storage: opened.storage,
+          sessionGuard,
+          ...guarded
+        })
+      ),
       201
     );
   }
@@ -3307,42 +3349,54 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         assertPlaintextSharingAllowed(env, session);
       }
       return json({
-        shareLink: await persistence.updateProjectShareLinkSnapshot(
-          userId,
-          shareLinkMatch[1]!,
-          shareLinkMatch[2]!,
-          parseShareLinkSnapshot(body) as ProjectDocument,
-          now
+        shareLink: await sessionGuardedWrite((sessionGuard) =>
+          persistence.updateProjectShareLinkSnapshot(
+            userId,
+            shareLinkMatch[1]!,
+            shareLinkMatch[2]!,
+            parseShareLinkSnapshot(body) as ProjectDocument,
+            now,
+            { sessionGuard }
+          )
         )
       });
     }
     const { label } = parseRenameShareLink(body);
     return json({
-      shareLink: await persistence.renameProjectShareLink(
-        userId,
-        shareLinkMatch[1]!,
-        shareLinkMatch[2]!,
-        label
+      shareLink: await sessionGuardedWrite((sessionGuard) =>
+        persistence.renameProjectShareLink(
+          userId,
+          shareLinkMatch[1]!,
+          shareLinkMatch[2]!,
+          label,
+          { sessionGuard }
+        )
       )
     });
   }
 
   if (request.method === 'DELETE' && shareLinkMatch) {
-    await persistence.revokeProjectShareLink(
-      userId,
-      shareLinkMatch[1]!,
-      shareLinkMatch[2]!,
-      now
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.revokeProjectShareLink(
+        userId,
+        shareLinkMatch[1]!,
+        shareLinkMatch[2]!,
+        now,
+        { sessionGuard }
+      )
     );
     return new Response(null, { status: 204 });
   }
 
   if (request.method === 'DELETE' && invitationMatch) {
-    await persistence.revokeProjectInvitation(
-      userId,
-      invitationMatch[1]!,
-      invitationMatch[2]!,
-      now
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.revokeProjectInvitation(
+        userId,
+        invitationMatch[1]!,
+        invitationMatch[2]!,
+        now,
+        { sessionGuard }
+      )
     );
     return new Response(null, { status: 204 });
   }
@@ -3372,35 +3426,45 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         );
       }
     }
-    await persistence.updateProjectMemberRole(
-      userId,
-      memberMatch[1]!,
-      memberUserId,
-      role,
-      now
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.updateProjectMemberRole(
+        userId,
+        memberMatch[1]!,
+        memberUserId,
+        role,
+        now,
+        { sessionGuard }
+      )
     );
     await notifyProjectRoleChange(env, memberMatch[1]!, memberMatch[2]!, role);
     return json({ userId: memberMatch[2], role });
   }
 
   if (request.method === 'DELETE' && memberMatch) {
-    await persistence.removeProjectMember(
-      userId,
-      memberMatch[1]!,
-      toUserId(memberMatch[2]!),
-      now
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.removeProjectMember(
+        userId,
+        memberMatch[1]!,
+        toUserId(memberMatch[2]!),
+        now,
+        { sessionGuard }
+      )
     );
     await notifyProjectRoleChange(env, memberMatch[1]!, memberMatch[2]!, null);
     return new Response(null, { status: 204 });
   }
 
   if (request.method === 'POST' && pathname === INVITATION_ACCEPT_ROUTE) {
-    const accepted = await acceptInvitation(
-      persistence,
-      userId,
-      session.email,
-      await readJsonBody(request),
-      now
+    const body = await readJsonBody(request);
+    const accepted = await sessionGuardedWrite((sessionGuard) =>
+      acceptInvitation(
+        persistence,
+        userId,
+        session.email,
+        body,
+        now,
+        sessionGuard
+      )
     );
     return json(accepted);
   }
@@ -3416,7 +3480,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     ) {
       return shelfStateSealedRefusal();
     }
-    return json(await persistence.reorderProjects(userId, payload));
+    return json(
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.reorderProjects(userId, payload, { sessionGuard })
+      )
+    );
   }
 
   if (request.method === 'POST' && pathname === '/api/projects/purge') {
@@ -3466,9 +3534,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   const shelfResetMatch = PROJECT_SHELF_RESET_ROUTE.exec(pathname);
   if (request.method === 'POST' && shelfResetMatch) {
     return json({
-      project: await persistence.resetProjectShelfState(
-        userId,
-        shelfResetMatch[1]!
+      project: await sessionGuardedWrite((sessionGuard) =>
+        persistence.resetProjectShelfState(userId, shelfResetMatch[1]!, {
+          sessionGuard
+        })
       )
     });
   }
@@ -3483,12 +3552,16 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       opened.body,
       duplicateMatch[1]!
     );
+    const sealedShelfState = await accountSealsShelfState(env, session);
     return json(
-      await persistence.duplicateProject(userId, payload, {
-        storage: opened.storage,
-        sealedShelfState: await accountSealsShelfState(env, session),
-        ...guarded
-      }),
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.duplicateProject(userId, payload, {
+          storage: opened.storage,
+          sealedShelfState,
+          sessionGuard,
+          ...guarded
+        })
+      ),
       201
     );
   }
@@ -3553,7 +3626,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
             duplex: 'half'
           } as RequestInit & { duplex: 'half' })
         : new Request(roomUrl, { method: request.method, headers });
-    return env.PROJECT_ROOM!.getByName(projectId).fetch(roomRequest);
+    const roomResponse = await env
+      .PROJECT_ROOM!.getByName(projectId)
+      .fetch(roomRequest);
+    // The room found the snapshot's session ended before it stored it.
+    if (request.method === 'POST' && roomResponse.status === 401)
+      throw sessionEnded();
+    return roomResponse;
   }
 
   const projectMatch = PROJECT_ROUTE.exec(pathname);
@@ -3575,7 +3654,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       await readJsonBody(request, 32_768),
       projectId
     );
-    await saveWorkspaceSession(env.DB, userId, input);
+    await saveWorkspaceSession(
+      env.DB,
+      userId,
+      input,
+      await admittedSession(request, session, env)
+    );
     return new Response(null, { status: 204 });
   }
 
@@ -3738,13 +3822,19 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     ) {
       return shelfStateSealedRefusal();
     }
-    return json({ project: await persistence.updateProject(userId, payload) });
+    return json({
+      project: await sessionGuardedWrite((sessionGuard) =>
+        persistence.updateProject(userId, payload, { sessionGuard })
+      )
+    });
   }
 
   // DELETE is the irreversible one. Moving a project to the recycle bin is a
   // PATCH to status='deleted'; this destroys it outright.
   if (request.method === 'DELETE' && projectMatch) {
-    await persistence.deleteProject(userId, projectMatch[1]!);
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.deleteProject(userId, projectMatch[1]!, { sessionGuard })
+    );
     return new Response(null, { status: 204 });
   }
 
@@ -3769,13 +3859,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const payload = parseSaveRevisionRequest(opened.body, revisionsMatch[1]!);
     if (decryptStaging) {
       return json(
-        await stageDecryptedRevision(
-          persistence,
-          userId,
-          payload,
-          opened.storage,
-          decryptStaging,
-          stagedRevisionAuthor(opened.body)
+        await sessionGuardedWrite((sessionGuard) =>
+          stageDecryptedRevision(
+            persistence,
+            userId,
+            payload,
+            opened.storage,
+            underSession(decryptStaging, sessionGuard),
+            stagedRevisionAuthor(opened.body)
+          )
         )
       );
     }
@@ -3833,13 +3925,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     );
     if (decryptStaging) {
       return json(
-        await stageDecryptedHead(
-          persistence,
-          env.DB!,
-          userId,
-          payload,
-          opened.storage,
-          decryptStaging
+        await sessionGuardedWrite((sessionGuard) =>
+          stageDecryptedHead(
+            persistence,
+            env.DB!,
+            userId,
+            payload,
+            opened.storage,
+            underSession(decryptStaging, sessionGuard)
+          )
         )
       );
     }
@@ -3870,12 +3964,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       : null;
     if (uploadStaging) {
       return json(
-        await persistence.createUploadSession(userId, payload, {
-          decryptStaging: {
-            ...uploadStaging.fence,
-            leaseId: uploadStaging.lease.leaseId
-          }
-        }),
+        await sessionGuardedWrite((sessionGuard) =>
+          persistence.createUploadSession(userId, payload, {
+            sessionGuard,
+            decryptStaging: {
+              ...uploadStaging.fence,
+              leaseId: uploadStaging.lease.leaseId
+            }
+          })
+        ),
         201
       );
     }
@@ -3887,7 +3984,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       payload.projectId,
       isCloudflareFeatureEnabled(env, 'E2EE_MIGRATION_ENABLED')
     );
-    return json(await persistence.createUploadSession(userId, payload), 201);
+    return json(
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.createUploadSession(userId, payload, { sessionGuard })
+      ),
+      201
+    );
   }
 
   const uploadContentMatch = UPLOAD_CONTENT_ROUTE.exec(pathname);
@@ -3897,14 +3999,22 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       empty: 'Artifact is empty.',
       tooLarge: 'Artifact is too large.'
     });
-    await persistence.putUpload(userId, uploadContentMatch[1]!, body);
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.putUpload(userId, uploadContentMatch[1]!, body, {
+        sessionGuard
+      })
+    );
     return new Response(null, { status: 204 });
   }
 
   const multipartMatch = UPLOAD_MULTIPART_ROUTE.exec(pathname);
   if (request.method === 'POST' && multipartMatch) {
     return json(
-      await persistence.createMultipartUpload(userId, multipartMatch[1]!),
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.createMultipartUpload(userId, multipartMatch[1]!, {
+          sessionGuard
+        })
+      ),
       201
     );
   }
@@ -3913,10 +4023,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (!uploadId) {
       throw new HttpError(400, 'Missing uploadId.');
     }
-    await persistence.abortMultipartUpload(
-      userId,
-      multipartMatch[1]!,
-      uploadId
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.abortMultipartUpload(userId, multipartMatch[1]!, uploadId, {
+        sessionGuard
+      })
     );
     return new Response(null, { status: 204 });
   }
@@ -3943,12 +4053,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       tooLarge: 'Upload part is too large.'
     });
     return json(
-      await persistence.putUploadPart(
-        userId,
-        partMatch[1]!,
-        uploadId,
-        partNumber,
-        body
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.putUploadPart(
+          userId,
+          partMatch[1]!,
+          uploadId,
+          partNumber,
+          body,
+          { sessionGuard }
+        )
       )
     );
   }
@@ -3958,10 +4071,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const payload = parseCompleteMultipartUploadRequest(
       await readJsonBody(request)
     );
-    await persistence.completeMultipartUpload(
-      userId,
-      multipartCompleteMatch[1]!,
-      payload
+    await sessionGuardedWrite((sessionGuard) =>
+      persistence.completeMultipartUpload(
+        userId,
+        multipartCompleteMatch[1]!,
+        payload,
+        { sessionGuard }
+      )
     );
     return new Response(null, { status: 204 });
   }
@@ -3972,7 +4088,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       pathname === '/api/imports/finalize')
   ) {
     const payload = parseFinalizeImportRequest(await readJsonBody(request));
-    const artifact = await persistence.finalizeArtifact(userId, payload);
+    const artifact = await sessionGuardedWrite((sessionGuard) =>
+      persistence.finalizeArtifact(userId, payload, { sessionGuard })
+    );
     if (!artifact) {
       return json(
         { error: 'Upload session not found, expired, or already used.' },
@@ -3986,11 +4104,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   if (request.method === 'POST' && artifactDiscardMatch) {
     const payload = parseDiscardMeshPayloadRequest(await readJsonBody(request));
     return json(
-      await persistence.discardMeshPayload(
-        userId,
-        payload.projectId,
-        artifactDiscardMatch[1]!,
-        payload.kind
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.discardMeshPayload(
+          userId,
+          payload.projectId,
+          artifactDiscardMatch[1]!,
+          payload.kind,
+          { sessionGuard }
+        )
       )
     );
   }

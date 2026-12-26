@@ -43,6 +43,11 @@ import {
   authEmailRateLimitBucket,
   authKnownDeviceAllowanceBucket
 } from './auth';
+import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
 import { libraryFolderErasureStatements } from './libraryFolderSets';
 import { shareLinkNameErasureStatements } from './shareLinkNames';
 import { invitationTombstoneErasureStatements } from './e2eeInvitationTombstones';
@@ -339,7 +344,9 @@ async function beginErasure(
   userId: UserId,
   scope: AccountDeletionScope,
   /** Must hold as the fence is installed or joined (`strandingGuard`). */
-  guard: { sql: string; binds: (string | number)[] } | null = null
+  guard: { sql: string; binds: (string | number)[] } | null = null,
+  /** The session that asked; it must still be live as this lands. */
+  liveSession: SessionLiveCondition | null = null
 ): Promise<ErasureRequest> {
   const timestamp = Math.floor(Date.now() / 1_000);
   const tokens = await isErasureRequestTokenReady(db);
@@ -351,6 +358,7 @@ async function beginErasure(
       `INSERT INTO account_erasure_requests
          (user_id, scope, started_at, updated_at${tokens ? ', request_token' : ''})
        SELECT ?, ?, ?, ?${tokens ? ', ?' : ''} WHERE ${guard?.sql ?? '1 = 1'}
+         AND ${liveSession?.sql ?? '1 = 1'}
        ON CONFLICT(user_id) DO UPDATE SET updated_at = excluded.updated_at${
          tokens
            ? `, request_token = COALESCE(account_erasure_requests.request_token,
@@ -366,12 +374,14 @@ async function beginErasure(
       timestamp,
       timestamp,
       ...(tokens ? [crypto.randomUUID()] : []),
-      ...(guard?.binds ?? [])
+      ...(guard?.binds ?? []),
+      ...(liveSession?.binds ?? [])
     )
     .first<{ identity: string | number | null }>();
   if (row && row.identity !== null && row.identity !== undefined) {
     return { column, value: row.identity };
   }
+  if (!(await sessionStillLive(db, liveSession))) throw sessionEnded();
   if (guard) {
     // Refused by the guard rather than by another scope's request. Either
     // way nothing was installed or changed.
@@ -766,7 +776,12 @@ export async function deleteAccountData(
   session: AuthSession,
   body: unknown,
   env: AccountDeletionEnv,
-  persistence: PersistenceService
+  persistence: PersistenceService,
+  /**
+   * The session that asked (`admittedErasureSession`). Once the request is
+   * recorded the erasure runs to its end, which removes that session.
+   */
+  liveSession: SessionLiveCondition | null = null
 ): Promise<DeleteAccountDataResponse> {
   const input = parseDeletionRequest(body);
   if (!(await isAccountErasureReady(env.DB))) {
@@ -793,7 +808,8 @@ export async function deleteAccountData(
     db,
     session.userId,
     input.scope,
-    await strandingGuard(db, session.userId, input)
+    await strandingGuard(db, session.userId, input),
+    liveSession
   );
   const stillCurrent = () => erasureStillCurrent(db, session.userId, request);
   const completedElsewhere = (projectIds: ProjectId[]) =>

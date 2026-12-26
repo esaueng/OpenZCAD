@@ -7,11 +7,16 @@
  * (`e2eeWriteAuthorization`); this is the same condition for plaintext ones.
  */
 import type { ProjectLiveAccessPredicate } from '@openzcad/cloudflare-adapters';
+import type { WriteSessionGuard } from '@openzcad/persistence';
 import type { AuthSession } from '@openzcad/shared';
 import { AuthenticationError } from './auth';
-import { liveCredentialSql } from './e2eeWriteAuthorization';
+import {
+  liveCredentialRowSql,
+  liveCredentialSql
+} from './e2eeWriteAuthorization';
 import {
   iosAppAttestPolicy,
+  roomCredentialHeader,
   sessionWriteCredential
 } from './sessionCredentials';
 
@@ -23,6 +28,8 @@ import {
 export interface SessionLiveCondition {
   readonly sql: string;
   readonly binds: readonly unknown[];
+  /** The session as a collaboration room is told of it. */
+  readonly roomCredential?: string;
 }
 
 /**
@@ -37,7 +44,44 @@ export async function admittedSession(
   if (session.mode === 'development') return null;
   const credential = await sessionWriteCredential(request);
   if (!credential) throw new AuthenticationError();
-  return liveCredentialSql(credential, session.userId, iosAppAttestPolicy(env));
+  return {
+    ...liveCredentialSql(credential, session.userId, iosAppAttestPolicy(env)),
+    roomCredential: roomCredentialHeader(credential)
+  };
+}
+
+/**
+ * {@link admittedSession} without the condition that no erasure is under
+ * way, for the erasure routes themselves: a retry joins the open request.
+ */
+export async function admittedErasureSession(
+  request: Request,
+  session: AuthSession,
+  env: { IOS_APP_ATTEST_APP_ID?: string; IOS_APP_ATTEST_ENVIRONMENT?: string }
+): Promise<SessionLiveCondition | null> {
+  if (session.mode === 'development') return null;
+  const credential = await sessionWriteCredential(request);
+  if (!credential) throw new AuthenticationError();
+  return liveCredentialRowSql(
+    credential,
+    session.userId,
+    iosAppAttestPolicy(env)
+  );
+}
+
+/** The condition as the persistence layer's writes take it. */
+export function sessionWriteGuard(
+  session: SessionLiveCondition | null | undefined
+): WriteSessionGuard | undefined {
+  return session
+    ? {
+        sql: session.sql,
+        bindings: session.binds,
+        ...(session.roomCredential
+          ? { roomCredential: session.roomCredential }
+          : {})
+      }
+    : undefined;
 }
 
 /** `access` and, with a session, that the session is still live. */

@@ -21,7 +21,8 @@
  */
 import type {
   ClientProjectStorage,
-  PersistenceService
+  PersistenceService,
+  WriteSessionGuard
 } from '@openzcad/persistence';
 import {
   E2EE_MIGRATION_CODES,
@@ -57,6 +58,25 @@ export interface DecryptStaging {
   /** The lease holder's device, still certified when the lease was checked. */
   readonly device: DecryptLeaseDevice;
   readonly fence: { sql: string; binds: unknown[] };
+  /** The admitting session, already part of `fence` (`underSession`). */
+  readonly session?: WriteSessionGuard;
+}
+
+/** `staging`, landing its writes only while the admitting session is live. */
+export function underSession(
+  staging: DecryptStaging,
+  session: WriteSessionGuard | undefined
+): DecryptStaging {
+  return session
+    ? {
+        ...staging,
+        session,
+        fence: {
+          sql: `(${staging.fence.sql}) AND (${session.sql})`,
+          binds: [...staging.fence.binds, ...session.bindings]
+        }
+      }
+    : staging;
 }
 
 const LEASE_LOST_MESSAGE =
@@ -275,7 +295,8 @@ export async function stageDecryptedHead(
       staging.lease,
       staging.device,
       stored.version,
-      stored.checksumSha256
+      stored.checksumSha256,
+      staging.session
     )
   );
   return {

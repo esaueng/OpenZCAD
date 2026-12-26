@@ -650,9 +650,42 @@ export interface ProjectWriteOptions {
    * That the session which admitted the write is still live, as a SQL
    * condition the final head update carries in its own statement: a save
    * that waited across sign-out, token revocation or profile deletion
-   * changes nothing. Read by `saveRevision` and `saveDocument`.
+   * changes nothing. Read by `saveRevision` and `saveDocument`, and by
+   * `createProject` and `duplicateProject` for the project's insert.
    */
-  sessionGuard?: { sql: string; bindings: readonly unknown[] };
+  sessionGuard?: WriteSessionGuard;
+}
+
+/**
+ * That the session which admitted a write is still live, as a SQL condition
+ * the write's own statement carries: a request that waited (on a body its
+ * sender paced, say) while its session ended changes nothing.
+ */
+export interface WriteSessionGuard {
+  readonly sql: string;
+  readonly bindings: readonly unknown[];
+  /**
+   * The same session as a collaboration room is told of it
+   * (`x-openzcad-write-credential`: a token hash, never the token), for a
+   * write the project's room makes on the caller's behalf.
+   */
+  readonly roomCredential?: string;
+}
+
+/** The admitting session of a write that takes no other option. */
+export interface GuardedWriteOptions {
+  sessionGuard?: WriteSessionGuard;
+}
+
+/**
+ * The session which admitted a write ended before the write landed, so
+ * nothing was stored. The route answers 401.
+ */
+export class WriteSessionEndedError extends Error {
+  constructor() {
+    super('Your session expired. Sign in again.');
+    this.name = 'WriteSessionEndedError';
+  }
 }
 
 /** A project as a caller listed it: its id and its instance (migration 0056). */
@@ -684,26 +717,30 @@ export interface PersistenceService {
     ownerUserId: UserId,
     projectId: string,
     invitationId: string,
-    revokedAt: number
+    revokedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void>;
   updateProjectMemberRole(
     ownerUserId: UserId,
     projectId: string,
     memberUserId: UserId,
     role: ProjectMemberRole,
-    updatedAt: number
+    updatedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void>;
   removeProjectMember(
     ownerUserId: UserId,
     projectId: string,
     memberUserId: UserId,
-    removedAt: number
+    removedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void>;
   acceptProjectInvitation(
     userId: UserId,
     email: string,
     tokenHash: string,
-    acceptedAt: number
+    acceptedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<{ projectId: string; role: ProjectMemberRole }>;
   createProjectShareLink(
     ownerUserId: UserId,
@@ -719,14 +756,16 @@ export interface PersistenceService {
     ownerUserId: UserId,
     projectId: string,
     shareLinkId: string,
-    revokedAt: number
+    revokedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void>;
   /** Names an unrevoked link (label already normalized; null clears it). */
   renameProjectShareLink(
     ownerUserId: UserId,
     projectId: string,
     shareLinkId: string,
-    label: string | null
+    label: string | null,
+    options?: GuardedWriteOptions
   ): Promise<ProjectShareLinkSummary>;
   /**
    * L08: replaces the frozen model of an unrevoked link without history
@@ -737,7 +776,8 @@ export interface PersistenceService {
     projectId: string,
     shareLinkId: string,
     document: ProjectDocument,
-    updatedAt: number
+    updatedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<ProjectShareLinkSummary>;
   /**
    * Resolves an unrevoked, unexpired share link and loads its project document with the
@@ -789,7 +829,8 @@ export interface PersistenceService {
    */
   updateProject(
     userId: UserId,
-    request: UpdateProjectRequest
+    request: UpdateProjectRequest,
+    options?: GuardedWriteOptions
   ): Promise<ProjectSummary>;
   /**
    * Clears a project's readable pin, manual order and archive (ADR-024
@@ -802,18 +843,24 @@ export interface PersistenceService {
    */
   resetProjectShelfState(
     userId: UserId,
-    projectId: string
+    projectId: string,
+    options?: GuardedWriteOptions
   ): Promise<ProjectSummary>;
   /** Renumbers the listed projects into the order they are given. */
   reorderProjects(
     userId: UserId,
-    request: ReorderProjectsRequest
+    request: ReorderProjectsRequest,
+    options?: GuardedWriteOptions
   ): Promise<ListProjectsResponse>;
   /**
    * Destroys a project and everything hanging off it, with no recycle bin.
    * @throws ProjectNotFoundError when the project does not exist.
    */
-  deleteProject(userId: UserId, projectId: string): Promise<void>;
+  deleteProject(
+    userId: UserId,
+    projectId: string,
+    options?: GuardedWriteOptions
+  ): Promise<void>;
   /**
    * Destroys every project owned by this account, preserving shared
    * projects. With `instances`, only those projects, each only while it is
@@ -885,7 +932,7 @@ export interface PersistenceService {
      * SQL fence names; the session records that lease (`leaseId`) and
      * advances only under it. Stores without D1 ignore it.
      */
-    options?: {
+    options?: GuardedWriteOptions & {
       decryptStaging?: {
         sql: string;
         binds: readonly unknown[];
@@ -902,7 +949,8 @@ export interface PersistenceService {
   putUpload(
     userId: UserId,
     uploadSessionId: string,
-    body: ArrayBuffer
+    body: ArrayBuffer,
+    options?: GuardedWriteOptions
   ): Promise<void>;
   /**
    * Starts a chunked upload into the session's object key. Bodies above the
@@ -912,19 +960,22 @@ export interface PersistenceService {
    */
   createMultipartUpload(
     userId: UserId,
-    uploadSessionId: string
+    uploadSessionId: string,
+    options?: GuardedWriteOptions
   ): Promise<CreateMultipartUploadResponse>;
   putUploadPart(
     userId: UserId,
     uploadSessionId: string,
     uploadId: string,
     partNumber: number,
-    body: ArrayBuffer
+    body: ArrayBuffer,
+    options?: GuardedWriteOptions
   ): Promise<UploadedArtifactPart>;
   completeMultipartUpload(
     userId: UserId,
     uploadSessionId: string,
-    request: CompleteMultipartUploadRequest
+    request: CompleteMultipartUploadRequest,
+    options?: GuardedWriteOptions
   ): Promise<void>;
   /**
    * Discards an in-flight chunked upload's stored parts. Idempotent: aborting
@@ -934,11 +985,13 @@ export interface PersistenceService {
   abortMultipartUpload(
     userId: UserId,
     uploadSessionId: string,
-    uploadId: string
+    uploadId: string,
+    options?: GuardedWriteOptions
   ): Promise<void>;
   finalizeArtifact(
     userId: UserId,
-    request: FinalizeArtifactRequest
+    request: FinalizeArtifactRequest,
+    options?: GuardedWriteOptions
   ): Promise<ArtifactRecord | null>;
   /** Remove a cancelled mesh upload only while no saved model needs it.
    * The default is payload-only; original cleanup must specify its exact kind. */
@@ -946,7 +999,8 @@ export interface PersistenceService {
     userId: UserId,
     projectId: string,
     artifactId: string,
-    originalKind?: 'stl-import' | 'mesh-import' | 'reference-image'
+    originalKind?: 'stl-import' | 'mesh-import' | 'reference-image',
+    options?: GuardedWriteOptions
   ): Promise<{ deleted: boolean }>;
   listArtifacts(
     userId: UserId,

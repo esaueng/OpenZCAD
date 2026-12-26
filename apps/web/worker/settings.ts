@@ -1682,41 +1682,56 @@ export async function saveAssistantCredential(
 export async function deleteAssistantCredential(
   userId: UserId,
   env: CloudflareEnv,
-  email?: string
+  email?: string,
+  /** The admitting session; see `sessionGuard`. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<AppSettingsResponse> {
   if (!env.DB) {
     throw new HttpError(503, 'Personal AI credential storage is unavailable.');
   }
-  await env.DB.prepare('DELETE FROM user_ai_credentials WHERE user_id = ?')
-    .bind(userId)
+  const guard = sessionGuard(liveSession);
+  const deleted = await env.DB.prepare(
+    `DELETE FROM user_ai_credentials WHERE user_id = ? AND ${guard.sql}`
+  )
+    .bind(userId, ...guard.binds)
     .run();
+  if (!deleted.meta?.changes && !(await sessionStillLive(env.DB, liveSession)))
+    throw sessionEnded();
   return getAppSettings(userId, env, email);
 }
 
 export async function markAssistantCredentialValidated(
   userId: UserId,
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  /** The admitting session, which the provider's reply may outlast. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<void> {
   if (!env.DB) {
     return;
   }
+  const guard = sessionGuard(liveSession);
   await env.DB.prepare(
-    'UPDATE user_ai_credentials SET last_validated_at = ? WHERE user_id = ?'
+    `UPDATE user_ai_credentials SET last_validated_at = ?
+     WHERE user_id = ? AND ${guard.sql}`
   )
-    .bind(nowIso(), userId)
+    .bind(nowIso(), userId, ...guard.binds)
     .run();
 }
 
 export async function clearAssistantCredentialValidation(
   userId: UserId,
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  /** The admitting session, which the provider's reply may outlast. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<void> {
   if (!env.DB) {
     return;
   }
+  const guard = sessionGuard(liveSession);
   await env.DB.prepare(
-    'UPDATE user_ai_credentials SET last_validated_at = NULL WHERE user_id = ?'
+    `UPDATE user_ai_credentials SET last_validated_at = NULL
+     WHERE user_id = ? AND ${guard.sql}`
   )
-    .bind(userId)
+    .bind(userId, ...guard.binds)
     .run();
 }

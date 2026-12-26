@@ -34,10 +34,22 @@
  */
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { gunzipSync } from 'node:zlib';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi
+} from 'vitest';
 import worker from '../apps/web/worker/index';
 import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
-import { createProjectDocument } from '@openzcad/document-core';
+import {
+  createProjectDocument,
+  frozenShareDocument
+} from '@openzcad/document-core';
 import { ProjectNotFoundError } from '@openzcad/persistence';
 import {
   DEFAULT_APP_SETTINGS,
@@ -46,8 +58,20 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { readLegacyProjectStorage } from '../apps/web/worker/legacyProjectReads';
-import { hashProjectInvitationToken } from '../apps/web/worker/sharing';
+import { ACCOUNT_STATISTICS_VERSION } from '../apps/web/worker/glimpseContract';
+import { ProjectCollaborationRoom } from '../apps/web/worker/e2eeRoom';
+import { LIBRARY_FOLDERS_ROUTE } from '../apps/web/worker/libraryFolderSets';
+import { SHARE_LINK_NAMES_ROUTE } from '../apps/web/worker/shareLinkNames';
+import {
+  createInvitation,
+  hashProjectInvitationToken
+} from '../apps/web/worker/sharing';
+import {
+  createRoomContext,
+  installWorkerSocketGlobals
+} from './collaboration-room-harness';
 import { objectBucket } from './support/e2ee-documents';
+import { seedClassicalAccount } from './support/e2ee-pq';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
 const OWNER = toUserId('user_race_owner');
@@ -1513,5 +1537,994 @@ describe('a refused R2 save whose cleanup delete fails', () => {
         .prepare('SELECT COUNT(*) AS n FROM project_document_objects')
         .get()
     ).toEqual({ n: 0 });
+  });
+});
+
+/** One mutating route, held while its body is read or at its final write. */
+interface GuardedRoute {
+  name: string;
+  /** Sends no body, so only its final statement can be raced. */
+  bodyless?: true;
+  user?: string;
+  env?: Record<string, unknown>;
+  /** Stores what the request builds on, then names the request. */
+  prepare(fixed: GuardedFixture): Promise<{
+    method: string;
+    url: string;
+    /** Absent when the request has none to hold it at. */
+    body?: string;
+  }>;
+  /** The statement that commits the write. */
+  commit: RegExp;
+  status: number;
+  /** What the live request must have changed. */
+  landed(fixed: GuardedFixture): unknown;
+}
+
+interface GuardedFixture extends Fixture {
+  bucket: ReturnType<typeof objectBucket>;
+  /** A complete request under the signed-in session. */
+  send(method: string, url: string, body?: unknown): Promise<Response>;
+}
+
+function guardedFixture(route: Pick<GuardedRoute, 'user' | 'env'>) {
+  const bucket = objectBucket();
+  const fixed = signedInAs(route.user ?? OWNER);
+  Object.assign(fixed.env, { ARTIFACTS: bucket, ...route.env });
+  return {
+    ...fixed,
+    bucket,
+    async send(method: string, url: string, body?: unknown) {
+      const response = await worker.fetch(
+        new Request(`https://example.com${url}`, {
+          method,
+          headers: sessionHeaders,
+          ...(body === undefined
+            ? {}
+            : { body: typeof body === 'string' ? body : JSON.stringify(body) })
+        }),
+        fixed.env
+      );
+      expect(response.ok, await response.clone().text()).toBe(true);
+      return response;
+    }
+  } satisfies GuardedFixture;
+}
+
+/**
+ * Every row stored, apart from the session the test itself ends and the
+ * bookkeeping of refused work: request counters, the record that leaves an
+ * uncommitted object to the pending-object sweep, and the storage limits,
+ * which any request brings up to the plan.
+ */
+function storedRows(db: DatabaseSync): Record<string, unknown[]> {
+  const skipped =
+    /^(auth_sessions|r2_pending_objects|.*rate_limit.*|sqlite_.*)$/;
+  const tables = db
+    .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")
+    .all() as { name: string }[];
+  return Object.fromEntries(
+    tables
+      .filter(({ name }) => !skipped.test(name))
+      .map(({ name }) => [
+        name,
+        db
+          .prepare(`SELECT * FROM "${name}"`)
+          .all()
+          .map((row) =>
+            Object.fromEntries(
+              Object.entries(row).filter(
+                ([column]) => !column.endsWith('_limit_bytes')
+              )
+            )
+          )
+      ])
+  );
+}
+
+const only = (db: DatabaseSync, sql: string) => db.prepare(sql).get();
+
+/** An upload session for `text`, taken as far as `until`. */
+async function preparedUpload(
+  { document, send }: GuardedFixture,
+  until: 'created' | 'multipart' | 'part' | 'completed',
+  text = 'thumbnail bytes',
+  kind: 'thumbnail' | 'mesh-payload' = 'thumbnail'
+) {
+  const { session } = (await (
+    await send('POST', '/api/uploads', {
+      projectId: document.projectId,
+      fileName: 'file.webp',
+      contentType:
+        kind === 'thumbnail' ? 'image/webp' : 'application/octet-stream',
+      kind
+    })
+  ).json()) as {
+    session: { uploadSessionId: string; artifactId: string };
+  };
+  const url = `/api/uploads/${session.uploadSessionId}`;
+  if (until === 'completed') await send('PUT', `${url}/content`, text);
+  if (until === 'created' || until === 'completed')
+    return { ...session, url, uploadId: '', parts: [] };
+  const { uploadId } = (await (
+    await send('POST', `${url}/multipart`)
+  ).json()) as { uploadId: string };
+  const parts =
+    until === 'part'
+      ? [
+          await (
+            await send('PUT', `${url}/parts/1?uploadId=${uploadId}`, text)
+          ).json()
+        ]
+      : [];
+  return { ...session, url, uploadId, parts };
+}
+
+const finalizeBody = (
+  { document }: GuardedFixture,
+  upload: { uploadSessionId: string; artifactId: string }
+) => ({
+  projectId: document.projectId,
+  uploadSessionId: upload.uploadSessionId,
+  artifactId: upload.artifactId
+});
+
+const projectUrl = (document: ProjectDocument) =>
+  `/api/projects/${document.projectId}`;
+
+const frozenModel = (document: ProjectDocument, name: string) =>
+  frozenShareDocument(document, [
+    {
+      name,
+      stepText: 'ISO-10303-21;\nEND-ISO-10303-21;\n',
+      color: null,
+      opacity: null
+    }
+  ]);
+
+const guardedRoutes: GuardedRoute[] = [
+  {
+    name: 'a member role change',
+    prepare: async ({ db, document }) => {
+      // The role change stamps epoch seconds, as the row must hold.
+      db.prepare(
+        'UPDATE project_members SET created_at = 1, updated_at = 1'
+      ).run();
+      return {
+        method: 'PATCH',
+        url: `${projectUrl(document)}/members/${EDITOR}`,
+        body: JSON.stringify({ role: 'viewer' })
+      };
+    },
+    commit: /UPDATE project_members SET role/,
+    status: 200,
+    landed: ({ db }) => {
+      expect(only(db, 'SELECT role FROM project_members')).toEqual({
+        role: 'viewer'
+      });
+      expect(
+        only(db, 'SELECT event_type, next_role FROM project_access_events')
+      ).toEqual({ event_type: 'member-role-changed', next_role: 'viewer' });
+    }
+  },
+  {
+    name: 'an accepted invitation',
+    user: EDITOR,
+    prepare: async ({ db, document, env }) => {
+      db.prepare('DELETE FROM project_members').run();
+      const { token } = await createInvitation(
+        new D1R2PersistenceService(env),
+        OWNER,
+        document.projectId,
+        { email: `${EDITOR}@example.com`, role: 'viewer' }
+      );
+      return {
+        method: 'POST',
+        url: '/api/project-invitations/accept',
+        body: JSON.stringify({ token })
+      };
+    },
+    commit: /UPDATE project_invitations\s+SET accepted_at/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT user_id, role FROM project_members')).toEqual({
+        user_id: EDITOR,
+        role: 'viewer'
+      })
+  },
+  {
+    name: 'a move to the trash',
+    prepare: async ({ document }) => ({
+      method: 'PATCH',
+      url: projectUrl(document),
+      body: JSON.stringify({ status: 'deleted' })
+    }),
+    commit: /UPDATE projects SET status/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT status FROM projects')).toEqual({
+        status: 'deleted'
+      })
+  },
+  ...[
+    { name: 'a new project', env: {} },
+    {
+      name: 'a new project kept in object storage',
+      env: { PROJECT_STORAGE: objectBucket() }
+    }
+  ].map(({ name, env }): GuardedRoute => ({
+    name,
+    env,
+    prepare: async () => ({
+      method: 'POST',
+      url: '/api/projects',
+      body: JSON.stringify({ name: 'Created after sign-out' })
+    }),
+    commit: /INSERT INTO projects/,
+    status: 201,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 2 })
+  })),
+  {
+    name: 'a duplicated project',
+    prepare: async ({ document }) => ({
+      method: 'POST',
+      url: `${projectUrl(document)}/duplicate`,
+      body: JSON.stringify({})
+    }),
+    commit: /INSERT INTO projects/,
+    status: 201,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT COUNT(*) AS n FROM projects')).toEqual({ n: 2 })
+  },
+  {
+    name: 'a manual project order',
+    prepare: async ({ db, document }) => {
+      db.prepare(
+        `INSERT INTO projects
+           (id, user_id, name, document_json, document_version, updated_at)
+         VALUES ('proj_race_second', ?, 'Second', '{}', 1, ?)`
+      ).run(OWNER, STAMP);
+      return {
+        method: 'POST',
+        url: '/api/projects/reorder',
+        body: JSON.stringify({
+          projectIds: ['proj_race_second', document.projectId]
+        })
+      };
+    },
+    commit: /UPDATE projects SET sort_order/,
+    status: 200,
+    landed: ({ db, document }) =>
+      expect(
+        db.prepare('SELECT id FROM projects ORDER BY sort_order').all()
+      ).toEqual([{ id: 'proj_race_second' }, { id: document.projectId }])
+  },
+  {
+    name: 'a share link’s name',
+    prepare: async ({ document, send }) => {
+      const { shareLink } = (await (
+        await send('POST', `${projectUrl(document)}/share-links`, {
+          mode: 'view'
+        })
+      ).json()) as { shareLink: { shareLinkId: string } };
+      return {
+        method: 'PATCH',
+        url: `${projectUrl(document)}/share-links/${shareLink.shareLinkId}`,
+        body: JSON.stringify({ label: 'Renamed' })
+      };
+    },
+    commit: /UPDATE project_share_links SET label/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT label FROM project_share_links')).toEqual({
+        label: 'Renamed'
+      })
+  },
+  {
+    name: 'a share link’s frozen model',
+    prepare: async ({ document, send }) => {
+      const { shareLink } = (await (
+        await send('POST', `${projectUrl(document)}/share-links`, {
+          mode: 'view',
+          history: false,
+          document: frozenModel(document, 'Bracket')
+        })
+      ).json()) as { shareLink: { shareLinkId: string } };
+      return {
+        method: 'PATCH',
+        url: `${projectUrl(document)}/share-links/${shareLink.shareLinkId}`,
+        body: JSON.stringify({ document: frozenModel(document, 'Replaced') })
+      };
+    },
+    commit: /UPDATE project_share_links SET frozen_document/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(
+        gunzipSync(
+          Buffer.from(
+            (
+              only(db, 'SELECT frozen_document FROM project_share_links') as {
+                frozen_document: string;
+              }
+            ).frozen_document,
+            'base64'
+          )
+        ).toString()
+      ).toContain('Replaced')
+  },
+  {
+    name: 'an upload session',
+    prepare: async ({ document }) => ({
+      method: 'POST',
+      url: '/api/uploads',
+      body: JSON.stringify({
+        projectId: document.projectId,
+        fileName: 'file.webp',
+        contentType: 'image/webp',
+        kind: 'thumbnail'
+      })
+    }),
+    commit: /INSERT INTO upload_sessions/,
+    status: 201,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT COUNT(*) AS n FROM upload_sessions')).toEqual({
+        n: 1
+      })
+  },
+  {
+    name: 'an upload’s content',
+    prepare: async (fixed) => ({
+      method: 'PUT',
+      url: `${(await preparedUpload(fixed, 'created')).url}/content`,
+      body: 'thumbnail bytes'
+    }),
+    commit: /UPDATE upload_sessions/,
+    status: 204,
+    landed: ({ db, bucket }) => {
+      expect(only(db, 'SELECT reservation_state FROM upload_sessions')).toEqual(
+        { reservation_state: 'completed' }
+      );
+      expect(bucket.objects.size).toBe(1);
+    }
+  },
+  {
+    name: 'an upload part',
+    prepare: async (fixed) => {
+      const { url, uploadId } = await preparedUpload(
+        fixed,
+        'multipart',
+        '',
+        'mesh-payload'
+      );
+      return {
+        method: 'PUT',
+        url: `${url}/parts/1?uploadId=${uploadId}`,
+        body: 'thumbnail bytes'
+      };
+    },
+    commit: /artifact_upload_parts/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(
+        only(db, 'SELECT COUNT(*) AS n FROM artifact_upload_parts')
+      ).toEqual({ n: 1 })
+  },
+  {
+    name: 'an upload’s completion',
+    prepare: async (fixed) => {
+      const { url, uploadId, parts } = await preparedUpload(
+        fixed,
+        'part',
+        'mesh',
+        'mesh-payload'
+      );
+      return {
+        method: 'POST',
+        url: `${url}/multipart/complete`,
+        body: JSON.stringify({ uploadId, parts })
+      };
+    },
+    commit: /UPDATE upload_sessions/,
+    status: 204,
+    landed: ({ bucket }) => expect(bucket.objects.size).toBe(1)
+  },
+  {
+    // The replaced thumbnail is deleted in the same batch, before the insert.
+    name: 'a replacement thumbnail',
+    prepare: async (fixed) => {
+      const first = await preparedUpload(fixed, 'completed', 'first');
+      await fixed.send(
+        'POST',
+        '/api/artifacts/finalize',
+        finalizeBody(fixed, first)
+      );
+      const second = await preparedUpload(fixed, 'completed', 'second');
+      return {
+        method: 'POST',
+        url: '/api/artifacts/finalize',
+        body: JSON.stringify(finalizeBody(fixed, second))
+      };
+    },
+    commit: /INSERT INTO artifacts/,
+    status: 200,
+    landed: ({ db, bucket }) => {
+      expect(only(db, 'SELECT bytes FROM artifacts')).toEqual({ bytes: 6 });
+      expect(bucket.objects.size).toBe(1);
+    }
+  },
+  {
+    name: 'the discard of an unused mesh',
+    prepare: async (fixed) => {
+      const upload = await preparedUpload(
+        fixed,
+        'completed',
+        'mesh',
+        'mesh-payload'
+      );
+      await fixed.send(
+        'POST',
+        '/api/artifacts/finalize',
+        finalizeBody(fixed, upload)
+      );
+      return {
+        method: 'POST',
+        url: `/api/artifacts/${upload.artifactId}/discard-unreferenced`,
+        body: JSON.stringify({ projectId: fixed.document.projectId })
+      };
+    },
+    commit: /INTO artifact_mesh_discards/,
+    status: 200,
+    landed: ({ db, bucket }) => {
+      expect(only(db, 'SELECT COUNT(*) AS n FROM artifacts')).toEqual({ n: 0 });
+      expect(bucket.objects.size).toBe(0);
+    }
+  },
+  {
+    name: 'the library’s folders',
+    env: { LIBRARY_FOLDER_SYNC_ENABLED: 'true' },
+    prepare: async () => ({
+      method: 'PUT',
+      url: LIBRARY_FOLDERS_ROUTE,
+      body: JSON.stringify({
+        expectedRevision: 0,
+        format: 1,
+        record: JSON.stringify({ version: 2, folders: {}, members: {} })
+      })
+    }),
+    commit: /INSERT INTO library_folder_sets/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT revision FROM library_folder_sets')).toEqual({
+        revision: 1
+      })
+  },
+  {
+    name: 'the sealed names of encrypted share links',
+    env: { E2EE_KEYS_ENABLED: 'true', E2EE_PROJECTS_ENABLED: 'true' },
+    prepare: async ({ db }) => {
+      const account = await seedClassicalAccount(db, OWNER);
+      const record = new Uint8Array(1 + 32 + 4 + 12 + 16 + 8).fill(7);
+      record[0] = 1;
+      record.set(account.entries.at(-1)!.accountKeyCommitment, 1);
+      new DataView(record.buffer).setUint32(33, 1);
+      return {
+        method: 'PUT',
+        url: SHARE_LINK_NAMES_ROUTE,
+        body: JSON.stringify({
+          expectedRevision: 0,
+          record: Buffer.from(record).toString('base64url')
+        })
+      };
+    },
+    commit: /INSERT INTO e2ee_share_link_names/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT revision FROM e2ee_share_link_names')).toEqual({
+        revision: 1
+      })
+  },
+  {
+    name: 'a workspace session',
+    prepare: async ({ document }) => ({
+      method: 'PUT',
+      url: `${projectUrl(document)}/workspace-sessions`,
+      body: JSON.stringify({
+        schemaVersion: 1,
+        projectId: document.projectId,
+        deviceId: 'device_race',
+        sessionId: 'session_race',
+        deviceLabel: 'Desktop',
+        documentVersion: 1,
+        sequence: 1,
+        state: {
+          camera: {
+            position: [10, 20, 30],
+            target: [0, 0, 0],
+            orthographicZoom: 1
+          },
+          projection: 'orthographic',
+          settings: { showGrid: false, displayMode: 'shaded' },
+          hiddenBodyIds: [],
+          selectedBodyIds: [],
+          workspaceMode: 'build',
+          panels: {
+            sidebarSections: { history: false },
+            assistantCollapsed: true,
+            viewModeRailOpen: true
+          }
+        }
+      })
+    }),
+    commit: /INSERT INTO project_workspace_sessions/,
+    status: 204,
+    landed: ({ db }) =>
+      expect(
+        only(db, 'SELECT session_id FROM project_workspace_sessions')
+      ).toEqual({ session_id: 'session_race' })
+  },
+  {
+    name: 'an account statistics choice',
+    env: { GLIMPSE_USAGE_ENABLED: 'true' },
+    prepare: async () => ({
+      method: 'POST',
+      url: '/api/glimpse/account-consent',
+      body: JSON.stringify({
+        enabled: true,
+        version: ACCOUNT_STATISTICS_VERSION
+      })
+    }),
+    commit: /INSERT INTO glimpse_account_consent/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(only(db, 'SELECT user_id FROM glimpse_account_consent')).toEqual({
+        user_id: OWNER
+      })
+  },
+  {
+    name: 'an account data deletion',
+    prepare: async () => ({
+      method: 'POST',
+      url: '/api/account/delete-data',
+      body: JSON.stringify({
+        scope: 'profile',
+        confirmation: `${OWNER}@example.com`
+      })
+    }),
+    commit: /INSERT INTO account_erasure_requests/,
+    status: 200,
+    landed: ({ db }) =>
+      expect(
+        db.prepare('SELECT email FROM users WHERE id = ?').get(OWNER)
+      ).toEqual({ email: null })
+  }
+];
+
+/** A request without a body, committed by one statement. */
+const bodyless = (
+  route: Omit<GuardedRoute, 'bodyless' | 'landed'> & {
+    /** Counts what the request removes: one before it, none after. */
+    removes: string;
+  }
+): GuardedRoute => ({
+  ...route,
+  bodyless: true,
+  landed: ({ db }) => expect(only(db, route.removes)).toEqual({ n: 0 })
+});
+
+guardedRoutes.push(
+  bodyless({
+    name: 'a project’s deletion',
+    env: {
+      PROJECT_ROOM: {
+        getByName: () => ({ fetch: async () => Response.json({ ok: true }) })
+      }
+    },
+    prepare: async ({ document }) => ({
+      method: 'DELETE',
+      url: projectUrl(document)
+    }),
+    commit: /INTO project_copy_cleanup_claims/,
+    status: 204,
+    removes: 'SELECT COUNT(*) AS n FROM projects'
+  }),
+  bodyless({
+    name: 'a member’s removal',
+    prepare: async ({ document }) => ({
+      method: 'DELETE',
+      url: `${projectUrl(document)}/members/${EDITOR}`
+    }),
+    commit: /DELETE FROM project_members/,
+    status: 204,
+    removes: 'SELECT COUNT(*) AS n FROM project_members'
+  }),
+  bodyless({
+    name: 'an invitation’s withdrawal',
+    prepare: async ({ document, env }) => {
+      const { invitation } = await createInvitation(
+        new D1R2PersistenceService(env),
+        OWNER,
+        document.projectId,
+        { email: 'invitee@example.com', role: 'viewer' }
+      );
+      return {
+        method: 'DELETE',
+        url: `${projectUrl(document)}/invitations/${invitation.invitationId}`
+      };
+    },
+    commit: /UPDATE project_invitations SET revoked_at/,
+    status: 204,
+    removes:
+      'SELECT COUNT(*) AS n FROM project_invitations WHERE revoked_at IS NULL'
+  }),
+  bodyless({
+    name: 'a share link’s withdrawal',
+    prepare: async ({ document, send }) => {
+      const { shareLink } = (await (
+        await send('POST', `${projectUrl(document)}/share-links`, {
+          mode: 'view'
+        })
+      ).json()) as { shareLink: { shareLinkId: string } };
+      return {
+        method: 'DELETE',
+        url: `${projectUrl(document)}/share-links/${shareLink.shareLinkId}`
+      };
+    },
+    commit: /UPDATE project_share_links SET revoked_at/,
+    status: 204,
+    removes:
+      'SELECT COUNT(*) AS n FROM project_share_links WHERE revoked_at IS NULL'
+  }),
+  bodyless({
+    name: 'a shelf reset',
+    prepare: async ({ db, document }) => {
+      db.prepare('UPDATE projects SET pinned = 1').run();
+      return { method: 'POST', url: `${projectUrl(document)}/shelf/reset` };
+    },
+    commit: /UPDATE projects SET pinned = 0/,
+    status: 200,
+    removes: 'SELECT COUNT(*) AS n FROM projects WHERE pinned = 1'
+  }),
+  bodyless({
+    name: 'a multipart upload’s start',
+    prepare: async (fixed) => {
+      const { url } = await preparedUpload(
+        fixed,
+        'created',
+        '',
+        'mesh-payload'
+      );
+      return { method: 'POST', url: `${url}/multipart` };
+    },
+    commit: /UPDATE upload_sessions/,
+    status: 201,
+    removes:
+      'SELECT COUNT(*) AS n FROM upload_sessions WHERE multipart_upload_id IS NULL'
+  }),
+  bodyless({
+    name: 'a multipart upload’s abort',
+    prepare: async (fixed) => {
+      const { url, uploadId } = await preparedUpload(
+        fixed,
+        'part',
+        'mesh',
+        'mesh-payload'
+      );
+      return { method: 'DELETE', url: `${url}/multipart?uploadId=${uploadId}` };
+    },
+    commit: /SET reservation_state = 'aborting'/,
+    status: 204,
+    removes: 'SELECT COUNT(*) AS n FROM artifact_upload_parts'
+  }),
+  bodyless({
+    name: 'a personal AI credential’s removal',
+    prepare: async ({ db }) => {
+      db.prepare(
+        `INSERT INTO user_ai_credentials
+           (user_id, ciphertext, iv, token_hint, updated_at)
+         VALUES (?, 'sealed', 'iv', 'last4', ?)`
+      ).run(OWNER, STAMP);
+      return { method: 'DELETE', url: '/api/settings/assistant-credential' };
+    },
+    commit: /DELETE FROM user_ai_credentials/,
+    status: 200,
+    removes: 'SELECT COUNT(*) AS n FROM user_ai_credentials'
+  })
+);
+
+describe.each(guardedRoutes)(
+  'a session that ends during a request: $name',
+  (route) => {
+    const headers = sessionHeaders;
+
+    for (const [ending, end] of Object.entries(
+      route.bodyless ? {} : sessionEndings
+    )) {
+      it(`stores nothing once ${ending} while its body is read`, async () => {
+        const fixed = guardedFixture(route);
+        const { method, url, body } = await route.prepare(fixed);
+        const rows = storedRows(fixed.db);
+        const objects = [...fixed.bucket.objects.keys()];
+        const response = await racedRequest(
+          fixed.env,
+          url,
+          { method, headers },
+          body!,
+          () => end(fixed.db)
+        );
+        expect(response.status).toBe(401);
+        expect(storedRows(fixed.db)).toEqual(rows);
+        expect([...fixed.bucket.objects.keys()]).toEqual(objects);
+      });
+    }
+
+    // Past every check that could run before it: only the condition in the
+    // statement itself can still refuse the write.
+    it('stores nothing once expired as its final statement runs', async () => {
+      const fixed = guardedFixture(route);
+      const { method, url, body } = await route.prepare(fixed);
+      const rows = storedRows(fixed.db);
+      const objects = [...fixed.bucket.objects.keys()];
+      const { expires_at: expiresAt } = only(
+        fixed.db,
+        'SELECT expires_at FROM auth_sessions'
+      ) as { expires_at: number };
+      let reached = false;
+      fixed.hook.before = (sql) => {
+        if (!route.commit.test(sql)) return;
+        reached = true;
+        fixed.hook.before = null;
+        fixed.db.function('unixepoch', () => expiresAt + 1);
+      };
+      const response = await worker.fetch(
+        new Request(`https://example.com${url}`, { method, headers, body }),
+        fixed.env
+      );
+      expect(reached).toBe(true);
+      expect(response.status).toBe(401);
+      expect(storedRows(fixed.db)).toEqual(rows);
+      expect([...fixed.bucket.objects.keys()]).toEqual(objects);
+    });
+
+    it('lands for a live session', async () => {
+      const fixed = guardedFixture(route);
+      const { method, url, body } = await route.prepare(fixed);
+      const response =
+        body === undefined
+          ? await worker.fetch(
+              new Request(`https://example.com${url}`, { method, headers }),
+              fixed.env
+            )
+          : await racedRequest(
+              fixed.env,
+              url,
+              { method, headers },
+              body,
+              () => undefined
+            );
+      expect(response.status, await response.clone().text()).toBe(route.status);
+      route.landed(fixed);
+    });
+  }
+);
+
+describe('a collaboration write whose session ends while its lease is valid', () => {
+  let globals: ReturnType<typeof installWorkerSocketGlobals>;
+  beforeAll(() => {
+    globals = installWorkerSocketGlobals();
+  });
+  afterAll(() => globals.restore());
+
+  const clientId = 'client_race_room';
+
+  /** The Worker over its own room, whose owner holds the edit lease. */
+  async function leasedRoom() {
+    const fixed = guardedFixture({
+      env: { PROJECT_EDIT_LEASES_ENFORCED: 'true' }
+    });
+    const { document, env } = fixed;
+    const storage = createRoomContext();
+    const room = new ProjectCollaborationRoom(storage.context, env);
+    storage.context.activate(room);
+    env.PROJECT_ROOM = {
+      getByName: () => ({ fetch: (request: Request) => room.fetch(request) })
+    };
+    const opened = await room.fetch(
+      new Request(`https://room.test/?projectId=${document.projectId}`, {
+        headers: {
+          upgrade: 'websocket',
+          'x-openzcad-user-id': OWNER,
+          'x-openzcad-display-name': 'Owner',
+          'x-openzcad-user-email': `${OWNER}@example.com`,
+          'x-openzcad-project-role': 'owner',
+          'x-openzcad-write-credential': `auth_sessions:${SESSION_HASH}`
+        }
+      })
+    );
+    expect(opened.status).toBe(101);
+    const socket = globals.serverSockets.at(-1)!;
+    const send = (message: Record<string, unknown>) =>
+      socket.receive(JSON.stringify({ clientId, ...message }));
+    await send({
+      type: 'hello',
+      displayName: 'Owner',
+      baseVersion: null,
+      document: null
+    });
+    await send({ type: 'lease-acquire' });
+    const grant = socket.lastFrame();
+    if (grant?.type !== 'lease-granted') throw new Error('No lease granted.');
+    const { leaseId } = grant.lease;
+    await send({ type: 'document', baseVersion: null, document, leaseId });
+    expect(socket.lastFrame()).toMatchObject({ type: 'ack' });
+    socket.sent.length = 0;
+    const post = (
+      body: Record<string, unknown>,
+      withdraw: () => void = () => undefined
+    ) =>
+      racedRequest(
+        env,
+        `/api/projects/${document.projectId}/collaboration`,
+        { method: 'POST', headers: sessionHeaders },
+        JSON.stringify({
+          clientId,
+          leaseId,
+          baseVersion: document.version,
+          document: {
+            ...document,
+            name: 'Sent after sign-out',
+            version: document.version + 1
+          },
+          ...body
+        }),
+        withdraw
+      );
+    return { ...fixed, room, storage, socket, post };
+  }
+
+  /** What the room and the database hold, and what was sent to its sockets. */
+  const kept = ({
+    db,
+    storage,
+    socket
+  }: Awaited<ReturnType<typeof leasedRoom>>) =>
+    structuredClone({
+      rows: storedRows(db),
+      latest: storage.values.get('room:latest'),
+      history: [...storage.values.keys()].sort(),
+      sent: socket.sent
+    });
+
+  const writes = {
+    snapshot: {},
+    'named checkpoint': { checkpointReason: 'Before machining' }
+  };
+
+  for (const [write, body] of Object.entries(writes)) {
+    for (const [ending, end] of Object.entries(sessionEndings)) {
+      it(`keeps no ${write} once ${ending} while its body is read`, async () => {
+        const fixed = await leasedRoom();
+        const before = kept(fixed);
+        const response = await fixed.post(body, () => end(fixed.db));
+        expect(response.status).toBe(401);
+        expect(kept(fixed)).toEqual(before);
+      });
+    }
+
+    it(`keeps no ${write} once the session ends after the room checked its author`, async () => {
+      const fixed = await leasedRoom();
+      const before = kept(fixed);
+      let reached = false;
+      fixed.hook.before = (sql) => {
+        if (!sql.startsWith('SELECT user_id, document_version FROM projects'))
+          return;
+        reached = true;
+        fixed.hook.before = null;
+        sessionEndings['signed out'](fixed.db);
+      };
+      const response = await fixed.post(body);
+      expect(reached).toBe(true);
+      expect(response.status).toBe(401);
+      expect(kept(fixed)).toEqual(before);
+    });
+
+    it(`stores the ${write} of a live session`, async () => {
+      const fixed = await leasedRoom();
+      const response = await fixed.post(body);
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(await response.json()).toMatchObject({ type: 'ack' });
+      expect(JSON.stringify(fixed.storage.values.get('room:latest'))).toContain(
+        'Sent after sign-out'
+      );
+      expect(only(fixed.db, 'SELECT COUNT(*) AS n FROM revisions')).toEqual({
+        n: write === 'snapshot' ? 0 : 1
+      });
+    });
+  }
+
+  it('publishes no checkpoint once the session expires as its revision is inserted', async () => {
+    const fixed = await leasedRoom();
+    const before = kept(fixed);
+    let reached = false;
+    fixed.hook.before = (sql) => {
+      if (!/INSERT INTO revisions/.test(sql)) return;
+      reached = true;
+      fixed.hook.before = null;
+      const { expires_at: expiresAt } = only(
+        fixed.db,
+        'SELECT expires_at FROM auth_sessions'
+      ) as { expires_at: number };
+      fixed.db.function('unixepoch', () => expiresAt + 1);
+    };
+    const response = await fixed.post(writes['named checkpoint']);
+    expect(reached).toBe(true);
+    expect(response.status).toBe(401);
+    expect(kept(fixed)).toEqual(before);
+  });
+
+  it('returns the room’s newer document in a conflict only to a live session', async () => {
+    const live = await leasedRoom();
+    const stale = {
+      baseVersion: null,
+      document: { ...live.document, name: 'Diverged' }
+    };
+    expect((await live.post({})).status).toBe(200);
+    const conflict = await live.post(stale);
+    expect(conflict.status).toBe(409);
+    expect(await conflict.text()).toContain('Sent after sign-out');
+
+    const refused = await live.post(stale, () =>
+      sessionEndings['signed out'](live.db)
+    );
+    expect(refused.status).toBe(401);
+    expect(await refused.text()).not.toContain('Sent after sign-out');
+  });
+
+  it('discards no mesh through the room once the session expires as it is claimed', async () => {
+    const fixed = await leasedRoom();
+    const upload = await preparedUpload(
+      fixed,
+      'completed',
+      'mesh',
+      'mesh-payload'
+    );
+    await fixed.send(
+      'POST',
+      '/api/artifacts/finalize',
+      finalizeBody(fixed, upload)
+    );
+    const url = `/api/artifacts/${upload.artifactId}/discard-unreferenced`;
+    const body = { projectId: fixed.document.projectId };
+    const { expires_at: expiresAt } = only(
+      fixed.db,
+      'SELECT expires_at FROM auth_sessions'
+    ) as { expires_at: number };
+    let clock = expiresAt - 1;
+    fixed.hook.before = (sql) => {
+      if (/INTO artifact_mesh_discards/.test(sql)) {
+        fixed.hook.before = null;
+        clock = expiresAt + 1;
+        fixed.db.function('unixepoch', () => clock);
+      }
+    };
+    const refused = await racedRequest(
+      fixed.env,
+      url,
+      { method: 'POST', headers: sessionHeaders },
+      JSON.stringify(body),
+      () => undefined
+    );
+    expect(refused.status).toBe(401);
+    expect(clock).toBe(expiresAt + 1);
+    expect(fixed.bucket.objects.size).toBe(1);
+    expect(only(fixed.db, 'SELECT COUNT(*) AS n FROM artifacts')).toEqual({
+      n: 1
+    });
+
+    clock = expiresAt - 1;
+    expect(await (await fixed.send('POST', url, body)).json()).toEqual({
+      deleted: true
+    });
+    expect(fixed.bucket.objects.size).toBe(0);
   });
 });

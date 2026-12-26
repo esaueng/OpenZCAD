@@ -14,6 +14,12 @@ import { isSealedSettingsStorageReady } from './settings';
 import { DEVICE_LAST_USED_EXPORT_SQL } from './e2eeDeviceLastUsed';
 
 const ACCOUNT_EXPORT_IDLE_MS = 60_000;
+/**
+ * How long one export may hold its isolate's slot in all. The idle deadline
+ * restarts with every chunk, so a reader taking one just inside it would
+ * otherwise keep the slot from every other account indefinitely.
+ */
+export const ACCOUNT_EXPORT_MAX_MS = 10 * 60_000;
 
 // These tables are WITHOUT ROWID. The export's WHERE already fixes the
 // account, so the remaining key columns uniquely order its rows.
@@ -184,30 +190,49 @@ export async function exportAccountData(
   const chunks = accountExportChunks(db, session, persistence, tables, queries);
   const encoder = new TextEncoder();
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
   let finished = false;
   const finish = () => {
     if (finished) return;
     finished = true;
     clearTimeout(idleTimer);
+    clearTimeout(lifetimeTimer);
     onFinish?.();
+  };
+  const expire = (
+    controller: ReadableStreamDefaultController<Uint8Array>,
+    message: string
+  ) => {
+    if (finished) return;
+    finish();
+    controller.error(new Error(message));
+    // An in-flight D1 read can finish after the deadline. Stop the
+    // generator without waiting to release the response and its permit.
+    void chunks.return(undefined).catch(() => undefined);
   };
   const resetIdleDeadline = (
     controller: ReadableStreamDefaultController<Uint8Array>
   ) => {
     clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      finish();
-      controller.error(
-        new Error('The account export timed out waiting for progress.')
-      );
-      // An in-flight D1 read can finish after the deadline. Stop the
-      // generator without waiting to release the response and its permit.
-      void chunks.return(undefined).catch(() => undefined);
-    }, ACCOUNT_EXPORT_IDLE_MS);
+    idleTimer = setTimeout(
+      () =>
+        expire(
+          controller,
+          'The account export timed out waiting for progress.'
+        ),
+      ACCOUNT_EXPORT_IDLE_MS
+    );
   };
   const body = new ReadableStream<Uint8Array>(
     {
-      start: resetIdleDeadline,
+      start(controller) {
+        lifetimeTimer = setTimeout(
+          () =>
+            expire(controller, 'The account export timed out before it ended.'),
+          ACCOUNT_EXPORT_MAX_MS
+        );
+        resetIdleDeadline(controller);
+      },
       async pull(controller) {
         try {
           const chunk = await chunks.next();
