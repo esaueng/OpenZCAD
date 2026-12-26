@@ -72,7 +72,10 @@ import type {
 } from '@openzcad/shared';
 import { DEVICE_LIST_REALM, inDeviceListRealm } from '../deploymentRealm';
 import { E2eeApiError, type E2eeApi } from './e2eeApi';
-import { confirmApprovalCancellation } from './approvalCancellation';
+import {
+  LOCKED_CANCELLATION_TIMEOUT_MS,
+  confirmApprovalCancellation
+} from './approvalCancellation';
 import {
   EMPTY_CONTACTS_HASH,
   EMPTY_CONTACTS_SEQUENCE,
@@ -3482,7 +3485,8 @@ const markerOnlyInThisPage = () =>
  * pin, so it is never asked for under the trust lock. Under all three:
  *
  * 1. this device's open approval request is canceled, confirmed by the
- *    server (a failure keeps the request and its id on the device record);
+ *    server (a failure, or no answer in time, keeps the request and its id
+ *    on the device record);
  * 2. the account's MLS state and the addresses invited here, then its
  *    post-quantum keys and its device record (and native keys) go;
  * 3. the marker, compared and removed in one step;
@@ -3525,9 +3529,13 @@ export async function forgetEarlierAccountTrust(
         // A request this device left open answers to keys it no longer has.
         const device = await ctx.store.loadDevice(ctx.userId);
         requireActiveKeyContext(ctx);
+        // Bounded: every project operation in every tab waits meanwhile.
         if (device?.approval)
-          await confirmApprovalCancellation(ctx.api, device.approval.id, () =>
-            requireActiveKeyContext(ctx)
+          await confirmApprovalCancellation(
+            ctx.api,
+            device.approval.id,
+            () => requireActiveKeyContext(ctx),
+            { timeoutMs: LOCKED_CANCELLATION_TIMEOUT_MS }
           );
         // Nothing was removed so far: every check and the cancellation can
         // still refuse the reset with all of it in place.
