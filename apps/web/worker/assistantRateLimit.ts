@@ -24,6 +24,7 @@ import {
   retryAwaitsFirstAttempt,
   retryNotAllowedResponse,
   retryPendingResponse,
+  type CreditWriteAuthorization,
   type AssistantCreditAllowance
 } from './assistantCredits';
 
@@ -156,7 +157,8 @@ function usageBucketStatement(
   bucket: string,
   windowStart: number,
   cost: number,
-  leaseId: string
+  leaseId: string,
+  authorization: CreditWriteAuthorization
 ): D1PreparedStatement {
   return db
     .prepare(
@@ -164,6 +166,7 @@ function usageBucketStatement(
          (user_id, window_start, request_count, cost_units)
        SELECT ?, ?, 1, ?
        WHERE EXISTS (SELECT 1 FROM ai_concurrency_leases WHERE lease_id = ?)
+         AND (${authorization.sql})
        ON CONFLICT(user_id) DO UPDATE SET
          window_start = excluded.window_start,
          request_count = CASE
@@ -178,7 +181,7 @@ function usageBucketStatement(
          END
        RETURNING request_count, cost_units`
     )
-    .bind(bucket, windowStart, cost, leaseId);
+    .bind(bucket, windowStart, cost, leaseId, ...authorization.binds);
 }
 
 async function consumeUsageBucket(
@@ -186,14 +189,16 @@ async function consumeUsageBucket(
   bucket: string,
   windowStart: number,
   cost: number,
-  leaseId: string
+  leaseId: string,
+  authorization: CreditWriteAuthorization
 ): Promise<UsageRow | null> {
   return usageBucketStatement(
     db,
     bucket,
     windowStart,
     cost,
-    leaseId
+    leaseId,
+    authorization
   ).first<UsageRow>();
 }
 
@@ -348,12 +353,16 @@ export async function acquireAssistantPermit(
     const live = credential
       ? liveCredentialSql(credential, userId, iosPolicy)
       : null;
+    const authorization = live ?? {
+      sql: 'NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)',
+      binds: [userId]
+    };
     if (options.deploymentFunded !== false && options.credits) {
       await restoreAssistantBudget(
         env.DB,
         userId,
         env.AI_IDENTITY_PEPPER ?? '',
-        live ?? { sql: '1', binds: [] },
+        authorization,
         now
       );
     }
@@ -378,7 +387,7 @@ export async function acquireAssistantPermit(
          SELECT COUNT(*)
          FROM ai_concurrency_leases
          WHERE account_bucket = ? AND expires_at > ?
-       ) < ? AND (${live?.sql ?? '1'})
+       ) < ? AND (${authorization.sql})
        RETURNING lease_id`
     )
       .bind(
@@ -389,7 +398,7 @@ export async function acquireAssistantPermit(
         accountBucket,
         nowSeconds,
         settings.accountConcurrencyLimit,
-        ...(live?.binds ?? [])
+        ...authorization.binds
       )
       .first<{ lease_id: string }>();
     if (!lease) {
@@ -445,6 +454,7 @@ export async function acquireAssistantPermit(
       const pending = credits?.retryOf
         ? await retryAwaitsFirstAttempt(env.DB, {
             userId,
+            authorization,
             retryOf: credits.retryOf,
             fingerprint: credits.fingerprint,
             legacyFingerprint: credits.legacyFingerprint,
@@ -479,11 +489,13 @@ export async function acquireAssistantPermit(
             accountBucket,
             windowStart,
             safeCost,
-            leaseId
+            leaseId,
+            authorization
           ),
           ...(credits.retryOf
             ? creditRetryStatements(env.DB, {
                 userId,
+                authorization,
                 retryOf: credits.retryOf,
                 requestId: credits.requestId,
                 fingerprint: credits.fingerprint,
@@ -495,6 +507,7 @@ export async function acquireAssistantPermit(
               })
             : creditChargeStatements(env.DB, {
                 userId,
+                authorization,
                 requestId: credits.requestId,
                 credits: credits.cost,
                 fingerprint: credits.fingerprint,
@@ -525,7 +538,19 @@ export async function acquireAssistantPermit(
           accountBucket,
           windowStart,
           safeCost,
-          leaseId
+          leaseId,
+          authorization
+        );
+      }
+      if (
+        credential &&
+        !(await credentialIsLive(env.DB, credential, userId, iosPolicy))
+      ) {
+        await release();
+        return jsonError(
+          401,
+          'Your session ended. Sign in again.',
+          'AUTH_REQUIRED'
         );
       }
       const accountLimited = overUsageLimit(

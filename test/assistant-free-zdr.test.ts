@@ -206,6 +206,7 @@ function setup(
   return {
     env,
     sent,
+    ready,
     post,
     failWith(status: number, cost?: number) {
       respond =
@@ -1705,7 +1706,8 @@ function signInAgain(token: string) {
  * before it runs until `release`: a request that stalls between its checks
  * and its write.
  */
-function pausingAt(db: D1Database, marker: string) {
+function pausingAt(db: D1Database, marker: string, occurrence = 1) {
+  let matches = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -1714,6 +1716,11 @@ function pausingAt(db: D1Database, marker: string) {
   const paused = new Promise<void>((resolve) => {
     reached = resolve;
   });
+  const pause = async () => {
+    if (++matches !== occurrence) return;
+    reached();
+    await gate;
+  };
   const wrapped: D1Database = {
     ...db,
     async batch(statements) {
@@ -1722,8 +1729,7 @@ function pausingAt(db: D1Database, marker: string) {
           (statement as unknown as { sql: string }).sql.includes(marker)
         )
       ) {
-        reached();
-        await gate;
+        await pause();
       }
       return db.batch(statements);
     },
@@ -1732,9 +1738,13 @@ function pausingAt(db: D1Database, marker: string) {
       if (!sql.includes(marker)) return statement;
       const run = statement.run.bind(statement);
       statement.run = async () => {
-        reached();
-        await gate;
+        await pause();
         return run();
+      };
+      const first = statement.first.bind(statement);
+      statement.first = async <T>() => {
+        await pause();
+        return first<T>();
       };
       return statement;
     }
@@ -1850,6 +1860,102 @@ describe('assistant authorization and funding at dispatch', () => {
           sqlite!.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()
         ).toEqual({ n: 0 });
       }
+    }
+  );
+
+  it.each(['revoked', 'erasing'] as const)(
+    'refuses a first charge whose admitted session is %s before the charge transaction',
+    async (state) => {
+      const route = setup(ZDR_VARS);
+      const paused = pausingAt(route.env.DB, 'INSERT INTO ai_rate_limits');
+      const pending = propose({ ...route.env, DB: paused.db });
+      await paused.paused;
+      try {
+        if (state === 'revoked') sqlite!.exec('DELETE FROM auth_sessions');
+        else
+          sqlite!
+            .prepare(
+              `INSERT INTO account_erasure_requests (user_id, scope, started_at, updated_at) VALUES (?, 'profile', 1, 1)`
+            )
+            .run(USER);
+      } finally {
+        paused.release();
+      }
+      expect((await pending).status).toBe(401);
+      expect(route.sent).toHaveLength(0);
+      for (const table of [
+        'ai_credit_usage',
+        'ai_credit_requests',
+        'ai_rate_limits',
+        'ai_concurrency_leases'
+      ])
+        expect(
+          sqlite!.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get()
+        ).toEqual({ n: 0 });
+    }
+  );
+
+  it.each([false, true])(
+    'checks the original session immediately before provider dispatch (personal=%s)',
+    async (personal) => {
+      const route = setup(ZDR_VARS, { personal });
+      await route.ready;
+      const paused = pausingAt(
+        route.env.DB,
+        'SELECT 1 AS live WHERE',
+        personal ? 1 : 2
+      );
+      const pending = propose({ ...route.env, DB: paused.db });
+      await paused.paused;
+      try {
+        sqlite!.exec('DELETE FROM auth_sessions');
+      } finally {
+        paused.release();
+      }
+      expect((await pending).status).toBe(401);
+      expect(route.sent).toHaveLength(0);
+    }
+  );
+
+  it.each([null, 'provider_error'] as const)(
+    'refuses a revoked session before updating an existing retry (%s)',
+    async (outcome) => {
+      const route = setup(ZDR_VARS);
+      const first = await route.post();
+      await first.text();
+      const requestId = first.headers.get('x-openzcad-request-id')!;
+      sqlite!
+        .prepare(
+          'UPDATE ai_credit_requests SET first_outcome = ? WHERE request_id = ?'
+        )
+        .run(outcome, requestId);
+      const before = sqlite!.prepare('SELECT * FROM ai_credit_requests').all();
+      const beforeUsage = sqlite!
+        .prepare('SELECT * FROM ai_credit_usage')
+        .all();
+      const paused = pausingAt(route.env.DB, 'SET pending_polls');
+      const pending = call(
+        { ...route.env, DB: paused.db },
+        `/api/assistant/proposals?retryOf=${requestId}&retryReason=provider`,
+        {
+          method: 'POST',
+          body: { prompt: 'Make a box', retryAttempt: 1, digest }
+        }
+      );
+      await paused.paused;
+      try {
+        sqlite!.exec('DELETE FROM auth_sessions');
+      } finally {
+        paused.release();
+      }
+      expect((await pending).status).toBe(401);
+      expect(sqlite!.prepare('SELECT * FROM ai_credit_requests').all()).toEqual(
+        before
+      );
+      expect(sqlite!.prepare('SELECT * FROM ai_credit_usage').all()).toEqual(
+        beforeUsage
+      );
+      expect(route.sent).toHaveLength(1);
     }
   );
 

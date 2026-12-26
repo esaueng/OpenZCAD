@@ -2455,45 +2455,56 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       const accountConsentChanged = new Error(
         'Built-in assistant consent changed.'
       );
-      const dispatch =
-        deploymentFunded || consent
-          ? async (start: () => Promise<Response>) => {
-              try {
-                const db = env.DB!;
-                const project = consent
-                  ? liveAssistantConsentRead(
-                      db,
-                      userId,
-                      payload.digest.projectId
-                    )
-                  : undefined;
-                const latest = deploymentFunded
-                  ? await readAssistantDispatchConsent(db, userId, project)
-                  : {
-                      project: await project!.first<AssistantConsentVersion>(),
-                      allowedRevision: undefined
-                    };
-                if (
-                  deploymentFunded &&
-                  latest.allowedRevision !== accountConsent!.revision
-                ) {
-                  throw accountConsentChanged;
-                }
-                const currentProject = latest.project as
-                  AssistantConsentVersion | undefined;
-                if (
-                  consent &&
-                  (!currentProject ||
-                    assistantConsentVersion(currentProject) !== expectedConsent)
-                ) {
-                  throw consentChanged;
-                }
-              } catch (error) {
-                throw new AssistantDispatchRefused(error);
-              }
-              return start();
+      const dispatchCredential =
+        env.AUTH_MODE === 'email-code'
+          ? await sessionWriteCredential(request)
+          : null;
+      const dispatchAuthority =
+        env.AUTH_MODE === 'email-code'
+          ? dispatchCredential
+            ? liveCredentialSql(
+                dispatchCredential,
+                userId,
+                iosAppAttestPolicy(env)
+              )
+            : { sql: '0', binds: [] }
+          : null;
+      const dispatch = async (start: () => Promise<Response>) => {
+        try {
+          if (deploymentFunded || consent) {
+            const db = env.DB!;
+            const project = consent
+              ? liveAssistantConsentRead(db, userId, payload.digest.projectId)
+              : undefined;
+            const latest = deploymentFunded
+              ? await readAssistantDispatchConsent(db, userId, project)
+              : {
+                  project: await project!.first<AssistantConsentVersion>(),
+                  allowedRevision: undefined
+                };
+            if (
+              deploymentFunded &&
+              latest.allowedRevision !== accountConsent!.revision
+            ) {
+              throw accountConsentChanged;
             }
-          : undefined;
+            const currentProject = latest.project as
+              AssistantConsentVersion | undefined;
+            if (
+              consent &&
+              (!currentProject ||
+                assistantConsentVersion(currentProject) !== expectedConsent)
+            ) {
+              throw consentChanged;
+            }
+          }
+          if (!(await sessionStillLive(env.DB!, dispatchAuthority)))
+            throw sessionEnded();
+        } catch (error) {
+          throw new AssistantDispatchRefused(error);
+        }
+        return start();
+      };
       let response: Response;
       try {
         response = await streamAssistantProposal(
@@ -2506,7 +2517,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
             ...(zdr ? { zdr } : {}),
             useFallback,
             settlement,
-            ...(dispatch ? { dispatch } : {})
+            dispatch
           }
         );
       } catch (error) {

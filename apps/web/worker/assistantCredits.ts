@@ -1,5 +1,10 @@
 import type { AccountTier, UserId } from '@openzcad/shared';
 
+export interface CreditWriteAuthorization {
+  readonly sql: string;
+  readonly binds: readonly unknown[];
+}
+
 /**
  * Monthly assistant credits (L19, migration 0070): the server-authoritative
  * ledger behind "N of M credits left".
@@ -205,7 +210,7 @@ export async function restoreAssistantBudget(
   db: D1Database,
   userId: UserId,
   secret: string,
-  authorization: { readonly sql: string; readonly binds: readonly unknown[] },
+  authorization: CreditWriteAuthorization,
   now = Date.now()
 ): Promise<void> {
   const marker = await assistantMonthlyBudgetMarker(userId, secret, now);
@@ -397,6 +402,7 @@ export function creditChargeStatements(
   db: D1Database,
   input: {
     userId: UserId;
+    authorization: CreditWriteAuthorization;
     requestId: string;
     credits: number;
     /** {@link assistantMessageFingerprint} of what the request sends. */
@@ -415,7 +421,7 @@ export function creditChargeStatements(
         `INSERT INTO ai_credit_usage
            (user_id, period, credits_used, last_request_id, cost_microusd)
          SELECT ?, ?, ?, ?, ?
-         WHERE ? <= ? AND (? IS NULL OR ? <= ?) AND ${BURST_OK}
+         WHERE ? <= ? AND (? IS NULL OR ? <= ?) AND ${BURST_OK} AND (${input.authorization.sql})
          ON CONFLICT(user_id, period) DO UPDATE SET
            credits_used = ai_credit_usage.credits_used + excluded.credits_used,
            last_request_id = excluded.last_request_id,
@@ -440,6 +446,7 @@ export function creditChargeStatements(
         input.burst.costLimit,
         input.burst.bucket,
         input.burst.leaseId,
+        ...input.authorization.binds,
         input.allowance.monthlyCredits,
         ceiling,
         ceiling,
@@ -482,6 +489,7 @@ export function creditRetryStatements(
   db: D1Database,
   input: {
     userId: UserId;
+    authorization: CreditWriteAuthorization;
     retryOf: string;
     requestId: string;
     fingerprint: string;
@@ -501,7 +509,7 @@ export function creditRetryStatements(
        WHERE request_id = ? AND user_id = ? AND fingerprint IN (?, ?)
          AND retry_request_id IS NULL AND refunded = 0
          AND first_outcome IN (${ANY_FAILURE})
-         AND created_at >= ? AND ${BURST_OK}
+         AND created_at >= ? AND ${BURST_OK} AND (${input.authorization.sql})
          AND (? IS NULL OR NOT EXISTS (
            SELECT 1 FROM ai_credit_usage
            WHERE user_id = ? AND period = ?
@@ -522,6 +530,7 @@ export function creditRetryStatements(
         input.burst.costLimit,
         input.burst.bucket,
         input.burst.leaseId,
+        ...input.authorization.binds,
         ceiling,
         input.userId,
         period,
@@ -567,6 +576,7 @@ export async function retryAwaitsFirstAttempt(
   db: D1Database,
   input: {
     userId: UserId;
+    authorization: CreditWriteAuthorization;
     retryOf: string;
     fingerprint: string;
     legacyFingerprint?: string;
@@ -579,7 +589,7 @@ export async function retryAwaitsFirstAttempt(
        SET pending_polls = MIN(pending_polls + 1, ?), fingerprint = ?
        WHERE request_id = ? AND user_id = ? AND fingerprint IN (?, ?)
          AND retry_request_id IS NULL AND refunded = 0
-         AND first_outcome IS NULL AND created_at >= ?
+         AND first_outcome IS NULL AND created_at >= ? AND (${input.authorization.sql})
        RETURNING pending_polls`
     )
     .bind(
@@ -589,7 +599,8 @@ export async function retryAwaitsFirstAttempt(
       input.userId,
       input.fingerprint,
       input.legacyFingerprint ?? input.fingerprint,
-      input.now - RETRY_WINDOW_MS
+      input.now - RETRY_WINDOW_MS,
+      ...input.authorization.binds
     )
     .first<{ pending_polls: number }>();
   if (!row) return undefined;
@@ -934,14 +945,20 @@ export async function aiCreditErasureStatements(
   }
   if (tables.some(({ name }) => name === 'ai_credit_usage')) {
     const period = creditPeriod(options.now ?? Date.now());
-    const current = await db
-      .prepare(
-        `SELECT 1 AS used FROM ai_credit_usage WHERE user_id = ? AND period = ?
-       AND (credits_used > 0 OR capped_refunds > 0 OR cost_microusd > 0)`
-      )
-      .bind(userId, period)
-      .first<{ used: number }>();
-    if (current) {
+    // With the configured key, select counters inside the deletion batch,
+    // including any first charge that committed while the batch was prepared.
+    // A deployment without hosted AI can still erase an unused ledger without
+    // a key; existing current-month usage requires one and fails closed.
+    const retain =
+      options.secret?.trim() ||
+      (await db
+        .prepare(
+          `SELECT 1 AS used FROM ai_credit_usage WHERE user_id = ? AND period = ?
+        AND (credits_used > 0 OR capped_refunds > 0 OR cost_microusd > 0)`
+        )
+        .bind(userId, period)
+        .first<{ used: number }>());
+    if (retain) {
       const marker = await assistantMonthlyBudgetMarker(
         userId,
         options.secret ?? '',
@@ -954,6 +971,7 @@ export async function aiCreditErasureStatements(
            (user_id, period, credits_used, capped_refunds, cost_microusd, last_request_id)
          SELECT ?, period, credits_used, capped_refunds, cost_microusd, ?
          FROM ai_credit_usage WHERE user_id = ? AND period = ?
+           AND (credits_used > 0 OR capped_refunds > 0 OR cost_microusd > 0)
          ON CONFLICT(user_id, period) DO UPDATE SET
            credits_used = ai_credit_usage.credits_used + excluded.credits_used,
            capped_refunds = ai_credit_usage.capped_refunds + excluded.capped_refunds,

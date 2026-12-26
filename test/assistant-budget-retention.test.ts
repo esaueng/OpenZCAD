@@ -88,6 +88,7 @@ describe('monthly assistant usage across profile erasure', () => {
     expect(
       await retryAwaitsFirstAttempt(db, {
         userId: USER,
+        authorization: AUTHORIZATION,
         retryOf: 'before-update',
         fingerprint: current,
         legacyFingerprint: old,
@@ -100,6 +101,7 @@ describe('monthly assistant usage across profile erasure', () => {
     expect(
       await retryAwaitsFirstAttempt(db, {
         userId: USER,
+        authorization: AUTHORIZATION,
         retryOf: 'before-update',
         fingerprint: current,
         legacyFingerprint: old,
@@ -209,6 +211,69 @@ describe('monthly assistant usage across profile erasure', () => {
       ).toBeUndefined();
     }
   );
+
+  it.each(['profile', 'all'] as const)(
+    'retains a first charge committed while %s deletion was being prepared',
+    async (scope) => {
+      using raw = migratedDatabase();
+      const db = sqliteD1(raw);
+      const statements = await aiCreditErasureStatements(db, USER, scope, {
+        secret: SECRET,
+        now: NOW
+      });
+      raw
+        .prepare(
+          `INSERT INTO ai_credit_usage (user_id, period, credits_used, cost_microusd) VALUES (?, ?, 1, 1234)`
+        )
+        .run(USER, creditPeriod(NOW));
+      await db.batch(statements);
+      const marker = await assistantMonthlyBudgetMarker(USER, SECRET, NOW);
+      expect(
+        raw
+          .prepare(
+            'SELECT credits_used, cost_microusd FROM ai_credit_usage WHERE user_id = ?'
+          )
+          .get(marker)
+      ).toEqual({ credits_used: 1, cost_microusd: 1234 });
+      expect(
+        raw.prepare('SELECT * FROM ai_credit_usage WHERE user_id = ?').get(USER)
+      ).toBeUndefined();
+      await restoreAssistantBudget(db, USER, SECRET, AUTHORIZATION, NOW);
+      expect(
+        await readAssistantCredits(db, USER, ALLOWANCE, NOW)
+      ).toMatchObject({ used: 1 });
+    }
+  );
+
+  it('erases an unused non-hosted ledger without a key and fails closed for current usage', async () => {
+    using raw = migratedDatabase();
+    const db = sqliteD1(raw);
+    await db.batch(
+      await aiCreditErasureStatements(db, USER, 'profile', { now: NOW })
+    );
+    await db.batch(
+      await aiCreditErasureStatements(db, USER, 'profile', {
+        secret: SECRET,
+        now: NOW
+      })
+    );
+    expect(
+      raw.prepare('SELECT COUNT(*) AS n FROM ai_credit_usage').get()
+    ).toEqual({ n: 0 });
+    raw
+      .prepare(
+        'INSERT INTO ai_credit_usage (user_id, period, credits_used) VALUES (?, ?, 1)'
+      )
+      .run(USER, creditPeriod(NOW));
+    await expect(
+      aiCreditErasureStatements(db, USER, 'profile', { now: NOW })
+    ).rejects.toThrow('usage protection is unavailable');
+    expect(
+      raw
+        .prepare('SELECT credits_used FROM ai_credit_usage WHERE user_id = ?')
+        .get(USER)
+    ).toEqual({ credits_used: 1 });
+  });
 
   it('rolls up and expires the same bounded batch of markers once', async () => {
     using raw = migratedDatabase();
