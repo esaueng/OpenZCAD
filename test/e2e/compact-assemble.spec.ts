@@ -453,14 +453,15 @@ test.describe('Assemble in the compact sheet', () => {
         ).toBeInViewport({ ratio: 1 });
         // Close beside Key, never on a row of its own: held sideways the
         // page has no width to spare for it.
-        const rowOf = async (name: string) =>
-          (await timeline
-            .getByRole('button', { name, exact: true })
-            .boundingBox())!.y;
-        expect(await rowOf('Close animation')).toBeCloseTo(
-          await rowOf('Key at playhead'),
-          0
-        );
+        // Both read in one frame: the sheet is still rising to its height.
+        const rowGap = await timeline.evaluate((region) => {
+          const top = (name: string) =>
+            region
+              .querySelector(`button[aria-label="${name}"]`)!
+              .getBoundingClientRect().y;
+          return Math.abs(top('Close animation') - top('Key at playhead'));
+        });
+        expect(rowGap).toBeLessThan(0.5);
         const playhead = timeline.getByLabel('Playhead', { exact: true });
         const end = (await playhead.textContent())!.trim();
         expect(Number(end)).toBeGreaterThan(0);
