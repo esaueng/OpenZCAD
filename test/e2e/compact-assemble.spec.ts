@@ -453,6 +453,10 @@ test.describe('Assemble in the compact sheet', () => {
         ).toBeInViewport({ ratio: 1 });
         // Close beside Key, never on a row of its own: held sideways the
         // page has no width to spare for it.
+        for (const name of ['Close animation', 'Key at playhead'])
+          await expect(
+            timeline.getByRole('button', { name, exact: true })
+          ).toBeVisible();
         // Both read in one frame: the sheet is still rising to its height.
         const rowGap = await timeline.evaluate((region) => {
           const top = (name: string) =>
