@@ -47,6 +47,7 @@ import {
 import { formatBodySize, roundShownLength } from './lib/liveLabels';
 import type { ConfigurationActions } from './components/ConfigurationTable';
 import {
+  freshnessPullAuthorization,
   noteProjectMigrating,
   registerProjectFlush,
   useMigrationLockedProjects
@@ -10974,10 +10975,21 @@ export function App() {
       ) {
         return;
       }
+      // The project can start moving to encrypted storage, or finish, while
+      // any of the requests below is out.
+      const authorized = freshnessPullAuthorization({
+        projectId: current.projectId,
+        isHalted: () => controller.isHalted,
+        isEncrypted: isEncryptedProject
+      });
       const { documentVersion } = await api.getProjectVersion(
         current.projectId
       );
-      if (!isCurrent() || typeof documentVersion !== 'number') {
+      if (
+        !isCurrent() ||
+        !authorized() ||
+        typeof documentVersion !== 'number'
+      ) {
         return;
       }
       const action = decideProjectSync({
@@ -10997,13 +11009,14 @@ export function App() {
       const refresh = await import('./lib/accountProjectRefresh').catch(
         () => null
       );
-      if (!refresh || !isCurrent()) return;
+      if (!refresh || !isCurrent() || !authorized()) return;
       const fetched = await refresh.loadAccountRefresh(() =>
         api.loadProject(current.projectId)
       );
       if (
         fetched.kind === 'repair' &&
         isCurrent() &&
+        authorized() &&
         managerRef.current?.document?.projectId === current.projectId
       ) {
         // The account moved to a version this browser cannot open: halt
@@ -11017,6 +11030,7 @@ export function App() {
       // Anything the user did while the document was in flight makes it stale.
       if (
         !isCurrent() ||
+        !authorized() ||
         !remote ||
         !live ||
         live.projectId !== current.projectId ||
@@ -11030,7 +11044,9 @@ export function App() {
         remote,
         current: () => managerRef.current?.document ?? null,
         isActive: () =>
-          isCurrent() && cloudProjectAutosaveRef.current === controller,
+          isCurrent() &&
+          authorized() &&
+          cloudProjectAutosaveRef.current === controller,
         hasPendingChanges: () => controller.hasPendingChanges,
         // Held to this tab's storage claim and fenced where the transaction
         // opens, like autosave: a write delayed (by quota relief, say) past
@@ -23586,9 +23602,11 @@ export function App() {
   // agent always acts through this render's guards.
   const openProjectIdForAgent = doc?.projectId ?? null;
   const agentProjectEpochRef = useRef(0);
+  // The same project turning encrypted in place is another project to a
+  // session: a call it still has running answers nothing from the new copy.
   useEffect(() => {
     agentProjectEpochRef.current += 1;
-  }, [openProjectIdForAgent]);
+  }, [openProjectIdForAgent, encryptedProjectOpen]);
   const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
   // A render holding the assistant preview's token holds its `previewDoc`
   // update too: from here `previewDoc` says whether it is still shown.
@@ -23597,6 +23615,11 @@ export function App() {
   liveAgentHostRef.current = {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
+    // The device's own pins first: they change before the next render does.
+    consentRequired: (projectId) =>
+      isEncryptedProject(projectId) ||
+      assistantHeldUnsettled(projectId) ||
+      (encryptedProjectOpen && doc?.projectId === projectId),
     userBusy: () =>
       // A plain face or edge pick is only a selection, which get_selection
       // reads; a refusal it holds is the user's to settle.

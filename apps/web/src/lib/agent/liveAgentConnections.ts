@@ -73,6 +73,8 @@ interface Connection {
   queue: Promise<void>;
   /** An encrypted project's consent, verified again while in use. */
   consent: ConsentHold | null;
+  /** The workspace the session acts through, once it was released. */
+  host: LiveAgentHost | null;
 }
 
 /** How an encrypted project's session keeps checking its consent. */
@@ -82,7 +84,6 @@ export interface LiveAgentConsentCheck {
 }
 
 interface ConsentHold extends LiveAgentConsentCheck {
-  projectId: string;
   verifiedAt: number;
 }
 
@@ -95,6 +96,8 @@ function ended(connection: Connection): boolean {
 export const LIVE_AGENT_CONSENT_RECHECK_MS = 60_000;
 const CONSENT_WITHDRAWN =
   'Disconnected: access to this encrypted project was withdrawn.';
+const CONSENT_NEEDED =
+  'Disconnected: this project is now encrypted, so an agent needs your permission to read it. Ask the agent to connect again.';
 
 export interface LiveAgentConnectionsOptions {
   loadRelay?: () => Promise<RelayAgentPipeModule | null>;
@@ -213,7 +216,8 @@ export class LiveAgentConnections {
       session: null,
       held: [],
       queue: Promise.resolve(),
-      consent: null
+      consent: null,
+      host: null
     };
     this.connections.set(id, connection);
     this.changed();
@@ -272,7 +276,8 @@ export class LiveAgentConnections {
       session: null,
       held: [],
       queue: Promise.resolve(),
-      consent: null
+      consent: null,
+      host: null
     });
     this.changed();
   }
@@ -340,10 +345,25 @@ export class LiveAgentConnections {
       }
       const session = connection.session;
       if (!session || ended(connection)) return;
+      // The project may have been encrypted under this session, by another
+      // device say, before any render or effect here heard of it.
+      if (this.endWithoutConsent(connection)) return;
       await session.pipe.receive(message);
     });
     connection.queue = run.catch(() => undefined);
     return run;
+  }
+
+  /**
+   * Ends a session that started without consent once its project requires
+   * it, read from the workspace at call time. Connecting again asks.
+   */
+  private endWithoutConsent(connection: Connection): boolean {
+    const { host, view } = connection;
+    if (connection.consent || !host || !view.projectId) return false;
+    if (!host.consentRequired(view.projectId)) return false;
+    this.finish(connection, CONSENT_NEEDED);
+    return true;
   }
 
   /** Fallback path: the user saw the same code on both ends. */
@@ -397,11 +417,19 @@ export class LiveAgentConnections {
       return;
     }
     if (view.phase === 'consenting' && !consent) return;
+    if (
+      view.phase === 'approving' &&
+      host.consentRequired(host.document()!.projectId)
+    ) {
+      // Encrypted since the card was drawn: ask before anything starts.
+      this.set(connection, { phase: 'consenting' });
+      return;
+    }
+    connection.host = host;
     connection.consent =
       view.phase === 'consenting' && consent
         ? {
             check: consent.check,
-            projectId: view.projectId,
             verifiedAt: (this.options.now ?? Date.now)()
           }
         : null;
@@ -411,6 +439,8 @@ export class LiveAgentConnections {
       scope: view.scope,
       send: (message) => {
         if (connection.view.phase === 'ended') return;
+        // A call that was running when the project was encrypted.
+        if (this.endWithoutConsent(connection)) return;
         const busy = answerBusy(message);
         if (busy !== null && busy !== connection.view.waiting)
           this.set(connection, { waiting: busy });
@@ -422,16 +452,28 @@ export class LiveAgentConnections {
       return;
     }
     connection.session = session;
+    if (this.endWithoutConsent(connection)) return;
     this.set(connection, { phase: 'connected' });
     const held = connection.held.splice(0);
     for (const { message, done } of held)
       void this.forward(connection, message).finally(done);
   }
 
-  /** Marks sessions whose project is no longer the open one. */
-  refresh(openProjectId: string | null): void {
+  /**
+   * Marks sessions whose project is no longer the open one, and ends those
+   * that started without consent on a project that now requires it
+   * (`consentRequired`: the open project is encrypted).
+   */
+  refresh(openProjectId: string | null, consentRequired = false): void {
     for (const connection of this.connections.values()) {
       if (
+        consentRequired &&
+        connection.session &&
+        !connection.consent &&
+        connection.view.projectId === openProjectId
+      )
+        this.finish(connection, CONSENT_NEEDED);
+      else if (
         connection.view.phase === 'connected' &&
         (connection.view.projectId !== openProjectId ||
           connection.session?.workspace.isPaused)
@@ -489,26 +531,23 @@ export class LiveAgentConnections {
    * The user revoked the live agent's consent for an encrypted project
    * (`liveAgentConsentStops.ts`; never the assistant's Stop): in this tab it
    * names the project; another tab's arrives as its `storage` change, or
-   * `null` when storage was cleared. Sessions that hold it end, or verify
-   * again at once.
+   * `null` when storage was cleared. Every connection bound to the project
+   * ends, whether or not it started with consent (the project may have been
+   * encrypted since); the rest verify again at once.
    */
   consentStopped(
     projectId: string | null,
     change?: { key: string | null; newValue: string | null }
   ): void {
-    // The project a connection holds consent for, or is asking it for: a
-    // Revoke while the dialog is open ends that card too, before an Allow
-    // in flight can start the session.
-    const held = (connection: Connection) =>
-      connection.consent?.projectId ??
-      (connection.view.phase === 'consenting'
-        ? (connection.view.projectId ?? null)
-        : null);
+    // The project the user approved a connection for: a Revoke while the
+    // dialog is open ends that card too, before an Allow in flight can start
+    // the session.
+    const bound = (connection: Connection) => connection.view.projectId;
     // Another tab's Revoke names the project in its mark: it holds even if
     // that tab's revocation never reached the account.
     if (projectId === null && change) {
       for (const connection of this.connections.values()) {
-        const project = held(connection);
+        const project = bound(connection);
         if (
           project !== null &&
           isLiveAgentStopFor(change.key, change.newValue, project)
@@ -517,15 +556,14 @@ export class LiveAgentConnections {
       }
     }
     for (const connection of this.connections.values()) {
-      if (projectId !== null && held(connection) === projectId) {
-        this.finish(connection, CONSENT_WITHDRAWN);
+      if (projectId !== null) {
+        if (bound(connection) === projectId)
+          this.finish(connection, CONSENT_WITHDRAWN);
         continue;
       }
+      if (ended(connection) || this.endWithoutConsent(connection)) continue;
       const consent = connection.consent;
-      if (!consent || connection.view.phase === 'ended') continue;
-      if (projectId === consent.projectId) {
-        this.finish(connection, CONSENT_WITHDRAWN);
-      } else if (projectId === null) {
+      if (consent) {
         void consent
           .check()
           .catch(() => false)

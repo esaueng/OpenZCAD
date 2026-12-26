@@ -80,7 +80,10 @@ const toolsList = JSON.stringify({
 });
 
 function host(projectId = 'p1'): LiveAgentHost {
-  return { document: () => ({ projectId }) } as unknown as LiveAgentHost;
+  return {
+    document: () => ({ projectId }),
+    consentRequired: () => false
+  } as unknown as LiveAgentHost;
 }
 
 function props(
@@ -249,6 +252,15 @@ describe('LiveAgentConnect', () => {
       expect(consent.textContent).toContain('A picture of the view');
       expect(consent.textContent).toContain('cannot be recalled');
       expect(consent.textContent).toContain('“Claude Code”');
+      // The two consents are separate records, and neither replaces the
+      // other; only Settings lists the agent's.
+      expect(consent.textContent).not.toContain('replaces');
+      expect(consent.textContent).toContain(
+        'separate from the assistant’s access'
+      );
+      expect(consent.textContent).toContain(
+        'Settings › Encryption › Local agent access'
+      );
       expect(mocks.check).toHaveBeenCalledWith('u1', 'p1');
       expect(mocks.sessions).toEqual([]);
       expect(relay.sent).toEqual([]);
@@ -489,6 +501,34 @@ describe('LiveAgentConnect', () => {
     expect((await screen.findByRole('status')).textContent).toContain(
       'Paused: Bracket is no longer open'
     );
+  });
+
+  it('ends a session when the same project turns encrypted, and asks the next one', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<LiveAgentConnect {...props()} />);
+    const card = await openCard();
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
+    await vi.waitFor(() => expect(mocks.sessions).toHaveLength(1));
+    expect(mocks.check).not.toHaveBeenCalled();
+    rerender(
+      <LiveAgentConnect
+        {...props({ project: { id: 'p1', name: 'Bracket', encrypted: true } })}
+      />
+    );
+    expect((await screen.findByRole('status')).textContent).toContain(
+      'this project is now encrypted'
+    );
+    expect(mocks.sessions[0]?.closed).toBe(true);
+
+    mocks.check.mockResolvedValue({ kind: 'ask', floor: 0 });
+    const again = await openCard();
+    await user.click(within(again).getByRole('button', { name: 'Approve' }));
+    expect(
+      await screen.findByRole('dialog', {
+        name: /Let a local agent read this encrypted project\?/
+      })
+    ).toBeTruthy();
+    expect(mocks.sessions).toHaveLength(1);
   });
 
   it('shows the relay’s end of a session', async () => {

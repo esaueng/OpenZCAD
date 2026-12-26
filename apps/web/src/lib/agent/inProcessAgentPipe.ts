@@ -26,6 +26,9 @@ export function latestLiveAgentHost(
   return {
     document: () => current()?.document() ?? null,
     projectEpoch: () => host().projectEpoch(),
+    // With no workspace nothing says it may be read without consent.
+    consentRequired: (projectId) =>
+      current()?.consentRequired(projectId) ?? true,
     userBusy: () => host().userBusy(),
     editRefusal: (drawing) => host().editRefusal(drawing),
     selection: () => host().selection(),

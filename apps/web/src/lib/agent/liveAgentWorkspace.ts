@@ -64,8 +64,16 @@ const MIN_VIEW_IMAGE_SIDE = 16;
 export interface LiveAgentHost {
   /** The command manager's document, or null when no project is open. */
   document(): ProjectDocument | null;
-  /** Counts the times the open project changed, so A → B → A is seen. */
+  /**
+   * Counts the times the open project changed, so A → B → A is seen, and
+   * the times it changed between plaintext and encrypted in place.
+   */
   projectEpoch(): number;
+  /**
+   * Whether an agent needs the user's consent to read `projectId` now: this
+   * device holds it as encrypted, settled or not.
+   */
+  consentRequired(projectId: string): boolean;
   /**
    * Why the user has the workspace right now — a gesture, an edit session,
    * a tool or a kernel job — or null. The user's work comes first.
