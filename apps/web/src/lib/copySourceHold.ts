@@ -29,11 +29,12 @@ export interface CopySourceHold {
   /**
    * Claims every source `copy` names and checks the ones only this device
    * can hold (`artifact_local_*`), rejecting when one is missing or damaged.
-   * The others stay with the account, so none is fetched.
+   * The others stay with the account, so none is fetched. Deleting the copy
+   * lets go of them.
    */
   cacheLocalOnly(copy: ProjectDocument): Promise<void>;
   /**
-   * The account has the copy and this device does not yet: until
+   * The account has the copy, or may, and this device does not yet: until
    * {@link saved}, {@link release} leaves the claims to lapse after a day,
    * since the copy may name files nothing else holds.
    */
@@ -55,7 +56,10 @@ export function holdCopySources(projectId?: string): CopySourceHold {
   const verified = new Set<string>();
   let awaitingSave = false;
   const claimKey = (checksumSha256: string) => `${checksumSha256}:${claimId}`;
-  async function claim(document: ProjectDocument): Promise<void> {
+  async function claim(
+    document: ProjectDocument,
+    forProject = projectId
+  ): Promise<void> {
     const checksums = [...importSourceChecksums(document)].filter(
       (checksum) => !held.has(checksum)
     );
@@ -69,14 +73,14 @@ export function holdCopySources(projectId?: string): CopySourceHold {
             checksumSha256,
             claimId,
             createdAt,
-            ...(projectId ? { projectId } : {})
+            ...(forProject ? { projectId: forProject } : {})
           } satisfies SourceBlobClaim & { claimKey: string })
         );
     });
     for (const checksum of checksums) held.add(checksum);
   }
   return {
-    claim,
+    claim: (document) => claim(document),
     async cache(document) {
       await claim(document);
       await cacheCopySources(document, loadSourceBlob, sha256Hex, verified);
@@ -86,7 +90,7 @@ export function holdCopySources(projectId?: string): CopySourceHold {
       await cacheCopyPictures(document, loadSourceBlob, sha256Hex, verified);
     },
     async cacheLocalOnly(copy) {
-      await claim(copy);
+      await claim(copy, copy.projectId);
       for (const source of listLocalOnlyImportSources(copy)) {
         const bytes = await loadSourceBlob(source.checksumSha256);
         if (!bytes)

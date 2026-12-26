@@ -21,7 +21,7 @@ import {
   type ProjectSummary
 } from '@openzcad/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, rememberEncryptedProject } from './api';
+import { api, ApiError, rememberEncryptedProject } from './api';
 import { holdCopySources } from './copySourceHold';
 import type * as LocalStore from './localProjectStore';
 import * as localStore from './localProjectStore';
@@ -223,6 +223,17 @@ describe.each(KINDS)('an encrypted copy with a device-only %s', (kind) => {
     expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
   });
 
+  it('leaves an account’s 401 to the device copy, and still holds it', async () => {
+    const ref = await putSourceBlob(bytesOf(`signed out: ${kind}`));
+    const source = encryptedSource(kind, ref);
+    await saveLocalProject(source);
+    const refusal = new ApiError(401, 'Signed out.');
+    account(source, () => Promise.reject(refusal));
+    await expect(duplicate(source)).rejects.toBe(refusal);
+    await destroy(source.projectId);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+  });
+
   it('is refused before the account stores it when the bytes are gone', async () => {
     const ref = await putSourceBlob(bytesOf(`gone: ${kind}`));
     const source = encryptedSource(kind, ref);
@@ -235,4 +246,18 @@ describe.each(KINDS)('an encrypted copy with a device-only %s', (kind) => {
     expect(stored).not.toHaveBeenCalled();
     expect(network).not.toHaveBeenCalled();
   });
+});
+
+it('holds nothing after a refusal when the account has every file', async () => {
+  const source = encryptedSource('import', uploaded);
+  const document = JSON.parse(
+    JSON.stringify(source).replaceAll(
+      `artifact_local_${uploaded.checksumSha256}`,
+      BLOB_ID
+    )
+  ) as ProjectDocument;
+  const refusal = new ApiError(413, 'Too large.');
+  account(document, () => Promise.reject(refusal));
+  await expect(duplicate(document)).rejects.toBe(refusal);
+  expect(await copyClaims()).toEqual([]);
 });

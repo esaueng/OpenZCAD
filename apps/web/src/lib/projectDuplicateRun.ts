@@ -32,6 +32,7 @@ import {
   saveLocalProject,
   saveLocalProjectOrganization
 } from './localProjectStore';
+import { errorMessage } from './errors';
 import { listLocalOnlyImportSources } from './importArchival';
 import { withSavedVersion } from './projectShelf';
 import type { CopySourceHold } from './copySourceHold';
@@ -147,13 +148,31 @@ export async function duplicateInAccount(
     // The account no longer stores that save state; this device may.
     throw new ApiError(404, 'That save state is no longer stored.');
   }
-  const response = await api.duplicateProject(project.projectId, request);
+  const { archiveArtifact: archiveArtifactBody } =
+    await import('./archiveArtifact');
+  // Once sent, the account may store the copy and this device still fail:
+  // the answer can be lost, or the version pin not written. Nothing here
+  // tells that from a refusal, so files only this device has stay held.
+  const onlyHere =
+    request.document !== undefined &&
+    listLocalOnlyImportSources(request.document).length > 0;
+  if (onlyHere) host.sources.expectSave();
+  const response = await api
+    .duplicateProject(project.projectId, request)
+    .catch((error: unknown) => {
+      const deviceCopies =
+        error instanceof ApiError &&
+        (error.status === 404 || error.status === 401);
+      if (!onlyHere || deviceCopies) throw error;
+      throw new Error(
+        `${errorMessage(error, 'Could not duplicate the project.')} Your account may still have stored “${request.document!.name}”. If it is among your projects, open and save it within a day: some of its files are only on this device.`,
+        { cause: error }
+      );
+    });
   host.sources.expectSave();
   // Reference images arrive under device-local ids (the account
   // copies import sources only): upload them into the copy now, so
   // no other device opens it without its pictures.
-  const { archiveArtifact: archiveArtifactBody } =
-    await import('./archiveArtifact');
   const pictures = await publishCopyPictures(
     response.document,
     response.project.documentVersion ?? response.document.version,
