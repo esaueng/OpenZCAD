@@ -214,9 +214,10 @@ export class MlsProjectSessions {
     private readonly store: MlsSessionStore,
     private readonly loader: MlsLoader,
     /**
-     * Lets an operation that makes this device's own new leaf (`create` or
-     * `fresh`) replace the state a device id this browser no longer holds
-     * left behind (`supersededBy`). Without it such state is only refused.
+     * Asked before an operation makes a new leaf (`create` or `fresh`):
+     * only the device this browser holds now gets one, whether its place is
+     * empty or holds state that another device id left behind
+     * (`supersededBy`). Without it, such foreign state is only refused.
      */
     private readonly isCurrentDevice?: CurrentDeviceCheck
   ) {
@@ -866,6 +867,21 @@ export class MlsProjectSessions {
     return (await this.isCurrentDevice?.(ref)) === true;
   }
 
+  /**
+   * Refuses a new leaf for a device this browser no longer holds: a tab, or
+   * a request that was still out, from before the device's keys were
+   * removed. With the state gone too, nothing stored would say so, and it
+   * would leave a state key and a session behind for a device that cannot
+   * come back. Asked under the account lock, which the removal holds until
+   * the device record is gone (`deleteAccount`).
+   */
+  private async requireCurrentDevice(ref: MlsProjectRef): Promise<void> {
+    if (this.isCurrentDevice && !(await this.isCurrentDevice(ref)))
+      throw new Error(
+        'This tab’s device was removed from this browser. Reload to continue.'
+      );
+  }
+
   /** Checks that this page's key session (and these sessions) still hold. */
   private sessionGuard(): { current: () => boolean; guard: () => void } {
     const generation = this.generation;
@@ -939,6 +955,10 @@ export class MlsProjectSessions {
       // State of a device this browser replaced is no state of this one's;
       // its revision still fences the write that takes its place.
       const stored = superseded ? null : found;
+      if (op.fresh || (!stored && op.create)) {
+        await this.requireCurrentDevice(ref);
+        guard();
+      }
       let entry = this.sessions.get(id);
       if ((op.fresh || superseded) && entry) {
         this.drop(id);

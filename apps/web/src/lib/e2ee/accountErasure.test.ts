@@ -73,6 +73,35 @@ describe('erased account title cleanup', () => {
     }
   );
 
+  it('forgets the MLS state only once the device record is gone, or cannot go', async () => {
+    const order: string[] = [];
+    cleanup.removeMls.mockImplementation(async () => {
+      order.push('mls');
+    });
+    for (const fails of [false, true]) {
+      order.length = 0;
+      const store = memoryDeviceStore();
+      const erasing = eraseAccountWithKeyCleanup({
+        userId,
+        isCurrentSession: () => true,
+        store: {
+          ...store,
+          deleteDevice: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            order.push('device');
+            if (fails) throw new Error('IndexedDB unavailable');
+          }
+        },
+        erase: async () => ({ signedOut: true }),
+        onSignedOut: () => {}
+      });
+      if (fails) await expect(erasing).rejects.toThrow('IndexedDB unavailable');
+      else await erasing;
+      expect(order).toEqual(['device', 'mls']);
+    }
+    cleanup.removeMls.mockImplementation(async () => {});
+  });
+
   it('still clears names when an independent key-store cleanup fails', async () => {
     localStorage.setItem(cacheKey, names);
     cleanup.removeMls.mockRejectedValueOnce(new Error('MLS cleanup failed'));

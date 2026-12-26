@@ -81,6 +81,8 @@ vi.mock('@openzcad/crypto/post-quantum', async (importOriginal) => {
     }
   };
 });
+import * as mlsStores from '../apps/web/src/lib/e2ee/mls/sessionStore';
+import { invitationStore } from '../apps/web/src/lib/e2ee/invitationStore';
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
 import {
   addPasskey,
@@ -1524,6 +1526,70 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     );
     expect(markers.load(USER)).toBeNull();
     expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+  });
+
+  // A refused reset says nothing was forgotten, so nothing may be: this
+  // device's sealed project state and invited addresses included.
+  it.each([
+    ['the pin moved before it held the locks', 'another tab'],
+    ['its approval request could not be cancelled', 'Failed to fetch']
+  ])('keeps the project state when %s', async (_, refusal) => {
+    const f = await preFloorFork();
+    const device = (await f.laptop.store.loadDevice(USER))!;
+    await f.laptop.store.saveDevice({
+      ...device,
+      approval: { id: 'apr_pending', nonce: null }
+    });
+    const mls = mlsStores.memoryMlsSessionStore();
+    const stateKey = await mls.getOrCreateStateKey(
+      USER,
+      await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+        'encrypt'
+      ])
+    );
+    const opened = vi
+      .spyOn(mlsStores, 'indexedDbMlsSessionStore')
+      .mockReturnValue(mls);
+    const invited = {
+      projectId: 'proj_a',
+      invitationId: 'inv_reset',
+      email: 'guest@example.com'
+    };
+    await invitationStore().rememberEmail(USER, invited);
+    try {
+      const { offer } = await offerNow(f.laptop);
+      const cancelApproval = vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      });
+      const refused: E2eeContext = {
+        ...f.laptop,
+        api: { ...f.laptop.api, cancelApproval },
+        store: {
+          ...f.laptop.store,
+          withTrustLock: async (userId, run) => {
+            // Another tab's refresh lands just ahead of the reset.
+            if (refusal === 'another tab')
+              await f.laptop.store.forgetPinIfCurrent(USER, offer!.pin);
+            return f.laptop.store.withTrustLock(userId, run);
+          }
+        }
+      };
+      await expect(forgetEarlierAccountTrust(refused, offer!)).rejects.toThrow(
+        refusal
+      );
+      expect(cancelApproval).toHaveBeenCalledTimes(
+        refusal === 'another tab' ? 0 : 1
+      );
+      expect((await f.laptop.store.loadDevice(USER))?.deviceId).toBe(
+        device.deviceId
+      );
+      expect(await mls.loadStateKey(USER)).toBe(stateKey);
+      expect(await invitationStore().emails(USER)).toEqual([invited]);
+      expect(markers.load(USER)).toEqual(offer!.marker);
+    } finally {
+      opened.mockRestore();
+      await invitationStore().forgetEmails(USER);
+    }
   });
 
   // Re-check finding 5: the open request's id survives a failed cancel.

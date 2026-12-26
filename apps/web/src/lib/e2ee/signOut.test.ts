@@ -436,6 +436,29 @@ describe('saving before device-key sign-out', () => {
     expect(await store.loadDevice(userId)).toBeNull();
   });
 
+  it('lets no queued project operation run between the MLS state and the device record going', async () => {
+    const { userId, store, mls } = await fixture();
+    const remove = store.deleteDevice.bind(store);
+    let seen: Promise<unknown> | undefined;
+    vi.spyOn(store, 'deleteDevice').mockImplementation(async (id) => {
+      expect(await mls.loadStateKey(userId)).toBeNull();
+      seen = mls.withAccountLock(userId, 'shared', () =>
+        store.loadDevice(userId)
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await remove(id);
+    });
+    await signOutAfterSaving({
+      userId,
+      keepDevice: false,
+      isCurrentSession: () => true,
+      savePending: async () => {},
+      revokeSession: async () => {}
+    });
+    expect(seen).toBeDefined();
+    expect(await seen).toBeNull();
+  });
+
   it('blocks session revocation on deletion failure, locks cached keys and allows retry', async () => {
     const { userId, store, accountKey } = await fixture();
     const pendingKeyOperation = keyOperationGuard(userId);

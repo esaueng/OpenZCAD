@@ -71,9 +71,16 @@ async function clearDeviceUnderLock(
     requireCurrentSession();
     await invitationStore().forgetEmails(userId);
     requireCurrentSession();
-    await mlsStores.indexedDbMlsSessionStore().deleteAccount(userId);
-    requireCurrentSession();
-    await store.deleteDevice(userId);
+    // Both under the MLS account lock: a project operation still queued in
+    // any tab then finds no device to make new state for.
+    await mlsStores
+      .indexedDbMlsSessionStore()
+      .deleteAccount(userId, async (forget) => {
+        requireCurrentSession();
+        await forget();
+        requireCurrentSession();
+        await store.deleteDevice(userId);
+      });
   }
 }
 

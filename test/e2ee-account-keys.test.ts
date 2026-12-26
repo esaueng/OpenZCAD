@@ -5314,7 +5314,23 @@ describe('erasure and sign-out', () => {
     const { laptop } = await setUp(srv);
     const { mls, invitations } = await deviceState();
     try {
-      await forgetThisDevice(laptop);
+      // A project operation queued meanwhile, in any tab, runs after both.
+      let seen: Promise<unknown> | undefined;
+      await forgetThisDevice({
+        ...laptop,
+        store: {
+          ...laptop.store,
+          deleteDevice: async (userId) => {
+            seen = mls.withAccountLock(USER, 'shared', () =>
+              laptop.store.loadDevice(USER)
+            );
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            await laptop.store.deleteDevice(userId);
+          }
+        }
+      });
+      expect(seen).toBeDefined();
+      expect(await seen).toBeNull();
       expect(await laptop.store.loadDevice(USER)).toBeNull();
       expect(await mls.loadStateKey(USER)).toBeNull();
       expect(await invitations.emails(USER)).toEqual([]);

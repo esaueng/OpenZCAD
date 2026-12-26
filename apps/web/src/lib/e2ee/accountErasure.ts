@@ -56,13 +56,23 @@ export async function eraseAccountWithKeyCleanup<
         // erasure answer is the server's word, and a false one must leave
         // the live account verifiable here. Only the user's reset in
         // Settings forgets them (`forgetEarlierAccountTrust`, #2618).
+        // Settles once the device record is gone, or could not be removed.
+        // State that a tab can still make or save while the record is there
+        // is deleted after it: the MLS state and the invited addresses.
+        let recordSettled!: () => void;
+        const afterRecord = new Promise<void>((resolve) => {
+          recordSettled = resolve;
+        });
         const removedKeys = store.withDeviceLock(userId, async () => {
-          await store.deleteDevice(userId);
+          await store.deleteDevice(userId).finally(recordSettled);
           const { pqKeyStore } = await import('./pqKeyStore');
           await pqKeyStore().deleteKeys(userId);
         });
+        removedKeys.then(recordSettled, recordSettled);
         cleanup = await Promise.allSettled([
-          mlsStores.indexedDbMlsSessionStore().deleteAccount(userId),
+          afterRecord.then(() =>
+            mlsStores.indexedDbMlsSessionStore().deleteAccount(userId)
+          ),
           shareWorkStore().deleteAccount(userId),
           projectAuthorityStore().deleteAccount(userId),
           // The erased account's device keys open nothing any more. On
@@ -79,13 +89,8 @@ export async function eraseAccountWithKeyCleanup<
           // the erasure so it can be retried.
           removedKeys,
           // The invited addresses only: the marks of cancelled invitations
-          // and removed members stay, as the pins above do. After the device
-          // record, whatever became of it: an invitation another tab still
-          // had out can save its address until that record is gone
-          // (`sentInvitationEmails`).
-          removedKeys
-            .catch(() => undefined)
-            .then(() => invitationStore().forgetEmails(userId))
+          // and removed members stay, as the pins above do.
+          afterRecord.then(() => invitationStore().forgetEmails(userId))
         ]);
       }
     }

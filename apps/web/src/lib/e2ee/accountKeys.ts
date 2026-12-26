@@ -3138,21 +3138,33 @@ export async function openAccountKeyChain(
 }
 
 /**
- * Forgets the account's MLS state (its state key and every sealed project
+ * Runs `run` holding the account's MLS lock exclusively, under the device
+ * lock the caller holds. It waits for project operations already running in
+ * any tab, and those that start meanwhile wait for `run`: the device record
+ * goes inside it too, so none of them makes new state for that device.
+ *
+ * `run` calls `forgetState` once nothing can refuse the removal any more. It
+ * deletes the account's MLS state (its state key and every sealed project
  * session) and the addresses this browser invited, before the device keys
- * they belong to: a failure keeps the device record, so the removal can be
- * retried. Called under the device lock. The MLS store's account lock waits
- * for project operations already running in any tab.
+ * they belong to: a failure keeps the device record, to retry with.
  */
-async function forgetDeviceState(ctx: E2eeContext): Promise<void> {
+async function removingDeviceState(
+  ctx: E2eeContext,
+  run: (forgetState: () => Promise<void>) => Promise<void>
+): Promise<void> {
   const [{ indexedDbMlsSessionStore }, { invitationStore }] = await Promise.all(
     [import('./mls/sessionStore'), import('./invitationStore')]
   );
   requireActiveKeyContext(ctx);
-  await indexedDbMlsSessionStore().deleteAccount(ctx.userId);
-  requireActiveKeyContext(ctx);
-  await invitationStore().forgetEmails(ctx.userId);
-  requireActiveKeyContext(ctx);
+  await indexedDbMlsSessionStore().deleteAccount(ctx.userId, (forgetMls) =>
+    run(async () => {
+      requireActiveKeyContext(ctx);
+      await forgetMls();
+      requireActiveKeyContext(ctx);
+      await invitationStore().forgetEmails(ctx.userId);
+      requireActiveKeyContext(ctx);
+    })
+  );
 }
 
 /**
@@ -3182,11 +3194,13 @@ export async function forgetThisDevice(ctx: E2eeContext): Promise<void> {
       .projectAuthorityStore()
       .deleteAccount(ctx.userId);
     requireActiveKeyContext(ctx);
-    await forgetDeviceState(ctx);
-    // This device's PQ keys (ADR-024) go with the keys they belong to.
-    await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
-    requireActiveKeyContext(ctx);
-    await ctx.store.deleteDevice(ctx.userId);
+    await removingDeviceState(ctx, async (forgetState) => {
+      await forgetState();
+      // This device's PQ keys (ADR-024) go with the keys they belong to.
+      await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
+      requireActiveKeyContext(ctx);
+      await ctx.store.deleteDevice(ctx.userId);
+    });
   });
 }
 
@@ -3463,13 +3477,14 @@ const markerOnlyInThisPage = () =>
  * lock every pin and marker writer takes (#2660), so no list is adopted and
  * no device set up between its check and its deletion. Under both, in this
  * order, so a failure at any step leaves the offer standing and the reset
- * retryable. The account's MLS state goes first, under the device lock
- * alone: its deletion waits for running project operations, and one of
- * those may be waiting for the trust lock to save a pin. Then, under both:
+ * retryable. Between the two it takes the account's MLS lock: project
+ * operations hold that one while they wait for the trust lock to save a
+ * pin, so it is never asked for under the trust lock. Under all three:
  *
  * 1. this device's open approval request is canceled, confirmed by the
  *    server (a failure keeps the request and its id on the device record);
- * 2. its post-quantum keys and its device record (and native keys) go;
+ * 2. the account's MLS state and the addresses invited here, then its
+ *    post-quantum keys and its device record (and native keys) go;
  * 3. the marker, compared and removed in one step;
  * 4. the pin, compared and removed in one IndexedDB transaction. If that
  *    transaction refuses or fails, the marker is put back (unless another
@@ -3499,47 +3514,47 @@ export async function forgetEarlierAccountTrust(
   }
   await unchanged();
   lockAccount(ctx.userId);
-  // The device lock, then the trust lock: never the other way round, and
-  // nothing under the trust lock asks for the device lock.
-  await ctx.store.withDeviceLock(ctx.userId, async () => {
-    if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
-      throw markerOnlyInThisPage();
-    await unchanged();
-    await forgetDeviceState(ctx);
-    await ctx.store.withTrustLock(ctx.userId, async () => {
-      if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
-        throw markerOnlyInThisPage();
-      await unchanged();
-      // A request this device left open answers to keys it no longer has.
-      const device = await ctx.store.loadDevice(ctx.userId);
-      requireActiveKeyContext(ctx);
-      if (device?.approval)
-        await confirmApprovalCancellation(ctx.api, device.approval.id, () =>
-          requireActiveKeyContext(ctx)
-        );
-      requireActiveKeyContext(ctx);
-      await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
-      requireActiveKeyContext(ctx);
-      await ctx.store.deleteDevice(ctx.userId);
-      requireActiveKeyContext(ctx);
-      await unchanged();
-      const markers = pqFloorMarkers();
-      if (offer.marker && !markers.forgetIfCurrent(ctx.userId, offer.marker))
-        throw trustMoved();
-      let forgotten: boolean;
-      try {
-        forgotten = await ctx.store.forgetPinIfCurrent(ctx.userId, offer.pin);
-      } catch (error) {
-        // An aborted transaction kept the pin: so the marker stays too.
-        if (offer.marker) markers.restoreIfAbsent(offer.marker);
-        throw error;
-      }
-      if (!forgotten) {
-        if (offer.marker) markers.restoreIfAbsent(offer.marker);
-        throw trustMoved();
-      }
-    });
-  });
+  // The device lock, the MLS lock, then the trust lock: never another way
+  // round, and nothing under the trust lock asks for either of the others.
+  await ctx.store.withDeviceLock(ctx.userId, () =>
+    removingDeviceState(ctx, (forgetState) =>
+      ctx.store.withTrustLock(ctx.userId, async () => {
+        if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
+          throw markerOnlyInThisPage();
+        await unchanged();
+        // A request this device left open answers to keys it no longer has.
+        const device = await ctx.store.loadDevice(ctx.userId);
+        requireActiveKeyContext(ctx);
+        if (device?.approval)
+          await confirmApprovalCancellation(ctx.api, device.approval.id, () =>
+            requireActiveKeyContext(ctx)
+          );
+        // Nothing was removed so far: every check and the cancellation can
+        // still refuse the reset with all of it in place.
+        await forgetState();
+        await (await pqKeyStoreOf(ctx)).deleteKeys(ctx.userId);
+        requireActiveKeyContext(ctx);
+        await ctx.store.deleteDevice(ctx.userId);
+        requireActiveKeyContext(ctx);
+        await unchanged();
+        const markers = pqFloorMarkers();
+        if (offer.marker && !markers.forgetIfCurrent(ctx.userId, offer.marker))
+          throw trustMoved();
+        let forgotten: boolean;
+        try {
+          forgotten = await ctx.store.forgetPinIfCurrent(ctx.userId, offer.pin);
+        } catch (error) {
+          // An aborted transaction kept the pin: so the marker stays too.
+          if (offer.marker) markers.restoreIfAbsent(offer.marker);
+          throw error;
+        }
+        if (!forgotten) {
+          if (offer.marker) markers.restoreIfAbsent(offer.marker);
+          throw trustMoved();
+        }
+      })
+    )
+  );
   requireActiveKeyContext(ctx);
   return loadEncryption(ctx);
 }

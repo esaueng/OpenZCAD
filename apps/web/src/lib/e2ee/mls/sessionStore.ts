@@ -81,8 +81,16 @@ export interface MlsSessionStore {
    * sealed session, so nothing here can reopen its projects. Holds the
    * account lock exclusively, so it waits for project operations already
    * running in any tab and removes what they wrote.
+   *
+   * `within` runs inside that hold and decides when the state goes, by
+   * calling `forget`. A caller that also deletes the device record does it
+   * there: a project operation that waited then finds both gone, instead of
+   * making new state for the device in between.
    */
-  deleteAccount(userId: string): Promise<void>;
+  deleteAccount(
+    userId: string,
+    within?: (forget: () => Promise<void>) => Promise<void>
+  ): Promise<void>;
   /**
    * Every project operation holds its account's lock shared; deletion holds
    * it exclusively. Taken before the project lock.
@@ -224,12 +232,14 @@ export function memoryMlsSessionStore(): MlsSessionStore {
       sessions.delete(key);
       return true;
     },
-    deleteAccount: (userId) =>
-      withAccountLock(userId, 'exclusive', async () => {
-        keys.delete(userId);
-        for (const [key, record] of sessions)
-          if (record.userId === userId) sessions.delete(key);
-      }),
+    deleteAccount: (userId, within = (forget) => forget()) =>
+      withAccountLock(userId, 'exclusive', () =>
+        within(async () => {
+          keys.delete(userId);
+          for (const [key, record] of sessions)
+            if (record.userId === userId) sessions.delete(key);
+        })
+      ),
     withAccountLock,
     withProjectLock: (userId, projectId, run) => {
       const name = projectLockName(userId, projectId);
@@ -376,10 +386,10 @@ export function indexedDbMlsSessionStore(): MlsSessionStore {
           done(matches);
         };
       }),
-    deleteAccount: async (userId) => {
-      // Without IndexedDB this store never held anything to forget.
-      if (typeof indexedDB === 'undefined') return;
+    deleteAccount: async (userId, within = (forget) => forget()) => {
       const forget = async () => {
+        // Without IndexedDB this store never held anything to forget.
+        if (typeof indexedDB === 'undefined') return;
         const db = await openDatabase();
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction([STATE_KEYS, SESSIONS], 'readwrite');
@@ -395,11 +405,12 @@ export function indexedDbMlsSessionStore(): MlsSessionStore {
       };
       // Without Web Locks no project operation can run here (the locks
       // refuse), so there is nothing to wait for.
-      if (typeof navigator === 'undefined' || !navigator.locks) return forget();
+      if (typeof navigator === 'undefined' || !navigator.locks)
+        return within(forget);
       return navigator.locks.request(
         accountLockName(userId),
         { mode: 'exclusive' },
-        forget
+        async () => within(forget)
       );
     },
     withAccountLock: async (userId, mode, run) => {
