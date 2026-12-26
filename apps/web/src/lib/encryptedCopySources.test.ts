@@ -5,10 +5,13 @@
  */
 import 'fake-indexeddb/auto';
 import { Blob as NodeBlob } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { IDBFactory } from 'fake-indexeddb';
 import {
   addReferenceImage,
   createProjectDocument,
+  createSavedRevision,
+  duplicateProjectDocument,
   importStepBody
 } from '@openzcad/document-core';
 import {
@@ -22,7 +25,12 @@ import {
 } from '@openzcad/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError, rememberEncryptedProject } from './api';
-import { holdCopySources } from './copySourceHold';
+import {
+  holdCopySources,
+  saveDeviceCopy,
+  type CopySourceHold
+} from './copySourceHold';
+import { copyLocalSaveStates } from './duplicateSaveStates';
 import type * as LocalStore from './localProjectStore';
 import * as localStore from './localProjectStore';
 import { duplicateInAccount } from './projectDuplicateRun';
@@ -47,27 +55,26 @@ const BLOB_ID = 'b'.repeat(32);
 const HOUR = 60 * 60 * 1000;
 const bytesOf = (text: string) =>
   new TextEncoder().encode(`ISO-10303-21; /* ${text} */`);
-/** A file the account holds as an encrypted blob, and this device does not. */
+const uploadedBytes = bytesOf('uploaded');
+/** A file the account holds, and this device only where a test stores it. */
 const uploaded: ImportedSourceReference = {
   marker: 'openzcad-source-ref',
   version: 1,
   hashAlgorithm: 'sha256',
-  checksumSha256: 'c'.repeat(64),
-  logicalBytes: 12
+  checksumSha256: createHash('sha256').update(uploadedBytes).digest('hex'),
+  logicalBytes: uploadedBytes.byteLength
 };
 
 const KINDS = ['import', 'picture'] as const;
 let counter = 0;
 
-/** An encrypted project naming one uploaded file and one device-only one. */
-function encryptedSource(
-  kind: (typeof KINDS)[number],
-  ref: ImportedSourceReference
-): ProjectDocument {
-  const projectId = toProjectId(`proj_encrypted_${(counter += 1)}`);
-  rememberEncryptedProject(projectId);
-  const base = importStepBody(
-    { ...createProjectDocument('Bracket', USER), projectId },
+/** A project naming one file the account has. */
+function archivedSource(): ProjectDocument {
+  return importStepBody(
+    {
+      ...createProjectDocument('Bracket', USER),
+      projectId: toProjectId(`proj_source_${(counter += 1)}`)
+    },
     {
       name: 'Uploaded',
       artifactId: BLOB_ID,
@@ -75,6 +82,23 @@ function encryptedSource(
       stepSourceRef: uploaded
     }
   ).document;
+}
+
+/** An encrypted project naming one uploaded file and one device-only one. */
+function encryptedSource(
+  kind: (typeof KINDS)[number],
+  ref: ImportedSourceReference
+): ProjectDocument {
+  const base = archivedSource();
+  rememberEncryptedProject(base.projectId);
+  return withDeviceOnly(base, kind, ref);
+}
+
+function withDeviceOnly(
+  base: ProjectDocument,
+  kind: (typeof KINDS)[number],
+  ref: ImportedSourceReference
+): ProjectDocument {
   const artifactId = `artifact_local_${ref.checksumSha256}`;
   return kind === 'import'
     ? importStepBody(base, {
@@ -117,7 +141,11 @@ async function copyClaims(): Promise<string[]> {
 }
 
 /** Duplicate as the workspace runs it, letting go of the sources at the end. */
-async function duplicate(source: ProjectDocument) {
+async function duplicate(
+  source: ProjectDocument,
+  /** What the device does for the project the account answers 401 for. */
+  onDevice?: (sources: CopySourceHold) => Promise<void>
+) {
   const sources = holdCopySources();
   const setStatus = vi.fn();
   try {
@@ -142,6 +170,10 @@ async function duplicate(source: ProjectDocument) {
       undefined,
       {}
     );
+  } catch (error) {
+    if (!onDevice || !(error instanceof ApiError) || error.status !== 401)
+      throw error;
+    await onDevice(sources);
   } finally {
     await sources.release();
   }
@@ -234,6 +266,80 @@ describe.each(KINDS)('an encrypted copy with a device-only %s', (kind) => {
     expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
   });
 
+  it('lets go of it once the device copy and its save states are saved', async () => {
+    const ref = await putSourceBlob(bytesOf(`fallback: ${kind}`));
+    const old = await putSourceBlob(bytesOf(`save state: ${kind}`));
+    await putSourceBlob(uploadedBytes);
+    const plain = encryptedSource(kind, ref);
+    const earlier = createSavedRevision(
+      withDeviceOnly(plain, 'import', old),
+      'Earlier'
+    );
+    await localStore.saveLocalSaveStates([earlier]);
+    // Undone since: only the save state names the older file.
+    const saved = {
+      ...plain,
+      revisions: earlier.revisions,
+      checkpoints: earlier.checkpoints,
+      version: earlier.version + 1
+    };
+    await saveLocalProject(saved);
+    account(saved, () => Promise.reject(new ApiError(401, 'Signed out.')));
+
+    const copy = duplicateProjectDocument(saved, 'Bracket (copy)', USER);
+    let heldForStates: string[] = [];
+    await duplicate(saved, async (sources) => {
+      await sources.cache(saved);
+      await saveDeviceCopy(sources, copy, {}, async () => {
+        const states = await copyLocalSaveStates(
+          saved.projectId,
+          copy,
+          (snapshot) => sources.cache(snapshot)
+        );
+        expect(states).toBe(1);
+        await sources.release();
+        heldForStates = await copyClaims();
+      });
+    });
+    // Until both were saved, even letting go kept the device-only file.
+    expect(heldForStates).toEqual([
+      expect.stringContaining(ref.checksumSha256)
+    ]);
+    expect(await copyClaims()).toEqual([]);
+    const all = [ref, old, uploaded].map((file) => file.checksumSha256);
+    const here = () => Promise.all(all.map((file) => hasSourceBlob(file)));
+    await destroy(saved.projectId);
+    expect(await here()).toEqual([true, true, true]);
+    await destroy(copy.projectId);
+    expect(await here()).toEqual([false, false, false]);
+  });
+
+  it('still holds it when the device copy could not be saved either', async () => {
+    const ref = await putSourceBlob(bytesOf(`no fallback: ${kind}`));
+    await putSourceBlob(uploadedBytes);
+    const source = encryptedSource(kind, ref);
+    await saveLocalProject(source);
+    account(source, () => Promise.reject(new ApiError(401, 'Signed out.')));
+    saving.fails = true;
+    await expect(
+      duplicate(source, async (sources) => {
+        await sources.cache(source);
+        await saveDeviceCopy(
+          sources,
+          duplicateProjectDocument(source, 'Bracket (copy)', USER),
+          {},
+          async () => undefined
+        );
+      })
+    ).rejects.toThrow('Full');
+    await destroy(source.projectId);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+    // The account has the other file.
+    expect(await hasSourceBlob(uploaded.checksumSha256)).toBe(false);
+    await sweepOrphanedSources(Date.now() + 25 * HOUR);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(false);
+  });
+
   it('is refused before the account stores it when the bytes are gone', async () => {
     const ref = await putSourceBlob(bytesOf(`gone: ${kind}`));
     const source = encryptedSource(kind, ref);
@@ -249,15 +355,58 @@ describe.each(KINDS)('an encrypted copy with a device-only %s', (kind) => {
 });
 
 it('holds nothing after a refusal when the account has every file', async () => {
-  const source = encryptedSource('import', uploaded);
-  const document = JSON.parse(
-    JSON.stringify(source).replaceAll(
-      `artifact_local_${uploaded.checksumSha256}`,
-      BLOB_ID
-    )
-  ) as ProjectDocument;
+  const source = archivedSource();
+  rememberEncryptedProject(source.projectId);
   const refusal = new ApiError(413, 'Too large.');
-  account(document, () => Promise.reject(refusal));
-  await expect(duplicate(document)).rejects.toBe(refusal);
+  account(source, () => Promise.reject(refusal));
+  await expect(duplicate(source)).rejects.toBe(refusal);
   expect(await copyClaims()).toEqual([]);
+});
+
+describe('a plaintext copy, whose archived imports the account copies', () => {
+  const lost = new TypeError('Failed to fetch');
+
+  it('keeps the error of a lost answer and holds nothing', async () => {
+    const source = archivedSource();
+    await putSourceBlob(uploadedBytes);
+    await saveLocalProject(source);
+    const sent = account(source, () => Promise.reject(lost));
+    await expect(duplicate(source)).rejects.toBe(lost);
+    // Device-local in the copy as sent, though the account was told to copy it.
+    const request = sent.mock.calls[0]![1]!;
+    expect(JSON.stringify(request.document)).toContain(
+      `artifact_local_${uploaded.checksumSha256}`
+    );
+    expect(request.importSources).toHaveLength(1);
+    expect(await copyClaims()).toEqual([]);
+    await destroy(source.projectId);
+    expect(await hasSourceBlob(uploaded.checksumSha256)).toBe(false);
+  });
+
+  it('warns of nothing when only this device could not save the copy', async () => {
+    const source = archivedSource();
+    await saveLocalProject(source);
+    account(source, async () => {
+      saving.fails = true;
+    });
+    expect(await duplicate(source)).not.toContain('could not save the copy');
+    expect(await copyClaims()).toEqual([]);
+  });
+
+  it('holds and warns of a picture, which the account does not copy', async () => {
+    const ref = await putSourceBlob(bytesOf('plaintext picture'));
+    await putSourceBlob(uploadedBytes);
+    const source = withDeviceOnly(archivedSource(), 'picture', ref);
+    await saveLocalProject(source);
+    account(source, () => Promise.reject(lost));
+    await expect(duplicate(source)).rejects.toThrow(
+      /^Failed to fetch .*may still have stored .*within a day/
+    );
+    expect(await copyClaims()).toEqual([
+      expect.stringContaining(ref.checksumSha256)
+    ]);
+    await destroy(source.projectId);
+    expect(await hasSourceBlob(ref.checksumSha256)).toBe(true);
+    expect(await hasSourceBlob(uploaded.checksumSha256)).toBe(false);
+  });
 });

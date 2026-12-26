@@ -7,6 +7,7 @@ import type { ProjectDocument } from '@openzcad/shared';
 import { listLocalOnlyImportSources } from './importArchival';
 import {
   loadSourceBlob,
+  saveLocalProject,
   scopedTransaction,
   settled,
   sha256Hex
@@ -34,13 +35,14 @@ export interface CopySourceHold {
    */
   cacheLocalOnly(copy: ProjectDocument): Promise<void>;
   /**
-   * The account has the copy, or may, and this device does not yet: until
-   * {@link saved}, {@link release} leaves the claims to lapse after a day,
-   * since the copy may name files nothing else holds.
+   * The account has the copy, or may, and nothing but this device has these
+   * of its sources: until a document {@link saved} here names them,
+   * {@link release} leaves their claims to lapse after a day. Replaces what
+   * an earlier call named.
    */
-  expectSave(): void;
-  /** This device saved the copy, which now names its sources itself. */
-  saved(): void;
+  expectSave(checksums: Iterable<string>): void;
+  /** This device saved `document`, which now names its sources itself. */
+  saved(document: ProjectDocument): void;
   /**
    * Lets go, once the copy is saved or given up. Never rejects: like the
    * claims of a tab that closed, any left lapse after a day.
@@ -54,7 +56,7 @@ export function holdCopySources(projectId?: string): CopySourceHold {
   const held = new Set<string>();
   // One import shared by many saves is loaded and hashed once.
   const verified = new Set<string>();
-  let awaitingSave = false;
+  let awaitingSave = new Set<string>();
   const claimKey = (checksumSha256: string) => `${checksumSha256}:${claimId}`;
   async function claim(
     document: ProjectDocument,
@@ -106,19 +108,37 @@ export function holdCopySources(projectId?: string): CopySourceHold {
           );
       }
     },
-    expectSave() {
-      awaitingSave = true;
+    expectSave(checksums) {
+      awaitingSave = new Set(checksums);
     },
-    saved() {
-      awaitingSave = false;
+    saved(document) {
+      for (const checksum of importSourceChecksums(document))
+        awaitingSave.delete(checksum);
     },
     async release() {
-      if (awaitingSave || held.size === 0) return;
-      const keys = [...held].map(claimKey);
-      held.clear();
+      const done = [...held].filter((checksum) => !awaitingSave.has(checksum));
+      if (done.length === 0) return;
+      const keys = done.map(claimKey);
+      for (const checksum of done) held.delete(checksum);
       await scopedTransaction('readwrite', [CLAIM_STORE], async (store) => {
         for (const key of keys) await settled(store(CLAIM_STORE).delete(key));
       }).catch(() => undefined);
     }
   };
+}
+
+/**
+ * Saves a copy this device made, then its save states, and only then has
+ * `sources` let go of what the copy names: an account copy that failed before
+ * it may have left some held for a day. A failure leaves them held.
+ */
+export async function saveDeviceCopy(
+  sources: Pick<CopySourceHold, 'saved'>,
+  copy: ProjectDocument,
+  options: Parameters<typeof saveLocalProject>[1],
+  copySaveStates: () => Promise<void>
+): Promise<void> {
+  await saveLocalProject(copy, options);
+  await copySaveStates();
+  sources.saved(copy);
 }

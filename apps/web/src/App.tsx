@@ -2511,7 +2511,11 @@ import {
   withMatchingLocalDerived,
   type LocalProjectOrganizationSnapshot
 } from './lib/localProjectStore';
-import { holdCopySources, type CopySourceHold } from './lib/copySourceHold';
+import {
+  holdCopySources,
+  saveDeviceCopy,
+  type CopySourceHold
+} from './lib/copySourceHold';
 import { useSharedSourceRelease } from './hooks/useSharedSourceRelease';
 import {
   mirrorPendingOrganization,
@@ -21843,11 +21847,21 @@ export function App() {
         ...DEFAULT_PROJECT_ORGANIZATION,
         sortOrder: projectOrganization(project).sortOrder
       };
-      await saveLocalProject(copy, {
-        inheritedSaveStates: demoSeed?.saveStates.map((snapshot) =>
-          duplicateSaveStateDocument(snapshot, copy)
-        )
-      });
+      // The copy lists the source's saves; store their documents with it, so
+      // they open here as they do in the source (F018).
+      await saveDeviceCopy(
+        sources,
+        copy,
+        {
+          inheritedSaveStates: demoSeed?.saveStates.map((snapshot) =>
+            duplicateSaveStateDocument(snapshot, copy)
+          )
+        },
+        async () => {
+          if (!demoSeed)
+            await copyDuplicateSaveStates(project.projectId, copy, sources);
+        }
+      );
       const measurementWarning =
         saveState || demoSeed
           ? null
@@ -21856,10 +21870,6 @@ export function App() {
             });
       if (measurementWarning)
         options.onMeasurementWarning?.(measurementWarning);
-      // The copy lists the source's saves; store their documents with it, so
-      // they open here as they do in the source (F018).
-      if (!demoSeed)
-        await copyDuplicateSaveStates(project.projectId, copy, sources);
       await saveLocalProjectOrganization(copy.projectId, organization, {
         mirrorPending: true
       }).catch(() => undefined);

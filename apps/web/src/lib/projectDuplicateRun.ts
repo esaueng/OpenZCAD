@@ -15,6 +15,7 @@
  */
 import type {
   AuthSession,
+  ImportSourceCopyRef,
   ProjectCheckpoint,
   ProjectDocument,
   ProjectSummary
@@ -98,6 +99,26 @@ function loadSealedShelf() {
 }
 
 /**
+ * The sources of `copy` nothing but this device has. A plaintext copy names
+ * every import by a device-local id until the account has copied it, so the
+ * ones it was asked to copy (`archived`) are not among them.
+ */
+function deviceOnlyChecksums(
+  copy: ProjectDocument,
+  archived: readonly ImportSourceCopyRef[] = []
+): string[] {
+  const copiedThere = new Set(
+    archived.map((ref) => `${ref.kind}:${ref.checksumSha256}`)
+  );
+  return listLocalOnlyImportSources(copy)
+    .filter(({ kind, checksumSha256 }) => {
+      const archiveKind = kind === 'step-source' ? 'step-import' : kind;
+      return !copiedThere.has(`${archiveKind}:${checksumSha256}`);
+    })
+    .map((source) => source.checksumSha256);
+}
+
+/**
  * Copies `project` (or branches `saveState`) through the account and
  * resolves the copy's id. Rejects with the account's `ApiError` (a 404 or
  * 401 means the device must make the copy) or any other failure.
@@ -153,23 +174,22 @@ export async function duplicateInAccount(
   // Once sent, the account may store the copy and this device still fail:
   // the answer can be lost, or the version pin not written. Nothing here
   // tells that from a refusal, so files only this device has stay held.
-  const onlyHere =
-    request.document !== undefined &&
-    listLocalOnlyImportSources(request.document).length > 0;
-  if (onlyHere) host.sources.expectSave();
+  const onlyHere = request.document
+    ? deviceOnlyChecksums(request.document, request.importSources)
+    : [];
+  host.sources.expectSave(onlyHere);
   const response = await api
     .duplicateProject(project.projectId, request)
     .catch((error: unknown) => {
       const deviceCopies =
         error instanceof ApiError &&
         (error.status === 404 || error.status === 401);
-      if (!onlyHere || deviceCopies) throw error;
+      if (onlyHere.length === 0 || deviceCopies) throw error;
       throw new Error(
         `${errorMessage(error, 'Could not duplicate the project.')} Your account may still have stored “${request.document!.name}”. If it is among your projects, open and save it within a day: some of its files are only on this device.`,
         { cause: error }
       );
     });
-  host.sources.expectSave();
   // Reference images arrive under device-local ids (the account
   // copies import sources only): upload them into the copy now, so
   // no other device opens it without its pictures.
@@ -189,6 +209,8 @@ export async function duplicateInAccount(
     }
   ).catch(() => null);
   const copied = pictures?.document ?? response.document;
+  const stillOnlyHere = deviceOnlyChecksums(copied, request.importSources);
+  host.sources.expectSave(stillOnlyHere);
   const pictureWarning = pictures
     ? sourceUploadMessage(pictures.result)
     : 'Its images are still on this device only; open the copy and save it to upload them.';
@@ -211,9 +233,9 @@ export async function duplicateInAccount(
     () => true,
     () => false
   );
-  if (keptHere) host.sources.saved();
+  if (keptHere) host.sources.saved(localCopy);
   const saveWarning =
-    !keptHere && listLocalOnlyImportSources(localCopy).length > 0
+    !keptHere && stillOnlyHere.length > 0
       ? 'This device could not save the copy, and some of its files are only here; open the copy and save it within a day to upload them.'
       : null;
   // A branch starts from a save state; the readings were kept on the
