@@ -7,12 +7,13 @@ import {
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { newCompactProject } from './compactHelpers';
+import { newCompactProject, preferCompact } from './compactHelpers';
 import {
   createPrimitiveInPlace,
   createProject,
   deleteFeatureFromHistory,
   expectBodyCount,
+  revealModelPanel,
   seedDismissedWorkspaceTour,
   stubApi,
   waitForSurfacesToSettle,
@@ -1445,6 +1446,168 @@ test('the compact shell keeps its cube in the corner while an import card is up'
       () => !!document.elementFromPoint(350, 400)?.closest('.viewer-rail-stack')
     )
   ).toBe(false);
+});
+
+/*
+  Simulator QA of 2026.1.835 (iPhone 17 and iPad Pro 11-inch): the running
+  card cut its file name and clock on a phone, an open History stood over
+  the card in a narrow iPad window, and Objects' search cut its own hint.
+*/
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test(
+    'a running card holds its name and clock whole in the compact shell at 402 × 874',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 402, height: 874 });
+      await stubApi(page);
+      await preferCompact(page);
+      await page.goto('/');
+      await newCompactProject(page);
+      // Held open while it runs, the card is measured at its running size.
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await page.route(/remus_wasm_io_bg-[^/]*\.wasm$/, async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+        name: 'Spry-Hare.step',
+        mimeType: 'application/step',
+        buffer: readFileSync(
+          fileURLToPath(
+            new URL('../../samples/parametric-bracket.step', import.meta.url)
+          )
+        )
+      });
+      const card = page.locator('.activity-pill');
+      await expect(card.locator('.activity-pill-time')).toBeVisible({
+        timeout: 60_000
+      });
+      await waitForSurfacesToSettle(page, ['.activity-pill']);
+      const box = (await card.boundingBox())!;
+      for (const part of [
+        '.activity-pill-name',
+        '.activity-pill-detail',
+        '.activity-pill-time',
+        '.activity-pill-cancel'
+      ]) {
+        const drawn = (await card.locator(part).boundingBox())!;
+        expect(drawn.y, `${part} top`).toBeGreaterThanOrEqual(box.y);
+        expect(drawn.y + drawn.height, `${part} foot`).toBeLessThanOrEqual(
+          box.y + box.height
+        );
+      }
+      release();
+    }
+  );
+
+  test(
+    'an open History stands clear of the import card in a narrow window at 375 × 818',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width: 375, height: 818 });
+      await stubApi(page, { panelLayout: { right: [['history']] } });
+      await seedDismissedWorkspaceTour(page);
+      await createProject(page, 'Narrow window import');
+      await createPrimitiveInPlace(page, 'box');
+      await expectBodyCount(page, 1);
+      await revealModelPanel(page);
+      const history = page.getByRole('region', {
+        name: 'History',
+        exact: true
+      });
+      await expect(history).toBeVisible();
+      await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+        name: 'broken.step',
+        mimeType: 'application/step',
+        buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+      });
+      const card = page.locator('.activity-pill.error');
+      await expect(card).toBeVisible({ timeout: 60_000 });
+      await expect
+        .poll(async () =>
+          overlap((await card.boundingBox())!, (await history.boundingBox())!)
+        )
+        .toBe(false);
+      // Still a panel, with its Hide panels in reach.
+      await expect
+        .poll(() =>
+          reachable(history.getByRole('button', { name: 'Hide panels' }))
+        )
+        .toBe(true);
+    }
+  );
+
+  test('an open Objects stands clear of the import card over a running command at 375 × 818', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 375, height: 818 });
+    await stubApi(page, { panelLayout: { right: [['bodies']] } });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Narrow window command');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 1);
+    await revealModelPanel(page, 'Objects');
+    const objects = page.getByRole('region', { name: 'Objects', exact: true });
+    await expect(objects).toBeVisible();
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: 'broken.step',
+      mimeType: 'application/step',
+      buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+    });
+    const card = page.locator('.activity-pill.error');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await page.keyboard.press('b');
+    const command = page.getByRole('group', { name: 'Box command' });
+    await expect(command).toBeVisible();
+    await expect(card).toBeVisible();
+    await expect(objects).toBeVisible();
+    for (const other of [card, command]) {
+      await expect
+        .poll(async () =>
+          overlap((await other.boundingBox())!, (await objects.boundingBox())!)
+        )
+        .toBe(false);
+    }
+  });
+
+  test('the Objects search shows its whole hint on an upright iPad', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 834, height: 1210 });
+    await stubApi(page, { panelLayout: { right: [['bodies', 'history']] } });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, 'Objects hint');
+    await createPrimitiveInPlace(page, 'box');
+    await revealModelPanel(page, 'Objects');
+    const find = page.getByRole('searchbox', {
+      name: 'Find an object by name'
+    });
+    await expect(find).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const { words, room } = await find.evaluate((element) => {
+      const input = element as HTMLInputElement;
+      const style = getComputedStyle(input);
+      const context = document.createElement('canvas').getContext('2d')!;
+      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      return {
+        words: context.measureText(input.placeholder).width,
+        room:
+          input.clientWidth -
+          parseFloat(style.paddingLeft) -
+          parseFloat(style.paddingRight)
+      };
+    });
+    expect(room).toBeGreaterThanOrEqual(words);
+  });
 });
 
 /*

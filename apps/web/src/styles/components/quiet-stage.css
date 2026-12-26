@@ -4168,6 +4168,14 @@ button.command-rail.is-suggested {
     );
   }
 
+  /* The import and export card takes the status's place and is taller: the
+     panel stood across its file name in a narrow iPad window, leaving only
+     the last words of the outcome (simulator QA). */
+  .viewer-area:has(.activity-lane > .activity-pill)
+    .stage-right:has(> .panel-lane-float) {
+    --panel-lane-status: calc(var(--activity-pill-live-h, 58px) + 12px);
+  }
+
   /* A running command's bar stands at the stage's foot, some 160px tall on
      a phone (its name, Options, Cancel and Done, its step): the panel ended
      40px over the search bar, under the bar, which took the taps meant for
@@ -4177,6 +4185,19 @@ button.command-rail.is-suggested {
     --panel-lane-bottom: max(
       calc(
         var(--lane-base) + var(--in-place-command-h, 38px) + var(--island-gap)
+      ),
+      calc(var(--stage-foot-claim) + var(--island-gap))
+    );
+  }
+
+  /* The import and export card stands on that bar, 10px over it: the panel
+     ends above both. */
+  .viewer-area:has(.in-place-command):has(.activity-lane > .activity-pill)
+    .stage-right:has(> .panel-lane-float) {
+    --panel-lane-bottom: max(
+      calc(
+        var(--lane-base) + var(--in-place-command-h, 38px) + 10px +
+          var(--activity-pill-live-h, 58px) + var(--island-gap)
       ),
       calc(var(--stage-foot-claim) + var(--island-gap))
     );

@@ -10,13 +10,15 @@ import { IOS_SHELL_PROTOCOL } from './nativeShell';
  */
 export const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 
-export function downloadBlob(name: string, blob: Blob): void {
+/** Starts the download, and returns the blob URL that names it. */
+export function downloadBlob(name: string, blob: Blob): string {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = name;
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
+  return url;
 }
 
 export type SaveOutcome = 'shared' | 'downloaded' | 'cancelled';
@@ -58,27 +60,46 @@ export function saveFile(
 }
 
 /**
- * How the iPhone and iPad app says what became of the export it is showing
- * (`WorkspaceViewController.reportExport`): `presented` when its share sheet
- * opens, then `saved` or `cancelled` when it closes.
+ * How the iPhone and iPad app says what became of an export
+ * (`WorkspaceViewController.reportExport`): `started` when it takes the
+ * download, `presented` when its share sheet opens, then `saved` or
+ * `cancelled` when it closes; or `failed`, with no sheet, when the file could
+ * not be prepared. Each names its download by the
+ * blob URL the page gave it, so a late one never answers for another export.
  */
 export const NATIVE_EXPORT_EVENT = 'openzcad-native-export';
-/** How long the app has to show its sheet before the page stops waiting. */
+export interface NativeExportReport {
+  state: 'started' | 'presented' | 'saved' | 'cancelled' | 'failed';
+  /** Null where the system did not say which request the download was for. */
+  download: string | null;
+}
+/**
+ * How long the app has to take the download before the page stops waiting.
+ * Once it has, a sheet or a failure follows, however long a large file or a
+ * window in the way of the sheet takes.
+ */
 export const NATIVE_EXPORT_WAIT_MS = 10_000;
+/**
+ * How long the app has to say how its sheet ended once the page is touched.
+ * The tap outside the sheet that dismisses it reaches the page too, before
+ * the app hears of the dismissal.
+ */
+export const NATIVE_EXPORT_CLOSE_WAIT_MS = 3_000;
 
 /**
- * The app's reports name no file, so one export is with it at a time: with
- * two, the first sheet's answer settled both. The next is handed over once
- * the one before it is settled.
+ * The app shows one sheet at a time, so one export is with it at a time: the
+ * next is handed over once the one before it is settled, and its wait
+ * for the app starts then.
  */
 let exporting = false;
 const waitingExports: (() => void)[] = [];
 
 /**
  * Hands the file to the app and waits for its share sheet, so a dismissed
- * sheet is not reported as an export. Never waits on the app alone: no sheet
- * in time, or a touch on the page (which the open sheet would have taken),
- * settles it as the ordinary download it otherwise is.
+ * sheet is not reported as an export. Never waits on the app alone: with the
+ * download not taken in time, or no word after a touch on the page says the
+ * sheet is closing, it stops. Only the app's `saved` is an export: nothing
+ * reaches the person's files here without its sheet.
  */
 function nativeExport(
   name: string,
@@ -87,6 +108,7 @@ function nativeExport(
 ): Promise<SaveOutcome> {
   return new Promise((resolve, reject) => {
     let timer = 0;
+    let download: string | null = null;
     const end = () => {
       win.clearTimeout(timer);
       win.removeEventListener(NATIVE_EXPORT_EVENT, onReport);
@@ -98,21 +120,29 @@ function nativeExport(
       resolve(outcome);
       end();
     };
-    const onTouch = () => settle('downloaded');
+    const stopWaitingIn = (ms: number) => {
+      win.clearTimeout(timer);
+      timer = win.setTimeout(() => settle('cancelled'), ms);
+    };
+    const onTouch = () => {
+      win.removeEventListener('pointerdown', onTouch, true);
+      stopWaitingIn(NATIVE_EXPORT_CLOSE_WAIT_MS);
+    };
     const onReport = (event: Event) => {
-      const state = (event as CustomEvent<unknown>).detail;
-      if (state === 'presented') {
+      const report = (event as CustomEvent<NativeExportReport>).detail;
+      if (report.download !== null && report.download !== download) return;
+      if (report.state === 'started') win.clearTimeout(timer);
+      else if (report.state === 'presented') {
         win.clearTimeout(timer);
         win.addEventListener('pointerdown', onTouch, true);
-      } else if (state === 'saved') settle('shared');
-      else if (state === 'cancelled') settle('cancelled');
+      } else settle(report.state === 'saved' ? 'shared' : 'cancelled');
     };
     const start = () => {
       exporting = true;
-      timer = win.setTimeout(() => settle('downloaded'), NATIVE_EXPORT_WAIT_MS);
+      stopWaitingIn(NATIVE_EXPORT_WAIT_MS);
       win.addEventListener(NATIVE_EXPORT_EVENT, onReport);
       try {
-        downloadBlob(name, blob);
+        download = downloadBlob(name, blob);
       } catch (error) {
         reject(error instanceof Error ? error : new Error(String(error)));
         end();

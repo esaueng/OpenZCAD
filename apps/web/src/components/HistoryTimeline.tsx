@@ -850,6 +850,13 @@ const HistoryRow = memo(function HistoryRow({
             // Not `disabled`: that would drop keyboard focus mid-press.
             aria-disabled={reorderBusy || undefined}
             draggable={expanded && !filtering && !reorderBusy}
+            // A finger's hold on the grip lifts the step to drag it. The
+            // row's hold menu (touchLongPress) opened over the same hold,
+            // on top of the move or instead of it; the rest of the row
+            // and its More button still open that menu.
+            data-touch-long-press-ignore={
+              expanded && !filtering && !reorderBusy ? '' : undefined
+            }
             onClick={(event) => {
               // A drag never clicks; a press that did not move selects the
               // row, as a click on its icon always has. Keyboard presses

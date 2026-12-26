@@ -7,9 +7,9 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     private var server: BundleServer?
     private var downloads: [ObjectIdentifier: URL] = [:]
     /// Finished exports the share sheet has not shown yet, oldest first.
-    private var waitingExports: [URL] = []
+    private var waitingExports: [Export] = []
     /// The export the share sheet is showing.
-    private var exportedFile: URL?
+    private var shownExport: Export?
     private weak var exportSheet: UIActivityViewController?
     private var exportRetryScheduled = false
     private enum Bootstrap { case legacy, copy, workspace }
@@ -402,14 +402,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             let destination = folder.appendingPathComponent(safeName)
             downloads[ObjectIdentifier(download)] = destination
             completionHandler(destination)
+            reportExport(.started, source: Self.source(of: download))
         } catch {
             completionHandler(nil)
+            reportExport(.failed, source: Self.source(of: download))
         }
     }
 
     func downloadDidFinish(_ download: WKDownload) {
         guard let file = downloads.removeValue(forKey: ObjectIdentifier(download)) else { return }
-        waitingExports.append(file)
+        waitingExports.append(Export(file: file, source: Self.source(of: download)))
         presentNextExport()
     }
 
@@ -418,7 +420,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     /// sheet, a Safari page that is closing) the file waits for it to go,
     /// rather than being thrown away.
     private func presentNextExport() {
-        guard exportedFile == nil, let file = waitingExports.first else { return }
+        guard shownExport == nil, let export = waitingExports.first else { return }
         guard let presenter = exportPresenter else {
             guard !exportRetryScheduled else { return }
             exportRetryScheduled = true
@@ -429,8 +431,8 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             return
         }
         waitingExports.removeFirst()
-        exportedFile = file
-        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        shownExport = export
+        let sheet = UIActivityViewController(activityItems: [export.file], applicationActivities: nil)
         sheet.completionWithItemsHandler = { [weak self] activity, completed, _, _ in
             guard let self else { return }
             // An activity backed out of (Files' Cancel) leaves the sheet up,
@@ -449,14 +451,16 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
             popover.permittedArrowDirections = []
         }
         exportSheet = sheet
-        presenter.present(sheet, animated: true) { [weak self] in self?.reportExport(.presented) }
+        presenter.present(sheet, animated: true) { [weak self] in
+            self?.reportExport(.presented, source: export.source)
+        }
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         if let file = downloads.removeValue(forKey: ObjectIdentifier(download)) {
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
         }
-        reportExport(.cancelled)
+        reportExport(.failed, source: Self.source(of: download))
         let alert = UIAlertController(title: "Export failed", message: "The file could not be prepared. Try exporting again.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default))
         exportPresenter?.present(alert, animated: true)
@@ -467,7 +471,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     /// the next one is not held behind it.
     private func settleClosedSheet() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-            guard let self, self.exportedFile != nil else { return }
+            guard let self, self.shownExport != nil else { return }
             if self.exportSheet?.presentingViewController == nil {
                 self.finishExport(.cancelled)
             } else {
@@ -477,22 +481,36 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
     }
 
     private func finishExport(_ outcome: ExportState) {
-        guard let file = exportedFile else { return }
-        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-        exportedFile = nil
-        reportExport(outcome)
+        guard let export = shownExport else { return }
+        try? FileManager.default.removeItem(at: export.file.deletingLastPathComponent())
+        shownExport = nil
+        reportExport(outcome, source: export.source)
         presentNextExport()
     }
 
-    /// Where an export stands, as `saveFile.ts` hears it.
-    private enum ExportState: String { case presented, saved, cancelled }
+    /// A finished download, and the blob URL the page started it from: the
+    /// page's own name for the export, which its reports carry back.
+    private struct Export {
+        let file: URL
+        let source: String?
+    }
+
+    private static func source(of download: WKDownload) -> String? {
+        download.originalRequest?.url?.absoluteString
+    }
+
+    /// Where an export stands, as `saveFile.ts` hears it. `failed` comes
+    /// without a sheet, where `cancelled` ends one.
+    private enum ExportState: String { case started, presented, saved, cancelled, failed }
 
     /// Tells the page, so a sheet closed without saving is not reported there
-    /// as an export. It carries no file name or path, only the state.
-    private func reportExport(_ state: ExportState) {
+    /// as an export. It carries no file name or path, only the state and the
+    /// blob URL the page itself made, passed as values and never as script.
+    private func reportExport(_ state: ExportState, source: String?) {
         guard let webView, admitsNative(webView) else { return }
-        webView.evaluateJavaScript(
-            "window.dispatchEvent(new CustomEvent('openzcad-native-export', { detail: '\(state.rawValue)' }));")
+        webView.callAsyncJavaScript(
+            "window.dispatchEvent(new CustomEvent('openzcad-native-export', { detail: { state, download } }));",
+            arguments: ["state": state.rawValue, "download": source ?? NSNull()], in: nil, in: .page)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

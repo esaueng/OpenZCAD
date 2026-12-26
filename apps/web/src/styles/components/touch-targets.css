@@ -663,6 +663,12 @@
     min-height: 44px;
   }
 
+  /* At the no-zoom type size the search was cut to "Find objec" beside the
+     type filter. The filter's words say what it is; its icon gives way. */
+  .model-panel .object-toolbar .object-filter-type > svg {
+    display: none;
+  }
+
   /* The other panels' rows: a finger tall, each with one More button where
      a pointer has its hover icons, and a last column of the same width. */
   .model-panel
