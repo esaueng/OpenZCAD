@@ -118,6 +118,7 @@ import {
   type InvitationContext
 } from './invitations';
 import { invitationStore } from './invitationStore';
+import { sentInvitationEmails } from './invitationEmails';
 import { sealedInvitationTombstones } from './invitationTombstones';
 import { accountKeyByCommitment } from './sealedSettings';
 import {
@@ -699,6 +700,13 @@ async function openStore(
       api,
       people: contactInvitationPeople(contacts, account),
       store: invitationStore(),
+      rememberEmail: sentInvitationEmails({
+        userId,
+        deviceId: device?.deviceId ?? null,
+        revision,
+        devices: e2ee.store,
+        store: invitationStore()
+      }),
       email,
       // The invitations this account cancelled, sealed under its account
       // key: none is renewed or completed here (ADR-024 2026-11-25).
@@ -811,6 +819,13 @@ export async function openMigrationStaging(expectedUserId?: string): Promise<{
           api: createE2eeInvitationsApi(fetcher),
           people: contactInvitationPeople(contacts, account),
           store: invitationStore(),
+          rememberEmail: sentInvitationEmails({
+            userId,
+            deviceId: device.deviceId,
+            revision,
+            devices: e2ee.store,
+            store: invitationStore()
+          }),
           email
         },
         measurements: createEncryptedMeasurements({

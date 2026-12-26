@@ -27,6 +27,7 @@ import {
 } from '../../lib/agent/liveAgentConsent';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { latestLiveAgentHost } from '../../lib/agent/inProcessAgentPipe';
+import { LIVE_AGENT_PROJECT_EPOCH_CHANGED } from '../../lib/agent/useLiveAgentProjectEpoch';
 import {
   LIVE_AGENT_CONSENT_STOPPED_EVENT,
   isLiveAgentStop
@@ -130,7 +131,18 @@ export function LiveAgentConnect({
     liveAgentConnections.list
   );
   const projectId = project?.id ?? null;
-  useEffect(() => liveAgentConnections.refresh(projectId), [projectId]);
+  // The same project can turn encrypted while it is open: a session that
+  // started without consent ends then, and connecting again asks for it.
+  const encrypted = project?.encrypted ?? false;
+  useEffect(() => {
+    const refresh = () => liveAgentConnections.refresh(projectId, encrypted);
+    refresh();
+    // Child effects can run before the App bumps its epoch. Refresh again
+    // after that bump, even when the combined consent flag stayed true.
+    window.addEventListener(LIVE_AGENT_PROJECT_EPOCH_CHANGED, refresh);
+    return () =>
+      window.removeEventListener(LIVE_AGENT_PROJECT_EPOCH_CHANGED, refresh);
+  }, [projectId, encrypted]);
   // Signing out ends every session: the relay ends them too, later.
   useEffect(() => {
     if (!userId) liveAgentConnections.closeAll();
@@ -140,8 +152,8 @@ export function LiveAgentConnect({
   useEffect(() => liveAgentConnections.block(refusal), [refusal]);
   // A Revoke of the agent's consent on an encrypted project (Settings ›
   // Encryption; never the assistant's Stop): in this tab it names the
-  // project; another tab's writes its mark, and consent-held sessions on
-  // that project end while the rest verify again.
+  // project; another tab's writes its mark. Every session on that project
+  // ends, while the rest verify again.
   useEffect(() => {
     const stopped = (event: Event) => {
       const detail = (event as CustomEvent<{ projectId?: unknown }>).detail;

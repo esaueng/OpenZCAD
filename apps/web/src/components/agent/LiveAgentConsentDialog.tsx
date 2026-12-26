@@ -71,9 +71,11 @@ export function LiveAgentConsentDialog({
           only.
         </p>
         <MoreText summary="Details">
-          Allowing a local agent replaces an assistant allowance for this
-          project; you can stop it from the project’s properties or Settings ›
-          Encryption.
+          Your choice is remembered: a local agent you connect to this project
+          later can read it too, once you approve that connection. It is
+          separate from the assistant’s access, which stays as it is. To stop
+          local agents, revoke this under Settings › Encryption › Local agent
+          access.
         </MoreText>
         {error ? (
           <p className="assistant-consent-error" role="alert">

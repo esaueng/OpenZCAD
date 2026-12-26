@@ -5,6 +5,7 @@ import { lockAccount } from './unlockedKeys';
 import { confirmKeySessionEnded } from './keySession';
 import { shareWorkStore } from './shareWorkStore';
 import { projectAuthorityStore } from './projectAuthorityStore';
+import { invitationStore } from './invitationStore';
 import { forgetShelfNames } from '../projectShelfNames';
 import { forgetAccountShelf } from '../sealedShelfCore';
 import { forgetShareLinkNames } from './sealedShareLinkNames';
@@ -55,8 +56,23 @@ export async function eraseAccountWithKeyCleanup<
         // erasure answer is the server's word, and a false one must leave
         // the live account verifiable here. Only the user's reset in
         // Settings forgets them (`forgetEarlierAccountTrust`, #2618).
+        // Settles once the device record is gone, or could not be removed.
+        // State that a tab can still make or save while the record is there
+        // is deleted after it: the MLS state and the invited addresses.
+        let recordSettled!: () => void;
+        const afterRecord = new Promise<void>((resolve) => {
+          recordSettled = resolve;
+        });
+        const removedKeys = store.withDeviceLock(userId, async () => {
+          await store.deleteDevice(userId).finally(recordSettled);
+          const { pqKeyStore } = await import('./pqKeyStore');
+          await pqKeyStore().deleteKeys(userId);
+        });
+        removedKeys.then(recordSettled, recordSettled);
         cleanup = await Promise.allSettled([
-          mlsStores.indexedDbMlsSessionStore().deleteAccount(userId),
+          afterRecord.then(() =>
+            mlsStores.indexedDbMlsSessionStore().deleteAccount(userId)
+          ),
           shareWorkStore().deleteAccount(userId),
           projectAuthorityStore().deleteAccount(userId),
           // The erased account's device keys open nothing any more. On
@@ -71,11 +87,10 @@ export async function eraseAccountWithKeyCleanup<
           // cleanup failed or timed out may have left them with no device
           // record. Erasure waits for this deletion, and a failure rejects
           // the erasure so it can be retried.
-          store.withDeviceLock(userId, async () => {
-            await store.deleteDevice(userId);
-            const { pqKeyStore } = await import('./pqKeyStore');
-            await pqKeyStore().deleteKeys(userId);
-          })
+          removedKeys,
+          // The invited addresses only: the marks of cancelled invitations
+          // and removed members stay, as the pins above do.
+          afterRecord.then(() => invitationStore().forgetEmails(userId))
         ]);
       }
     }

@@ -47,6 +47,7 @@ import {
 import { formatBodySize, roundShownLength } from './lib/liveLabels';
 import type { ConfigurationActions } from './components/ConfigurationTable';
 import {
+  freshnessPullAuthorization,
   noteProjectMigrating,
   registerProjectFlush,
   useMigrationLockedProjects
@@ -344,6 +345,8 @@ import type {
   LiveAgentCheck,
   LiveAgentHost
 } from './lib/agent/liveAgentWorkspace';
+import { liveAgentConsentRequired } from './lib/agent/liveAgentConsentRequired';
+import { useLiveAgentProjectEpoch } from './lib/agent/useLiveAgentProjectEpoch';
 import {
   agentConnectActive,
   agentConnectState,
@@ -10974,10 +10977,21 @@ export function App() {
       ) {
         return;
       }
+      // The project can start moving to encrypted storage, or finish, while
+      // any of the requests below is out.
+      const authorized = freshnessPullAuthorization({
+        projectId: current.projectId,
+        isHalted: () => controller.isHalted,
+        isEncrypted: isEncryptedProject
+      });
       const { documentVersion } = await api.getProjectVersion(
         current.projectId
       );
-      if (!isCurrent() || typeof documentVersion !== 'number') {
+      if (
+        !isCurrent() ||
+        !authorized() ||
+        typeof documentVersion !== 'number'
+      ) {
         return;
       }
       const action = decideProjectSync({
@@ -10997,13 +11011,14 @@ export function App() {
       const refresh = await import('./lib/accountProjectRefresh').catch(
         () => null
       );
-      if (!refresh || !isCurrent()) return;
+      if (!refresh || !isCurrent() || !authorized()) return;
       const fetched = await refresh.loadAccountRefresh(() =>
         api.loadProject(current.projectId)
       );
       if (
         fetched.kind === 'repair' &&
         isCurrent() &&
+        authorized() &&
         managerRef.current?.document?.projectId === current.projectId
       ) {
         // The account moved to a version this browser cannot open: halt
@@ -11017,6 +11032,7 @@ export function App() {
       // Anything the user did while the document was in flight makes it stale.
       if (
         !isCurrent() ||
+        !authorized() ||
         !remote ||
         !live ||
         live.projectId !== current.projectId ||
@@ -11030,12 +11046,16 @@ export function App() {
         remote,
         current: () => managerRef.current?.document ?? null,
         isActive: () =>
-          isCurrent() && cloudProjectAutosaveRef.current === controller,
+          isCurrent() &&
+          authorized() &&
+          cloudProjectAutosaveRef.current === controller,
         hasPendingChanges: () => controller.hasPendingChanges,
         // Held to this tab's storage claim and fenced where the transaction
         // opens, like autosave: a write delayed (by quota relief, say) past
         // a takeover must not land on the next owner's save. Refused, the
         // pull neither hydrates nor acknowledges the account version.
+        // The pulled copy's own write also asks `isActive` there: a move to
+        // encrypted storage can start during that wait too.
         saveLocal: refresh.ownedRefreshWrite(refreshClaim, saveLocalProject),
         apply: (document) => {
           controller.adoptAccountVersion(document.projectId, document.version);
@@ -23585,10 +23605,15 @@ export function App() {
   // it. Rebuilt each render, and read through the ref at call time, so the
   // agent always acts through this render's guards.
   const openProjectIdForAgent = doc?.projectId ?? null;
-  const agentProjectEpochRef = useRef(0);
-  useEffect(() => {
-    agentProjectEpochRef.current += 1;
-  }, [openProjectIdForAgent]);
+  // The same project turning encrypted in place (or starting to, which only
+  // the migration lock says at first) is another project to a session: a
+  // call it still has running answers nothing from the new copy.
+  const agentProjectEncrypted = encryptedProjectOpen || projectMigrating;
+  const agentProjectEpochRef = useLiveAgentProjectEpoch(
+    openProjectIdForAgent,
+    encryptedProjectOpen,
+    projectMigrating
+  );
   const liveAgentHostRef = useRef<LiveAgentHost | null>(null);
   // A render holding the assistant preview's token holds its `previewDoc`
   // update too: from here `previewDoc` says whether it is still shown.
@@ -23597,6 +23622,10 @@ export function App() {
   liveAgentHostRef.current = {
     document: () => managerRef.current?.document ?? null,
     projectEpoch: () => agentProjectEpochRef.current,
+    // What this page knows now first: it changes before the next render.
+    consentRequired: (projectId) =>
+      liveAgentConsentRequired(projectId) ||
+      (agentProjectEncrypted && doc?.projectId === projectId),
     userBusy: () =>
       // A plain face or edge pick is only a selection, which get_selection
       // reads; a refusal it holds is the user's to settle.
@@ -43512,7 +43541,7 @@ export function App() {
             ? {
                 id: doc.projectId,
                 name: doc.name,
-                encrypted: encryptedProjectOpen
+                encrypted: agentProjectEncrypted
               }
             : null
         }

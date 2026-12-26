@@ -152,6 +152,21 @@ describe('device-key sign-out choice', () => {
     expect(onLogout).not.toHaveBeenCalled();
   });
 
+  it('says that saved projects stay readable when the keys are removed', async () => {
+    const store = await import('../lib/e2ee/deviceStore');
+    vi.spyOn(store, 'hasStoredDevice').mockResolvedValue(true);
+    const user = userEvent.setup();
+    renderSettings(null, { initialSection: 'account', session });
+    await user.click(screen.getByRole('button', { name: 'Sign out' }));
+    const choice = (
+      await screen.findByRole('button', { name: 'Remove device keys' })
+    ).closest('[role="alert"]')!;
+    expect(choice).toHaveTextContent(
+      /projects already saved on this device stay on it and can still be opened/i
+    );
+    expect(choice).toHaveTextContent(/doesn’t delete them/i);
+  });
+
   it('keeps a failed removal visible and retries the explicit choice before logout', async () => {
     const store = await import('../lib/e2ee/deviceStore');
     vi.spyOn(store, 'hasStoredDevice').mockResolvedValue(true);

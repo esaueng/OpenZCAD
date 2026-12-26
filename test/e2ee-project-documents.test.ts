@@ -127,6 +127,78 @@ async function apiRefusal(
   );
 }
 
+describe('a browser whose device id changed', () => {
+  // Removed and enrolled again, or replaced after losing its keys: the same
+  // browser storage, with MLS state its old device left, under a new id.
+  async function changed(heldDevice: string) {
+    const srv = server();
+    const old = device(srv, owner, 'owner_laptop');
+    const created = await createEncrypted(old);
+    const projectId = created.document.projectId;
+    const again = device(srv, owner, 'owner_desktop', {
+      mls: old.mls,
+      pins: old.pins,
+      authority: old.groups.authorityStore,
+      isCurrentDevice: async (ref) => ref.deviceId === heldDevice
+    });
+    const save = async (name: string) => {
+      const loaded = await again.store.loadProject(projectId);
+      return again.store.saveProjectDocument({
+        projectId,
+        expectedVersion: loaded.version,
+        document: edited(loaded, name)
+      });
+    };
+    return { srv, old, again, projectId, save };
+  }
+
+  it('joins again, saves, and keeps working after a reload', async () => {
+    const { srv, old, again, projectId, save } = await changed('owner_desktop');
+    await save('Saved by the new device');
+    const stored = await old.mls.loadSession(OWNER, projectId);
+    expect(stored?.deviceId).toBe('owner_desktop');
+    forgetAllProjectKeys();
+    const reloaded = reload(srv, again);
+    const loaded = await reloaded.store.loadProject(projectId);
+    expect(loaded.name).toBe('Saved by the new device');
+    await reloaded.store.saveProjectDocument({
+      projectId,
+      expectedVersion: loaded.version,
+      document: edited(loaded, 'Saved after a reload')
+    });
+    // Another device follows the same history.
+    forgetAllProjectKeys();
+    const reader = device(srv, owner, 'owner_desktop');
+    expect((await reader.store.loadProject(projectId)).name).toBe(
+      'Saved after a reload'
+    );
+  });
+
+  it('keeps the old state when the join fails, and joins on the retry', async () => {
+    const { old, again, projectId, save } = await changed('owner_desktop');
+    const before = await old.mls.loadSession(OWNER, projectId);
+    again.before = async (path) => {
+      if (path.includes('rejoin-psk')) throw new Error('Offline');
+    };
+    await expect(save('Not saved')).rejects.toThrow();
+    expect(await old.mls.loadSession(OWNER, projectId)).toEqual(before);
+    again.before = undefined;
+    await save('Saved on the retry');
+    expect((await old.mls.loadSession(OWNER, projectId))?.deviceId).toBe(
+      'owner_desktop'
+    );
+  });
+
+  it('refuses a stale tab acting as a device this browser no longer holds', async () => {
+    const { old, projectId, save } = await changed('owner_laptop');
+    const before = await old.mls.loadSession(OWNER, projectId);
+    await expect(save('Not saved')).rejects.toThrow(
+      'belongs to another device'
+    );
+    expect(await old.mls.loadSession(OWNER, projectId)).toEqual(before);
+  });
+});
+
 describe('encrypted documents', () => {
   it('creates, reloads on another device, saves there and reads it back', async () => {
     const srv = server();

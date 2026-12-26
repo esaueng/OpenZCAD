@@ -3043,8 +3043,11 @@ export function SettingsPage({
                             Removing its keys means approving it again or
                             entering your recovery key.
                             <MoreText summary="Details">
-                              It stays in your device list until another device
-                              removes it.
+                              Projects already saved on this device stay on it
+                              and can still be opened here. Removing the keys
+                              doesn’t delete them; delete a project to remove
+                              its copy. This device stays in your device list
+                              until another device removes it.
                             </MoreText>
                           </Notice>
                         ) : null}

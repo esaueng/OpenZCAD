@@ -41,7 +41,10 @@ import {
   createProjectGroupsApi,
   type ProjectGroupContext
 } from '../../apps/web/src/lib/e2ee/projectGroups';
-import { MlsProjectSessions } from '../../apps/web/src/lib/e2ee/mls/projectSessions';
+import {
+  MlsProjectSessions,
+  type CurrentDeviceCheck
+} from '../../apps/web/src/lib/e2ee/mls/projectSessions';
 import { createMlsLoader } from '../../apps/web/src/lib/e2ee/mls/loader';
 import {
   memoryMlsSessionStore,
@@ -502,6 +505,8 @@ export interface DeviceOptions {
   revocations?: ProjectGroupContext['revocations'];
   authority?: ProjectAuthorityStore;
   mls?: MlsSessionStore;
+  /** This browser's device record's word (`MlsProjectSessions`). */
+  isCurrentDevice?: CurrentDeviceCheck;
   pins?: VersionPinStore;
   cutoffs?: Map<string, VersionCutoff>;
   now?: () => number;
@@ -543,7 +548,8 @@ export function device(
   const pins = options.pins ?? memoryVersionPins();
   const sessions = new MlsProjectSessions(
     mls,
-    createMlsLoader(async () => inProcessMls())
+    createMlsLoader(async () => inProcessMls()),
+    options.isCurrentDevice
   );
   const result = {
     account,
