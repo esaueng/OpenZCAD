@@ -98,6 +98,12 @@ test(
     await expect(page.getByLabel('Expression for width')).toHaveValue('45');
     await expectBodyCount(page, 1, 30_000);
 
+    // A reload while the redo's save is in flight meets the workspace's "not
+    // yet saved" prompt, which Playwright accepts when no dialog handler is
+    // set, and the page reopened on the step before.
+    await expect(
+      page.getByRole('status', { name: 'Saved', exact: true })
+    ).toBeVisible();
     await page.reload();
     await expect(
       page.getByRole('radio', { name: 'Use Configuration 2' })
