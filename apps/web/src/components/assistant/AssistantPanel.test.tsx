@@ -2009,4 +2009,53 @@ describe('a verified recipe whose offer drops out before Enter', () => {
     ).toBeGreaterThan(0);
     expect(asked()).toBe(0);
   });
+
+  it('asks nobody for one that failed before turns were marked', async () => {
+    window.localStorage.clear();
+    const empty = createProjectDocument('Block', toUserId('user_a'));
+    saveAssistantThread(
+      empty.projectId,
+      [
+        {
+          kind: 'user',
+          id: 'old_recipe',
+          text: RECIPE,
+          attachments: [],
+          answers: [],
+          at: 1
+        },
+        {
+          kind: 'message',
+          id: 'old_refusal',
+          text: 'This verified recipe did not pass exact geometry preflight. Nothing was changed.\n\nRefused.',
+          tone: 'error',
+          at: 2
+        }
+      ],
+      2
+    );
+    render(
+      <AssistantPanel
+        document={empty}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive={false}
+        effectiveAssistant={{
+          configured: true,
+          provider: 'openai',
+          model: 'test-model',
+          reasoningEffort: 'high'
+        }}
+      />
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(
+      (await screen.findAllByText(/recipe no longer fits.*Nothing was sent/))
+        .length
+    ).toBeGreaterThan(0);
+    expect(asked()).toBe(0);
+  });
 });

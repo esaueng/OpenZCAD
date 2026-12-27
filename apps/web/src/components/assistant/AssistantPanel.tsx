@@ -472,6 +472,8 @@ interface ChosenSuggestion extends AssistantSuggestion {
   selectionKey: string;
 }
 
+const RECIPE_REFUSED =
+  'This verified recipe did not pass exact geometry preflight.';
 const LOST_RECIPE_NOTICE =
   'That verified recipe no longer fits the model or selection. Nothing was sent. Pick a recipe again, or reword it to ask the AI.';
 
@@ -1240,7 +1242,7 @@ export function AssistantPanel({
           const preview = await onPreview(proposal);
           if (!preview.ok) {
             throw new Error(
-              `This verified recipe did not pass exact geometry preflight. Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
+              `${RECIPE_REFUSED} Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
             );
           }
           const entryId = nextEntryId('reply');
@@ -1619,7 +1621,22 @@ export function AssistantPanel({
       );
       return;
     }
-    void send(ask.text, attachments, undefined, undefined, ask.recipe);
+    // A thread stored before asks carried `recipe` still says so in the
+    // refusal that followed. A typed fillet or hole reads the same there, and
+    // is an ordinary ask once it cannot run here.
+    const next = entries[entries.indexOf(ask) + 1];
+    const refusedRecipe =
+      next?.kind === 'message' &&
+      next.text.startsWith(RECIPE_REFUSED) &&
+      !parseAllEdgesFilletRequest(ask.text) &&
+      !parseSelectedFaceHoleRequest(ask.text);
+    void send(
+      ask.text,
+      attachments,
+      undefined,
+      undefined,
+      ask.recipe || refusedRecipe
+    );
   }
 
   async function clearThread() {
