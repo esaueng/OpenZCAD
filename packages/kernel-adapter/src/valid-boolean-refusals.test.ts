@@ -1013,10 +1013,9 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
         sphere()
       );
       expect(volume(wrong)).toBeCloseTo(volume(correct), 9);
-      // The kernel boxes both 5 mm past the side, over the trimmed sphere,
-      // and no point of either is there: the box check proves nothing.
+      // Both stay in the cube's box, so the box check proves nothing.
       for (const result of [correct, wrong]) {
-        expect(kernel.boundingBox(result)[3]).toBeCloseTo(25, 5);
+        expect(kernel.boundingBox(result)[3]).toBeCloseTo(20, 9);
         expect(
           cutResultBeyondTargetBox(kernel, target, result, sphere())
         ).toBeNull();
@@ -1163,8 +1162,9 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
 
     it("does not take the kernel's box of a trimmed curved face for the result's extent", () => {
       // Correct cuts whose tool pokes out through a face of a 20 mm cube.
-      // The kernel boxes each result past that face, over surface the trim
-      // took away; no point of the result is there.
+      // The kernel boxes the last two results past that face, over surface
+      // the trim took away; no point of the result is there. Until
+      // 2026.3.60 it boxed the first one to 25 as well.
       const turned = (() => {
         const c = Math.cos(0.5);
         const s = Math.sin(0.5);
@@ -1181,7 +1181,7 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
             kernel.makeSphere(5, 32),
             translation(20, 10, 10)
           ),
-          25
+          20
         ],
         [
           kernel.copyAndTransformSolid(kernel.makeCylinder(3, 40), turned),
@@ -1291,9 +1291,10 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
     it("reads the result's extent off its triangles, not off vertices no triangle uses", () => {
       // An R10 × 60 bar along x less an R6 cylinder through it at 20°: a
       // correct cut. The kernel boxes it 1.449 mm past the bar in z, over
-      // the bore's trimmed wall, so the result is meshed; and the mesh
-      // lists vertices that no triangle uses, one 1,480 mm past the bar's
-      // end. Read as a point of the result, that vertex refused the cut.
+      // the bore's trimmed wall, so the result is meshed. Until 2026.3.55
+      // that mesh listed vertices that no triangle uses, one 1,480 mm past
+      // the bar's end, and read as a point of the result it refused the cut.
+      // The kernel lists none now, so one is added here.
       const c = Math.cos((20 * Math.PI) / 180);
       const s = Math.sin((20 * Math.PI) / 180);
       const target = kernel.copyAndTransformSolid(
@@ -1314,6 +1315,18 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
       expect(kernel.validateSolid(result)).toBe(0);
       expect(kernel.boundingBox(target)[5]).toBeCloseTo(10, 6);
       expect(kernel.boundingBox(result)[5]).toBeCloseTo(11.449045, 5);
+      const tessellate = kernel.tessellateSolid.bind(kernel);
+      const strayed = vi
+        .spyOn(kernel, 'tessellateSolid')
+        .mockImplementation((solid, deflection) => {
+          const real = tessellate(solid, deflection);
+          return {
+            positions: Float64Array.of(...real.positions, 1510, 0, 0),
+            normals: Float64Array.of(...real.normals, 1, 0, 0),
+            indices: real.indices,
+            free: () => real.free()
+          } as unknown as typeof real;
+        });
       const mesh = kernel.tessellateSolid(result, 0.08);
       try {
         const used = new Set(mesh.indices);
@@ -1337,6 +1350,8 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
       expect(
         cutGainedMaterialRefusalFor(kernel, 'subtract', target, tool(), result)
       ).toBeNull();
+      expect(strayed.mock.calls.length).toBeGreaterThan(1);
+      strayed.mockRestore();
     }, 60_000);
 
     it('looks at the faces the tool crosses before the ones that only stand near it', () => {
@@ -1724,8 +1739,8 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
         ).toBeNull();
       }
       // An R50 sphere centred on the end of a 2,500 mm block, at the origin
-      // and 100 km off it: the trims are circles on the block's end and
-      // the kernel boxes the result 50 mm past it.
+      // and 100 km off it: the trims are circles on the block's end, where
+      // the kernel boxes the result.
       for (const [ox, oy, oz] of [
         [0, 0, 0],
         [100000, -100000, 25000]
@@ -1738,7 +1753,7 @@ describe('exact Subtracts of valid geometry the kernel refused as filed', () => 
           );
         const result = exactCut(kernel, target, tool());
         expect(kernel.validateSolid(result)).toBe(0);
-        expect(kernel.boundingBox(result)[3]! - ox).toBeCloseTo(2550, 6);
+        expect(kernel.boundingBox(result)[3]! - ox).toBeCloseTo(2500, 6);
         expect(
           cutResultBeyondTargetBox(kernel, target, result, tool()),
           `at x = ${ox}`

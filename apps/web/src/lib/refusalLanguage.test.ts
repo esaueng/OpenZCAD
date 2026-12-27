@@ -1144,12 +1144,43 @@ describe('a refused Shell, by the cause the adapter proved', () => {
   it('says a thinner wall will not help only where none does', () => {
     const adjacent = plainRefusal(kernelWords, typed('adjacent_openings'));
     expect(adjacent.message).toBe(SHELL_ADJACENT_OPENINGS);
-    expect(adjacent.message).toContain('A thinner wall will not help');
+    expect(adjacent.message).not.toContain('thinner');
     expect(adjacent.detail).toBe(kernelWords);
     const fillet = plainRefusal(kernelWords, typed('rounded_face_at_opening'));
     expect(fillet.message).toBe(SHELL_FILLET_AT_OPENING);
     expect(fillet.message).toContain('A thinner wall will not help');
     expect(fillet.detail).toBe(kernelWords);
+  });
+
+  it('names the wall as thick as the fillet where the adapter built it', () => {
+    const typedBuild = { ...typed('rounded_face_at_opening'), builds: 2 };
+    const sentence =
+      'This wall is thinner than a fillet or other rounded face that runs smoothly into the open face, which Shell cannot build yet. A wall of 2 builds with the same openings.';
+    expect(plainRefusal(kernelWords, typedBuild).message).toBe(sentence);
+    expect(
+      plainRefusalSentence(
+        `Feature "Shell 1": ${kernelWords}`,
+        typedBuild,
+        'mm',
+        'Shell 1'
+      )
+    ).toBe(sentence.replace('of 2 builds', 'of 2 mm builds'));
+    // In another unit it never rounds under the fillet: 2.5 mm is
+    // 0.0984251… in, and 0.098 in would be refused again.
+    const inInches = plainRefusalSentence(
+      `Feature "Shell 1": ${kernelWords}`,
+      { ...typed('rounded_face_at_opening'), builds: 2.5 },
+      { units: 'mm', displayUnits: 'inch' },
+      'Shell 1'
+    );
+    const shown = Number(/A wall of ([\d.]+) in builds/.exec(inInches)?.[1]);
+    expect(shown * 25.4).toBeGreaterThanOrEqual(2.5);
+    expect(shown * 25.4).toBeLessThan(2.51);
+    for (const builds of [0, -1, Number.NaN]) {
+      expect(plainRefusal(kernelWords, { ...typedBuild, builds }).message).toBe(
+        SHELL_FILLET_AT_OPENING
+      );
+    }
   });
 
   it('names the wall to stay under where a thinner wall builds', () => {

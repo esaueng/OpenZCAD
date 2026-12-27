@@ -1353,6 +1353,68 @@ describe('exact kernel adapter', { timeout: 30_000 }, () => {
     });
   });
 
+  it.each([
+    // The ball outside the cylinder, less an R3 bore, or with an R5 post.
+    ['an R3 bore cut through it', 'subtract', 3, 80, -9 * Math.PI * 60],
+    ['an R5 post joined to it', 'union', 5, 80, 25 * Math.PI * 20]
+  ] as const)(
+    'keeps a ball on a cylinder wall after %s',
+    async (_label, operation, radius, height, change) => {
+      // Merged into one face, the ball read as its part inside the cylinder:
+      // its box ended at the wall, and the next boolean dropped the rest.
+      let document = createProjectDocument('Ball', toUserId('user_exact'));
+      const add = (
+        primitiveKind: PrimitiveKind,
+        dimensions: Record<string, number>,
+        x: number,
+        z: number
+      ): BodyId => {
+        document = addPrimitiveFeature(document, {
+          name: primitiveKind,
+          primitiveKind,
+          dimensions
+        });
+        document = transformBody(document, {
+          name: 'Place',
+          targetBodyId: document.bodyOrder.at(-1)!,
+          translation: { x, y: 0, z },
+          rotationDeg: { x: 0, y: 0, z: 0 }
+        }).document;
+        return document.bodyOrder.at(-1)!;
+      };
+      const combine = (
+        kind: 'union' | 'subtract',
+        targetBodyIds: BodyId[]
+      ): BodyId => {
+        document = new CommandManager(document).execute(
+          commandFactories.booleanBodies({
+            name: kind,
+            operation: kind,
+            targetBodyIds
+          })
+        );
+        return document.bodyOrder.at(-1)!;
+      };
+      const wall = add('cylinder', { radius: 15, height: 60 }, 0, 0);
+      const ball = add('sphere', { radius: 7.5 }, 15, 30);
+      const joined = combine('union', [wall, ball]);
+      const tool = add('cylinder', { radius, height }, 0, 0);
+      const result = combine(operation, [joined, tool]);
+      const derived = await adapter.syncDocument(document);
+      expect(derived.warnings).toEqual([]);
+      const body = derived.bodyRepresentations[result]!;
+      expect(body.volume).toBeCloseTo(43_378.348 + change, 1);
+      expect(body.bbox.max.x).toBeCloseTo(22.5, 6);
+      const area = body
+        .topology!.faces.filter(
+          (face) => face.geometry?.surfaceType === 'sphere'
+        )
+        .reduce((sum, face) => sum + face.geometry!.area, 0);
+      // 4π·7.5² less the part inside the cylinder.
+      expect(area).toBeCloseTo(397.94, 1);
+    }
+  );
+
   it('keeps a spherical union analytic, closed, and STEP-exportable', async () => {
     // This intersection crosses the cylinder seam. Off-curve seam samples
     // used to make the spherical mesher abandon its shared boundary.

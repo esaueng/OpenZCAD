@@ -536,18 +536,27 @@ const SPLIT_SENTENCES: Readonly<Record<string, string>> = {
 
 /**
  * A refused Shell, by the cause the adapter proved on the target's B-rep
- * (`shell-refusal-cause.ts`). The kernel refuses all three with one sentence
- * about a free loop, and they part on the one thing the user can change: no
- * wall thickness opens two faces that share an edge (#2239) or closes a rim
- * a fillet runs into (#1630), while a wall that fills a round section of the
- * body builds again just below that section's radius (#2240). Where the
- * adapter only found a thinner wall that builds, the sentence says that and
- * names no cause.
+ * (`shell-refusal-cause.ts`). They part on the one thing the user can
+ * change: a wall that fills a round section of the body builds again just
+ * below that section's radius (#2240), a fillet that runs into the open face
+ * needs a wall at least as thick as its radius and never a thinner one
+ * (#1630), and faces that share an edge (#2239) are named without a word on
+ * thickness, because only half the wall was tried. Where the adapter found a
+ * thinner wall that builds, the sentence says that and names no cause.
  */
 export const SHELL_ADJACENT_OPENINGS =
-  'Shell cannot open two faces that share an edge yet. A thinner wall will not help. Open only one of them, or faces that do not touch.';
+  'Shell cannot open these faces together yet, because they share an edge. Open only one of them, or faces that do not touch.';
 export const SHELL_FILLET_AT_OPENING =
   'Shell cannot close this opening yet: a fillet or other rounded face runs smoothly into the open face, so the wall it exposes has no flat rim. A thinner wall will not help. Suppress the fillet, or open a different face.';
+/**
+ * The same, naming the wall as thick as the fillet when the adapter built
+ * it. The number is bare here too (`blendSizesWithUnit`).
+ */
+export function shellFilletAtOpening(builds?: number): string {
+  return builds !== undefined && Number.isFinite(builds) && builds > 0
+    ? `This wall is thinner than a fillet or other rounded face that runs smoothly into the open face, which Shell cannot build yet. A wall of ${Number(builds.toPrecision(9))} builds with the same openings.`
+    : SHELL_FILLET_AT_OPENING;
+}
 const SHELL_WALL_FILLS_SECTION =
   'This wall fills a round section of the body, so no opening is left through it.';
 /**
@@ -584,7 +593,7 @@ function shellSentence(typed: RefusalClassification): string | null {
     case 'adjacent_openings':
       return SHELL_ADJACENT_OPENINGS;
     case 'rounded_face_at_opening':
-      return SHELL_FILLET_AT_OPENING;
+      return shellFilletAtOpening(typed.builds);
     case 'wall_closes_round_section':
       return shellWallFillsSection(typed.limit);
     case 'thinner_wall_builds':

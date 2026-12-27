@@ -204,6 +204,7 @@ import {
   targetBodyUnavailable
 } from './adapter-refusal';
 import type { BlendRefusal } from './exact-blend-refusal';
+import { withJoinedBallFace } from './joined-ball-face';
 import { resolveTopologyReference } from './topology-lineage';
 import {
   resolveEdgeModifierEdges,
@@ -3537,24 +3538,35 @@ function buildThickenFeature(
   if (!target) {
     throw targetBodyUnavailable('Thicken source body is unavailable.');
   }
-  const [face] = resolveFeatureFaces(
-    kernel,
-    target,
-    [data.faceHash],
-    data.faceReference ? [data.faceReference] : undefined,
-    'Thicken'
-  );
   const thickness = resolveParamValue(
     data.thickness,
     scope,
     'thicken distance',
     ctx.document.units
   );
-  const solid = createRemusModelingOperations(kernel).thicken({
-    sourceSolid: target.solids[0]!,
-    face: face!,
-    thickness
-  });
+  const thicken = (sourceSolid: number, face: number) =>
+    createRemusModelingOperations(kernel).thicken({
+      sourceSolid,
+      face,
+      thickness
+    });
+  // A pick saved on a ball that was one face then thickens all of it still.
+  const joined =
+    data.faceReference || target.solids.length !== 1
+      ? null
+      : withJoinedBallFace(kernel, target.solids[0]!, data.faceHash, thicken);
+  const solid = joined
+    ? joined.value
+    : thicken(
+        target.solids[0]!,
+        resolveFeatureFaces(
+          kernel,
+          target,
+          [data.faceHash],
+          data.faceReference ? [data.faceReference] : undefined,
+          'Thicken'
+        )[0]!
+      );
   result.shapes.set(feature.bodyId, {
     solids: [solid],
     lineage: remusHashOnlyLineage(

@@ -532,10 +532,10 @@ function tracingKernel(kernel: RemusKernel, trace: ArenaTrace): RemusKernel {
 }
 
 /**
- * Three overlapping blocks and a sphere the exact engine will not take: the
- * fold gets two successful fuses in before it finds the culprit, so it
- * exercises both releases — the superseded accumulator mid-fold and the last
- * one on the way out.
+ * Three overlapping blocks and a fourth that touches them only along an edge,
+ * which no one solid can hold: the fold gets two successful fuses in before
+ * it finds the culprit, so it exercises both releases — the superseded
+ * accumulator mid-fold and the last one on the way out.
  */
 function clusterWithARefusedTail(kernel: RemusKernel): number[] {
   return [
@@ -549,8 +549,8 @@ function clusterWithARefusedTail(kernel: RemusKernel): number[] {
       translation(10, 0, 0)
     ),
     kernel.copyAndTransformSolid(
-      kernel.makeSphere(6, 24),
-      translation(20, 5, 5)
+      kernel.makeBox(10, 10, 10),
+      translation(20, 10, 0)
     )
   ];
 }

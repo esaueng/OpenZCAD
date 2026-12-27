@@ -219,8 +219,12 @@ const APPROVED_LAZY_ASSETS = [
     // 5 MiB. Two thirds of the growth since v2026.3.41 came with v2026.3.50:
     // cuts through a cone's apex (remus#2927), rounds joined at cap corners
     // (remus#2948) and exact face measurement (remus#2934, #2938, #2946).
+    // 2026-12-27: raised from 5.5 MiB to 6 MiB at the maintainer's
+    // direction. Remus 05e5bd2 (v2026.3.62) is 6,138,260 bytes. Reading more
+    // real STEP files and reporting what an import leaves out (remus#3027)
+    // is 572,028 bytes of the 862,154 since v2026.3.51.
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 5.5 * 1024 * 1024,
+    maxBytes: 6 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },

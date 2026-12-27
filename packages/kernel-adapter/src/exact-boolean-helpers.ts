@@ -28,6 +28,7 @@ import {
   unionSwallowedCurvature
 } from './boolean-result-validation';
 import { type KernelUnifyReport, validationReport } from './kernel-validation';
+import { mergingWouldLoseBall } from './ball-face-merge';
 import { AdapterRefusal } from './adapter-refusal';
 import { exactBooleanOutcome, exactFuseAll } from './exact-boolean-refusal';
 import {
@@ -250,9 +251,11 @@ export function collapseShape(kernel: RemusKernel, shape: ExactShape): number {
  * seams and make a manufactured part look assembled from separate plates.
  * Remus unifies only faces on the same underlying surface, so real part
  * boundaries, holes, blends, and sharp corners remain intact.
+ *
+ * A body whose ball the kernel would misread afterwards keeps its fragments.
  */
 export function unifyBooleanFaces(kernel: RemusKernel, solid: number): number {
-  kernel.unifyFaces(solid);
+  if (!mergingWouldLoseBall(kernel, solid)) kernel.unifyFaces(solid);
   return solid;
 }
 

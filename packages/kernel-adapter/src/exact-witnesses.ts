@@ -272,11 +272,15 @@ export function faceFingerprint(kernel: RemusKernel, face: number): number {
   return faceFingerprintAtPerimeter(kernel, face, perimeter);
 }
 
-/** Reuse the entire ADR-011 signature for a historical perimeter reading. */
+/**
+ * Reuse the entire ADR-011 signature for a historical perimeter reading, or
+ * for a boundary that is not the face's own.
+ */
 export function faceFingerprintAtPerimeter(
   kernel: RemusKernel,
   face: number,
-  perimeter: number
+  perimeter: number,
+  centroid: Vec3 | null = faceVertexCentroid(kernel, face)
 ): number {
   const surfaceType = surfaceTypeOf(kernel, face);
   let analytic = '';
@@ -312,7 +316,7 @@ export function faceFingerprintAtPerimeter(
     surfaceType,
     perimeter,
     analytic,
-    centroid: faceVertexCentroid(kernel, face)
+    centroid
   });
 }
 
