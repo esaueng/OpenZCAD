@@ -30,6 +30,7 @@ import { SHEET_INERT_ATTRIBUTE, SHEET_OVERLAY_ATTRIBUTE } from './compactSlots';
 import { SheetHeadActionHost } from './sheetHeadAction';
 import { useLiftTaps } from './liftTaps';
 import { useSheetHug } from './sheetHug';
+import { SwipeActionTaps } from './swipeActionTap';
 
 /**
  * What a press on the sheet's surface leaves to itself, not to a drag. A
@@ -280,6 +281,12 @@ export function BottomSheet({
   // the grabber, or off a row's swipe) makes no click on Linux and ChromeOS
   // (#3064). An edge swipe begun on Back takes its press over.
   const headTap = useLiftTaps<'back' | 'close'>();
+  // A tap on the grip or a card's heading moves the sheet as it lifts, and
+  // the click the browser makes of it can come once the sheet has moved: a
+  // raised card's Cancel stands where its lowered heading was, so that click
+  // threw the edit away.
+  const [gripTap] = useState(() => new SwipeActionTaps<never>());
+  useEffect(() => () => gripTap.dispose(), [gripTap]);
   const backRef = useRef<HTMLButtonElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
   // A field on the page commits as it blurs (Draw's title block). A click's
@@ -704,6 +711,7 @@ export function BottomSheet({
       dispatch({ type: 'set-detent', detent: next });
     } else if (!drag.tapIsNothing) {
       // A tap toggles between peek and half; from full it comes down.
+      if (event.pointerType !== 'mouse') gripTap.ran(event);
       dispatch({
         type: 'set-detent',
         detent: detent === 'half' ? 'peek' : 'half'
@@ -858,7 +866,9 @@ export function BottomSheet({
         return;
       }
       tapHolds.current = true;
-      document.addEventListener('click', settle, { once: true });
+      // On the window as it comes down: a swallowed click (`gripTap`, Back)
+      // stops there, and it still ends the tap.
+      window.addEventListener('click', settle, { once: true, capture: true });
       document.addEventListener('keyup', settle, { once: true });
     };
     sheet.addEventListener('focusin', onIn);
@@ -867,7 +877,7 @@ export function BottomSheet({
       cancelAnimationFrame(frame);
       sheet.removeEventListener('focusin', onIn);
       sheet.removeEventListener('focusout', onOut);
-      document.removeEventListener('click', settle);
+      window.removeEventListener('click', settle, true);
       document.removeEventListener('keyup', settle);
     };
   }, []);
