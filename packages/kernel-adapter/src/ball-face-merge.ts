@@ -11,6 +11,9 @@
  * Measured on Remus 2026.3.61 over 325 merged ball booleans, each followed by
  * three more: no merged face of up to half a ball broke one that its unmerged
  * twin built. Bodies without two ball faces are never measured.
+ *
+ * `joined-ball-face.ts` still reads the halves as one ball for the features
+ * that picked it.
  */
 import { MEASUREMENT_DEFLECTION } from './measurement-deflection';
 

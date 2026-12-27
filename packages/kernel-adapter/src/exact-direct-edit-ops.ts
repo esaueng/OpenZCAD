@@ -75,6 +75,11 @@ import {
 } from './exact-witnesses';
 import { referenceRecaptureHooks } from './reference-recapture-slot';
 import { legacyBossMatches } from './legacy-boss-contact';
+import {
+  joinedBallFaces,
+  joinedBallMatches,
+  recordsJoinedBall
+} from './joined-ball-face';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
   DIRECT_EDIT_TOLERANCE,
@@ -251,6 +256,13 @@ function resolveDirectEditFaceInSolids(
           faceWitnessOf(kernel, matches[0]!)
         );
       }
+    }
+    // Or picked on a ball whose halves are kept apart now. No one face stands
+    // for the pick, so a change of stored units refuses it by name.
+    if (matches.length === 0) {
+      matches = solids.flatMap((solid) =>
+        joinedBallMatches(kernel, solid, operation.faceHash)
+      );
     }
     if (matches.length === 0) {
       throw unresolvedReferenceError(
@@ -2351,6 +2363,58 @@ function applyImportedHoleEdit(
 }
 
 /**
+ * The faces a removal's recorded pick deletes, after re-checking the pick on
+ * the rebuilt body: same surface class, same area and same vertex centroid.
+ * A ball kept in parts goes as a whole, since no part of it can be healed
+ * over while the rest stands, and a hash-only pick may have recorded it as
+ * the single face it used to be (`joined-ball-face.ts`).
+ */
+function recordedRemovedFaces(
+  kernel: RemusKernel,
+  solid: number,
+  face: number,
+  geometry: FaceGeometry | undefined,
+  snapshot: Pick<
+    RemovedFaceSnapshot,
+    'faceReference' | 'sourceSurfaceType' | 'sourceArea' | 'sourceCenter'
+  >,
+  subject: 'Selected face' | 'A selected face'
+): number[] {
+  if (geometry?.surfaceType !== snapshot.sourceSurfaceType) {
+    throw new Error(`${subject} no longer matches its recorded surface.`);
+  }
+  // Face area comes from Remus's bounded-deflection integration rather
+  // than an exact surface integral, so it is compared at the same relative
+  // tolerance the planar offset uses. The centre is a vertex centroid and
+  // is exact, so it keeps the direct-edit tolerance.
+  const tolerance = {
+    area: Math.max(snapshot.sourceArea * 1e-5, 1e-9),
+    center: Math.max(
+      DIRECT_EDIT_TOLERANCE,
+      Math.sqrt(Math.max(snapshot.sourceArea, 1)) * 1e-6
+    )
+  };
+  const faces = joinedBallFaces(kernel, solid, face);
+  const asPicked =
+    Math.abs(geometry.area - snapshot.sourceArea) <= tolerance.area &&
+    length(subtract(geometry.center, snapshot.sourceCenter)) <=
+      tolerance.center;
+  if (
+    !asPicked &&
+    (snapshot.faceReference ||
+      !recordsJoinedBall(
+        kernel,
+        faces,
+        { area: snapshot.sourceArea, center: snapshot.sourceCenter },
+        tolerance
+      ))
+  ) {
+    throw new Error(`${subject} no longer matches its recorded geometry.`);
+  }
+  return faces;
+}
+
+/**
  * Remove the feature the selected face belongs to.
  *
  * A through-hole is closed by fusing a plug of its own radius, exactly as
@@ -2370,24 +2434,14 @@ export function removeFaceFeature(
   geometry: FaceGeometry | undefined,
   operation: Extract<DirectEditOperation, { kind: 'remove-face-feature' }>
 ): number {
-  if (geometry?.surfaceType !== operation.sourceSurfaceType) {
-    throw new Error('Selected face no longer matches its recorded surface.');
-  }
-  // Face area comes from Remus's bounded-deflection integration rather
-  // than an exact surface integral, so it is compared at the same relative
-  // tolerance the planar offset uses. The centre is a vertex centroid and
-  // is exact, so it keeps the direct-edit tolerance.
-  const areaTolerance = Math.max(operation.sourceArea * 1e-5, 1e-9);
-  const centerTolerance = Math.max(
-    DIRECT_EDIT_TOLERANCE,
-    Math.sqrt(Math.max(operation.sourceArea, 1)) * 1e-6
+  const removed = recordedRemovedFaces(
+    kernel,
+    solid,
+    face,
+    geometry,
+    operation,
+    'Selected face'
   );
-  if (
-    Math.abs(geometry.area - operation.sourceArea) > areaTolerance ||
-    length(subtract(geometry.center, operation.sourceCenter)) > centerTolerance
-  ) {
-    throw new Error('Selected face no longer matches its recorded geometry.');
-  }
 
   const isThroughHole =
     classifyThroughHoleFace(kernel, solid, face, geometry).status ===
@@ -2407,17 +2461,14 @@ export function removeFaceFeature(
     );
   }
 
-  const keptFaces = Array.from(kernel.getSolidFaces(solid)).filter(
-    (handle) => handle !== face
-  );
-  if (keptFaces.length < 4) {
+  if (kernel.getSolidFaces(solid).length - removed.length < 4) {
     throw new Error(
       'Removing the selected face would leave too few faces to bound a solid.'
     );
   }
   let output: number;
   try {
-    output = kernel.defeature(solid, Uint32Array.from([face]));
+    output = kernel.defeature(solid, Uint32Array.from(removed));
   } catch (error) {
     throw new Error(
       `Removing the selected face failed: ${
@@ -2434,34 +2485,6 @@ export function removeFaceFeature(
     'Removing the selected face did not produce a valid solid.'
   );
   return output;
-}
-
-/**
- * The face a removal recorded, re-checked on the rebuilt body: same surface
- * class, same area and the same vertex centroid, at the tolerances
- * `removeFaceFeature` uses.
- */
-function requireRecordedRemovedFace(
-  geometry: FaceGeometry | undefined,
-  snapshot: Pick<
-    RemovedFaceSnapshot,
-    'sourceSurfaceType' | 'sourceArea' | 'sourceCenter'
-  >
-): void {
-  if (!geometry || geometry.surfaceType !== snapshot.sourceSurfaceType) {
-    throw new Error('A selected face no longer matches its recorded surface.');
-  }
-  const areaTolerance = Math.max(snapshot.sourceArea * 1e-5, 1e-9);
-  const centerTolerance = Math.max(
-    DIRECT_EDIT_TOLERANCE,
-    Math.sqrt(Math.max(snapshot.sourceArea, 1)) * 1e-6
-  );
-  if (
-    Math.abs(geometry.area - snapshot.sourceArea) > areaTolerance ||
-    length(subtract(geometry.center, snapshot.sourceCenter)) > centerTolerance
-  ) {
-    throw new Error('A selected face no longer matches its recorded geometry.');
-  }
 }
 
 /**
@@ -2484,8 +2507,20 @@ function removeFaces(
   face: number,
   operation: Extract<DirectEditOperation, { kind: 'remove-faces' }>
 ): number {
-  requireRecordedRemovedFace(measureFaceGeometry(kernel, face), operation);
-  const handles = [face];
+  const recorded = (
+    handle: number,
+    snapshot: Omit<RemovedFaceSnapshot, 'faceHash'>
+  ) =>
+    recordedRemovedFaces(
+      kernel,
+      solid,
+      handle,
+      measureFaceGeometry(kernel, handle),
+      snapshot,
+      'A selected face'
+    );
+  const picked = [face];
+  const removed = new Set(recorded(face, operation));
   for (const snapshot of operation.additionalFaces) {
     const { face: handle } = resolveDirectEditFace(
       kernel,
@@ -2493,12 +2528,13 @@ function removeFaces(
       solid,
       snapshot
     );
-    requireRecordedRemovedFace(measureFaceGeometry(kernel, handle), snapshot);
-    handles.push(handle);
+    for (const other of recorded(handle, snapshot)) removed.add(other);
+    picked.push(handle);
   }
-  if (new Set(handles).size !== handles.length) {
+  if (new Set(picked).size !== picked.length) {
     throw new Error('Two of the selected faces resolve to the same face.');
   }
+  const handles = [...removed];
   const facesBefore = kernel.getSolidFaces(solid).length;
   if (facesBefore - handles.length < 4) {
     throw new Error(
@@ -2532,7 +2568,7 @@ function removeFaces(
           ? error.message
           : 'the kernel rejected the defeature';
       throw new Error(
-        `Removing the ${handles.length} selected faces failed: ${detail}. To close an opening, select every face around it.`,
+        `Removing the ${picked.length} selected faces failed: ${detail}. To close an opening, select every face around it.`,
         { cause: error }
       );
     }

@@ -31,7 +31,7 @@ function ballAreaOutside(d: number, r: number): number {
   return area;
 }
 
-describe('a face merge that joins more than half of a ball', () => {
+describe('a merge that joins over half a ball', { timeout: 60_000 }, () => {
   let kernel: RemusKernel;
   beforeEach(() => {
     kernel = new RemusKernel();

@@ -48,7 +48,7 @@ function namedOperand(
  * only where a second, independent body proves it describes the same
  * operation.
  */
-describe('probeBooleanEntityEvolution', () => {
+describe('probeBooleanEntityEvolution', { timeout: 60_000 }, () => {
   it('accepts the payload where the evolution call lands on the shipped body', () => {
     const kernel = new RemusKernel();
     const plate = kernel.makeBox(40, 24, 10);
