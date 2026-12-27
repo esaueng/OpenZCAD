@@ -11,6 +11,7 @@ import {
   convertDocumentUnits,
   createProjectDocument,
   directEditBody,
+  importStepBody,
   thickenFace,
   transformBody
 } from '@openzcad/document-core';
@@ -31,7 +32,11 @@ import {
   joinedBallMatches,
   withJoinedBallFace
 } from './joined-ball-face';
-import { RemusKernel } from './remus-runtime';
+import {
+  RemusKernel,
+  loadRemusTranslators,
+  remusTranslators
+} from './remus-runtime';
 import { computeConversionReferenceMap } from './units-reference-recapture';
 
 const R = 7.5;
@@ -44,6 +49,8 @@ interface Saved {
   operation: 'subtract' | 'union';
   /** The ball's centre; the block spans 0 to 40 on every axis. */
   ball: Vector3;
+  /** The block's length along x, where it is not 40. */
+  width?: number;
   hash: number;
   center: Vector3;
   volume: number;
@@ -66,11 +73,16 @@ const KNOB: Saved = {
 describe('a ball kept in two halves', { timeout: 60_000 }, () => {
   let adapter: ExactKernelAdapter;
   beforeAll(async () => {
+    await loadRemusTranslators();
     adapter = await createExactKernelAdapter();
   });
   afterAll(() => adapter.dispose());
 
-  function part({ operation, ball }: Saved): {
+  function part({
+    operation,
+    ball,
+    width = 40
+  }: Omit<Saved, 'hash' | 'center' | 'volume'>): {
     document: ProjectDocument;
     bodyId: BodyId;
   } {
@@ -95,7 +107,7 @@ describe('a ball kept in two halves', { timeout: 60_000 }, () => {
     };
     const block = add(
       'box',
-      { width: 40, depth: 40, height: 40 },
+      { width, depth: 40, height: 40 },
       { x: 0, y: 0, z: 0 }
     );
     const tool = add('sphere', { radius: R }, ball);
@@ -220,6 +232,125 @@ describe('a ball kept in two halves', { timeout: 60_000 }, () => {
     expect(body.volume).toBeCloseTo(share * (R ** 3 - (R - 1) ** 3), 3);
   });
 
+  it('thickens a face the body still has before a ball of the same hash', async () => {
+    // Hashes are 32 bits: on this block the plane x = 45.8133 has the hash the
+    // joined pocket would have.
+    const model = part({
+      operation: 'subtract',
+      ball: { x: 2, y: 14.16, z: 17 },
+      width: 45.8133
+    });
+    const { body } = await bodyOf(model.document, model.bodyId);
+    const [plane, ...rest] = body.topology!.faces.filter(
+      (face) => face.hash === 1284090638
+    );
+    expect(rest).toEqual([]);
+    expect(plane!.geometry!.surfaceType).toBe('plane');
+    const next = thickenFace(model.document, {
+      name: 'Thicken',
+      targetBodyId: model.bodyId,
+      faceHash: plane!.hash,
+      thickness: 1
+    });
+    const thickened = await bodyOf(next.document, next.bodyId);
+    expect(thickened.warnings).toEqual([]);
+    expect(thickened.body.volume).toBeCloseTo(1600, 6);
+  });
+
+  it('refuses the area of a larger ball face on a smaller one', async () => {
+    // The ball moved out of the block since the pick, so less than half of it
+    // is left. The rim, and with it the hash and the centre, stays the same.
+    const model = part({
+      operation: 'subtract',
+      ball: { x: -2, y: 20, z: 20 }
+    });
+    const { body } = await bodyOf(model.document, model.bodyId);
+    const [face, ...rest] = ballFaces(body.topology!.faces);
+    expect(rest).toEqual([]);
+    expect(face!.hash).toBe(POCKET.hash);
+    expect(face!.geometry!.area).toBeCloseTo(SHORT_CAP, 6);
+    const stale = await edited(
+      model,
+      removal(POCKET.hash, LONG_CAP, POCKET.center)
+    );
+    expect(stale.warnings).toEqual([
+      expect.stringMatching(/recorded geometry/)
+    ]);
+    expect(stale.body.volume).toBeCloseTo(body.volume, 6);
+    const current = await edited(
+      model,
+      removal(POCKET.hash, SHORT_CAP, POCKET.center)
+    );
+    expect(current.warnings).toEqual([]);
+    expect(current.body.volume).toBeCloseTo(64_000, 6);
+  });
+
+  describe('imported as one face', () => {
+    function imported(x: number): ReturnType<typeof part> {
+      const kernel = new RemusKernel();
+      try {
+        const tool = kernel.makeSphere(R, 32);
+        kernel.transformSolid(
+          tool,
+          Float64Array.of(1, 0, 0, x, 0, 1, 0, 20, 0, 0, 1, 20, 0, 0, 0, 1)
+        );
+        const solid = kernel.cut(kernel.makeBox(40, 40, 40), tool);
+        kernel.unifyFaces(solid);
+        const step = remusTranslators().exportStep(
+          kernel.serializeSolids(Uint32Array.of(solid))
+        );
+        const { document, bodyId } = importStepBody(
+          createProjectDocument('Ball', toUserId('user_ball')),
+          {
+            name: 'Pocket',
+            artifactId: 'artifact_local_pocket',
+            sourceName: 'pocket.step',
+            stepText: new TextDecoder().decode(step)
+          }
+        );
+        return { document, bodyId };
+      } finally {
+        kernel.free();
+      }
+    }
+
+    it('is removed by the area either kernel recorded', async () => {
+      const model = imported(2);
+      const { body } = await bodyOf(model.document, model.bodyId);
+      const [face, ...rest] = ballFaces(body.topology!.faces);
+      expect(rest).toEqual([]);
+      expect(face!.geometry!.area).toBeCloseTo(LONG_CAP, 3);
+      const named = picked(face!);
+      expect(named.faceReference).toBeDefined();
+      const { faceReference: _name, ...hashOnly } = named;
+      for (const pick of [named, hashOnly])
+        for (const sourceArea of [SHORT_CAP, LONG_CAP]) {
+          const result = await edited(model, { ...pick, sourceArea });
+          expect(result.warnings).toEqual([]);
+          expect(result.body.volume).toBeCloseTo(64_000, 6);
+        }
+      const stale = await edited(model, { ...named, sourceArea: 300 });
+      expect(stale.warnings).toEqual([
+        expect.stringMatching(/recorded geometry/)
+      ]);
+    });
+
+    it('is not removed by the rest of its ball where it is the smaller part', async () => {
+      const model = imported(-2);
+      const { body } = await bodyOf(model.document, model.bodyId);
+      const face = ballFaces(body.topology!.faces)[0]!;
+      expect(face.geometry!.area).toBeCloseTo(SHORT_CAP, 3);
+      const stale = await edited(model, {
+        ...picked(face),
+        sourceArea: LONG_CAP
+      });
+      expect(stale.warnings).toEqual([
+        expect.stringMatching(/recorded geometry/)
+      ]);
+      expect(stale.body.volume).toBeCloseTo(body.volume, 6);
+    });
+  });
+
   it('refuses a change of stored units by the name of the old pick', async () => {
     const { document, bodyId } = part(POCKET);
     const next = directEditBody(document, {
@@ -310,6 +441,25 @@ describe('the joined face of a ball', { timeout: 60_000 }, () => {
       (face) => kernel.getSurfaceType(face) === 'plane'
     )!;
     expect(joinedBallFaces(kernel, solid, plane)).toEqual([plane]);
+  });
+
+  it('keeps two balls that run into each other apart', () => {
+    const solid = kernel.fuse(ball(R, 0, 0, 0), ball(6, 8, 0, 0));
+    const radiusOf = (face: number) =>
+      (JSON.parse(kernel.getAnalyticSurfaceParams(face)) as { radius: number })
+        .radius;
+    const [large, small] = [R, 6].map((radius) =>
+      spheres(solid).filter((face) => radiusOf(face) === radius)
+    ) as [number[], number[]];
+    const edges = (faces: number[]) =>
+      faces.flatMap((face) => Array.from(kernel.getFaceEdges(face)));
+    const shared = new Set(edges(large));
+    expect(edges(small).some((edge) => shared.has(edge))).toBe(true);
+    for (const faces of [large, small]) {
+      expect(faces.length).toBeGreaterThan(1);
+      for (const face of faces)
+        expect(joinedBallFaces(kernel, solid, face)).toEqual(faces);
+    }
   });
 
   it('is read on a copy that is retired, whether or not reading works', () => {

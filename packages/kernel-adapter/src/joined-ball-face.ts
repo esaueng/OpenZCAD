@@ -4,13 +4,18 @@
  *
  * Remus up to 2026.3.51 was let merge every ball, so a saved pick can hold
  * the joined face's hash. It can also hold the area of the rest of that ball:
- * where the joined face was more than half of it, that kernel measured the
- * far side of the rim.
+ * of a face that covers more than half of one, that kernel measured the far
+ * side of the rim. An imported ball that is one face was measured so too.
  */
 import type { Vector3 } from '@openzcad/shared';
 import type { RemusKernel } from './remus-runtime';
+import { faceVertexCentroid } from './exact-brep';
 import { surfaceTypeOf } from './exact-sync-memo';
-import { faceFingerprint, faceFingerprintAtPerimeter } from './exact-witnesses';
+import {
+  faceFingerprint,
+  faceFingerprintAtPerimeter,
+  legacyFaceFingerprint
+} from './exact-witnesses';
 import { MEASUREMENT_DEFLECTION } from './measurement-deflection';
 
 /** Two faces of one ball carry the same numbers; this only absorbs rounding. */
@@ -36,39 +41,43 @@ function sameBall(left: Ball, right: Ball): boolean {
   );
 }
 
-/** Every ball face of `solid`, in the solid's own order, with its ball. */
-function ballsOf(kernel: RemusKernel, solid: number): Map<number, Ball> {
-  return new Map(
-    Array.from(kernel.getSolidFaces(solid))
-      .filter((face) => surfaceTypeOf(kernel, face) === 'sphere')
-      .map((face) => [face, ballOf(kernel, face)])
-  );
-}
-
-/** `face` and the faces of its ball it reaches edge to edge. */
-function joinedOn(
-  kernel: RemusKernel,
-  balls: ReadonlyMap<number, Ball>,
-  face: number
-): number[] {
-  const ball = balls.get(face)!;
-  const others = [...balls].flatMap(([other, candidate]) =>
-    other !== face && sameBall(ball, candidate) ? [other] : []
-  );
-  const joined = new Set([face]);
-  const edges = new Set(kernel.getFaceEdges(face));
-  for (let grew = others.length > 0; grew;) {
-    grew = false;
-    for (const other of others) {
-      if (joined.has(other)) continue;
-      const own = Array.from(kernel.getFaceEdges(other));
-      if (!own.some((edge) => edges.has(edge))) continue;
-      joined.add(other);
-      for (const edge of own) edges.add(edge);
-      grew = true;
+/**
+ * The ball faces of `solid`, grouped into the faces of one ball that reach
+ * each other edge to edge. Groups and faces keep the solid's own face order.
+ */
+function ballGroups(kernel: RemusKernel, solid: number): number[][] {
+  const balls = new Map<number, { ball: Ball; edges: number[]; at: number }>();
+  const users = new Map<number, number[]>();
+  for (const face of kernel.getSolidFaces(solid)) {
+    if (surfaceTypeOf(kernel, face) !== 'sphere') continue;
+    const edges = Array.from(kernel.getFaceEdges(face));
+    balls.set(face, { ball: ballOf(kernel, face), edges, at: balls.size });
+    for (const edge of edges) {
+      const faces = users.get(edge);
+      if (faces) faces.push(face);
+      else users.set(edge, [face]);
     }
   }
-  return [...balls.keys()].filter((other) => joined.has(other));
+  const grouped = new Set<number>();
+  const groups: number[][] = [];
+  for (const [first, { ball }] of balls) {
+    if (grouped.has(first)) continue;
+    grouped.add(first);
+    const group = [first];
+    // `group` grows while it is read, until no face of the ball is left.
+    for (const face of group)
+      for (const edge of balls.get(face)!.edges)
+        for (const other of users.get(edge)!) {
+          if (grouped.has(other)) continue;
+          if (!sameBall(ball, balls.get(other)!.ball)) continue;
+          grouped.add(other);
+          group.push(other);
+        }
+    groups.push(
+      group.sort((left, right) => balls.get(left)!.at - balls.get(right)!.at)
+    );
+  }
+  return groups;
 }
 
 /**
@@ -80,9 +89,11 @@ export function joinedBallFaces(
   solid: number,
   face: number
 ): number[] {
-  return surfaceTypeOf(kernel, face) === 'sphere'
-    ? joinedOn(kernel, ballsOf(kernel, solid), face)
-    : [face];
+  const group =
+    surfaceTypeOf(kernel, face) === 'sphere'
+      ? ballGroups(kernel, solid).find((faces) => faces.includes(face))
+      : undefined;
+  return group ?? [face];
 }
 
 /** The rim of the joined face: its length, and the mean of its vertices. */
@@ -122,35 +133,36 @@ export function joinedBallMatches(
   solid: number,
   hash: number
 ): number[] {
-  const balls = ballsOf(kernel, solid);
-  const seen = new Set<number>();
-  const matches: number[] = [];
-  for (const face of balls.keys()) {
-    if (seen.has(face)) continue;
-    const faces = joinedOn(kernel, balls, face);
-    for (const other of faces) seen.add(other);
-    if (faces.length < 2) continue;
+  return ballGroups(kernel, solid).flatMap((faces) => {
+    if (faces.length < 2) return [];
     const { perimeter, centroid } = joinedRim(kernel, faces);
-    if (faceFingerprintAtPerimeter(kernel, face, perimeter, centroid) === hash)
-      matches.push(face);
-  }
-  return matches;
+    return faceFingerprintAtPerimeter(
+      kernel,
+      faces[0]!,
+      perimeter,
+      centroid
+    ) === hash
+      ? [faces[0]!]
+      : [];
+  });
 }
 
 /**
- * Whether a hash-only pick recorded the ball face `faces` make together: its
- * area, or the rest of the ball as the older kernel measured it, and the mean
- * of its vertices.
+ * Whether a saved pick recorded the ball face `faces` make together: the mean
+ * of its vertices, and its area. Of a face that covers more than half of its
+ * ball, Remus up to 2026.3.51 recorded the area of the rest of the ball.
  */
-export function recordsJoinedBall(
+export function recordsBallFace(
   kernel: RemusKernel,
   faces: readonly number[],
   recorded: { area: number; center: Vector3 },
   tolerance: { area: number; center: number }
 ): boolean {
   if (surfaceTypeOf(kernel, faces[0]!) !== 'sphere') return false;
-  const { radius } = ballOf(kernel, faces[0]!);
-  const { centroid } = joinedRim(kernel, faces);
+  const centroid =
+    faces.length === 1
+      ? faceVertexCentroid(kernel, faces[0]!)
+      : joinedRim(kernel, faces).centroid;
   if (!centroid) return false;
   const offset = Math.hypot(
     centroid.x - recorded.center.x,
@@ -162,10 +174,10 @@ export function recordsJoinedBall(
     (total, face) => total + kernel.faceArea(face, MEASUREMENT_DEFLECTION),
     0
   );
-  const rest = 4 * Math.PI * radius ** 2 - area;
-  return [area, rest].some(
-    (value) => Math.abs(value - recorded.area) <= tolerance.area
-  );
+  const rest = 4 * Math.PI * ballOf(kernel, faces[0]!).radius ** 2 - area;
+  const records = (value: number) =>
+    Math.abs(value - recorded.area) <= tolerance.area;
+  return records(area) || (area > rest && records(rest));
 }
 
 const IDENTITY_MATRIX = new Float64Array([
@@ -174,7 +186,8 @@ const IDENTITY_MATRIX = new Float64Array([
 
 /**
  * The joined face itself, on a merged copy of `solid` that `use` may read and
- * that is retired after it. Null when no ball kept in parts has that hash.
+ * that is retired after it. Null when no ball kept in parts has that hash, or
+ * a face `solid` still has does: the pick is that face then.
  */
 export function withJoinedBallFace<T>(
   kernel: RemusKernel,
@@ -183,6 +196,12 @@ export function withJoinedBallFace<T>(
   use: (copy: number, face: number) => T
 ): { value: T } | null {
   if (joinedBallMatches(kernel, solid, hash).length !== 1) return null;
+  const taken = Array.from(kernel.getSolidFaces(solid)).some(
+    (face) =>
+      faceFingerprint(kernel, face) === hash ||
+      legacyFaceFingerprint(kernel, face) === hash
+  );
+  if (taken) return null;
   const copy = kernel.copyAndTransformSolid(solid, IDENTITY_MATRIX);
   try {
     kernel.unifyFaces(copy);

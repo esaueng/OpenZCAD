@@ -78,7 +78,7 @@ import { legacyBossMatches } from './legacy-boss-contact';
 import {
   joinedBallFaces,
   joinedBallMatches,
-  recordsJoinedBall
+  recordsBallFace
 } from './joined-ball-face';
 import { surfaceTypeOf } from './exact-sync-memo';
 import {
@@ -2401,13 +2401,13 @@ function recordedRemovedFaces(
       tolerance.center;
   if (
     !asPicked &&
-    (snapshot.faceReference ||
-      !recordsJoinedBall(
-        kernel,
-        faces,
-        { area: snapshot.sourceArea, center: snapshot.sourceCenter },
-        tolerance
-      ))
+    !recordsBallFace(
+      kernel,
+      // A name is one face's own, so a named pick never recorded the others.
+      snapshot.faceReference ? [face] : faces,
+      { area: snapshot.sourceArea, center: snapshot.sourceCenter },
+      tolerance
+    )
   ) {
     throw new Error(`${subject} no longer matches its recorded geometry.`);
   }
