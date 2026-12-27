@@ -2095,6 +2095,31 @@ export function extrudeBar(page: Page) {
 }
 
 /**
+ * Scrolls a History row into view and waits for it to stand still. Reaching
+ * the last step takes the panel's Latest footer away, and the list then
+ * moves about 25px: a click that did its own scrolling pressed the row and
+ * lifted over the one above.
+ */
+async function settledHistoryRow(row: Locator) {
+  await row.scrollIntoViewIfNeeded();
+  await row.evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        let top = element.getBoundingClientRect().top;
+        let still = 0;
+        const frame = () => {
+          const now = element.getBoundingClientRect().top;
+          still = now === top ? still + 1 : 0;
+          top = now;
+          if (still >= 10) resolve();
+          else requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      })
+  );
+}
+
+/**
  * Re-arms the in-place Extrude on a stored extrude from its History row
  * (U09) and returns its bar, titled for the feature ("Edit Extrude").
  */
@@ -2103,6 +2128,7 @@ export async function editExtrudeFromHistory(
   row: Locator,
   name: string | RegExp = /.+/
 ) {
+  await settledHistoryRow(row);
   await row.click();
   const bar = page.getByRole('group', {
     name:

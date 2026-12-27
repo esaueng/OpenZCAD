@@ -10,21 +10,27 @@ import {
   switchFaceOffsetToTotal
 } from './openzcad-fixtures';
 
+type Bounds = { min: number[]; max: number[] };
+
+/**
+ * The drawn gear's bounds, or null while the viewer is not up: it answers
+ * at once or, just after a reload, not at all, and waiting for that answer
+ * hung the whole poll.
+ */
 const rendered = (canvas: Locator) =>
-  canvas.evaluate(
-    (element) =>
-      new Promise<{ min: number[]; max: number[] }>((resolve) => {
-        element.dispatchEvent(
-          new CustomEvent('openzcad:e2e-render-policy', {
-            detail: {
-              resolve: (state: {
-                bodyFaces: { worldBounds: { min: number[]; max: number[] } }[];
-              }) => resolve(state.bodyFaces[0]!.worldBounds)
-            }
-          })
-        );
+  canvas.evaluate((element): Bounds | null => {
+    let bounds: Bounds | null = null;
+    element.dispatchEvent(
+      new CustomEvent('openzcad:e2e-render-policy', {
+        detail: {
+          resolve: (state: { bodyFaces: { worldBounds: Bounds }[] }) => {
+            bounds = state.bodyFaces[0]?.worldBounds ?? null;
+          }
+        }
       })
-  );
+    );
+    return bounds;
+  });
 
 /** The saved gear's face width: the mesh can show a value still being checked. */
 const storedWidth = (page: Page) =>
@@ -84,9 +90,11 @@ async function expectWidth(page: Page, canvas: Locator, width: number) {
   });
   await expect.poll(() => storedWidth(page), { timeout: 30_000 }).toBe(width);
   await expect
-    .poll(async () => (await rendered(canvas)).max[2]!, { timeout: 30_000 })
+    .poll(async () => (await rendered(canvas))?.max[2] ?? NaN, {
+      timeout: 30_000
+    })
     .toBeCloseTo(width, 2);
-  expect((await rendered(canvas)).min[2]).toBeCloseTo(0, 2);
+  expect((await rendered(canvas))?.min[2]).toBeCloseTo(0, 2);
   await expect(page.getByRole('contentinfo')).toContainText('warnings0');
 }
 

@@ -4,6 +4,8 @@
  * the page's real MLS client: the lazily loaded Worker and WASM under the
  * shipped CSP, the IndexedDB session store and the Web Lock.
  */
+import { exportPublicKey, generateEncryptionKeyPair } from '@openzcad/crypto';
+import { deviceKeyStore } from '../keychainDeviceKeys';
 import { mlsProjectSessions, type MlsProjectRef } from './projectSessions';
 import { indexedDbMlsSessionStore } from './sessionStore';
 import { device, testAccount } from './testFixtures';
@@ -23,8 +25,22 @@ const hex = (bytes: Uint8Array) =>
 /** Create the project's group with a freshly certified device; its key in hex. */
 export async function createGroup(projectId: string): Promise<string> {
   const account = await testAccount(USER, [DEVICE]);
+  const certified = device(account, DEVICE);
+  // Sessions open only for the device this browser holds.
+  const unlock = await generateEncryptionKeyPair();
+  await deviceKeyStore().saveDevice({
+    userId: USER,
+    deviceId: DEVICE,
+    label: DEVICE,
+    signing: certified.signing,
+    unlock,
+    signingPublicKey: await exportPublicKey(certified.signing.publicKey),
+    unlockPublicKey: await exportPublicKey(unlock.publicKey),
+    createdAt: Date.now(),
+    approval: null
+  });
   const sessions = mlsProjectSessions();
-  await sessions.createGroup(ref(projectId), device(account, DEVICE), {
+  await sessions.createGroup(ref(projectId), certified, {
     lists: [account.list],
     certifications: []
   });

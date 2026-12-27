@@ -78,9 +78,16 @@ async function dragRow(page: Page, source: Locator, target: () => Locator) {
     steps: 4
   });
   // The drop target can be one that appears only once the drag starts.
-  await target().scrollIntoViewIfNeeded();
-  const to = await target().boundingBox();
-  await page.mouse.move(to!.x + 20, to!.y + to!.height / 2, { steps: 8 });
+  // The browser scrolls the list by itself while a drag is near its edge, so
+  // a row can leave the spot it was measured at: follow it until it says it
+  // would take the drop.
+  await expect(async () => {
+    await target().scrollIntoViewIfNeeded();
+    const to = await target().boundingBox();
+    await page.mouse.move(to!.x + 20, to!.y + to!.height / 2, { steps: 8 });
+    await expect(target()).toHaveClass(/drop-target/, { timeout: 500 });
+    expect(await target().boundingBox()).toEqual(to);
+  }).toPass({ timeout: 30_000 });
   await page.mouse.up();
 }
 
