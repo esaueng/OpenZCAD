@@ -1176,8 +1176,15 @@ export function AssistantPanel({
       text: string,
       attachments: AssistantAttachmentPreview[],
       answers?: ReturnType<typeof collectedAnswers>,
-      answeredEntryId?: string
+      answeredEntryId?: string,
+      askedAsRecipe = false
     ) => {
+      const recipe =
+        attachments.length === 0 &&
+        !answers &&
+        (askedAsRecipe ||
+          findDirectSuggestion(text) !== undefined ||
+          isLostRecipe(text));
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -1201,7 +1208,8 @@ export function AssistantPanel({
         at: Date.now(),
         attachments,
         ...(answers ? { answers } : {}),
-        ...(answeredEntryId ? { answeredEntryId } : {})
+        ...(answeredEntryId ? { answeredEntryId } : {}),
+        ...(recipe ? { recipe } : {})
       });
       setAnnouncement('The assistant is thinking.');
 
@@ -1250,9 +1258,7 @@ export function AssistantPanel({
           setAnnouncement('Proposal ready to review.');
           return;
         }
-        if (attachments.length === 0 && !answers && isLostRecipe(text)) {
-          throw new Error(LOST_RECIPE_NOTICE);
-        }
+        if (recipe) throw new Error(LOST_RECIPE_NOTICE);
         // An encrypted project sends only with this account's verified
         // consent for it (ADR-024 Phase 6); a plaintext one has no gate.
         const consented = await ensureConsent(controller.signal);
@@ -1613,7 +1619,7 @@ export function AssistantPanel({
       );
       return;
     }
-    void send(ask.text, attachments);
+    void send(ask.text, attachments, undefined, undefined, ask.recipe);
   }
 
   async function clearThread() {

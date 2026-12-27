@@ -1959,4 +1959,54 @@ describe('a verified recipe whose offer drops out before Enter', () => {
     ).toEqual([]);
     expect(asked()).toBe(0);
   });
+
+  it('asks nobody when it is tried again after a reload without its offer', async () => {
+    window.localStorage.clear();
+    const document = allEdgeDocument();
+    const props: ComponentProps<typeof AssistantPanel> = {
+      document,
+      selection: { bodyIds: [], featureIds: [], topologies: [] },
+      onApply: vi.fn().mockResolvedValue(true),
+      onPreview: vi.fn(async (shown) =>
+        shown
+          ? { ok: false as const, reason: 'Refused.' }
+          : { ok: true as const }
+      ),
+      onDraft: vi.fn(),
+      collapsed: false,
+      onCollapsedChange: vi.fn(),
+      confirmDestructive: false,
+      effectiveAssistant: {
+        configured: true,
+        provider: 'openai',
+        model: 'test-model',
+        reasoningEffort: 'high'
+      }
+    };
+    const first = render(<AssistantPanel {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Auto-param/ }));
+    await act(async () => {
+      first.rerender(
+        <AssistantPanel {...props} request={{ id: 1, text: RECIPE }} />
+      );
+    });
+    await screen.findAllByText(/did not pass exact geometry preflight/);
+    first.unmount();
+
+    // Reopened from the stored thread, with the part gone.
+    const empty = {
+      ...createProjectDocument('Block', toUserId('user_a')),
+      projectId: document.projectId
+    };
+    render(<AssistantPanel {...props} document={empty} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(
+      (
+        await screen.findAllByText(
+          /verified recipe no longer fits.*Nothing was sent/
+        )
+      ).length
+    ).toBeGreaterThan(0);
+    expect(asked()).toBe(0);
+  });
 });
