@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { FeatureId } from '@openzcad/shared';
 
 import { RemusKernel } from './remus-runtime';
@@ -141,11 +141,8 @@ describe('probeBooleanEntityEvolution', () => {
     );
   });
 
-  it('declines where the evolution call refuses a boolean the plain call performs', () => {
-    // `cutWithEntityEvolution` throws `assembly failed: closed hole shell is
-    // not contained by any growth region` here, while the plain cut builds a
-    // five-face body. The cut must still ship.
-    const kernel = new RemusKernel();
+  /** An R10 × 20 cylinder less a centred R8 ball: a cavity, five faces. */
+  function hollowCylinder(kernel: RemusKernel) {
     const cylinder = kernel.makeCylinder(10, 20);
     const sphere = kernel.makeSphere(8, 32);
     kernel.transformSolid(sphere, rowMajor(0, 0, 10));
@@ -155,6 +152,14 @@ describe('probeBooleanEntityEvolution', () => {
     ];
     const shipped = unifyBooleanFaces(kernel, kernel.cut(cylinder, sphere));
     expect(kernel.getSolidFaces(shipped).length).toBe(5);
+    return { cylinder, sphere, operands, shipped };
+  }
+
+  it('accepts the payload of a cut that leaves a cavity', () => {
+    // Until 2026.3.60 `cutWithEntityEvolution` refused this cut with `closed
+    // hole shell is not contained by any growth region`.
+    const kernel = new RemusKernel();
+    const { cylinder, sphere, operands, shipped } = hollowCylinder(kernel);
     const evidence = probeBooleanEntityEvolution({
       kernel,
       operation: 'cut',
@@ -164,8 +169,34 @@ describe('probeBooleanEntityEvolution', () => {
       unify: (candidate) => unifyBooleanFaces(kernel, candidate),
       operands
     });
+    expect(evidence.declined).toBeNull();
+    expect(evidence.evolution).not.toBeNull();
+  });
+
+  it('declines where the evolution call refuses a boolean the plain call performs', () => {
+    // No case is known on the pin, so the refusal is given here. The cut
+    // must still ship.
+    const kernel = new RemusKernel();
+    const { cylinder, sphere, operands, shipped } = hollowCylinder(kernel);
+    const refusing = vi
+      .spyOn(kernel, 'cutWithEntityEvolution')
+      .mockImplementation(() => {
+        throw new Error('assembly failed');
+      });
+    const evidence = probeBooleanEntityEvolution({
+      kernel,
+      operation: 'cut',
+      a: cylinder,
+      b: sphere,
+      shipped,
+      unify: (candidate) => unifyBooleanFaces(kernel, candidate),
+      operands
+    });
+    expect(refusing).toHaveBeenCalledOnce();
     expect(evidence.evolution).toBeNull();
-    expect(evidence.declined).toMatch(/did not produce a usable payload/);
+    expect(evidence.declined).toMatch(
+      /did not produce a usable payload: .*assembly failed/
+    );
     expect(kernel.getSolidFaces(shipped).length).toBe(5);
   });
 

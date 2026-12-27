@@ -31,7 +31,7 @@ function ballAreaOutside(d: number, r: number): number {
   return area;
 }
 
-describe('a face merge that loses part of a ball', () => {
+describe('a face merge that joins more than half of a ball', () => {
   let kernel: RemusKernel;
   beforeEach(() => {
     kernel = new RemusKernel();
@@ -57,15 +57,43 @@ describe('a face merge that loses part of a ball', () => {
     ).sort();
 
   it('is what the kernel does to a ball on a wall', () => {
-    // When this fails the kernel has learned the face: the guard then lets
-    // the merge through by itself, and the 5-face pins below become 4.
+    // When the bore builds through the merged body too, the kernel has
+    // learned the face: the guard, and the 5-face pins below, can go.
+    const bore = () => kernel.makeCylinder(3, 80);
     const solid = kernel.fuse(...operands(15));
-    expect(kernel.boundingBox(solid)[3]).toBeCloseTo(22.5, 6);
-    expect(ballArea(solid)).toBeCloseTo(ballAreaOutside(15, 7.5), 3);
+    const area = ballAreaOutside(15, 7.5);
     const merged = kernel.copyAndTransformSolid(solid, MOVE(0, 0, 0));
     kernel.unifyFaces(merged);
-    expect(kernel.validateSolid(merged)).toBe(0);
-    expect(kernel.boundingBox(merged)[3]).toBeCloseTo(15, 6);
+    // Nothing about the merged body itself tells.
+    for (const body of [solid, merged]) {
+      expect(kernel.validateSolid(body)).toBe(0);
+      expect(kernel.boundingBox(body)[3]).toBeCloseTo(22.5, 6);
+      expect(ballArea(body)).toBeCloseTo(area, 3);
+    }
+    const bored = kernel.cut(solid, bore());
+    expect(kernel.validateSolid(bored)).toBe(0);
+    expect(kernel.volume(bored, 0.01)).toBeCloseTo(
+      kernel.volume(solid, 0.01) - 9 * Math.PI * 60,
+      3
+    );
+    expect(kernel.validateSolid(kernel.cut(merged, bore()))).toBeGreaterThan(0);
+    expect(mergeLosesBall(kernel, solid, merged)).toBe(true);
+  });
+
+  it('is told by the area where the kernel reads the far side of the rim', () => {
+    // An R12 ball and an R7.5 one turned a quarter about y: merged, the big
+    // ball reads as the cap the small one covers, well under half a ball.
+    const big = kernel.makeSphere(12, 32);
+    kernel.transformSolid(big, MOVE(0, 0, 30));
+    const small = kernel.makeSphere(7.5, 32);
+    kernel.transformSolid(
+      small,
+      Float64Array.of(0, 0, 1, 6, 0, 1, 0, 0.78, -1, 0, 0, 30, 0, 0, 0, 1)
+    );
+    const solid = kernel.fuse(big, small);
+    const merged = kernel.copyAndTransformSolid(solid, MOVE(0, 0, 0));
+    kernel.unifyFaces(merged);
+    expect(ballArea(merged)).toBeLessThan(ballArea(solid) / 2);
     expect(mergeLosesBall(kernel, solid, merged)).toBe(true);
   });
 
@@ -110,7 +138,6 @@ describe('a face merge that loses part of a ball', () => {
   );
 
   it('keeps the halves of a pocket more than half a ball deep', () => {
-    // The box never shows this one: only the area tells.
     const solid = kernel.cut(...operands(12));
     const inside = 4 * Math.PI * 7.5 ** 2 - ballAreaOutside(12, 7.5);
     expect(mergingWouldLoseBall(kernel, solid)).toBe(true);
@@ -118,7 +145,7 @@ describe('a face merge that loses part of a ball', () => {
     expect(ballArea(solid)).toBeCloseTo(inside, 3);
   });
 
-  it('still merges the halves of a pocket it reads right', () => {
+  it('still merges the halves of a pocket under half a ball deep', () => {
     const solid = kernel.cut(...operands(15));
     const inside = 4 * Math.PI * 7.5 ** 2 - ballAreaOutside(15, 7.5);
     expect(kinds(solid).filter((kind) => kind === 'sphere')).toHaveLength(2);

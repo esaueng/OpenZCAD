@@ -99,11 +99,15 @@ it.skipIf(!hasDigests)(
   }
 );
 
-it
-  .skipIf(!hasDigests)
-  .each(['e-analytic-fillet-plate', 'a-export-bored-plate'])(
-  'serves unchanged imported faces on the first exact preview of %s',
-  async (fixture) => {
+it.skipIf(!hasDigests).each([
+  ['a-export-bored-plate', true],
+  ['c-void-two-cavities', true],
+  // Remus 2026.3.60 moves this plate's side itself and rebuilds every face
+  // with its rounds, so none is found by digest.
+  ['e-analytic-fillet-plate', false]
+])(
+  'publishes the first exact preview of %s the same with digests (reused: %s)',
+  async (fixture, reused) => {
     const filename = fixture + '.step';
     const { document } = importStepBody(
       createProjectDocument('Imported face preview', toUserId('face_digests')),
@@ -121,7 +125,7 @@ it
     const cold = await dragPreviews(document, false, [0.5], 'x');
     expect(warm.previews[0]?.warnings).toEqual([]);
     expect(warm.previews).toEqual(cold.previews);
-    expect(warm.digestHits).toBeGreaterThan(0);
+    expect(warm.digestHits > 0).toBe(reused);
     expect(cold.digestHits).toBe(0);
   }
 );
