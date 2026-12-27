@@ -34,8 +34,9 @@ export { watchImportNaming } from './importProjectName';
 import type { holdMeshImport } from './importedMeshPayload';
 import {
   describeShaprImportFailure,
+  describeStlImportFailure,
   unsupportedImportMessage
-} from './plainFailure';
+} from './importFailureText';
 import type * as ShaprMigration from './shaprMigration';
 import type { ShaprPairInspection } from './shaprImportWorkerClient';
 import { settleOwnShaprPreview } from './shaprPreviewSettle';
@@ -161,7 +162,16 @@ export async function importStlFile(
   const doc = host.document;
   const { importStlInDisposableWorker } =
     await import('./meshImportWorkerClient');
-  const parsed = await importStlInDisposableWorker(file, abort.signal);
+  let parsed: Awaited<ReturnType<typeof importStlInDisposableWorker>>;
+  try {
+    parsed = await importStlInDisposableWorker(file, abort.signal);
+  } catch (error) {
+    if (abort.signal.aborted) throw error;
+    const plain = describeStlImportFailure(error);
+    progress.finish({ tone: 'error', message: plain.message });
+    host.setStatus(plain.message, plain.detail ? { detail: plain.detail } : {});
+    return;
+  }
   // STL states no unit: the file's numbers are read the way the user
   // says (millimetres, as they always were, is the preselected answer).
   const importUnits = await import('./importUnits');
@@ -222,7 +232,8 @@ export async function importStlFile(
       parsed,
       doc.units,
       host.importMarks(),
-      reading
+      reading,
+      doc.projectId
     );
     let outcome:
       Awaited<ReturnType<typeof host.validatedFeature.run>> | 'failed' =
@@ -469,7 +480,9 @@ async function commitImportedMesh(
   const hold = await meshImport.holdMeshImport(
     mesh,
     doc.units,
-    host.importMarks()
+    host.importMarks(),
+    undefined,
+    doc.projectId
   );
   let created = false;
   let meshArchive: Awaited<

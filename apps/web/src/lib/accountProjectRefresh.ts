@@ -1,6 +1,9 @@
 import type { ProjectDocument } from '@openzcad/shared';
 import { isProjectDocumentUnavailableError } from './api';
-import { LocalProjectSaveSupersededError } from './localProjectStore';
+import {
+  LocalProjectSaveSupersededError,
+  LocalProjectWriteFencedError
+} from './localProjectStore';
 import {
   pinProjectStorageAcquisition,
   writeOwnedProjectStorage,
@@ -44,6 +47,11 @@ export async function loadAccountRefresh(
  * the pull began to cover its fetch as well. Once this tab loses the
  * project, every later write of the pull is refused, even after it regains
  * it: the tab that held it meanwhile may have saved over what the pull read.
+ *
+ * `authorized` is what else must hold for that one write, asked before it
+ * starts and again where its transaction opens: a write that waited on
+ * quota relief is refused although this tab kept the project all along,
+ * when the pull itself was called off meanwhile.
  */
 export function ownedRefreshWrite(
   read: () => ProjectStorageOwnership | null | undefined,
@@ -51,20 +59,25 @@ export function ownedRefreshWrite(
     document: ProjectDocument,
     options: { fence: () => boolean }
   ) => Promise<void>
-): (document: ProjectDocument) => Promise<boolean> {
+): (document: ProjectDocument, authorized?: () => boolean) => Promise<boolean> {
   const pinned = pinProjectStorageAcquisition(read);
-  return async (document) => {
+  return async (document, authorized = () => true) => {
+    if (!authorized()) return false;
     try {
       const written = await writeOwnedProjectStorage(
         pinned,
         document.projectId,
-        (held) => save(document, { fence: held })
+        (held) => save(document, { fence: () => held() && authorized() })
       );
       // The transaction may have started under this claim but completed
       // after a handoff. Its result can no longer authorize hydration.
       return written && pinned() !== null;
     } catch (error) {
-      if (error instanceof LocalProjectSaveSupersededError) return false;
+      if (
+        error instanceof LocalProjectSaveSupersededError ||
+        error instanceof LocalProjectWriteFencedError
+      )
+        return false;
       throw error;
     }
   };
@@ -72,7 +85,10 @@ export function ownedRefreshWrite(
 
 /**
  * Commit a pulled account document only while its local baseline is
- * unchanged. `saveLocal` resolves false when the device write was refused
+ * unchanged. The pulled document is written only while `isActive` holds, to
+ * the moment its transaction opens; a restoration of the user's own edit is
+ * not held to it, since the halt that divergence calls for ends the pull.
+ * `saveLocal` resolves false when the device write was refused
  * ({@link ownedRefreshWrite}); the pull is then stale, and a restoration
  * stops rather than writing over the copy that superseded it.
  */
@@ -82,7 +98,10 @@ export async function applyAccountProjectRefresh(options: {
   current: () => ProjectDocument | null;
   isActive: () => boolean;
   hasPendingChanges: () => boolean;
-  saveLocal: (document: ProjectDocument) => Promise<boolean>;
+  saveLocal: (
+    document: ProjectDocument,
+    authorized?: () => boolean
+  ) => Promise<boolean>;
   apply: (document: ProjectDocument) => void;
   saveBaseline: (document: ProjectDocument) => Promise<void>;
   onDiverged: (document: ProjectDocument) => void;
@@ -94,9 +113,10 @@ export async function applyAccountProjectRefresh(options: {
     !options.hasPendingChanges();
   if (!options.isActive() || !unchanged(current())) return 'stale';
 
-  // Refused: another tab holds the project, or a newer save landed first.
+  // Refused: another tab holds the project, a newer save landed first, or
+  // the pull was called off while the write waited.
   // What is stored is not this pull's to replace, so nothing is adopted.
-  if (!(await options.saveLocal(remote))) return 'stale';
+  if (!(await options.saveLocal(remote, options.isActive))) return 'stale';
   let live = current();
   if (!options.isActive() || live?.projectId !== before.projectId)
     return 'stale';

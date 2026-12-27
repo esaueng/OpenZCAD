@@ -1134,7 +1134,9 @@ describe('cloudflare adapters', () => {
 
   it('destroys a purged project together with everything hanging off it', async () => {
     const statements: string[] = [];
-    const all = vi.fn(async () => ({ results: [{ id: 'proj_expired' }] }));
+    const all = vi.fn(async () => ({
+      results: [{ id: 'proj_expired', project_id: 'proj_expired' }]
+    }));
     const batch = vi.fn(async () => []);
     const prepare = vi.fn((query: string) => {
       statements.push(query);
@@ -1143,7 +1145,8 @@ describe('cloudflare adapters', () => {
         bind: () => ({
           all,
           query,
-          first: async () => null,
+          first: async () =>
+            query.includes('SELECT 1 AS current') ? { current: 1 } : null,
           run: async () => ({ success: true })
         })
       };
@@ -1200,11 +1203,12 @@ describe('cloudflare adapters', () => {
     const prepare = vi.fn((query: string) => ({
       bind: () => ({
         run: async () => ({ success: true }),
-        first: async () => null,
+        first: async () =>
+          query.includes('SELECT 1 AS current') ? { current: 1 } : null,
         all: async () => ({
           results: query.includes('SELECT object_key')
             ? []
-            : [{ id: 'proj_expired' }]
+            : [{ id: 'proj_expired', project_id: 'proj_expired' }]
         })
       })
     }));
@@ -1231,11 +1235,12 @@ describe('cloudflare adapters', () => {
     const prepare = vi.fn((query: string) => ({
       bind: () => ({
         run: async () => ({ success: true }),
-        first: async () => null,
+        first: async () =>
+          query.includes('SELECT 1 AS current') ? { current: 1 } : null,
         all: async () => ({
           results: query.includes('SELECT object_key')
             ? [{ object_key: 'proj_expired/source.step' }]
-            : [{ id: 'proj_expired' }]
+            : [{ id: 'proj_expired', project_id: 'proj_expired' }]
         })
       })
     }));

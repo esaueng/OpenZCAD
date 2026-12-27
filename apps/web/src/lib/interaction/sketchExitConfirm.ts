@@ -11,7 +11,7 @@ export const SKETCH_EXIT_CONFIRM_MS = 3000;
  * step back from, one press used to leave the sketch, so the reflex second
  * Escape after placing a dimension dropped people into 3D. Now that press
  * arms the exit and says so, and only a second one within
- * `SKETCH_EXIT_CONFIRM_MS` leaves. Finish Sketch still leaves in one click.
+ * `SKETCH_EXIT_CONFIRM_MS` leaves. Finish sketch still leaves in one click.
  */
 export function sketchExitEscape(
   armedAt: number | null,

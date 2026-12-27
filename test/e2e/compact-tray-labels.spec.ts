@@ -1,6 +1,8 @@
 import type { Locator, Page } from '@playwright/test';
 import {
   chooseCompactMode,
+  compactModeItem,
+  compactModePill,
   preferCompact,
   waitForSheetToSettle
 } from './compactHelpers';
@@ -9,7 +11,7 @@ import { expect, stubApi, test } from './openzcad-fixtures';
 /**
  * One row of chips at the foot (owner decisions, 5 Dec 2026): in Build,
  * View, Draw, Tweak and Assemble, each tray button is a chip with a short
- * word under its icon, left-aligned as Build's are; no two words run into
+ * word under its icon, the verbs sharing the row evenly; no two words run into
  * each other and none is cut off, on a 390pt and a 360pt-wide phone.
  * Outside Build the panel bar held Comments alone: Comments ends the
  * tray's row instead, opening and shutting its panel, and the bar goes, so
@@ -363,6 +365,115 @@ for (const size of SIZES) {
     }
   );
 }
+
+test('keeps every chip a fingertip wide on a 320pt phone', async ({ page }) => {
+  // The narrowest screen, or a larger one at its largest display zoom: the
+  // chips lost their padding there and stood 38px wide.
+  await stubApi(page);
+  await preferCompact(page);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
+    timeout: 60_000
+  });
+  const narrow = (report: CaptionReport) =>
+    report.buttons.filter(({ width, height }) => Math.min(width, height) < 44);
+  for (const { mode, tray: name } of MODES) {
+    await chooseCompactMode(page, mode, { tap: true });
+    const root = tray(page, name);
+    await expect(root).toBeVisible({ timeout: 60_000 });
+    if (mode === 'Draw') {
+      const newSheet = root.getByRole('button', { name: 'New sheet' });
+      if (await newSheet.isVisible()) await newSheet.tap();
+      await expect(
+        root.getByRole('button', { name: 'Annotate', exact: true })
+      ).toBeVisible();
+    }
+    await waitForSheetToSettle(page);
+    const report = await captions(root);
+    expect(narrow(report), mode).toEqual([]);
+    expect(report.clipped, `${mode}: words cut off`).toEqual([]);
+    expect(report.rowOverflow, `${mode}: the verbs overflow`).toBe(0);
+  }
+  // A face's verbs, more than fit, scroll at that width.
+  await chooseCompactMode(page, 'Build', { tap: true });
+  const canvas = page.locator('.viewer-host canvas');
+  await expect
+    .poll(
+      () =>
+        canvas.evaluate(
+          (element) =>
+            new Promise<boolean>((resolve) => {
+              element.dispatchEvent(
+                new CustomEvent('openzcad:e2e-select-planar-face', {
+                  detail: {
+                    normal: { x: 0, y: 0, z: 1 },
+                    select: true,
+                    resolve: (face: unknown) => resolve(face !== null)
+                  }
+                })
+              );
+            })
+        ),
+      { timeout: 60_000 }
+    )
+    .toBe(true);
+  const verbs = tray(page, null);
+  await expect(
+    verbs.getByRole('button', { name: 'Selection: Shell', exact: true })
+  ).toBeAttached();
+  await waitForSheetToSettle(page);
+  const report = await captions(verbs);
+  expect(report.buttons.length).toBeGreaterThan(6);
+  expect(narrow(report)).toEqual([]);
+});
+
+test('spends no row on Comments alone in a phone held landscape', async ({
+  page
+}) => {
+  // It stood by itself in a 65px bar under the stage in View, Tweak,
+  // Assemble and Draw; and Build's bar cut the mode menu's last row off.
+  await stubApi(page);
+  await preferCompact(page);
+  const size = { width: 844, height: 390 };
+  await page.setViewportSize(size);
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+    .tap();
+  const pill = compactModePill(page);
+  await expect(pill).toBeVisible({ timeout: 60_000 });
+  await pill.tap();
+  const last = compactModeItem(page, 'Draw');
+  await expect(last).toBeInViewport({ ratio: 1 });
+  expect(
+    await last.evaluate((item) => {
+      const rect = item.getBoundingClientRect();
+      return item.contains(
+        document.elementFromPoint(rect.left + 24, rect.bottom - 2)
+      );
+    })
+  ).toBe(true);
+  await page.keyboard.press('Escape');
+  for (const { mode, tray: name } of MODES) {
+    if (name === null) continue;
+    await chooseCompactMode(page, mode, { tap: true });
+    const root = tray(page, name);
+    await expect(
+      root.getByRole('button', { name: 'Comments', exact: true })
+    ).toBeInViewport({ ratio: 1, timeout: 60_000 });
+    await waitForSheetToSettle(page);
+    await expect(page.locator('nav.compact-tabs')).toHaveCount(0);
+    // The stage has the whole screen, and the header its whole width.
+    const stage = (await page.locator('.workspace').boundingBox())!;
+    expect(stage, mode).toEqual({ x: 0, y: 0, ...size });
+    expect(
+      (await page.locator('.compact-header').boundingBox())!.width,
+      mode
+    ).toBe(size.width);
+  }
+});
 
 test('keeps every word whole where the words need more room than the row has', async ({
   page

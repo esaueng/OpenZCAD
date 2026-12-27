@@ -59,7 +59,54 @@ function linear(hex: string) {
   return [color.r, color.g, color.b];
 }
 
+/** The facet batch's vertex colours, in drawing order. */
+function facetColors(scene: THREE.Scene) {
+  const mesh = scene.children.find(
+    (child): child is THREE.Mesh =>
+      child instanceof THREE.Mesh && child.renderOrder === 2
+  )!;
+  const color = mesh.geometry.getAttribute('color');
+  return Array.from({ length: mesh.geometry.drawRange.count }, (_, i) => [
+    color.getX(i),
+    color.getY(i),
+    color.getZ(i)
+  ]);
+}
+
 describe('OrientationCubeOverlay', () => {
+  it('draws the focus ring over every facet, whichever one has focus', () => {
+    // Drawn with its own facet, the ring lost each side it shares with a
+    // facet painted after it: two of a face's six sides were left.
+    const isometric: AxisProjection = {
+      x: { x: 0.7071, y: 0.4082, z: 0.5774 },
+      y: { x: -0.7071, y: 0.4082, z: 0.5774 },
+      z: { x: 0, y: -0.8165, z: 0.5774 }
+    };
+    const projection = projectCube(isometric);
+    const shown = projection.faces.flatMap((face, index) =>
+      face ? [index] : []
+    );
+    expect(shown.length).toBe(3);
+    const focus = linear(DARK_CUBE_PALETTE.focus);
+    for (const index of shown) {
+      const overlay = new OrientationCubeOverlay(DARK_CUBE_PALETTE);
+      const { renderer, calls } = stubRenderer();
+      overlay.setHighlight({
+        hovered: null,
+        focusVisible: { kind: 'face', index }
+      });
+      overlay.render(renderer, projection, { left: 0, top: 0, width: 88 });
+      const colors = facetColors(calls[0]!.scene);
+      const inFocus = colors.map((color) =>
+        color.every((value, i) => Math.abs(value - focus[i]!) < 1e-5)
+      );
+      const first = inFocus.indexOf(true);
+      expect(first).toBeGreaterThan(0);
+      expect(inFocus.slice(first).every(Boolean)).toBe(true);
+      expect(inFocus.slice(0, first).some(Boolean)).toBe(false);
+    }
+  });
+
   it('reuses uploaded triangles across model frames and viewport changes', () => {
     const overlay = new OrientationCubeOverlay(DARK_CUBE_PALETTE);
     const { renderer, calls } = stubRenderer();

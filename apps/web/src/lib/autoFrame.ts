@@ -15,6 +15,11 @@ export interface AutoFrameRequest {
   after: Readonly<Record<string, DerivedBodyRepresentation>>;
   /** Committed history order distinguishes edit results from independent additions. */
   features: readonly FeatureNode[];
+  /**
+   * The last feature is a pattern being started. Its copies run on past the
+   * body it repeats, so its result is framed though that body was there.
+   */
+  startsPattern?: boolean;
 }
 
 /**
@@ -27,10 +32,12 @@ export interface AutoFrameRequest {
 export function createdBodiesToFrame(
   before: Readonly<Record<string, DerivedBodyRepresentation>>,
   after: Readonly<Record<string, DerivedBodyRepresentation>>,
-  features: readonly FeatureNode[]
+  features: readonly FeatureNode[],
+  startsPattern = false
 ): BodyId[] {
   const existing = new Set(Object.values(before).map((body) => body.bodyId));
   for (const feature of features) {
+    if (startsPattern && feature === features.at(-1)) break;
     const data = feature.data;
     // Mirror, Thicken and a copy (M10) create independent bodies and keep
     // their sources.

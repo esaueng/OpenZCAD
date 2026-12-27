@@ -61,6 +61,50 @@ describe('chrome text floor', () => {
   });
 });
 
+describe('the top bar and its File menu', () => {
+  const topbar = sheet('topbar.css');
+
+  it('keeps a drag across the bar from painting its labels, its fields aside', () => {
+    expect(rule(topbar, '.topbar')).toMatch(/user-select:\s*none/);
+    expect(rule(topbar, '.topbar :is(input, .topbar-menu-panel)')).toMatch(
+      /user-select:\s*text/
+    );
+  });
+
+  it('fades the last rows while there is more below', () => {
+    // At 1280 × 720 the menu ended through the middle of a row. The named
+    // timeline is what keeps the build from folding it into the shorthand.
+    expect(topbar).toMatch(
+      /\.file-menu > \.topbar-menu-panel::after \{[^}]*position:\s*sticky;[^}]*animation:\s*dialog-more linear both;\s*animation-timeline:\s*var\(--menu-scroll\)/
+    );
+  });
+
+  it('says every mode’s name on an upright iPad', () => {
+    // 760–879px showed five icons beside an empty half of bar. Later than the
+    // three columns it changes, which quiet-stage.css sets.
+    const css = sheet('quiet-stage.css');
+    const at = css.indexOf('@media (min-width: 760px) and (max-width: 879px)');
+    expect(at).toBeGreaterThan(-1);
+    expect(sheet('view-mode.css')).not.toMatch(/max-width: 879px/);
+  });
+});
+
+describe('the Tools drawer', () => {
+  const css = sheet('quiet-stage.css');
+
+  it('gives the pin its room only on the row under the pointer', () => {
+    expect(css).toMatch(
+      /@media \(hover: hover\) \{\s*\.command-tile-row:not\(\.is-pinned\):is\(:hover, :focus-within\) \.command-tile \{\s*padding-right:\s*30px/
+    );
+  });
+
+  it('stands an odd suggestion on the two-column rail’s middle', () => {
+    expect(css).toMatch(
+      /\.command-rail-suggested > button\.command-rail:last-child:nth-child\(odd\) \{\s*grid-column:\s*var\(--tool-rail-last, 1 \/ -1\)/
+    );
+  });
+});
+
 describe('keycaps', () => {
   it('never wraps inside a keycap on the Shortcuts page or in the overlay', () => {
     const page = rule(sheet('settings.css'), '.settings-control-keys kbd');
@@ -71,13 +115,24 @@ describe('keycaps', () => {
     }
   });
 
-  it('aligns settings bindings and gives reference groups one consistent key track', () => {
+  it('aligns settings bindings and ends every reference row with its keys', () => {
     expect(rule(sheet('settings.css'), '.settings-control-group dl')).toMatch(
       /grid-template-columns:\s*max-content/
     );
-    expect(rule(sheet('modals.css'), '.shortcuts-grid dl')).toMatch(
-      /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(180px,\s*300px\)/
+    // The name keeps over half the row, whatever its keys need.
+    expect(rule(sheet('modals.css'), '.shortcut-row')).toMatch(
+      /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+fit-content\(45%\)/
     );
+  });
+});
+
+describe('the drawn sheet', () => {
+  it('casts its shadow from the canvas, in screen pixels', () => {
+    // On the paper it was cut to a straight line where the fitted sheet
+    // meets the canvas, and scaled with the sheet's millimetres.
+    const css = sheet('drawing.css');
+    expect(rule(css, '.drawing-canvas')).toMatch(/filter:\s*drop-shadow\(/);
+    expect(css).not.toMatch(/\.drawing-paper \{[^}]*filter/);
   });
 });
 

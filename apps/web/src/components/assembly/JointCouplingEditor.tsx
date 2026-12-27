@@ -11,6 +11,11 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  readTypedNumber
+} from '../../lib/typedNumber';
+import {
   couplingRatioFormOf,
   couplingMotions,
   couplingTargets,
@@ -52,8 +57,8 @@ function defaultLead(lengthUnit: UnitSystem): number {
 }
 
 function parse(text: string): number {
-  const trimmed = text.trim();
-  return trimmed === '' ? Number.NaN : Number(trimmed);
+  const typed = readTypedNumber(text);
+  return typed.ok ? typed.value : Number.NaN;
 }
 
 const trim = (value: number) => String(Number(value.toPrecision(10)));
@@ -95,7 +100,10 @@ export function JointCouplingEditor({
   const [hand, setHand] = useState<AssemblyScrewHand>(
     editScrew ? editScrew.hand : 'right'
   );
-  const [refusal, setRefusal] = useState<JointCouplingRefusal | null>(null);
+  const [refusal, setRefusal] = useState<Pick<
+    JointCouplingRefusal,
+    'message'
+  > | null>(null);
 
   const ownMotion: CouplingMotion | undefined = own.find(
     (m) => motionKey(m) === ownKey
@@ -114,6 +122,11 @@ export function JointCouplingEditor({
 
   const submit = () => {
     setRefusal(null);
+    const typed = readTypedNumber(kind === 'screw' ? leadText : ratioText);
+    if (!typed.ok) {
+      setRefusal({ message: typed.reason });
+      return;
+    }
     let planned:
       | { command: AnyCommand; name?: string }
       | { refusal: JointCouplingRefusal };
@@ -288,7 +301,8 @@ export function JointCouplingEditor({
               <input
                 id={fieldId('lead')}
                 type="text"
-                inputMode="decimal"
+                inputMode={numberKeyboard({ min: 0 })}
+                {...EXPRESSION_FIELD_PROPS}
                 aria-label="Lead"
                 value={leadText}
                 onChange={(event) => setLeadText(event.currentTarget.value)}
@@ -318,7 +332,8 @@ export function JointCouplingEditor({
             <input
               id={fieldId('ratio')}
               type="text"
-              inputMode="decimal"
+              inputMode={numberKeyboard({})}
+              {...EXPRESSION_FIELD_PROPS}
               aria-label="Ratio"
               value={ratioText}
               onChange={(event) => setRatioText(event.currentTarget.value)}

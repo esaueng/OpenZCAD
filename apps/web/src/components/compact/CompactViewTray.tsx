@@ -3,7 +3,9 @@ import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AxisTriadIcon, DisplayModeIcon } from '../ViewerRailIcons';
 import { PartsList, PartsListModeProvider } from '../ViewModeRail';
-import { useCompactTray } from './compactSlots';
+import { AssemblyPlayer } from '../assembly/AssemblyPlayer';
+import { useCompactTray, type CompactMeasure } from './compactSlots';
+import { useMeasurePage } from './CompactMeasurePage';
 import {
   TrayPage,
   TrayRow,
@@ -19,22 +21,14 @@ import {
   type CompactViewsControls
 } from './inspectPages';
 
-/** Measure, shared by both trays: the workbench while Measure is on. */
-export interface CompactMeasure {
-  on: boolean;
-  toggle(next: boolean): void;
-  /** The measurement workbench, present while Measure is on. */
-  dock: ReactNode;
-}
-
 export interface CompactViewTrayProps {
   measure: CompactMeasure;
   section: CompactSectionControls;
   display: CompactDisplayControls;
   views: CompactViewsControls;
   parts: ComponentProps<typeof PartsList>;
-  /** A page rose over the stage's foot: keep the model in view above it. */
-  onStageCovered?(): void;
+  /** The open project's assembly, for its motion player. */
+  player?: { projectId: string } & ComponentProps<typeof AssemblyPlayer>;
 }
 
 type ViewPage = 'measure' | 'section' | 'display' | 'views' | 'parts';
@@ -46,43 +40,6 @@ const PAGE_TITLES: Record<ViewPage, string> = {
   views: 'Views',
   parts: 'Parts'
 };
-
-/**
- * Measure's page follows Measure: switched on (the tray, M, the command
- * bar) its page opens with the workbench; switched off, the page goes; and
- * leaving the page (Back, another page) switches Measure off, as closing
- * the workbench does on the regular stage. Pinned results stay either way.
- */
-export function useMeasurePage(measure: CompactMeasure) {
-  const tray = useCompactTray();
-  const page = tray?.page ?? null;
-  const onRef = useRef(measure.on);
-  onRef.current = measure.on;
-  const toggleRef = useRef(measure.toggle);
-  toggleRef.current = measure.toggle;
-  const trayRef = useRef(tray);
-  trayRef.current = tray;
-  const lastOn = useRef(false);
-  useEffect(() => {
-    const was = lastOn.current;
-    lastOn.current = measure.on;
-    const current = trayRef.current;
-    if (!current) return;
-    if (measure.on && !was && current.page !== 'measure') {
-      current.openPage('measure', PAGE_TITLES.measure);
-    } else if (!measure.on && was && current.page === 'measure') {
-      current.closePage();
-    }
-  }, [measure.on]);
-  const lastPage = useRef(page);
-  useEffect(() => {
-    const was = lastPage.current;
-    lastPage.current = page;
-    if (was === 'measure' && page !== 'measure' && onRef.current) {
-      toggleRef.current(false);
-    }
-  }, [page]);
-}
 
 /**
  * While a section pick is armed the stage is the control: the Section page
@@ -132,7 +89,7 @@ function useSectionPickSheet(
  * the handler View's bar and rail run on the regular stage.
  */
 export function CompactViewTray(props: CompactViewTrayProps) {
-  const { measure, section, display, views, parts, onStageCovered } = props;
+  const { measure, section, display, views, parts, player } = props;
   const tray = useCompactTray();
   const page = tray?.page ?? null;
   useMeasurePage(measure);
@@ -184,19 +141,29 @@ export function CompactViewTray(props: CompactViewTrayProps) {
     <>
       <TrayRow label="View tools" items={items} page={page} />
       {sectionPickPrompt}
-      <TrayPage page="measure" onStageCovered={onStageCovered}>
-        {measure.dock}
-      </TrayPage>
-      <TrayPage page="section" onStageCovered={onStageCovered}>
+      {/* On the stage over the undo pair, in the row the shell keeps clear of
+          its tray and the inspect palette. At the desktop's foot it lay under
+          the iPad's tray and across the iPhone's scale bar. */}
+      {player && tray?.stageHost
+        ? createPortal(
+            <AssemblyPlayer
+              key={player.projectId}
+              assembly={player.assembly}
+            />,
+            tray.stageHost
+          )
+        : null}
+      <TrayPage page="measure">{measure.dock}</TrayPage>
+      <TrayPage page="section">
         <SectionPage section={section} />
       </TrayPage>
-      <TrayPage page="display" onStageCovered={onStageCovered}>
+      <TrayPage page="display">
         <DisplayPage display={display} />
       </TrayPage>
       <TrayPage page="views">
         <ViewsPage views={views} onChosen={() => tray?.closePage()} />
       </TrayPage>
-      <TrayPage page="parts" onStageCovered={onStageCovered}>
+      <TrayPage page="parts">
         <PartsListModeProvider mode="view">
           <PartsList {...parts} />
         </PartsListModeProvider>

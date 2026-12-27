@@ -50,21 +50,29 @@ describe('ImageExportDialog', () => {
    */
   it('names the selected body it renders, on every shell', () => {
     renderDialog({ viewScopeLabel: 'Bracket' });
-    expect(
-      screen.getByText(
-        'Renders Bracket from the current camera, without gizmos or selection highlights.'
-      )
-    ).toBeTruthy();
-    const css = readFileSync(
-      resolve(__dirname, '../styles/components/compact-shell.css'),
-      'utf8'
-    ).replace(/\/\*[\s\S]*?\*\//g, '');
-    const hidden = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-      .filter((match) => /display:\s*none/.test(match[2]!))
-      .map((match) => match[1]!);
-    expect(
-      hidden.filter((selector) => /export-dialog-scope/.test(selector))
-    ).toEqual([]);
+    const scope = screen.getByText(
+      'Renders Bracket from the current camera, without gizmos or selection highlights.'
+    );
+    // Asked of the line as it is drawn, not of a class name: it lost the one
+    // this looked for, and then no rule could fail the test.
+    document.body.dataset.shell = 'compact';
+    const hides = (selector: string) => scope.closest(selector) !== null;
+    try {
+      expect(hides("[data-shell='compact'] .export-dialog p")).toBe(true);
+      const css = readFileSync(
+        resolve(__dirname, '../styles/components/compact-shell.css'),
+        'utf8'
+      ).replace(/\/\*[\s\S]*?\*\//g, '');
+      const hidden = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter((match) => /display:\s*none/.test(match[2]!))
+        .map((match) => match[1]!.trim())
+        // A pseudo-element holds none of the dialog's own text.
+        .filter((selector) => !selector.includes('::'));
+      expect(hidden.length).toBeGreaterThan(10);
+      expect(hidden.filter(hides)).toEqual([]);
+    } finally {
+      delete document.body.dataset.shell;
+    }
   });
 
   it('takes a preset or typed size and a transparent background', async () => {

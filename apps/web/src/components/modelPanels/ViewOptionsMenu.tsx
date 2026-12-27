@@ -91,10 +91,7 @@ export function createViewOptionsMenu(
     }, [open, close]);
     return (
       <>
-        <Tooltip
-          label="Panel layout"
-          description="Presets, Hide all, Lock, Compact and Width"
-        >
+        <Tooltip label="Panel layout" description="Presets, width and density">
           <button
             ref={buttonRef}
             type="button"

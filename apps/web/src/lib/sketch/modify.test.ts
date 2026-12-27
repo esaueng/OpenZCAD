@@ -285,8 +285,13 @@ describe('Trim', () => {
     };
     // Splitting would hand the measured end to a new piece; shortening from
     // that side would move it.
-    expect(trim(15)).toEqual(refusal);
-    expect(trim(25)).toEqual(refusal);
+    const span = (from: number, to: number) => ({
+      kind: 'line',
+      a: { x: from, y: 0 },
+      b: { x: to, y: 0 }
+    });
+    expect(trim(15)).toEqual({ ...refusal, span: span(10, 20) });
+    expect(trim(25)).toEqual({ ...refusal, span: span(20, 30) });
     // The start end is not measured, so trimming there still works.
     expect(trim(5)).toMatchObject({ status: 'commands' });
   });
@@ -756,7 +761,7 @@ describe('Trim', () => {
         { x: 4, y: 0 },
         resolve
       )
-    ).toEqual({ status: 'refuse', reason });
+    ).toEqual({ status: 'refuse', reason, span: null });
     const circle = sketchWith([
       { objectKind: 'circle', centerX: 0, centerY: 0, radius: 5 },
       { objectKind: 'line', x1: 0, y1: -10, x2: 0, y2: 10 }
@@ -770,7 +775,7 @@ describe('Trim', () => {
         { x: 0, y: 5 },
         resolve
       )
-    ).toEqual({ status: 'refuse', reason });
+    ).toEqual({ status: 'refuse', reason, span: null });
   });
 
   it('keeps profile cutters exact against a construction target in a large sketch', () => {
@@ -2681,7 +2686,7 @@ describe('Patterns', () => {
     expect(plan('uniform')).toEqual({
       status: 'refuse',
       reason:
-        'That entity is centred on the pivot, so kept in its orientation every instance would land on it.'
+        'That entity is centered on the pivot, so kept in its orientation every instance would land on it.'
     });
   });
 

@@ -213,7 +213,7 @@ export function ShareLinkCopyButton({
       {menuOpen ? (
         <div
           id={menuId}
-          className="share-link-copy-menu"
+          className="share-link-copy-menu oz-popover oz-menu"
           role="menu"
           aria-label="Copy a link that opens on"
           onKeyDown={(event) => {
@@ -526,7 +526,7 @@ function ShareLinkOption({
       </label>
       <input
         id={id}
-        className="share-link-switch"
+        className="oz-switch"
         type="checkbox"
         checked={checked}
         disabled={disabled}

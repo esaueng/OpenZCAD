@@ -96,6 +96,37 @@ test(
   }
 );
 
+test('a refused relation names the relation it fights, not a length beside it', async ({
+  page
+}) => {
+  test.setTimeout(90_000);
+  await newSketch(page);
+  const edges = await drawRectangle(page);
+  const status = page.getByRole('contentinfo');
+  const refusal = page.locator('.form-error');
+  const relations = page.getByRole('toolbar', { name: 'Relations' });
+
+  // The solver meets Horizontal and Vertical at once only by shrinking the
+  // side to a point, and answers that with an error of its own.
+  await page.mouse.click(edges.top.x, edges.top.y);
+  await relations.getByRole('button', { name: 'Vertical' }).click();
+  const named =
+    /^Vertical was not added: it conflicts with Horizontal · Rectangle 1 side \d\. /;
+  await expect(refusal).toHaveText(named, { timeout: 30_000 });
+
+  // With a length on the side the shrinking is that length's, all 50 mm of
+  // it, and it alone was named.
+  await dimensionSelectedLine(page, '50');
+  await expect(status).toContainText('Distance dimension added', {
+    timeout: 30_000
+  });
+  await expect(refusal).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.mouse.click(edges.top.x, edges.top.y);
+  await relations.getByRole('button', { name: 'Vertical' }).click();
+  await expect(refusal).toHaveText(named, { timeout: 30_000 });
+});
+
 test(
   'Enter finishes a drawn sketch and History reopens it in Select',
   { tag: '@ci-smoke' },
@@ -145,7 +176,7 @@ test(
       'true'
     );
     await page.keyboard.press('Escape');
-    await expect(status).toContainText('Press Esc again to leave the sketch');
+    await expect(status).toContainText('Esc again leaves the sketch');
     await expect(rail).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(rail).toHaveCount(0);
@@ -154,7 +185,7 @@ test(
     await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
     await page.getByRole('button', { name: 'Top (XY)' }).click();
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(rail).toHaveCount(0);
     await expect(status).toContainText('Sketch closed.');
@@ -171,7 +202,7 @@ test('a value prompt in a sketch says Esc cancels it, and its Escape stays in th
   const edges = await drawRectangle(page);
   const status = page.getByRole('contentinfo');
   const finish = page.getByRole('button', {
-    name: 'Finish Sketch',
+    name: 'Finish sketch',
     exact: true
   });
 
@@ -187,7 +218,7 @@ test('a value prompt in a sketch says Esc cancels it, and its Escape stays in th
   await keypad.getByRole('textbox').press('Escape');
   await expect(keypad).toBeHidden();
   await expect(finish).toBeVisible();
-  await expect(status).not.toContainText('Press Esc again');
+  await expect(status).not.toContainText('Esc again');
 
   // Finish leaves in one click.
   await finish.click();

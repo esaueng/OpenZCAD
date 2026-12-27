@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { commandFactories } from '@openzcad/command-system';
 import {
   addSketchFeature,
@@ -21,6 +21,7 @@ import {
   definedPointKey,
   describeConstraint,
   fullyDefinedIds,
+  isSketchCollapse,
   measureDrivingDimension,
   planConstraintFromSelection,
   refusePick,
@@ -1143,6 +1144,166 @@ describe('solver-ready constraint command oracles', () => {
     } finally {
       adapter.dispose();
     }
+  });
+});
+
+/**
+ * What a refusal names, on the pinned kernel's own residuals: it meets two
+ * directions at once by shrinking a line to a point, so the relation in the
+ * way reads as satisfied and an innocent length takes all the strain.
+ */
+describe('what a refused relation is said to conflict with', () => {
+  let adapter: Awaited<ReturnType<typeof createExactKernelAdapter>>;
+  beforeAll(async () => {
+    adapter = await createExactKernelAdapter();
+  }, 60_000);
+  afterAll(() => adapter.dispose());
+
+  const line = (x1: number, y1: number, x2: number, y2: number) => ({
+    objectKind: 'line' as const,
+    x1,
+    y1,
+    x2,
+    y2
+  });
+  const circle = (centerX: number, radius: number) => ({
+    objectKind: 'circle' as const,
+    centerX,
+    centerY: 0,
+    radius
+  });
+  const length = (objectId: EntityId, value: number): SketchConstraintData => ({
+    constraintKind: 'distance',
+    a: { objectId, point: 'start' },
+    b: { objectId, point: 'end' },
+    value
+  });
+  const horizontal = (objectId: EntityId): SketchConstraintData => ({
+    constraintKind: 'horizontal',
+    objectId
+  });
+  const vertical = (objectId: EntityId): SketchConstraintData => ({
+    constraintKind: 'vertical',
+    objectId
+  });
+
+  async function culpritsOf(
+    objects: SketchObjectData[],
+    relations: (ids: EntityId[]) => SketchConstraintData[]
+  ) {
+    const added = addSketchFeature(
+      createProjectDocument('Refusal', toUserId('user_refusal')),
+      {
+        name: 'Refusal',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects
+      }
+    );
+    const { sketchId } = added;
+    let document = added.document;
+    for (const constraint of relations(
+      findSketch(document, sketchId)!.objectIds
+    )) {
+      document = commandFactories
+        .addSketchConstraint({ sketchId, constraint })
+        .apply(document);
+    }
+    const sketch = findSketch(document, sketchId)!;
+    const outcome = await adapter
+      .solveSketch(document, sketchId)
+      .catch((error: unknown) => {
+        // The other way it refuses: with no outcome at all.
+        expect(isSketchCollapse(error)).toBe(true);
+        return null;
+      });
+    if (outcome) expect(outcome.converged).toBe(false);
+    return topResidualConstraints(
+      document,
+      sketch,
+      outcome?.constraintResiduals ?? [],
+      2,
+      new Set([String(sketch.constraints!.at(-1)!.constraintId)])
+    );
+  }
+
+  it('names Horizontal for a refused Vertical, not the length beside it', async () => {
+    expect(
+      await culpritsOf([line(0, 0, 50, 0)], ([a]) => [
+        horizontal(a!),
+        length(a!, 50),
+        vertical(a!)
+      ])
+    ).toEqual(['Horizontal · Line']);
+  });
+
+  it('names it where the solver gives no residuals at all', async () => {
+    expect(
+      await culpritsOf([line(0, 0, 50, 0)], ([a]) => [
+        horizontal(a!),
+        vertical(a!)
+      ])
+    ).toEqual(['Horizontal · Line']);
+  });
+
+  it('follows a direction through the lines that carry it', async () => {
+    expect(
+      await culpritsOf([line(0, 0, 50, 0), line(0, 20, 40, 20)], ([a, b]) => [
+        horizontal(a!),
+        { constraintKind: 'parallel', a: a!, b: b! },
+        length(a!, 50),
+        length(b!, 40),
+        vertical(b!)
+      ])
+    ).toEqual(['Parallel · Line 1 ∥ Line 2', 'Horizontal · Line 1']);
+  });
+
+  it('names Parallel for a refused Perpendicular', async () => {
+    expect(
+      await culpritsOf([line(0, 0, 50, 0), line(0, 20, 50, 25)], ([a, b]) => [
+        { constraintKind: 'parallel', a: a!, b: b! },
+        length(a!, 50),
+        length(b!, 40),
+        { constraintKind: 'perpendicular', a: a!, b: b! }
+      ])
+    ).toEqual(['Parallel · Line 1 ∥ Line 2']);
+  });
+
+  it('names both directions a refused angle would change', async () => {
+    expect(
+      await culpritsOf([line(0, 0, 50, 0), line(50, 0, 50, 30)], ([a, b]) => [
+        horizontal(a!),
+        vertical(b!),
+        length(a!, 50),
+        length(b!, 30),
+        { constraintKind: 'angle', a: a!, b: b!, valueDeg: 60 }
+      ])
+    ).toEqual(['Horizontal · Line 1', 'Vertical · Line 2']);
+  });
+
+  it('names a relation on the same curves beside the worst dimension', async () => {
+    const culprits = await culpritsOf(
+      [circle(0, 10), circle(30, 20)],
+      ([a, b]) => [
+        { constraintKind: 'radius', objectId: a!, value: 10 },
+        { constraintKind: 'radius', objectId: b!, value: 20 },
+        { constraintKind: 'concentric', a: a!, b: b! },
+        { constraintKind: 'tangent', a: a!, b: b!, side: 'external' }
+      ]
+    );
+    expect(culprits).toEqual([
+      expect.stringMatching(/^Radius/),
+      expect.stringMatching(/^Concentric/)
+    ]);
+  });
+
+  it('still names the length a refused length fights', async () => {
+    expect(
+      await culpritsOf([line(0, 0, 50, 0)], ([a]) => [
+        horizontal(a!),
+        length(a!, 50),
+        length(a!, 60)
+      ])
+    ).toEqual([expect.stringMatching(/^Distance 50/)]);
   });
 });
 

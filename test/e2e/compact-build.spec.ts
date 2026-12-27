@@ -7,6 +7,7 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  allToolsTile,
   expectCompactWorkspace,
   expectReachable,
   expectStatusClearOfSheet,
@@ -127,18 +128,15 @@ async function openAllTools(page: Page) {
   ).toBeVisible();
 }
 
-/** Launches `label` from its group in the All tools sheet. */
+/** Launches `label` from the All tools sheet. */
 async function launchFromAllTools(page: Page, group: string, label: string) {
   await openAllTools(page);
-  await sheet(page)
-    .getByRole('region', { name: group })
-    .getByRole('button', { name: label, exact: true })
-    .tap();
+  await allToolsTile(page, group, label).tap();
   await expect(toolRow(page)).toBeVisible();
 }
 
 /**
- * Launches `label` from its group in the All tools sheet, for a tool whose
+ * Launches `label` from the All tools sheet, for a tool whose
  * flow does not run in the tray row (Sketch picks its plane in the sheet).
  */
 async function launchFromAllToolsDirect(
@@ -147,10 +145,7 @@ async function launchFromAllToolsDirect(
   label: string
 ) {
   await openAllTools(page);
-  await sheet(page)
-    .getByRole('region', { name: group })
-    .getByRole('button', { name: label, exact: true })
-    .tap();
+  await allToolsTile(page, group, label).tap();
 }
 
 /** Every target in the compact flow at least 44 px either way. */
@@ -228,8 +223,9 @@ async function projected(
 }
 
 /**
- * Every value chip drawn on the stage stands clear of the sheet beside it,
- * held landscape: none under it, where it could be neither read nor tapped.
+ * Every value chip drawn on the stage stands clear of the sheet, held
+ * landscape: over its row at peek, beside it once it is raised. None is under
+ * it, where it could be neither read nor tapped.
  */
 async function expectChipsBesideSideSheet(page: Page) {
   await expect
@@ -252,9 +248,10 @@ async function expectChipsBesideSideSheet(page: Page) {
           return chips.length === 0
             ? ['no chip drawn']
             : chips
-                .filter(
-                  (chip) => chip.getBoundingClientRect().right > sheet.left
-                )
+                .filter((chip) => {
+                  const box = chip.getBoundingClientRect();
+                  return box.right > sheet.left && box.bottom > sheet.top;
+                })
                 .map((chip) => chip.textContent?.trim() ?? '');
         }),
       { timeout: 20_000 }
@@ -420,6 +417,71 @@ async function keypadEntry(page: Page, keypad: Locator, digits: string) {
 test.describe('Build in the compact workspace', () => {
   test.use({ hasTouch: true, isMobile: true });
 
+  test('ends at the on-screen keyboard while a sheet field is typed in', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    // Safari shrinks the visual viewport for the keyboard and leaves 100dvh
+    // alone; Playwright resizes both, so stand in one the test can drive.
+    await page.addInitScript(() => {
+      const viewport = Object.assign(new EventTarget(), {
+        width: innerWidth,
+        height: innerHeight,
+        offsetLeft: 0,
+        offsetTop: 0,
+        pageLeft: 0,
+        pageTop: 0,
+        scale: 1
+      });
+      Object.defineProperty(window, 'visualViewport', { value: viewport });
+    });
+    const size = { width: 393, height: 852 };
+    await openCompact(page, size, null);
+    const shell = page.locator('.app-shell');
+    // A pinch on the chrome must not zoom the page; the canvas has its own.
+    await expect(shell).toHaveCSS('touch-action', 'pan-x pan-y');
+    await openAllTools(page);
+    const search = sheet(page).getByRole('searchbox');
+    await search.tap();
+    const keyboard = async (height: number) =>
+      page.evaluate((covered) => {
+        const viewport = window.visualViewport as unknown as EventTarget & {
+          height: number;
+        };
+        viewport.height = innerHeight - covered;
+        viewport.dispatchEvent(new Event('resize'));
+      }, height);
+    await keyboard(336);
+    const bottom = async (locator: Locator) => {
+      const box = (await locator.boundingBox())!;
+      return Math.round(box.y + box.height);
+    };
+    await expect.poll(() => bottom(shell)).toBe(size.height - 336);
+    // The sheet follows it up, so its last rows can be scrolled into view.
+    await expect
+      .poll(() => bottom(sheet(page)))
+      .toBeLessThanOrEqual(size.height - 336);
+    await expect(search).toBeFocused();
+    await expect(page.locator('.compact-header')).toBeInViewport({ ratio: 1 });
+    await keyboard(0);
+    await expect.poll(() => bottom(shell)).toBe(size.height);
+
+    // The command search is fixed to the screen, not laid out in the shell:
+    // its list ends above the keyboard too, so its last row can be reached.
+    await sheet(page).getByRole('button', { name: 'Close sheet' }).tap();
+    await page.getByRole('button', { name: 'More', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Search', exact: true })
+      .tap();
+    const rows = page.locator('.command-bar-float .palette-row');
+    await expect(rows.first()).toBeVisible();
+    await keyboard(336);
+    await rows.last().evaluate((row) => row.scrollIntoView({ block: 'end' }));
+    await expect
+      .poll(() => bottom(rows.last()))
+      .toBeLessThanOrEqual(size.height - 336);
+  });
+
   for (const size of SIZES) {
     const smoke = size.width === 390 ? { tag: '@ci-smoke' } : {};
     test(
@@ -466,7 +528,7 @@ test.describe('Build in the compact workspace', () => {
           sheet(page).getByRole('region', { name: 'Bodies' })
         ).toHaveCount(0);
         await search.fill('');
-        await sheet(page).getByRole('button', { name: 'Back' }).tap();
+        await sheet(page).getByRole('button', { name: 'Close sheet' }).tap();
 
         // One tool from each group, each to its tray row and back.
         const launches: [group: string, label: string][] = [
@@ -595,8 +657,9 @@ test.describe('Build in the compact workspace', () => {
           '0',
           { timeout: 30_000 }
         );
+        // The log is a section of Settings; no dialog is named after it.
         await expect(
-          page.getByRole('dialog', { name: /activity/i })
+          page.getByRole('dialog', { name: 'Settings' })
         ).toHaveCount(0);
       }
     );
@@ -614,20 +677,20 @@ test.describe('Build in the compact workspace', () => {
       await openCompact(page, portrait, null);
       await launchFromAllTools(page, 'Create', 'Box');
       // At rest as the audit found it: the preview checked, the sheet at
-      // peek, the palette upright at the stage's right.
+      // peek. The palette has since moved into the floating row.
       const done = toolRow(page).getByRole('button', { name: 'Done' });
       await expect(done).toBeEnabled({ timeout: 30_000 });
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
       await waitForSheetToSettle(page);
       await expect(page.locator('.inspect-palette')).toHaveAttribute(
-        'data-orientation',
-        'vertical'
+        'data-in-row',
+        ''
       );
       const covered = () =>
         page.evaluate(() => {
           const controls = [
             ...document.querySelectorAll<HTMLElement>(
-              '.inspect-palette:not([hidden]), .compact-stage-controls > *'
+              '.inspect-palette:not([hidden]), .compact-stage-controls > *, .compact-sheet:not([hidden])'
             )
           ]
             .map((element) => element.getBoundingClientRect())
@@ -675,6 +738,43 @@ test.describe('Build in the compact workspace', () => {
     }
   );
 
+  // Held landscape the tool's row is a strip in the foot of one side: the
+  // Width typed 100 stood behind it, and at 30 mm its last pixels did.
+  test('keeps a typed value whole above the tool’s row, off its own arrow', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await openCompact(page, { width: 852, height: 393 }, null);
+    await launchFromAllTools(page, 'Create', 'Box');
+    await expect(
+      toolRow(page).getByRole('button', { name: 'Done' })
+    ).toBeEnabled({ timeout: 30_000 });
+    await expectChipsBesideSideSheet(page);
+    const chip = page.locator('.handle-value-chip', { hasText: 'Width' });
+    await chip.tap();
+    const keypad = sheet(page).getByRole('dialog', { name: /value$/ });
+    await expect(keypad).toBeVisible();
+    await waitForSheetToSettle(page);
+    await expectChipsBesideSideSheet(page);
+    await keypadEntry(page, keypad, '100');
+    await expect(chip).toContainText('100');
+    await waitForSheetToSettle(page);
+    await waitForStillViewport(page);
+    await expectChipsBesideSideSheet(page);
+    await expectReachable(chip);
+    // The arrow it names is still the one a finger there takes hold of.
+    const handles = JSON.parse(
+      (await page
+        .locator('.viewer-host canvas')
+        .getAttribute('data-e2e-command-handles'))!
+    ) as Record<string, { x: number; y: number }>;
+    const box = (await chip.boundingBox())!;
+    const { x, y } = handles.width!;
+    expect(
+      x > box.x && x < box.x + box.width && y > box.y && y < box.y + box.height
+    ).toBe(false);
+  });
+
   test('runs Fillet with the keypad as the sheet content', async ({ page }) => {
     test.setTimeout(180_000);
     await openCompact(page, SIZES[0], buildDocument('Compact fillet'));
@@ -706,6 +806,12 @@ test.describe('Build in the compact workspace', () => {
       await grid.tap();
     }
     await expectWholeKeypad(page, keypad);
+    await expectReachable(keypad.getByRole('button', { name: 'Backspace' }));
+    // A stray tap on the row, beside its controls, leaves the pad up: it
+    // dropped the sheet to the row, and no tap brought the pad back.
+    await toolRow(page).locator('.compact-step-chip').tap({ force: true });
+    await waitForSheetToSettle(page);
+    await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
     await expectReachable(keypad.getByRole('button', { name: 'Backspace' }));
     await keypadEntry(page, keypad, '2');
     // Applied, the pad goes and the sheet with it, back to the row at peek:
@@ -759,10 +865,11 @@ test.describe('Build in the compact workspace', () => {
       await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
       await expect(options).toHaveAttribute('aria-expanded', 'true');
       await expect(width).toBeVisible();
-      // Its head lowers the sheet with a chevron, not a second X.
-      const lower = sheet(page).getByRole('button', { name: 'Close sheet' });
-      await expect(lower.locator('.lucide-chevron-down')).toHaveCount(1);
-      await expect(lower.locator('.lucide-x')).toHaveCount(0);
+      // The row is the sheet's head: no second bar over it, whose Close
+      // stood above the tool's own Cancel and Options.
+      await expect(
+        sheet(page).getByRole('button', { name: 'Close sheet' })
+      ).toHaveCount(0);
 
       // Lowered by the grip, the Options close with it.
       await waitForSheetToSettle(page);
@@ -780,10 +887,11 @@ test.describe('Build in the compact workspace', () => {
       await expect(options).toHaveAttribute('aria-expanded', 'false');
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
 
-      // And lowered by the head's chevron, they close as well.
+      // And lowered by the grip again, they close as well.
       await options.tap();
       await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
-      await lower.tap();
+      await grabber.focus();
+      await page.keyboard.press('Home');
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
       await expect(options).toHaveAttribute('aria-expanded', 'false');
 
@@ -873,7 +981,7 @@ test.describe('Build in the compact workspace', () => {
     const keypad = sheet(page).getByRole('dialog', { name: /value$/ });
     await keypadEntry(page, keypad, '40');
     await expect(toolRow(page).locator('.compact-step-chip')).toHaveText(
-      'Needs attention',
+      'Not built',
       { timeout: 60_000 }
     );
     await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
@@ -1062,9 +1170,10 @@ test.describe('Build in the compact workspace', () => {
       await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
       await waitForSheetToSettle(page);
       await waitForStillViewport(page);
-      // The arrow itself, what a drag takes, stands beside the sheet: not
-      // only its value. Raised to half, the sheet stands the stage's whole
-      // height, and still nothing of it is over the arrow.
+      // The arrow itself, what a drag takes, is clear of the sheet: not
+      // only its value. At peek the sheet is a row the stage goes on over;
+      // raised to half it stands the stage's whole height, with the arrow
+      // beside it.
       for (const detent of ['peek', 'half']) {
         if (detent === 'half') {
           const grabber = sheet(page).getByRole('slider', {
@@ -1077,9 +1186,10 @@ test.describe('Build in the compact workspace', () => {
           await waitForStillViewport(page);
         }
         const at = await pushPullHandle(page);
-        expect(at.x, `${detent}: ${JSON.stringify(at)}`).toBeLessThan(
-          at.sheetLeft
-        );
+        if (detent === 'half')
+          expect(at.x, `${detent}: ${JSON.stringify(at)}`).toBeLessThan(
+            at.sheetLeft
+          );
         expect(at.covered, `${detent}: ${JSON.stringify(at)}`).toBe(false);
         await expectChipsBesideSideSheet(page);
       }
@@ -1143,8 +1253,14 @@ test.describe('Build in the compact workspace', () => {
       { timeout: 60_000 }
     );
 
-    // Move, from All tools, to Done with its Options open.
+    // Move, from All tools, to Done with its Options open. Of the two bodies
+    // it asks which: the tapped one, here the new disc's top.
     await launchFromAllTools(page, 'Bodies', 'Move');
+    await expect(
+      sheet(page).getByRole('group', { name: 'Move command' })
+    ).toContainText('Pick a body');
+    const [top] = await projected(page, [[40, 0, 8]]);
+    await page.touchscreen.tap(top!.x, top!.y);
     const move = sheet(page).getByRole('form', { name: 'Move controls' });
     await expect(move).toBeVisible();
     await expectTrayBudget(page);
@@ -1212,7 +1328,7 @@ function sketchTools(page: Page) {
 async function expectSketchReachable(page: Page) {
   await expect(sketchTools(page)).toBeVisible();
   const finish = page.getByRole('button', {
-    name: 'Finish Sketch',
+    name: 'Finish sketch',
     exact: true
   });
   await expectReachable(finish);
@@ -1260,7 +1376,7 @@ test.describe('Sketch in the compact workspace', () => {
         })
       ).toBeEnabled({ timeout: 30_000 });
       await page
-        .getByRole('button', { name: 'Finish Sketch', exact: true })
+        .getByRole('button', { name: 'Finish sketch', exact: true })
         .tap();
       await expect(sketchTools(page)).toHaveCount(0);
 
@@ -1308,7 +1424,7 @@ test.describe('Sketch in the compact workspace', () => {
       await sheet(page).getByRole('button', { name: 'Top (XY)' }).tap();
       await expectSketchReachable(page);
       await page
-        .getByRole('button', { name: 'Finish Sketch', exact: true })
+        .getByRole('button', { name: 'Finish sketch', exact: true })
         .tap();
       await expect(sketchTools(page)).toHaveCount(0);
       await expect(buildTray(page)).toBeVisible();
@@ -1360,7 +1476,7 @@ test.describe('Sketch in the compact workspace', () => {
         ).toHaveAttribute('aria-pressed', 'true');
       }
       await expectReachable(
-        page.getByRole('button', { name: 'Finish Sketch', exact: true })
+        page.getByRole('button', { name: 'Finish sketch', exact: true })
       );
     });
   }
@@ -1383,15 +1499,15 @@ test.describe('Sketch in the compact workspace', () => {
       // Finish is the header's, in reach over any page; the tools are the
       // tray's, back as More goes.
       await expectReachable(
-        page.getByRole('button', { name: 'Finish Sketch', exact: true })
+        page.getByRole('button', { name: 'Finish sketch', exact: true })
       );
       await expectLargeTargets(page);
       await sheet(page)
-        .getByRole('button', { name: 'Back', exact: true })
+        .getByRole('button', { name: 'Close sheet', exact: true })
         .tap();
       await expectSketchReachable(page);
       await page
-        .getByRole('button', { name: 'Finish Sketch', exact: true })
+        .getByRole('button', { name: 'Finish sketch', exact: true })
         .tap();
       await expect(sketchTools(page)).toHaveCount(0);
     });
@@ -1430,6 +1546,50 @@ test.describe('Sketch in the compact workspace', () => {
     await expect(buildTray(page)).toBeVisible();
   });
 
+  test('gives the focus back to what started a tool Escape ends', async ({
+    page
+  }) => {
+    // It fell to the page, or to the sheet's height slider, whose ring ran
+    // round the whole row and under the tabs.
+    test.setTimeout(120_000);
+    await openCompact(page, SIZES[0], null);
+    const chooser = sheet(page).locator('.sketch-plane-prompt');
+    const verb = buildTray(page).getByRole('button', {
+      name: 'Sketch',
+      exact: true
+    });
+    // From All tools, then from the tray's own verb.
+    await launchFromAllToolsDirect(page, 'Create', 'Sketch');
+    await expect(chooser).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(chooser).toHaveCount(0);
+    await expect(verb).toBeFocused();
+    await verb.tap();
+    await expect(chooser).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(verb).toBeFocused();
+    // From the empty stage, whose own button is back by then.
+    const starter = page.getByRole('button', { name: 'Start a sketch' });
+    await starter.tap();
+    await expect(chooser).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(starter).toBeFocused();
+    // A tool that runs in the row, too.
+    const box = buildTray(page).getByRole('button', {
+      name: 'Box',
+      exact: true
+    });
+    await box.tap();
+    await expect(toolRow(page)).toBeVisible();
+    await expect
+      .poll(async () => {
+        await page.keyboard.press('Escape');
+        return toolRow(page).count();
+      })
+      .toBe(0);
+    await expect(box).toBeFocused();
+  });
+
   test('sketches on a picked face from its verb', async ({ page }) => {
     test.setTimeout(150_000);
     await openCompact(page, SIZES[0], buildDocument('Compact face sketch'));
@@ -1439,7 +1599,7 @@ test.describe('Sketch in the compact workspace', () => {
       .tap();
     await expectSketchReachable(page);
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .tap();
     await expect(sketchTools(page)).toHaveCount(0);
     await expect(buildTray(page)).toBeVisible();
@@ -1456,12 +1616,12 @@ test.describe('the compact sheet after All tools and a refused tap', () => {
     await openCompact(page, SIZES[0], null);
     await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
     expect(await stageIsLive(page)).toBe(true);
-    for (const leave of ['Back', 'Escape'] as const) {
+    for (const leave of ['Close sheet', 'Escape'] as const) {
       await openAllTools(page);
       await expect(sheet(page)).toHaveAttribute('data-detent', 'full');
       expect(await stageIsLive(page)).toBe(false);
-      if (leave === 'Back') {
-        await sheet(page).getByRole('button', { name: 'Back' }).tap();
+      if (leave === 'Close sheet') {
+        await sheet(page).getByRole('button', { name: leave }).tap();
       } else {
         await page.keyboard.press('Escape');
       }

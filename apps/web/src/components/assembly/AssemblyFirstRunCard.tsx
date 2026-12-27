@@ -93,7 +93,7 @@ export function AssemblyFirstRunCard({
     onAnnounce(
       count === 1
         ? `1 part · ${groundedCount} fixed. Next: add a second part to move it`
-        : `${count} parts · ${groundedCount} fixed. Next: Set up motion to make one move`
+        : `${count} parts · ${groundedCount} fixed. Next: Make it move`
     );
   };
 

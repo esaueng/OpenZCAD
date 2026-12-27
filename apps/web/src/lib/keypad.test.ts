@@ -620,3 +620,27 @@ describe('evaluateEntryWithStored', () => {
     expect(evaluateEntryWithStored('0.5', 'inch', 'mm', {}).value).toBe(12.7);
   });
 });
+
+describe('a decimal comma on the keypad', () => {
+  it.each([
+    ['32,5', 32.5],
+    ['-3,25', -3.25],
+    ['Ø12,5', 12.5],
+    ['1.234,5', 1234.5],
+    ['max(1, 2)', 2]
+  ])('reads %s', (typed, expected) => {
+    expect(evaluateKeypadInput(typed, 'mm', 'mm', {})).toMatchObject({
+      ok: true,
+      displayValue: expected
+    });
+  });
+
+  it('refuses one that could mean two numbers, and says both', () => {
+    expect(evaluateKeypadInput('1,234', 'mm', 'mm', {})).toEqual({
+      ok: false,
+      isExpression: false,
+      refused: true,
+      error: '1,234 could mean 1.234 or 1234. Type one of those.'
+    });
+  });
+});

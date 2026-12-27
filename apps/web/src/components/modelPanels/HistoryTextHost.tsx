@@ -26,6 +26,8 @@ export interface HistoryTextHostProps {
    * Absent, the history text is read only.
    */
   onApply?(proposal: CadPatchProposal, source: PatchSource): Promise<boolean>;
+  /** Shows a notice with one action over the workspace. */
+  onAnnounce?(message: string, action: { label: string; run(): void }): void;
 }
 
 /**
@@ -39,9 +41,20 @@ export function HistoryTextHost({
   view,
   document,
   editBlocked = null,
-  onApply
+  onApply,
+  onAnnounce
 }: HistoryTextHostProps) {
   if (!view.open || !document) return null;
+  // Escape and Close keep an unapplied edit for the next time the dialog
+  // opens, but it left the screen without a word and read as thrown away.
+  const close = () => {
+    view.close();
+    if (view.draft && !view.applying)
+      onAnnounce?.('Text edit kept, not applied.', {
+        label: 'Reopen',
+        run: view.toggle
+      });
+  };
   return createPortal(
     <Suspense fallback={null}>
       <HistoryTextDialog
@@ -50,7 +63,7 @@ export function HistoryTextHost({
         {...(onApply ? { onApply } : {})}
         session={view}
         returnFocus={historyTextToggle}
-        onClose={view.close}
+        onClose={close}
       />
     </Suspense>,
     window.document.body

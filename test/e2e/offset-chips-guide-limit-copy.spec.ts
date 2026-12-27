@@ -153,11 +153,11 @@ test('a refused offset names its limit with units, and the guide never covers wh
   await expect(refusal).toContainText('Not built', { timeout: 30_000 });
   // Release validation settles the refusal and offers the value inside it.
   await expect(
-    refusal.getByRole('button', { name: 'Keep -6.39 mm' })
+    refusal.getByRole('button', { name: 'Use -6.39 mm' })
   ).toBeVisible({ timeout: 30_000 });
   await refusal.getByRole('button', { name: 'Why?' }).click();
   const card = refusal.locator('.edit-refusal-card');
-  // The limit is signed like Keep, in the document's unit.
+  // The limit is signed like Use, in the document's unit.
   await expect(card).toContainText(
     'A neighbouring face would shrink to nothing past -6.4 mm. Try a smaller offset.'
   );

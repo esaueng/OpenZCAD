@@ -41,6 +41,39 @@ describe('ShortcutsOverlay', () => {
     expect(within(dialog).getByText('Next workspace mode')).toBeVisible();
   });
 
+  it('leads with gestures on a touch-only device, keys folded', () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('hover: none'),
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    })) as unknown as typeof window.matchMedia;
+    try {
+      render(<ShortcutsOverlay onClose={vi.fn()} />);
+      const list = screen.getByRole('region', { name: 'Controls list' });
+      const headings = Array.from(list.querySelectorAll('h3')).map(
+        (heading) => heading.textContent
+      );
+      expect(headings.slice(0, 2)).toEqual([
+        'Modeling guide',
+        'Touch gestures'
+      ]);
+      const fold = within(list)
+        .getByText('Keyboard and mouse')
+        .closest('details')!;
+      expect(fold.open).toBe(false);
+      expect(within(fold).getByText('Next workspace mode')).toBeInTheDocument();
+      expect(
+        Array.from(list.querySelectorAll('kbd')).filter(
+          (key) => !fold.contains(key)
+        )
+      ).toHaveLength(8);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
   it('lets the keyboard reach and scroll the whole list', () => {
     // Close was the only tab stop, so the half of the reference below the
     // fold could not be scrolled into view without a mouse.

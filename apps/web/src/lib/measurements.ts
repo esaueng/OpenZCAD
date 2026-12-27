@@ -225,6 +225,8 @@ export interface MeasurementViewportAnnotation extends MeasurementAnnotation {
    * measurement.
    */
   graphic: 'span' | 'arms' | 'anchor';
+  /** The bodies it was measured on, each once. */
+  bodyIds?: readonly DerivedBodyRepresentation['bodyId'][];
   /**
    * World-space box of the face or body an `anchor` figure describes, so the
    * viewport can stand the label just outside that face rather than outside
@@ -2965,6 +2967,7 @@ export function measurementToViewportAnnotation(
     selected,
     status: measurement.status,
     graphic: annotationGraphic(measurement.kind),
+    bodyIds: [...new Set(measurement.targets.map(({ bodyId }) => bodyId))],
     anchor: measurement.annotation.anchor,
     segments: measurement.annotation.segments,
     ...(extent ? { extent } : {})

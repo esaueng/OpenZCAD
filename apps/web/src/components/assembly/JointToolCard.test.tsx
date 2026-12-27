@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AssemblyFrame } from '@openzcad/shared';
 import { PIVOT, scissorsManager } from '../../test/assemblyFixture';
@@ -7,6 +8,7 @@ import {
   getAssemblyRuntime,
   registerAssemblyCommitHandlers
 } from '../../lib/assembly/assemblyRuntime';
+import { jointFromToolState } from '../../lib/assembly/assembleWorkspace';
 import { JointToolCard } from './JointToolCard';
 
 afterEach(() => {
@@ -139,17 +141,15 @@ describe('JointToolCard', () => {
     touched.unmount();
 
     // A touch-only device, wherever the card is drawn.
-    const matchMedia = vi
-      .spyOn(window, 'matchMedia')
-      .mockImplementation(
-        (query: string) =>
-          ({
-            matches: query === '(hover: none) and (pointer: coarse)',
-            media: query,
-            addEventListener: () => {},
-            removeEventListener: () => {}
-          }) as unknown as MediaQueryList
-      );
+    const matchMedia = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === '(hover: none) and (pointer: coarse)',
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {}
+        }) as unknown as MediaQueryList
+    );
     try {
       render(<JointToolCard document={live()} />);
       expect(
@@ -158,5 +158,100 @@ describe('JointToolCard', () => {
     } finally {
       matchMedia.mockRestore();
     }
+  });
+
+  it('creates nothing while a limit shows text it could not read', async () => {
+    // Create saved the maximum from before, which the card no longer showed.
+    const user = userEvent.setup();
+    const { a, b, live } = scissorsManager({ components: true });
+    const createJoint = vi.fn();
+    registerAssemblyCommitHandlers({ commitPose: vi.fn(), createJoint });
+    act(() => {
+      assemblyRuntime.openJointTool();
+      for (const [componentId, bodyId, frame] of [
+        ['comp_b', b, AWAY],
+        ['comp_a', a, PIVOT]
+      ] as const)
+        assemblyRuntime.pickJointFrame({
+          componentId,
+          bodyId,
+          frame,
+          source: { kind: 'plane', label: 'Face' }
+        });
+    });
+    render(<JointToolCard document={live()} />);
+    await user.click(screen.getByRole('button', { name: /Slider/ }));
+    await user.click(screen.getByText('Limits'));
+    await user.click(screen.getByRole('checkbox', { name: 'Distance' }));
+    const create = screen.getByRole('button', { name: 'Create' });
+    const made = () =>
+      jointFromToolState(
+        live().assembly,
+        getAssemblyRuntime().jointTool!,
+        'joint_new'
+      );
+    const upper = screen.getByRole('textbox', { name: 'Distance maximum' });
+    await user.clear(upper);
+    // One press on Create, straight from the field: leaving it refuses first.
+    await user.type(upper, '45x');
+    await user.click(create);
+    expect(createJoint).not.toHaveBeenCalled();
+    expect(create).toBeDisabled();
+    expect(create).toHaveAttribute('title', 'Correct “Distance maximum” first');
+    // Nor from Enter outside the card, which says why.
+    expect(made()).toEqual({ error: 'Correct “Distance maximum” first.' });
+
+    await user.clear(upper);
+    await user.type(upper, '45{Enter}');
+    expect(create).toBeEnabled();
+    expect(made()).toMatchObject({
+      joint: { limits: [{ min: 0, max: 45 }] }
+    });
+    // A refused limit that is turned off is no longer in the way.
+    await user.type(upper, 'x{Enter}');
+    expect(create).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'Distance' }));
+    expect(create).toBeEnabled();
+  });
+
+  it('takes a limit below zero and with a comma, and keeps one it cannot read', () => {
+    const { a, b, live } = scissorsManager({ components: true });
+    act(() => assemblyRuntime.openJointTool());
+    for (const [componentId, bodyId, frame] of [
+      ['comp_b', b, AWAY],
+      ['comp_a', a, PIVOT]
+    ] as const)
+      act(() =>
+        assemblyRuntime.pickJointFrame({
+          componentId,
+          bodyId,
+          frame,
+          source: { kind: 'plane', label: 'Face' }
+        })
+      );
+    render(<JointToolCard document={live()} />);
+    fireEvent.click(screen.getByRole('button', { name: /Slider/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Distance' }));
+    const lower = () =>
+      document.querySelectorAll<HTMLInputElement>('.assembly-number input')[0]!;
+    // An iPhone's decimal pad has no minus.
+    expect(lower()).toHaveAttribute('inputmode', 'text');
+    fireEvent.change(lower(), { target: { value: '-3,5' } });
+    fireEvent.blur(lower());
+    expect(getAssemblyRuntime().jointTool?.limits?.[0]).toMatchObject({
+      min: -3.5
+    });
+    expect(lower()).toHaveValue('-3.5');
+
+    fireEvent.change(lower(), { target: { value: '1,234' } });
+    fireEvent.blur(lower());
+    expect(lower()).toHaveValue('1,234');
+    expect(lower()).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '1,234 could mean 1.234 or 1234. Type one of those.'
+    );
+    fireEvent.keyDown(lower(), { key: 'Escape' });
+    expect(lower()).toHaveValue('-3.5');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

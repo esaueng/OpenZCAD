@@ -382,7 +382,10 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 
 /* A control in the row answers the pointer, or holds its menu open, with a
    wash of the on-accent (on-accent text on it: 6.0:1 dark, 4.7:1 light),
-   never the panel's hover surface. */
+   never the panel's hover surface. The name is no such control but the row
+   itself, whose fill is already the answer: washed, it was a second, paler
+   box that ended part way across the row, and stayed there while the row
+   it opens was open. */
 :is(
     .feature-row.selected,
     .object-row.selected,
@@ -410,29 +413,17 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .start-tile-copies,
     .row-rollback.is-active,
     .row-visibility.is-active,
-    .assembly-row-action.assembly-row-pin.is-on
+    .assembly-row-action.assembly-row-pin.is-on,
+    .feature-row-main,
+    .body-row-main,
+    .assembly-row-main,
+    .measurement-row-main,
+    .view-mode-rail-name,
+    .assembly-study-select,
+    .motion-track-name,
+    .compact-row-main
   ):is(:hover, [aria-expanded='true']) {
   background: color-mix(in srgb, var(--color-on-accent) 16%, transparent);
-}
-
-/* Under the wash, a quieter label takes the full on-accent: the two
-   together read 3.5:1 in the light theme. */
-:is(
-    .feature-row.selected,
-    .object-row.selected,
-    .body-row.selected,
-    .history-timeline .feature-row.selected,
-    .history-timeline .feature-row.in-batch,
-    .view-mode-rail-row.selected,
-    .start-tile-grid.is-list .start-tile-project.is-selected
-  ):is(.consumed, .suppressed, .paused, .hidden-body, .is-sketch)
-  :is(button, summary, [role='button']):is(:hover, [aria-expanded='true'])
-  :is(.feature-name, .history-row-value, .view-mode-rail-label),
-.compact-row:is(.is-suppressed, .is-paused)
-  :is(.compact-row.is-selected .compact-row-face)
-  :is(button, summary, [role='button']):is(:hover, [aria-expanded='true'])
-  :is(.compact-row-name, .compact-row-value) {
-  color: var(--color-on-accent);
 }
 
 /* Keyboard focus is drawn inside a row, clear of a chosen neighbour's
@@ -643,7 +634,6 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 .secondary.sketch-entity-construction[aria-pressed='true'],
 .keypad-units button.active,
 .plane-chip[aria-pressed='true'],
-.export-dialog-presets button.active,
 label.sharing-link-mode-option.is-checked,
 .motion-toggle[aria-pressed='true'],
 .assembly-player-toggle[aria-pressed='true'],
@@ -678,7 +668,6 @@ label.sharing-link-mode-option.is-checked,
     .secondary.sketch-entity-construction[aria-pressed='true'],
     .keypad-units button.active,
     .plane-chip[aria-pressed='true'],
-    .export-dialog-presets button.active,
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
     .assembly-player-toggle[aria-pressed='true'],
@@ -726,7 +715,6 @@ label.sharing-link-mode-option.is-checked,
   .secondary.sketch-entity-construction[aria-pressed='true'],
   .keypad-units button.active,
   .plane-chip[aria-pressed='true'],
-  .export-dialog-presets button.active,
   label.sharing-link-mode-option.is-checked,
   .motion-toggle[aria-pressed='true'],
   .assembly-player-toggle[aria-pressed='true'],
@@ -769,7 +757,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
   .sketch-entity-construction,
   .keypad-units button,
   .plane-chip,
-  .export-dialog-presets button,
   .sharing-link-mode-option,
   .motion-toggle,
   .assembly-player-toggle,
@@ -800,7 +787,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .sketch-entity-construction,
     .keypad-units button,
     .plane-chip,
-    .export-dialog-presets button,
     .sharing-link-mode-option,
     .motion-toggle,
     .assembly-player-toggle,
@@ -832,7 +818,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .sketch-entity-construction,
     .keypad-units button,
     .plane-chip,
-    .export-dialog-presets button,
     .sharing-link-mode-option,
     .motion-toggle,
     .assembly-player-toggle,
@@ -864,7 +849,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .sketch-entity-construction,
     .keypad-units button,
     .plane-chip,
-    .export-dialog-presets button,
     .sharing-link-mode-option,
     .motion-toggle,
     .assembly-player-toggle,
@@ -960,7 +944,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .secondary.sketch-entity-construction[aria-pressed='true'],
     .keypad-units button.active,
     .plane-chip[aria-pressed='true'],
-    .export-dialog-presets button.active,
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
     .assembly-player-toggle[aria-pressed='true'],
@@ -1055,7 +1038,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -1135,7 +1117,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -1215,7 +1196,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -1295,7 +1275,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .secondary.sketch-entity-construction[aria-pressed='true'],
     .keypad-units button.active,
     .plane-chip[aria-pressed='true'],
-    .export-dialog-presets button.active,
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
     .assembly-player-toggle[aria-pressed='true'],
@@ -1374,7 +1353,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .secondary.sketch-entity-construction[aria-pressed='true'],
     .keypad-units button.active,
     .plane-chip[aria-pressed='true'],
-    .export-dialog-presets button.active,
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
     .assembly-player-toggle[aria-pressed='true'],
@@ -1470,7 +1448,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -1591,7 +1568,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -1676,7 +1652,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .secondary.sketch-entity-construction[aria-pressed='true'],
     .keypad-units button.active,
     .plane-chip[aria-pressed='true'],
-    .export-dialog-presets button.active,
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
     .assembly-player-toggle[aria-pressed='true'],
@@ -1761,7 +1736,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -1937,7 +1911,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -2029,7 +2002,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],
@@ -2173,7 +2145,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .secondary.sketch-entity-construction[aria-pressed='true'],
       .keypad-units button.active,
       .plane-chip[aria-pressed='true'],
-      .export-dialog-presets button.active,
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
       .assembly-player-toggle[aria-pressed='true'],

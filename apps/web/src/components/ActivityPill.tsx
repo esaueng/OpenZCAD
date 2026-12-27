@@ -273,7 +273,12 @@ export function ActivityPill({
             sibling because a live region containing it would be read aloud
             ten times a second. */}
         <span className="activity-pill-text" aria-live="polite">
-          <span className="activity-pill-verb">{verb} </span>
+          {/* A new element for each verb: WebKit kept the column the running
+              verb was measured for, and drew "Export cancelled" across the
+              file name (simulator QA, iPad). */}
+          <span key={verb} className="activity-pill-verb">
+            {verb}{' '}
+          </span>
           <span className="activity-pill-name" title={run.fileName}>
             {run.fileName}
           </span>

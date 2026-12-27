@@ -167,9 +167,11 @@ async function openPage(page: Page, name: string, title: string) {
   ).toBeVisible();
 }
 
-/** Taps the sheet's Back, returning to the tray at peek. */
+/** Taps the sheet's Close, returning to the tray at peek. */
 async function back(page: Page) {
-  await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+  await sheet(page)
+    .getByRole('button', { name: 'Close sheet', exact: true })
+    .tap();
   await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
 }
 
@@ -205,7 +207,7 @@ function layoutReport(page: Page): Promise<LayoutReport> {
     const cubeBox = cube && shown(cube) ? cube.getBoundingClientRect() : null;
     const chrome = [
       ...document.querySelectorAll(
-        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden]), .compact-overlay-host *'
+        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden])'
       )
     ].filter(shown);
     const overCube = cubeBox
@@ -444,6 +446,26 @@ test.describe('Assemble in the compact sheet', () => {
           name: /^Animation /
         });
         await expect(timeline).toBeVisible();
+        // In view as it opens: it stood below the sheet's fold, and Add
+        // seemed to do nothing but select a row.
+        await expect(
+          timeline.getByRole('button', { name: 'Play', exact: true })
+        ).toBeInViewport({ ratio: 1 });
+        // Close beside Key, never on a row of its own: held sideways the
+        // page has no width to spare for it.
+        for (const name of ['Close animation', 'Key at playhead'])
+          await expect(
+            timeline.getByRole('button', { name, exact: true })
+          ).toBeVisible();
+        // Both read in one frame: the sheet is still rising to its height.
+        const rowGap = await timeline.evaluate((region) => {
+          const top = (name: string) =>
+            region
+              .querySelector(`button[aria-label="${name}"]`)!
+              .getBoundingClientRect().y;
+          return Math.abs(top('Close animation') - top('Key at playhead'));
+        });
+        expect(rowGap).toBeLessThan(0.5);
         const playhead = timeline.getByLabel('Playhead', { exact: true });
         const end = (await playhead.textContent())!.trim();
         expect(Number(end)).toBeGreaterThan(0);
@@ -465,16 +487,26 @@ test.describe('Assemble in the compact sheet', () => {
         await expect(playhead).toHaveText(end);
         await expect(next).toBeDisabled();
         await expectTidy(page);
-        await tapInSheet(keys.last());
-        await expect(keys.last()).toHaveAttribute('aria-pressed', 'true');
-        await tapInSheet(timeline.getByRole('button', { name: 'Delete key' }));
-        await expect(keys).toHaveCount(1);
         // Play and pause it.
         await tapInSheet(
           timeline.getByRole('button', { name: 'Play', exact: true })
         );
         await tapInSheet(
           timeline.getByRole('button', { name: 'Pause', exact: true })
+        );
+        await expectTidy(page);
+        await tapInSheet(keys.last());
+        await expect(keys.last()).toHaveAttribute('aria-pressed', 'true');
+        await tapInSheet(timeline.getByRole('button', { name: 'Delete key' }));
+        await expect(keys).toHaveCount(1);
+        // One key has nothing to play, and says what would give it some.
+        const playStudy = timeline.getByRole('button', {
+          name: 'Play',
+          exact: true
+        });
+        await expect(playStudy).toHaveAttribute('aria-disabled', 'true');
+        await expect(timeline).toContainText(
+          'Move a part to set where it ends'
         );
         await expectTidy(page);
         // Leaving the page closes the animation.

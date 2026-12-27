@@ -3,6 +3,7 @@ import {
   createPrimitiveInPlace,
   createProject,
   expect,
+  MODEL_ONLY,
   promptField,
   stubApi,
   test
@@ -55,13 +56,14 @@ function unexplained(small: SmallTarget[]) {
 /** Every finite animation at rest: a menu fading in reads as transparent. */
 function settled(page: Page) {
   return page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every(
-        (animation) =>
-          animation.playState !== 'running' ||
-          animation.effect?.getComputedTiming().iterations === Infinity
-      )
+    document.getAnimations().every(
+      (animation) =>
+        animation.playState !== 'running' ||
+        // Tied to a scroll, not the clock (a dialog's more-below cue): it
+        // stands where the reader scrolled and never finishes.
+        !(animation.timeline instanceof DocumentTimeline) ||
+        animation.effect?.getComputedTiming().iterations === Infinity
+    )
   );
 }
 
@@ -481,3 +483,131 @@ test(
     }
   }
 );
+
+test.describe('an iPad in the regular workspace', () => {
+  // Its default layout, on its side: the desktop's, under a finger.
+  test.use({ viewport: { width: 1194, height: 834 } });
+
+  /**
+   * A parameter's type is a transparent select over the chip that shows it:
+   * found by sight, so only its size counts.
+   */
+  async function expectTabletSized(page: Page, where: string, within?: string) {
+    await settled(page);
+    const small = (await smallTouchTargets(page, { within })).filter(
+      ({ className, hit }) =>
+        !(
+          className.includes('param-quantity') &&
+          hit.width >= 44 &&
+          hit.height >= 44
+        )
+    );
+    expect(
+      unexplained(small),
+      `controls under 44 px on a tablet: ${where}`
+    ).toEqual([]);
+  }
+
+  test('every mode, panel, parameter and relation is a 44 px target', async ({
+    page
+  }) => {
+    test.slow();
+    await stubApi(page, {
+      panelLayout: { right: [['parameters']] },
+      commandFoldClosed: true
+    });
+    await openDemo(page);
+    const parameters = page.getByRole('region', { name: 'Parameters' });
+    await expect(
+      parameters.getByRole('button', {
+        name: 'More actions for parameter width'
+      })
+    ).toBeVisible();
+    await expectTabletSized(page, 'Build with Parameters');
+
+    // What left the row and the header is one tap away.
+    await parameters
+      .getByRole('button', { name: 'More actions for parameter width' })
+      .tap();
+    await expect(page.getByRole('menuitem', { name: 'Delete' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await parameters.getByRole('button', { name: 'Move Parameters' }).tap();
+    await expect(
+      page.getByRole('menuitem', { name: 'Pop out Parameters' })
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    for (const mode of ['View', 'Tweak', 'Assemble', 'Draw']) {
+      await page
+        .locator('.mode-switch')
+        .getByRole('button', { name: mode })
+        .tap();
+      // The loaded rail, not its placeholder (see the phone's scan above).
+      const rail = { View: '.view-mode-bar', Tweak: '.tweak-rail' }[mode];
+      if (rail)
+        await expect(
+          page.locator(`${rail}:not(.view-tools-loading, .tweak-rail-loading)`)
+        ).toBeVisible();
+      await expectTabletSized(page, mode);
+    }
+  });
+
+  test('the Assemble panel, its open rows and the joint tool are 44 px targets', async ({
+    page
+  }) => {
+    test.slow();
+    await stubApi(page);
+    // Tall enough to hold the whole panel: a control cut by the panel's
+    // scrolling edge measures short.
+    await page.setViewportSize({ width: 834, height: 1900 });
+    await page.goto('/');
+    await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+    await expect(page.locator('.viewer-host canvas')).toBeVisible({
+      timeout: 120_000
+    });
+    const panel = page.locator('.assembly-panel');
+    await expect(panel).toBeVisible({ timeout: 60_000 });
+    const joint = panel
+      .getByRole('region', { name: 'Joints' })
+      .getByRole('button', { name: /^Pivot/ })
+      .first();
+    if ((await joint.getAttribute('aria-expanded')) !== 'true')
+      await joint.tap();
+    await expect(
+      panel.getByRole('button', { name: 'Delete joint' })
+    ).toBeVisible();
+    await expectTabletSized(page, 'a joint open', '.assembly-panel');
+
+    await panel
+      .getByRole('region', { name: 'Parts' })
+      .getByRole('button', { name: /^Upper blade/ })
+      .first()
+      .tap();
+    await expect(
+      panel.getByRole('button', { name: 'Remove from assembly' })
+    ).toBeVisible();
+    await expectTabletSized(page, 'a part open', '.assembly-panel');
+
+    await panel.getByRole('button', { name: 'Joint', exact: true }).tap();
+    await panel.getByText('Limits (optional)').tap();
+    await expectTabletSized(page, 'Add joint', '.assembly-panel');
+  });
+
+  test('a tap leaves no hover standing on what it switched off', async ({
+    page
+  }) => {
+    test.slow();
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    await openDemo(page);
+    const grid = page.getByRole('button', { name: /^Toggle grid/ });
+    await expect(grid).toHaveAttribute('aria-pressed', 'true');
+    await grid.tap();
+    await expect(grid).toHaveAttribute('aria-pressed', 'false');
+    // The browser still calls it hovered; it must not be painted so.
+    await expect
+      .poll(() => grid.evaluate((element) => element.matches(':hover')))
+      .toBe(true);
+    await settled(page);
+    await expect(grid).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  });
+});

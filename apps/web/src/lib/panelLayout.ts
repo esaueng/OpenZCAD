@@ -1263,7 +1263,8 @@ function placeAt(
 
 /**
  * The layout a drop at `target` would give, with `PANEL_SLOT` where the panel
- * lands and emptied columns still in place, for rendering the slot preview;
+ * lands and emptied columns still in place (but for one a new column on the
+ * same side takes the room of), for rendering the slot preview;
  * null when the drop would be refused (past the cap, or the layout locked). `commitPreview` of it is exactly
  * `placePanel` with the same arguments. Pass the layout from before the drag:
  * from `beginDrag`'s, a reorder within the panel's own window cannot be told
@@ -1282,6 +1283,15 @@ export function previewLayout(
     return null;
   }
   const preview = placeEntry(layout, id, PANEL_SLOT, target, stage);
+  // A new column takes the room of one the drag emptied on its side: kept,
+  // the emptied one stood between the slot and where the drop puts it, so
+  // the only panel of a dock previewed a column further in than it landed,
+  // and the rail, the cube and the search bar jumped over with it.
+  if (target.kind === 'newColumn') {
+    preview[target.side] = sideColumns(preview, target.side).filter(
+      (column) => column.length > 0
+    );
+  }
   // The slot's column is drawn as the drop will draw it: at the height its
   // set of panels has, so reordering a shortened column keeps it short.
   for (const column of [...preview.left, ...preview.right]) {

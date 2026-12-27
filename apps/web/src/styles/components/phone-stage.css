@@ -256,6 +256,12 @@
     width: auto;
   }
 
+  /* Two suggestions fit the column at 390 × 844 with a command's card at its
+     foot, which cut the third; it is in Tools. */
+  .command-rail-suggested > button.command-rail:nth-child(n + 3) {
+    display: none;
+  }
+
   /* A pick's verbs, or more pins than the default eight, are taller than a
      640px stage, and the rail scrolls there without a bar. Tools stays at
      its foot rather than scrolling away with them: it is the way to every

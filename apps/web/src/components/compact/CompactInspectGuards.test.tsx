@@ -177,7 +177,6 @@ function viewProps(
       onIsolate: vi.fn(),
       onShowAll: vi.fn()
     } as never,
-    onStageCovered: vi.fn(),
     ...overrides
   };
 }
@@ -210,8 +209,7 @@ function tweakProps(): CompactTweakTrayProps {
     exportScope: null,
     onExportStep: vi.fn(),
     onOpenMeshExport: vi.fn(),
-    onViewActivityLog: vi.fn(),
-    onStageCovered: vi.fn()
+    onViewActivityLog: vi.fn()
   };
 }
 
@@ -239,7 +237,6 @@ function mountAssemble(inspect: CompactInspectProps) {
           onStatus: vi.fn(),
           checkInterference: vi.fn(async () => ({ pairs: [] }) as never)
         }}
-        onStageCovered={vi.fn()}
       />
     );
   const view = render(element());

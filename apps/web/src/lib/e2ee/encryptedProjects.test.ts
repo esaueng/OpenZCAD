@@ -21,6 +21,7 @@ import {
 } from '@openzcad/crypto';
 import type { AccountView } from './accountKeys';
 import type { E2eeDecoder } from './decodeWorker';
+import type { StoredDevice } from './deviceStore';
 import type { EnvelopeOpener } from './encryptedProjectStore';
 import type { E2eeProjectEnvelopeRecord } from '@openzcad/shared';
 
@@ -875,4 +876,31 @@ it('never reuses a failed session read', async () => {
   expect(
     f.fetcher.mock.calls.filter(([path]) => path === '/api/session')
   ).toHaveLength(2);
+});
+
+it('gives the page’s invitations a writer that stops with their device and session', async () => {
+  const { page, userId } = await fixture();
+  const stores = await import('./deviceStore');
+  const devices = stores.memoryDeviceStore();
+  vi.spyOn(stores, 'indexedDbDeviceStore').mockReturnValue(devices);
+  let held: string | null = 'browser';
+  vi.spyOn(devices, 'loadDevice').mockImplementation(async () =>
+    held === null ? null : ({ userId, deviceId: held } as StoredDevice)
+  );
+  const { store, rememberEmail } = await page.encryptedInvitations();
+  const entry = {
+    projectId: 'proj_a',
+    invitationId: 'inv_a',
+    email: 'guest@example.com'
+  };
+  await rememberEmail!(entry);
+  expect(await store.emails(userId)).toEqual([entry]);
+  await store.forgetEmails(userId);
+  held = null;
+  await rememberEmail!(entry);
+  held = 'browser';
+  const { announceKeySessionChange } = await import('./keySession');
+  announceKeySessionChange();
+  await rememberEmail!(entry);
+  expect(await store.emails(userId)).toEqual([]);
 });

@@ -180,11 +180,15 @@ describe('privacy policy page', () => {
     expect(text).not.toMatch(/zero[- ]knowledge|military[- ]grade/i);
   });
 
-  it('describes the anonymous assistant cost totals retained after profile deletion', () => {
+  it('describes the monthly marker and anonymous cost totals retained after deletion', () => {
     renderPolicy();
     expect(sectionText('retention')).toContain(
-      'Assistant usage counters Signed in: linked to your account until you delete your profile. We retain anonymous monthly cost totals.'
+      "After profile or account deletion, we keep only this month's"
     );
+    expect(sectionText('retention')).toContain(
+      'We retain anonymous monthly cost totals.'
+    );
+    expect(sectionText('retention')).toContain('expires at the monthly reset');
   });
 
   it('states the figures the code sets', () => {

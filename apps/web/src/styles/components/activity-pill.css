@@ -455,9 +455,20 @@
    announcement; once it ends, "Imported", "Not imported" or "Import
    cancelled" is drawn before the name, the card's one word of outcome. */
 @container activity-lane (max-width: 320px) {
+  /* At a finger's type sizes the two rows are taller than the 58px: held to
+     it, the card cut the file name at its top and the clock at its foot
+     (simulator QA, iPhone 17). It grows with them, and publishes its height
+     (ActivityPill) to what stands over it. */
   .activity-pill {
     gap: 8px;
+    height: auto;
+    min-height: var(--activity-pill-h);
+    padding-block: 4px;
     padding-left: 10px;
+  }
+
+  .activity-pill-main {
+    row-gap: 4px;
   }
 
   .activity-pill-glyph,

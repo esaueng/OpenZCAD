@@ -39,8 +39,8 @@ const CHAMFER_PX = 16;
 /** Trim of the small fillet on each chamfer vertex; under half a chamfer edge. */
 const FILLET_PX = 5;
 const FILLET_SEGMENTS = 8;
-/** Height of the label's ink (cap height of the two letters). */
-const LABEL_INK_PX = 13;
+/** Cap height of the label. */
+const LABEL_INK_PX = 11;
 /**
  * Inset of the label's ink box from the two outer edges, chosen so its gap to
  * the chamfer equals its gap to the edges: (2m − c)/√2 = m.
@@ -66,6 +66,13 @@ const HOVER: PanelLook = { fill: 0.3, border: 1, label: 1 };
 const DIMMED: PanelLook = { fill: 0.04, border: 0.3, label: 0.3 };
 /** Hidden border opacity relative to the visible one. */
 const HIDDEN_BORDER_SCALE = 0.45;
+
+/** What each panel says: the plane chooser's own name for it, and its axes. */
+const PLANE_LABEL: Record<PlaneId, string> = {
+  XY: 'Top XY',
+  XZ: 'Front XZ',
+  YZ: 'Right YZ'
+};
 
 /** Axis colors, matching the viewport's origin axes. */
 const PLANE_COLOR: Record<PlaneId, number> = {
@@ -119,6 +126,13 @@ export interface PlanePickerRig {
    * sketch it starts will actually land rather than always at the origin.
    */
   setOffset(offset: number): void;
+  /**
+   * Draws the panels at `size` of their own, for a stage shorter than they
+   * are. Their names give way half as much, to stay readable.
+   */
+  setSize(size: number): void;
+  /** The panels' outer corners in the world, drawn at `size` of their own. */
+  corners(size?: number): THREE.Vector3[];
   /**
    * World points on a panel that a ray from `camera` picks over any other
    * panel (see preferredGhostHit), from the outer corner inward. For tests that click a ghost
@@ -216,7 +230,7 @@ function panelOutline(): THREE.Vector2[] {
   return outline;
 }
 
-/** Ink box of the label text, centred on its canvas, as a texture. */
+/** The label's capitals, centred on its canvas, as a texture. */
 function labelTexture(plane: PlaneId): {
   texture: THREE.CanvasTexture;
   aspect: number;
@@ -225,7 +239,7 @@ function labelTexture(plane: PlaneId): {
 } | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 512;
   canvas.height = 128;
   let context: CanvasRenderingContext2D | null;
   try {
@@ -239,27 +253,29 @@ function labelTexture(plane: PlaneId): {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   const font = '700 88px "Geist Mono", ui-monospace, Menlo, monospace';
-  const result = { texture, aspect: 2, inkWidth: 0.5, inkHeight: 0.55 };
+  const result = { texture, aspect: 4, inkWidth: 0.5, inkHeight: 0.5 };
+  const text = PLANE_LABEL[plane];
   const draw = () => {
     g.clearRect(0, 0, canvas.width, canvas.height);
     g.font = font;
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
-    const m = g.measureText(plane);
+    const m = g.measureText(text);
     const left = m.actualBoundingBoxLeft ?? 0;
     const right = m.actualBoundingBoxRight ?? m.width;
-    const ascent = m.actualBoundingBoxAscent ?? 64;
-    const descent = m.actualBoundingBoxDescent ?? 0;
+    // The axes' capitals, so the "p" of Top does not make that panel's
+    // label smaller than the other two.
+    const caps = g.measureText(plane).actualBoundingBoxAscent ?? 64;
     const x = canvas.width / 2 - (right - left) / 2;
-    const y = canvas.height / 2 + (ascent - descent) / 2;
+    const y = canvas.height / 2 + caps / 2;
     g.lineJoin = 'round';
     g.lineWidth = 14;
     g.strokeStyle = 'rgba(15, 18, 22, 0.85)';
-    g.strokeText(plane, x, y);
+    g.strokeText(text, x, y);
     g.fillStyle = `#${PLANE_COLOR[plane].toString(16).padStart(6, '0')}`;
-    g.fillText(plane, x, y);
+    g.fillText(text, x, y);
     result.inkWidth = (left + right) / canvas.width;
-    result.inkHeight = (ascent + descent) / canvas.height;
+    result.inkHeight = caps / canvas.height;
     texture.needsUpdate = true;
   };
   draw();
@@ -287,6 +303,8 @@ export function buildPlanePickerRig(
     border: Line2;
     hidden: Line2;
     labelMaterial: THREE.SpriteMaterial | null;
+    /** Sizes the name, against the panel's own size, in its corner. */
+    placeLabel?: (size: number) => void;
   }
   const panels = new Map<PlaneId, Panel>();
 
@@ -352,6 +370,7 @@ export function buildPlanePickerRig(
     holder.add(fill, hidden, border);
 
     let labelMaterial: THREE.SpriteMaterial | null = null;
+    let placeLabel: Panel['placeLabel'];
     const label = labelTexture(plane);
     if (label) {
       labelMaterial = new THREE.SpriteMaterial({
@@ -373,12 +392,15 @@ export function buildPlanePickerRig(
       // edge-on. Held to the corner, it still says which panel it names.
       const sprite = new THREE.Sprite(labelMaterial);
       sprite.name = `plane-picker-label-${plane}`;
-      sprite.position.set(
-        EXTENT_PX - LABEL_INSET_PX - inkHalfWidth,
-        EXTENT_PX - LABEL_INSET_PX - LABEL_INK_PX / 2,
-        0
-      );
-      sprite.scale.set(height * label.aspect, height, 1);
+      placeLabel = (size) => {
+        sprite.position.set(
+          EXTENT_PX - LABEL_INSET_PX - inkHalfWidth * size,
+          EXTENT_PX - LABEL_INSET_PX - (LABEL_INK_PX / 2) * size,
+          0
+        );
+        sprite.scale.set(height * label.aspect * size, height * size, 1);
+      };
+      placeLabel(1);
       sprite.renderOrder = VIEWPORT_RENDER_ORDER.SKETCH_CURVE;
       sprite.raycast = () => undefined;
       holder.add(sprite);
@@ -391,12 +413,24 @@ export function buildPlanePickerRig(
       fillMaterial,
       border,
       hidden,
-      labelMaterial
+      labelMaterial,
+      placeLabel
     });
   }
 
   let hovered: PlaneId | null = null;
   let offsetDistance = 0;
+  let worldPerPx = 1;
+  let drawnSize = 1;
+
+  /** Where the sketch a panel starts will lie, from the origin. */
+  const offsetOf = (plane: PlaneId) => {
+    const { x, y, z } = canonicalPlaneBasis(
+      plane,
+      CURRENT_CANONICAL_BASIS_REVISION
+    ).normal;
+    return new THREE.Vector3(x, y, z).multiplyScalar(offsetDistance);
+  };
 
   /**
    * Places each panel at the current offset. The group carries the
@@ -409,13 +443,7 @@ export function buildPlanePickerRig(
     for (const [plane, panel] of panels) {
       // The basis a sketch started here is written with, so the offset
       // ghost lands where that sketch will.
-      const normal = canonicalPlaneBasis(
-        plane,
-        CURRENT_CANONICAL_BASIS_REVISION
-      ).normal;
-      panel.holder.position
-        .set(normal.x, normal.y, normal.z)
-        .multiplyScalar(offsetDistance / scale);
+      panel.holder.position.copy(offsetOf(plane)).divideScalar(scale);
     }
   };
 
@@ -468,8 +496,29 @@ export function buildPlanePickerRig(
       applyOffset();
     },
     setScale(worldPerPixel) {
-      group.scale.setScalar(Math.max(worldPerPixel, MIN_WORLD_PER_PIXEL));
+      worldPerPx = Math.max(worldPerPixel, MIN_WORLD_PER_PIXEL);
+      group.scale.setScalar(worldPerPx * drawnSize);
       applyOffset();
+    },
+    setSize(size) {
+      if (size === drawnSize) return;
+      drawnSize = size;
+      group.scale.setScalar(worldPerPx * size);
+      applyOffset();
+      for (const { placeLabel } of panels.values())
+        placeLabel?.(1 / Math.sqrt(size));
+    },
+    corners(size = 1) {
+      return [...panels].flatMap(([plane, { holder }]) =>
+        [0, EXTENT_PX].flatMap((x) =>
+          [0, EXTENT_PX].map((y) =>
+            new THREE.Vector3(x, y, 0)
+              .multiplyScalar(worldPerPx * size)
+              .applyQuaternion(holder.quaternion)
+              .add(offsetOf(plane))
+          )
+        )
+      );
     },
     exposedPoints(plane, camera) {
       const exposed: THREE.Vector3[] = [];

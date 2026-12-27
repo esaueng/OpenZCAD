@@ -588,6 +588,10 @@ test.describe('the workspace on an upright phone', () => {
       // Assemble opens on its card, over the head of the stage.
       await modes.getByRole('button', { name: 'Assemble' }).tap();
       await expect(page.locator('.assembly-panel-float > *')).toBeVisible();
+      // The card itself, not the row that stands in while it loads.
+      await expect(
+        page.getByRole('button', { name: 'Add 1 part' })
+      ).toBeVisible();
       await expect
         .poll(async () => (await stageReport(page)).overlaps)
         .toEqual([]);

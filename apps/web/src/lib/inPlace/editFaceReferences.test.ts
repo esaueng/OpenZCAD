@@ -23,11 +23,8 @@ import {
   type ModelingOperationFormState
 } from '../modelingOperations';
 import { resolveFace } from '../topologyResolution';
-import {
-  inPlaceEditFacePick,
-  inPlaceEditSeed,
-  type InPlaceEditContext
-} from './edit';
+import { inPlaceEditFacePick } from './editedFeature';
+import { inPlaceEditSeed, type InPlaceEditContext } from './edit';
 import {
   IN_PLACE_TOOL_SPECS,
   clickOnPickedFace,

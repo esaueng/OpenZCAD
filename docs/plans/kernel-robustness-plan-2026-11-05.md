@@ -315,6 +315,8 @@ slice is expected to be mostly Untyped refusal; that is the baseline.
 - An opt-in aggregate `kernel_refused` analytics event carrying operation family,
   refusal category, code, and the surface types of the target and its
   neighbours. No geometry, dimensions, names or project identifiers.
+  Withdrawn 2026-12-26: it was sent before a consent text named it or Glimpse
+  reviewed it ([conditions](../glimpse.md#kernel-refusal-harvest-ws3)).
 - "View details" gains an explicit, user-initiated export of a sanitized
   history-only reproduction bundle. Extend the existing
   `openzcad-direct-edit-fixture` format beyond its six operations to every

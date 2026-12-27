@@ -127,11 +127,16 @@ async function findFacePoint(page: Page) {
         y: bounds!.y + bounds!.height * yRatio
       };
       await page.mouse.move(candidate.x, candidate.y);
-      if (
-        (await canvas.evaluate((element) => element.style.cursor)) === 'grab'
-      ) {
-        return candidate;
-      }
+      // A change of hover target waits out a dwell (`HOVER_DWELL_MS`, 60 ms).
+      // Read at once, the cursor still named the target before, and a sweep
+      // that began on an edge outran the dwell to the end.
+      const face = await expect(canvas)
+        .toHaveCSS('cursor', 'grab', { timeout: 500 })
+        .then(
+          () => true,
+          () => false
+        );
+      if (face) return candidate;
     }
   }
   throw new Error('no selectable face found');
@@ -255,6 +260,37 @@ test('a command started from the selection chip takes the face-drag rig down', a
     'drag the diameter'
   );
   await expect(sizePill).toHaveCount(0);
+});
+
+test('builds the size a decimal comma means, and keeps one it cannot read', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await createBoxProject(page, 'Comma Size Part');
+  const facePoint = await findFacePoint(page);
+  await page.mouse.click(facePoint.x, facePoint.y);
+  const sizePill = page.locator('.dimension-callout');
+  await sizePill.getByRole('button').click();
+  const field = sizePill.getByRole('textbox');
+
+  // Two readings, so neither is built.
+  await field.fill('1,234');
+  await field.press('Enter');
+  await expect(field).toHaveValue('1,234');
+  await expect(field).toHaveAttribute('aria-invalid', 'true');
+  await expect(sizePill.getByRole('alert')).toHaveText(
+    '1,234 could mean 1.234 or 1234. Type one of those.'
+  );
+  await field.fill('-3');
+  await field.press('Enter');
+  await expect(sizePill.getByRole('alert')).toContainText(
+    'must be more than 0.'
+  );
+
+  // It read as far as it could and built 32.
+  await field.fill('32,5');
+  await field.press('Enter');
+  await expect(sizePill.getByRole('button')).toContainText('32.5 mm');
 });
 
 test('fits the face pick on the rail and in the bar at every width', async ({
@@ -562,7 +598,7 @@ test('places, retypes, solves, and undoes a driving angle dimension', async ({
     name: /^Edit driving angle:/
   });
   await expect(canvasDimension).toBeVisible();
-  await expect(canvasDimension).toContainText('Driving');
+  await expect(canvasDimension).toHaveText(/^-?[\d.]+°$/);
   await canvasDimension.click();
   const editor = page.getByRole('dialog', { name: 'Angle value' });
   const input = editor.getByRole('textbox');
@@ -584,7 +620,7 @@ test('places, retypes, solves, and undoes a driving angle dimension', async ({
   await parameter.fill('45');
   await parameter.press('Enter');
   await expect(page.getByRole('contentinfo')).toContainText(
-    'Parameter angle_target updated',
+    'Parameter Angle target updated',
     { timeout: 30_000 }
   );
   const rebound = await readLiveSketch(canvas);
@@ -685,7 +721,7 @@ test('places, retypes, solves, and undoes a driving angle dimension', async ({
 
   await page.screenshot({ path: '/tmp/openzcad-sketch-driving-dimension.png' });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(canvasDimension).toHaveCount(0);
 });
@@ -791,7 +827,7 @@ test('edits a canvas radius with expressions, refuses zero, and undoes the solve
   await expect(label).toContainText('R radius_target = 7 mm');
   await page.screenshot({ path: '/tmp/openzcad-sketch-radius.png' });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(label).toHaveCount(0);
   expect(pageErrors).toEqual([]);
@@ -842,7 +878,7 @@ test('clears every transient sketch HUD overlay when finishing a sketch', async 
   // Exact: the sketch status names this control, and the activity-log button
   // folds the status into its own accessible name.
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(page.getByRole('toolbar', { name: 'Sketch tools' })).toHaveCount(
     0
@@ -982,7 +1018,7 @@ test('shows profile readiness and preserves exact entity edits through extrude a
   const editor = page.getByRole('form', { name: 'Resize rectangle' });
   await expect(editor.getByLabel('Width', { exact: true })).toHaveValue('40');
   await editor.getByLabel('Width', { exact: true }).fill('50');
-  await editor.getByRole('button', { name: 'Resize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect.poll(rectangleSize).toEqual({ width: 50, height: 20 });
   await page.keyboard.press('Control+z');
   await expect(editor.getByLabel('Width', { exact: true })).toHaveValue('40');
@@ -1010,14 +1046,14 @@ test('shows profile readiness and preserves exact entity edits through extrude a
   ).toHaveCount(0);
   await overview.getByLabel('Selected geometry').selectOption(first.id);
   await editor.getByLabel('Width', { exact: true }).fill('60');
-  await editor.getByRole('button', { name: 'Resize', exact: true }).click();
+  await editor.getByRole('button', { name: 'Apply', exact: true }).click();
   await expect.poll(rectangleSize).toEqual({ width: 60, height: 20 });
   await expect(overview).toContainText('1 closed profile ready to extrude');
   await page.screenshot({
     path: test.info().outputPath('sketch-overview.png')
   });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(overview).toHaveCount(0);
   await expect(page.getByText('Editing Sketch:', { exact: false })).toHaveCount(

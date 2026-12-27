@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commandFactories } from '@openzcad/command-system';
 import {
@@ -643,7 +650,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(getAssemblyRuntime().selectedJointId).toBe('joint_pin');
     rerender();
     const details = screen.getByLabelText('Pivot details');
-    expect(details).toHaveTextContent('Revolute · turns about an axis');
+    expect(details).toHaveTextContent('Revolute · turns on an axis');
     const slider = within(details).getByRole('slider', {
       name: 'Angle slider'
     });
@@ -1175,18 +1182,48 @@ describe('AssemblyPanel (one left sidebar)', () => {
     });
   });
 
-  it('says why Make it move has nothing to set up when every part is fixed or joined (I55)', () => {
-    const fixture = scissorsManager({ joint: true });
-    const { onStatus } = renderPanel(fixture);
-    const reason =
-      'Every part is fixed or already moves on a joint. Open a joint to change its motion.';
-    const motion = screen.getByRole('button', { name: 'Make it move' });
-    expect(motion).toHaveAttribute('aria-disabled', 'true');
-    expect(motion).toHaveAttribute('title', reason);
-    fireEvent.click(motion);
-    expect(onStatus).toHaveBeenCalledWith(reason);
-    // It never opens a card that starts in an error.
-    expect(getAssemblyRuntime().motionSetup).toBeNull();
+  it('offers Make it move only while a part can still move (I55)', () => {
+    // Every part is fixed or already moves on a joint: the button could only
+    // say so, and its card would start in an error.
+    renderPanel(scissorsManager({ joint: true }));
+    expect(screen.queryByRole('button', { name: 'Make it move' })).toBeNull();
+  });
+
+  it('keeps the keyboard in the panel through Add joint and Delete joint (J3)', async () => {
+    const { rerender } = renderPanel(scissorsManager({ joint: true }));
+    const add = screen.getByRole('button', { name: 'Joint' });
+    add.focus();
+    fireEvent.click(add);
+    expect(document.activeElement).toHaveAttribute('aria-current', 'step');
+    expect(document.activeElement).toHaveTextContent('Moving part');
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(screen.getByRole('button', { name: 'Joint' })).toHaveFocus();
+
+    // J opens it with focus outside the panel, on the Assemble mode button:
+    // the step takes it, and closing gives it back.
+    const mode = document.createElement('button');
+    document.body.append(mode);
+    mode.focus();
+    act(() => assemblyRuntime.openJointTool());
+    expect(document.activeElement).toHaveAttribute('aria-current', 'step');
+    act(() => assemblyRuntime.closeJointTool());
+    expect(mode).toHaveFocus();
+    mode.remove();
+
+    fireEvent.click(screen.getByRole('button', { name: /^Pivot/ }));
+    rerender();
+    const remove = within(screen.getByLabelText('Pivot details')).getByRole(
+      'button',
+      { name: 'Delete joint' }
+    );
+    remove.focus();
+    fireEvent.click(remove);
+    rerender();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Add' })).toHaveFocus()
+    );
   });
 
   it('deletes a joint from its details or the Delete key, with Undo (I2)', () => {
@@ -1259,10 +1296,10 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(
       screen.getByRole('region', { name: 'Animations' })
     ).toBeInTheDocument();
-    // Motion's own section: Set up motion, which says why it has nothing
+    // Motion's own section: Make it move, which says why it has nothing
     // to set up rather than opening a card in an error.
     const motion = screen.getByRole('region', { name: 'Make it move' });
-    const setup = within(motion).getByRole('button', { name: 'Set up motion' });
+    const setup = within(motion).getByRole('button', { name: 'Make it move' });
     expect(setup).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(setup);
     expect(onStatus).toHaveBeenCalledWith(
@@ -1271,12 +1308,12 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(getAssemblyRuntime().motionSetup).toBeNull();
   });
 
-  it('opens Set up motion from the compact Motion section', () => {
+  it('opens Make it move from the compact Motion section', () => {
     const fixture = scissorsManager({ components: true });
     renderPanel(fixture, { sections: ['motion'] });
     const motion = screen.getByRole('region', { name: 'Make it move' });
     fireEvent.click(
-      within(motion).getByRole('button', { name: 'Set up motion' })
+      within(motion).getByRole('button', { name: 'Make it move' })
     );
     expect(getAssemblyRuntime().motionSetup).not.toBeNull();
   });

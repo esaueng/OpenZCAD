@@ -6,3 +6,5 @@ export const LOCAL_PROJECT_CHECKPOINT_STORE = 'projectCheckpointDocuments';
 export const LOCAL_PROJECT_CHECKPOINT_THUMBNAIL_STORE = 'checkpointThumbnails';
 export const LOCAL_PROJECT_BLOB_STORE = 'sourceBlobs';
 export const LOCAL_PROJECT_CLAIM_STORE = 'sourceBlobClaims';
+/** An ID a project gave up for another, and which one. */
+export const LOCAL_PROJECT_ALIAS_STORE = 'projectIdentityAliases';

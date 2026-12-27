@@ -9,7 +9,7 @@ function ExportUnavailable({ onClose }: { onClose(): void }) {
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="export-dialog"
+        className="export-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="export-unavailable-title"
@@ -22,11 +22,11 @@ function ExportUnavailable({ onClose }: { onClose(): void }) {
         }}
       >
         <h2 id="export-unavailable-title">Export unavailable</h2>
-        <p className="export-dialog-scope" role="alert">
+        <p role="alert">
           The export panel could not load. Save your work before reloading to
           try again.
         </p>
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onClose}>
             Close
           </button>

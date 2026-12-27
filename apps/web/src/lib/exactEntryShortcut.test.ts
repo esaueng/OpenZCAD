@@ -3,6 +3,7 @@ import {
   controlOwnsEnter,
   enterSkipsExactEntry,
   exactEntryShortcut,
+  fieldOwnsUndo,
   inPlaceTypedEntryKey,
   isTypingTarget
 } from './exactEntryShortcut';
@@ -19,6 +20,19 @@ const armed = interactionReducer(IDLE, {
   }
 });
 const key = (value: string) => new KeyboardEvent('keydown', { key: value });
+
+// J3: Enter in a parameter keeps the caret in the field, where Ctrl+Z would
+// have undone the field's typing instead of the edit it just made.
+describe('undo in a text field', () => {
+  it("is the field's while it holds typing, the document's once settled", () => {
+    const field = document.createElement('input');
+    expect(fieldOwnsUndo(field)).toBe(true);
+    field.setAttribute('data-settled', '');
+    expect(fieldOwnsUndo(field)).toBe(false);
+    expect(fieldOwnsUndo(document.createElement('button'))).toBe(false);
+    expect(fieldOwnsUndo(null)).toBe(false);
+  });
+});
 
 // Review: with a Box command running, Enter on History's "Edit not applied"
 // reopen button was taken as Done and created the Box.

@@ -66,7 +66,7 @@ test(
     const bar = extrudeBar(page);
     const status = bar.getByRole('status');
     await setInPlaceOptionValues(page, 'Extrude', { Distance: '-4' });
-    await expect(status).toContainText('Preview: Cut · Plate Body', {
+    await expect(status).toContainText('Auto: Cut · Plate Body', {
       timeout: 30_000
     });
 
@@ -78,7 +78,7 @@ test(
     await expect(keypad).toBeVisible();
     await keypad.locator('input').fill('40');
     await expect(status).toContainText(/^Draft angle: \S/, { timeout: 30_000 });
-    await expect(status).not.toContainText('Preview: Cut');
+    await expect(status).not.toContainText('Auto: Cut');
     // The model marks the draft angle's chip, not the distance arrow's.
     const warned = page.locator('.handle-value-chip[data-state="warning"]');
     const draftChip = page.getByTestId('command-handle-draftAngle');
@@ -88,7 +88,7 @@ test(
 
     // Back to a value that builds: the refusal goes, the outcome returns.
     await keypad.locator('input').fill('0');
-    await expect(status).toContainText('Preview: Cut · Plate Body', {
+    await expect(status).toContainText('Auto: Cut · Plate Body', {
       timeout: 30_000
     });
     await expect(status).not.toContainText('Draft angle:');

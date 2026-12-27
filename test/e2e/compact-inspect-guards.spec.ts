@@ -7,6 +7,7 @@ import {
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  allToolsTile,
   compactModePill,
   expectCompactWorkspace,
   LAYOUT_KEY,
@@ -88,10 +89,7 @@ async function startBoxWithWidth(page: Page, value: string) {
     .getByRole('group', { name: 'Build tray' })
     .getByRole('button', { name: 'All tools' })
     .tap();
-  await sheet(page)
-    .getByRole('region', { name: 'Create' })
-    .getByRole('button', { name: 'Box', exact: true })
-    .tap();
+  await allToolsTile(page, 'Create', 'Box').tap();
   const row = sheet(page).locator('.compact-command-row .compact-tray-row');
   await expect(row).toBeVisible();
   await row.getByRole('button', { name: 'Box options' }).tap();
@@ -192,6 +190,8 @@ test.describe('the inspection palette beside a running command', () => {
       // Accepting the keypad folds Options. The handle shows the draft.
       const handle = page.getByRole('button', { name: '7 mm', exact: true });
       await expect(handle).toBeVisible();
+      // Beside a pick's chip a phone's palette waits folded in the row.
+      await tool(page, 'Show inspection tools').tap();
       const measure = tool(page, 'Measure');
       await expect(measure).toHaveAttribute('aria-disabled', 'true');
       const target = (await measure.boundingBox())!;
@@ -210,7 +210,7 @@ test.describe('the inspection palette beside a running command', () => {
     }
   );
 
-  test('opens Display over a running command, which Back brings back', async ({
+  test('opens Display over a running command, which Close brings back', async ({
     page
   }) => {
     test.setTimeout(120_000);
@@ -221,7 +221,9 @@ test.describe('the inspection palette beside a running command', () => {
     await expect(
       sheet(page).getByRole('heading', { name: 'Display' })
     ).toBeVisible();
-    await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: 'Close sheet', exact: true })
+      .tap();
     await expect(bar).toBeVisible();
     await expect(width).toHaveValue('32');
   });

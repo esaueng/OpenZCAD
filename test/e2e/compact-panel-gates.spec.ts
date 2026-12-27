@@ -129,13 +129,9 @@ const panelButton = (page: Page, name: string) =>
     .getByRole('group', { name: 'Panels' })
     .getByRole('button', { name, exact: true });
 
-/**
- * Opens History through the header's More › Panels, by taps: the row opens
- * the first panel, History, and the bottom panel bar marks it open.
- */
-async function openHistoryFromMore(page: Page) {
-  await page.getByRole('button', { name: 'More', exact: true }).tap();
-  await sheet(page).getByRole('button', { name: 'Panels', exact: true }).tap();
+/** Opens History from the bottom panel bar, which marks it open. */
+async function openHistory(page: Page) {
+  await panelButton(page, 'History').tap();
   await expect(panelButton(page, 'History')).toHaveAttribute(
     'aria-pressed',
     'true'
@@ -522,7 +518,7 @@ test.describe('the compact workspace keeps the regular gates', () => {
       await openCompactProject(page);
 
       // Ctrl+K over History at full height: Box from the command bar.
-      await openHistoryFromMore(page);
+      await openHistory(page);
       await sheetToFull(page);
       await page.keyboard.press('ControlOrMeta+k');
       const field = page.getByRole('combobox', { name: 'Search commands' });
@@ -536,14 +532,14 @@ test.describe('the compact workspace keeps the regular gates', () => {
 
       // The header's search over History at half (at full the header is
       // under the sheet's inert background).
-      await openHistoryFromMore(page);
+      await openHistory(page);
       await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
       await searchAndTap(page, 'Box', /^Box/);
       await expectBoxRowShown(page);
 
       // Box's own key, B, over History at half (over a full sheet only a
       // global key goes on).
-      await openHistoryFromMore(page);
+      await openHistory(page);
       await page.keyboard.press('b');
       await expectBoxRowShown(page);
     }
@@ -650,17 +646,15 @@ test.describe('the compact workspace keeps the regular gates', () => {
         timeout: 60_000
       });
 
-      // More › Panels holds Comments alone: the model panels are Build's,
-      // which the link does not open, as in the regular workspace.
-      await page.getByRole('button', { name: 'More', exact: true }).tap();
-      const panelsRow = sheet(page).getByRole('button', {
-        name: 'Panels',
-        exact: true
-      });
-      await expect(panelsRow).toBeEnabled();
-      await panelsRow.tap();
-      // No panel bar for the one panel: Comments ends View's tray, and
-      // while it is open its pressed twin in the sheet's head shuts it.
+      // Comments alone: the model panels are Build's, which the link does
+      // not open, as in the regular workspace. No panel bar for the one
+      // panel: Comments ends View's tray, and while it is open its pressed
+      // twin in the sheet's head shuts it.
+      const chip = sheet(page)
+        .getByRole('toolbar', { name: 'View tools' })
+        .getByRole('button', { name: 'Comments', exact: true });
+      await expect(chip).toBeEnabled();
+      await chip.tap();
       await expect(page.getByRole('group', { name: 'Panels' })).toHaveCount(0);
       const open = sheet(page)
         .locator('.compact-sheet-head')
@@ -669,9 +663,6 @@ test.describe('the compact workspace keeps the regular gates', () => {
       const comments = sheet(page).getByRole('tabpanel', { name: 'Comments' });
       await expect(comments).toContainText('Type your name to comment.');
       await open.tap();
-      const chip = sheet(page)
-        .getByRole('toolbar', { name: 'View tools' })
-        .getByRole('button', { name: 'Comments', exact: true });
       await expect(chip).toHaveAttribute('aria-pressed', 'false');
       // The chip opens it again, one tap away.
       await chip.tap();

@@ -178,7 +178,7 @@ test(
       .not.toBeNull();
     await expect(bar).toContainText('Drag the teeth arrow to add teeth');
     const teeth = page.getByTestId('command-handle-teeth');
-    await expect(teeth).toHaveText('20 teeth');
+    await expect(teeth).toHaveText('Teeth 20');
     await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
       timeout: 60_000
     });
@@ -197,7 +197,7 @@ test(
       [43, 15, 20],
       [44, 15, 20]
     ]);
-    await expect(teeth).toHaveText('24 teeth');
+    await expect(teeth).toHaveText('Teeth 24');
     // The face width's arrow down from 10 to 6.
     await dragHandle(page, canvas, 'faceWidth', [
       [20, 15, 29],
@@ -242,7 +242,7 @@ test(
     const edit = page.getByRole('group', { name: 'Edit Gear command' });
     await expect(edit).toBeVisible();
     await expect(page.getByTestId('command-handle-teeth')).toHaveText(
-      '24 teeth'
+      'Teeth 24'
     );
     await expect(edit.getByRole('button', { name: /Done/ })).toBeEnabled({
       timeout: 60_000
@@ -268,7 +268,7 @@ test('Gear teeth in place: one pick sizes the teeth, the arrow stops them short'
   // The boss's side, near its top: the teeth run down from there.
   await setSelectionFilter(page, 'Face');
   await clickWorldPoint(page, [0, -11, 5]);
-  await expect(bar).toContainText('Tap the teeth to type');
+  await expect(bar).toContainText('Click the teeth to type');
   await expect(page.getByTestId('command-handle-faceWidth')).toHaveText(
     'Length 6 mm'
   );

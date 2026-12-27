@@ -41,6 +41,30 @@ export function commandChipName(
 }
 
 /**
+ * A command chip's visible text, in one order for every value of every
+ * command: name, number, unit ("Radius 2 mm", "Count 3", "Scale 1.5"). A
+ * vector's plain number names the vector too ("Direction X 0"), which no
+ * unit tells apart. A name is the word the keypad uses, so a fillet reads
+ * "Radius", not "R"; only a diameter keeps its sign, as drawings write it.
+ * An angle labelled just that is its number alone, since "45°" says what it
+ * is; one with a name of its own says it too ("Draft 3°").
+ */
+export function commandChipText(
+  label: string,
+  vector: string | undefined,
+  value: string,
+  unit: string | undefined,
+  lengthName: string
+): string {
+  if (unit === 'angle')
+    return /^(angle)?$/i.test(label) ? `${value}°` : `${label} ${value}°`;
+  const name = label === '⌀' ? label : (GLYPH_NAMES[label] ?? label);
+  return unit === 'count'
+    ? [vector, name, value].filter(Boolean).join(' ')
+    : `${name} ${value} ${lengthName}`.trim();
+}
+
+/**
  * Makes a viewport command chip a control rather than a readout: a button
  * reachable by Tab (a hidden chip drops out of the order by itself) that
  * opens its keypad on click, Enter or Space. `passClick` may take a click

@@ -170,6 +170,23 @@ describe('createdBodiesToFrame', () => {
     }
   );
 
+  it('frames a pattern being started, and still no body only edited before it', () => {
+    const row = body('row', [0, 0, 0], [240, 40, 5]);
+    const shelled = body('shelled', [0, 0, 0], [80, 40, 5]);
+    const other = body('other', [0, 100, 0], [80, 140, 5]);
+    const history = [
+      replacement('shelled', 'other'),
+      replacement('row', 'plate')
+    ];
+    const preview = map(row, shelled);
+    expect(createdBodiesToFrame(map(plate, other), preview, history)).toEqual(
+      []
+    );
+    expect(
+      createdBodiesToFrame(map(plate, other), preview, history, true)
+    ).toEqual([row.bodyId]);
+  });
+
   it('frames an independent mirror but keeps both halves of an existing-body split still', () => {
     const mirror = body('mirror', [200, 0, 0], [280, 40, 5]);
     const positive = body('positive', [0, 0, 0], [40, 40, 5]);

@@ -78,7 +78,12 @@ export async function buildCloudProjectCopy(
    * holds them under device-local ids and archives them into itself, since
    * the account copies import sources only.
    */
-  cachePictures: (document: ProjectDocument) => Promise<void> = async () => {}
+  cachePictures: (document: ProjectDocument) => Promise<void> = async () => {},
+  /**
+   * Holds the files of an encrypted copy, whose device-only ones the account
+   * does not have; rejects when this device does not either.
+   */
+  holdEncryptedCopy: (copy: ProjectDocument) => Promise<void> = async () => {}
 ): Promise<Omit<DuplicateProjectRequest, 'projectId'> | null> {
   const { saveState } = source;
   const encrypted = isEncryptedProject(source.projectId);
@@ -89,7 +94,8 @@ export async function buildCloudProjectCopy(
     ? await store.loadRevision(source.projectId, saveState.revisionId)
     : await store.loadProject(source.projectId);
   if (!document) return null;
-  // An encrypted copy keeps the source's pictures by blob id.
+  // An encrypted copy keeps the source's pictures by blob id; what it names
+  // on this device only is held below.
   if (!encrypted) await cachePictures(document);
   // The copy is named after the project, not after the save state it starts
   // from: "Bracket (copy)" is what the user is looking for on the shelf.
@@ -120,6 +126,7 @@ export async function buildCloudProjectCopy(
         )
       : built;
   const copy = encrypted ? withSourceBlobIds(document, branched) : branched;
+  if (encrypted) await holdEncryptedCopy(copy);
   return {
     document: copy,
     documentDigest: await projectCopyDocumentDigest(copy),

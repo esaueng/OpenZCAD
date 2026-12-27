@@ -46,7 +46,10 @@
    restyles the sidebar, not the whole stage
    (test/has-invalidation-scope.test.ts). */
 .viewer-area:has(.workspace-toast:not(.hidden)) > .assembly-panel-float {
-  --assembly-notice-status: 40px;
+  --assembly-notice-status: max(
+    40px,
+    calc(var(--workspace-status-live-h, 28px) + 12px)
+  );
 }
 
 .viewer-area:has(.workspace-toast.is-refusal) > .assembly-panel-float {
@@ -76,6 +79,30 @@
     ),
     calc(100% - var(--stage-top) - var(--assembly-sidebar-least-h))
   );
+}
+
+/* The scale bar keeps the corner beside the sidebar, as it does beside a
+   docked panel: a long sidebar ends where the bar's upper half began, and
+   covered it. The timeline takes that corner while an animation is open, and
+   the bar stands on it. A phone's sidebar is the stage's width. */
+@media (min-width: 621px) {
+  .workspace.column-layout
+    .viewer-area:has(> .assembly-panel-float)
+    .viewport-scale-indicator {
+    left: calc(
+      var(--island-gap) * 2 + var(--left-dock-w, 0px) +
+        var(--assembly-sidebar-w)
+    );
+  }
+
+  .workspace.column-layout
+    .viewer-area:has(> .assembly-panel-float):has(.motion-timeline-floating)
+    .viewport-scale-indicator {
+    bottom: calc(
+      var(--island-gap) * 3 + var(--command-bar-h) +
+        var(--motion-timeline-h, 0px)
+    );
+  }
 }
 
 /* A phone's stage beside the sidebar left the rows 180px (150px at 360px),
@@ -125,6 +152,15 @@
   min-height: 0;
   padding: var(--sp-4);
   overflow-y: auto;
+}
+
+/* A phone's rows are a finger tall: closer together they leave the stage as
+   much as before (0.6 of a 390 × 844 screen). */
+@media (pointer: coarse) and (max-width: 520px) {
+  .assembly-first-run {
+    gap: var(--sp-2);
+    padding-bottom: var(--sp-3);
+  }
 }
 
 .assembly-first-run-title {
@@ -313,15 +349,11 @@
 
 /* ── The Assembly panel ──────────────────────────────────── */
 
-/* The title, the status chip and the actions share one row while they fit.
-   A warning chip ("1 can’t move") left no room in the 304px sidebar: it
-   squeezed Make it move to three lines and pushed Joint ~28px past the
-   sidebar's edge, cut and partly unclickable (#2374). The actions now wrap
-   below as one group, kept right, each label on one line; a chip too long
-   for its row ends in an ellipsis instead of widening the header. */
+/* One row: the title and its status, then Joint at the end, whole. A chip
+   too long for what is left ends in an ellipsis rather than pushing Joint
+   past the sidebar's edge (#2374). */
 .assembly-panel-header {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
@@ -344,21 +376,10 @@
   text-overflow: ellipsis;
 }
 
-.assembly-panel-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--sp-2);
-  margin-left: auto;
-}
-
-.assembly-panel-actions .assembly-tool-button {
-  flex: none;
-  white-space: nowrap;
-}
-
 .assembly-tool-button {
   display: inline-flex;
+  flex: none;
+  white-space: nowrap;
   align-items: center;
   gap: var(--sp-1);
   min-height: 26px;
@@ -382,17 +403,51 @@
   cursor: not-allowed;
 }
 
+.assembly-panel-header .assembly-tool-button {
+  margin-left: auto;
+}
+
 .assembly-panel-body {
   min-height: 0;
   overflow-y: auto;
   padding-bottom: var(--sp-2);
+  /* What takes focus stops clear of the edge, its ring and heading whole. */
+  scroll-padding-block: var(--sp-4);
 }
 
+/* More below: the last lines fade out at the panel's foot, and clear once
+   the end is reached. A short list has no scroll, and no fade. */
+@supports (animation-timeline: scroll()) {
+  .assembly-panel-float .assembly-panel-body::after {
+    content: '';
+    position: sticky;
+    bottom: calc(-1 * var(--sp-2));
+    display: block;
+    height: 18px;
+    margin-top: -18px;
+    background: linear-gradient(to top, var(--color-surface), transparent);
+    opacity: 0;
+    pointer-events: none;
+    /* Through a property, as the dialog's footer sets it (primitives.css). */
+    --panel-scroll: scroll(nearest block);
+    animation: dialog-more linear both;
+    animation-timeline: var(--panel-scroll);
+    animation-range: calc(100% - 32px) 100%;
+  }
+}
+
+/* One inset for everything a section holds: its heading, its rows' names
+   and whatever else it shows. A row's own ground reaches past it. */
 .assembly-section {
+  --row-bleed: var(--sp-2);
   display: flex;
   flex-direction: column;
   gap: 2px;
-  padding: var(--sp-3) var(--sp-2) var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-2);
+}
+
+.assembly-section :is(.assembly-list, .assembly-studies-list) {
+  margin-inline: calc(-1 * var(--row-bleed));
 }
 
 .assembly-section + .assembly-section {
@@ -400,7 +455,7 @@
 }
 
 .assembly-section > .assembly-muted {
-  padding: 2px var(--sp-2) var(--sp-1);
+  padding: 2px 0 var(--sp-1);
 }
 
 .assembly-section-head {
@@ -409,7 +464,22 @@
   justify-content: space-between;
   gap: var(--sp-2);
   min-height: 24px;
-  padding: 0 var(--sp-1) 0 var(--sp-2);
+}
+
+.assembly-section-actions {
+  display: inline-flex;
+  gap: var(--sp-1);
+}
+
+/* A text button's word meets the inset, not its hit area. */
+.assembly-positions > .assembly-link-button,
+.assembly-detail-actions > .assembly-link-button:first-child {
+  margin-left: calc(-1 * var(--sp-1));
+}
+
+:is(.assembly-section-head, .assembly-addable-head, .assembly-interference-head)
+  .assembly-link-button:last-child {
+  margin-right: calc(-1 * var(--sp-1));
 }
 
 .assembly-section-title {
@@ -446,6 +516,8 @@
 }
 
 .assembly-row-line {
+  --row-surface: var(--color-surface);
+  position: relative;
   display: flex;
   align-items: center;
   min-height: 30px;
@@ -453,7 +525,8 @@
 }
 
 .assembly-row:not(.is-selected) > .assembly-row-line:hover {
-  background: var(--color-surface-hover);
+  --row-surface: var(--color-surface-hover);
+  background: var(--row-surface);
 }
 
 .assembly-row.is-selected {
@@ -465,6 +538,7 @@
    details below keep the panel's ground. on-state.css holds the paint and
    what the line holds. */
 .assembly-row.is-selected > .assembly-row-line {
+  --row-surface: var(--color-accent);
   color: var(--color-on-accent);
   background: var(--color-accent);
 }
@@ -545,8 +619,17 @@
 .assembly-row-value {
   flex: 0 0 auto;
   color: var(--color-text-muted);
-  font-family: var(--font-mono);
   font-size: var(--fs-mini);
+}
+
+/* The joint a part moves on is named beside it, and gives way first: a
+   joint named after its part left the part itself as "Upper bla…". */
+.assembly-row-value.is-joint {
+  flex: 0 9999 auto;
+  min-width: 5ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .assembly-row-flag {
@@ -602,6 +685,55 @@
 
 .assembly-row-text-action:hover {
   color: var(--color-accent-hi);
+}
+
+/* In the sidebar Activate waits for the row's hover or its own focus, over
+   the row's value: kept in every row, it took the room the names needed.
+   A touch screen has no hover: there a tap on the row itself does it. */
+.assembly-panel-float .assembly-row-line > .assembly-row-text-action {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: var(--row-pin-w, 26px);
+  padding-left: 20px;
+  background: linear-gradient(to right, transparent, var(--row-surface) 20px);
+  opacity: 0;
+}
+
+/* Not on the active part's row, which the accent already names, nor where
+   it cannot be used. */
+.assembly-panel-float
+  .assembly-row-line:hover
+  > .assembly-row-text-action:not([aria-pressed='true'], :disabled),
+.assembly-panel-float
+  .assembly-row-line
+  > .assembly-row-text-action:focus-visible {
+  opacity: 1;
+}
+
+.assembly-panel-float
+  .assembly-row-line
+  > .assembly-row-text-action:is([aria-pressed='true'], :disabled) {
+  pointer-events: none;
+}
+
+@media (hover: none) {
+  .assembly-panel-float .assembly-row-line > .assembly-row-text-action {
+    pointer-events: none;
+  }
+}
+
+/* One word at a time in that corner: over the end of "Not joined", the
+   active part read "Not Active". */
+.assembly-panel-float
+  .assembly-row-line:hover:has(
+    > .assembly-row-text-action:not([aria-pressed='true'], :disabled)
+  )
+  .assembly-row-value,
+.assembly-panel-float
+  .assembly-row-line:has(> .assembly-row-text-action:focus-visible)
+  .assembly-row-value {
+  opacity: 0;
 }
 
 .assembly-name-field {
@@ -678,11 +810,6 @@
   flex: 1 1 auto;
   min-width: 0;
   min-height: 28px;
-  padding: 0 var(--sp-1);
-  color: var(--color-text);
-  background: var(--color-bg);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
   font: inherit;
   font-size: var(--fs-xs);
 }
@@ -763,10 +890,12 @@
 .assembly-link-button {
   display: inline-flex;
   align-items: center;
+  flex: none;
   gap: 3px;
   min-height: 24px;
   padding: 0 var(--sp-1);
   color: var(--color-accent);
+  white-space: nowrap;
   background: none;
   border: 0;
   border-radius: var(--radius-md);
@@ -812,7 +941,6 @@
   align-items: center;
   justify-content: space-between;
   min-height: 22px;
-  padding: 0 var(--sp-1) 0 var(--sp-2);
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
 }
@@ -864,15 +992,10 @@
 }
 
 .assembly-number input {
+  font-variant-numeric: tabular-nums;
   width: 56px;
   min-height: 26px;
   box-sizing: border-box;
-  padding: 0 var(--sp-2);
-  color: var(--color-text);
-  background: var(--color-bg);
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   text-align: right;
 }
@@ -1013,7 +1136,9 @@
   align-items: center;
   gap: var(--sp-2);
   min-height: 40px;
-  padding: 0 var(--sp-2);
+  /* A hint on two lines makes the tile three tall: it keeps clear of the
+     edge. */
+  padding: 6px var(--sp-2);
   color: var(--color-text-muted);
   background: var(--color-bg);
   border: var(--border-thin);
@@ -1056,7 +1181,7 @@
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
   line-height: 1.25;
-  /* "Turns about / an axis", never a lone "axis" on its own line. */
+  /* Where a hint wraps, never a lone "axis" on its own line. */
   text-wrap: balance;
 }
 
@@ -1090,6 +1215,8 @@
 }
 
 .assembly-tool-limits > summary {
+  /* Centred in the taller line a finger gets (touch-targets.css). */
+  align-content: center;
   cursor: pointer;
   font-size: var(--fs-xs);
 }
@@ -1166,7 +1293,7 @@
   flex: 0 0 5.5em;
 }
 
-/* ── Set up motion (takes the sidebar while open) ────────── */
+/* ── Make it move (takes the sidebar while open) ────────── */
 
 .assembly-setup-field {
   gap: var(--sp-1);
@@ -1181,6 +1308,20 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+}
+
+/* Two menus side by side had a pixel too little for "Back and forth" and
+   "Normal · 1.5 s", their own defaults. Each keeps the width of its longest
+   choice, and they wrap where the two do not fit, as the joint's Playback
+   does. */
+.assembly-setup-cycle {
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.assembly-setup-cycle > .assembly-select {
+  flex: 1 0 auto;
+  max-width: 100%;
 }
 
 .assembly-setup-axis > button {
@@ -1212,7 +1353,6 @@
   min-width: 32px;
   min-height: 24px;
   padding: 0 var(--sp-2);
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   cursor: pointer;
 }
@@ -1227,7 +1367,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--sp-2);
-  padding: var(--sp-1) var(--sp-3) var(--sp-2);
+  padding: var(--sp-1) 0 var(--sp-2);
 }
 
 .assembly-setup-cta > button {

@@ -22,7 +22,6 @@ import {
   fragileSelectionAdvisory,
   fragileSelectionNotice,
   fragileSelectionSteps,
-  fragileSelectionSummary,
   hashOnlySelections
 } from './fragileSelections';
 import { topologyReferenceRepairCommand } from './topologyReferenceRepairs';
@@ -128,13 +127,6 @@ describe('hash-only selections', () => {
     );
     const distance = listFeaturesInOrder(edited.document).at(-1)!;
     expect(hashOnlySelections(distance.data)).toEqual([8]);
-    expect(fragileSelectionSummary(steps)).toBe(
-      '3 steps use fragile selections.'
-    );
-    expect(fragileSelectionSummary(steps.slice(0, 1))).toBe(
-      '1 step uses a fragile selection.'
-    );
-    expect(fragileSelectionSummary([])).toBeNull();
   });
 });
 

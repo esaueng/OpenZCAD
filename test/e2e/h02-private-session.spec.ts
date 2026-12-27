@@ -362,7 +362,7 @@ test('private holder survives sustained edits, retirement, refusal and worker re
       await field.press('Enter');
       await expect(
         page.getByRole('contentinfo').getByRole('status')
-      ).toContainText('Parameter holder_height updated.', { timeout: 180_000 });
+      ).toContainText('Parameter Holder height updated.', { timeout: 180_000 });
       await expect
         .poll(
           () =>
@@ -451,7 +451,6 @@ test('private holder survives sustained edits, retirement, refusal and worker re
       'The private session must cross the unchanged replay recycling budget'
     )
     .toBe(true);
-  const previousValue = await field.inputValue();
   const beforeRefusal = await probe.evaluate<Observation>(
     'globalThis.__h02Session.snapshot()'
   );
@@ -472,7 +471,7 @@ test('private holder survives sustained edits, retirement, refusal and worker re
   await expect(page.getByRole('alert')).toContainText('No change applied', {
     timeout: 180_000
   });
-  await expect(field).toHaveValue(previousValue);
+  await expect(field).toHaveValue('-1');
   record({ phase: 'refusal', unchanged: true });
   const recoveryVersion = await page.evaluate(
     () =>
@@ -487,7 +486,7 @@ test('private holder survives sustained edits, retirement, refusal and worker re
   await field.fill(String(initial + 13));
   await field.press('Enter');
   await expect(page.getByRole('contentinfo').getByRole('status')).toContainText(
-    'Parameter holder_height updated.',
+    'Parameter Holder height updated.',
     { timeout: 180_000 }
   );
   await ready(page);

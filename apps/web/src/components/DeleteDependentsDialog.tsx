@@ -41,7 +41,7 @@ export function DeleteDependentsDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="delete-feature-dialog"
+        className="delete-feature-dialog oz-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="delete-dependents-dialog-title"
@@ -75,7 +75,7 @@ export function DeleteDependentsDialog({
             of the part rebuilds without {name}. Undo brings everything back.
           </p>
         </div>
-        <div className="delete-feature-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onCancel}>
             Cancel
           </button>

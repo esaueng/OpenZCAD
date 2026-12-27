@@ -232,7 +232,7 @@ it('does not download when account discovery fails and permits retry', async () 
   );
   const download = vi
     .spyOn(transfers, 'downloadBackupFile')
-    .mockImplementation(() => {});
+    .mockResolvedValue('downloaded');
   await expect(downloadAllData(options(true))).rejects.toThrow(
     'Account offline'
   );
@@ -244,6 +244,11 @@ it('does not download when account discovery fails and permits retry', async () 
     expect.stringMatching(/^openzcad-data-.*\.zip$/),
     expect.any(NodeBlob)
   );
+});
+
+it('answers null when the person dismisses the save', async () => {
+  vi.spyOn(transfers, 'downloadBackupFile').mockResolvedValue('cancelled');
+  await expect(downloadAllData(options())).resolves.toBeNull();
 });
 
 it('refuses an account switch or a response from another account', async () => {
@@ -326,10 +331,10 @@ it('skips unreadable and incomplete cloud backups atomically, then includes late
   }));
   const download = vi
     .spyOn(transfers, 'downloadBackupFile')
-    .mockImplementation(() => {});
+    .mockResolvedValue('downloaded');
   const summary = await downloadAllData(options(true));
-  expect(summary.includedProjects).toBe(1);
-  expect(summary.skippedProjects.map((project) => project.name)).toEqual([
+  expect(summary?.includedProjects).toBe(1);
+  expect(summary?.skippedProjects.map((project) => project.name)).toEqual([
     broken.name,
     history.name
   ]);
@@ -351,7 +356,7 @@ it('skips unreadable and incomplete cloud backups atomically, then includes late
   const manifest = JSON.parse(strFromU8(archive['manifest.json']!)) as {
     skippedProjects: SkippedDataProject[];
   };
-  expect(manifest.skippedProjects).toEqual(summary.skippedProjects);
+  expect(manifest.skippedProjects).toEqual(summary?.skippedProjects);
   const report = strFromU8(archive['NOT-INCLUDED.txt']!);
   for (const project of [broken, history]) {
     expect(report).toContain(project.name);
@@ -530,7 +535,7 @@ it('cancels rather than treating an account change during a project read as a sk
   });
   const download = vi
     .spyOn(transfers, 'downloadBackupFile')
-    .mockImplementation(() => {});
+    .mockResolvedValue('downloaded');
   await expect(
     downloadAllData({ ...options(true), isCurrent: () => current })
   ).rejects.toThrow('account changed');

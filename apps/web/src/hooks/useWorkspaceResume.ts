@@ -17,10 +17,16 @@ interface Options {
   userId: string | null;
   documentVersion: number;
   synced: boolean;
+  /** The project's view, or null while it has none to send. */
   getState(): WorkspaceResumeState | null;
+  /** Whether it has none because a saved version is previewed over it. */
+  suspended(): boolean;
   applyState(state: WorkspaceResumeState): void;
   resetView(): void;
 }
+
+/** How long after the last press the view goes up. */
+const SETTLE_MS = 1500;
 
 /** Workspace snapshots follow deliberate activity, never remote camera updates or idle heartbeats. */
 export function useWorkspaceResume(options: Options) {
@@ -127,9 +133,22 @@ export function useWorkspaceResume(options: Options) {
           void flush();
       }
     };
-    const save = () => {
+    const save = (leaving = false) => {
       if (!eligible() || !interacted || awaitingDecision || !dirty) return;
-      const state = parseWorkspaceResumeState(latest.current.getState());
+      const shown = latest.current.getState();
+      if (!shown) {
+        // No view yet: the project just opened, or went back to its default
+        // view, and its model is still building. Given up here, what was done
+        // meanwhile went up only with the next press. Under a saved version
+        // there is no wait: what is pressed there is not the project's to
+        // send once that is gone.
+        if (!leaving && !latest.current.suspended()) {
+          clearTimeout(timer);
+          timer = setTimeout(save, SETTLE_MS);
+        }
+        return;
+      }
+      const state = parseWorkspaceResumeState(shown);
       if (!state) return;
       dirty = false;
       const documentVersion = latest.current.documentVersion;
@@ -170,11 +189,11 @@ export function useWorkspaceResume(options: Options) {
       interacted = true;
       dirty = true;
       clearTimeout(timer);
-      timer = setTimeout(save, 1500);
+      timer = setTimeout(save, SETTLE_MS);
     };
     const leave = () => {
       clearTimeout(timer);
-      save();
+      save(true);
     };
     capture.current = () => {
       if (!awaitingDecision) {

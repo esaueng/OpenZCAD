@@ -428,7 +428,7 @@ test('inspects a real conflicting dimension and recovers with one undoable delet
   );
 
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(page.locator('.save-state')).toHaveClass(
     SAVED_ON_DEVICE,

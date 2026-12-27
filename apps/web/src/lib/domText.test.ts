@@ -60,6 +60,9 @@ describe('renderChipText', () => {
       'chip-number',
       'chip-units'
     ]);
+    renderChipText(chip, 'Draft 3°');
+    expect(chip.textContent).toBe('Draft 3°');
+    expect(chip.querySelector('.chip-number')?.textContent).toBe('3°');
     renderChipText(chip, 'no number');
     expect(chip.textContent).toBe('no number');
     expect(chip.children).toHaveLength(0);

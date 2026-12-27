@@ -10,6 +10,17 @@ export function isTypingTarget(target: HTMLElement | null): boolean {
 }
 
 /**
+ * Marks a text field that holds nothing but the committed value: Enter put
+ * it in and left the caret there. Undo then means the document's.
+ */
+export const SETTLED_ATTRIBUTE = 'data-settled';
+
+/** Whether undo and redo on `target` are the field's, over its own typing. */
+export function fieldOwnsUndo(target: HTMLElement | null): boolean {
+  return isTypingTarget(target) && !target?.hasAttribute(SETTLED_ATTRIBUTE);
+}
+
+/**
  * Marks a control whose Enter is its own wherever focus reached it from:
  * the workspace's key handler leaves Enter on it to the control rather than
  * finishing a running command (Done on a Box), a Move or an Extrude, or

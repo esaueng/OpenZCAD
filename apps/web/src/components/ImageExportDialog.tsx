@@ -3,7 +3,9 @@ import { ImageDown } from 'lucide-react';
 import type { UnitSystem } from '@openzcad/shared';
 import { imageSizeProblem, IMAGE_EXPORT_MAX_SIDE } from '../lib/imageExport';
 import { submitOnEnter } from '../lib/submitOnEnter';
+import { readTypedNumber } from '../lib/typedNumber';
 import { useModalFocus } from '../lib/useModalFocus';
+import { NumberInput } from './forms/NumberInput';
 import { MoreText } from './MoreText';
 
 /** D04: `dxf` writes one sketch as a DXF R12 drawing. */
@@ -26,6 +28,12 @@ export interface SvgExportOptions {
   transparent: boolean;
   /** D04: write the sketch as a DXF drawing instead; absent is SVG. */
   format?: 'dxf';
+}
+
+/** A side as typed; an entry that is no whole number is no size. */
+function pixels(text: string): number {
+  const typed = readTypedNumber(text, { whole: true });
+  return typed.ok ? typed.value : Number.NaN;
 }
 
 export interface ImageExportDialogProps {
@@ -138,8 +146,8 @@ export function ImageExportDialog({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const pixelWidth = Number(width);
-  const pixelHeight = Number(height);
+  const pixelWidth = pixels(width);
+  const pixelHeight = pixels(height);
   const sizeProblem = imageSizeProblem(
     pixelWidth,
     pixelHeight,
@@ -178,7 +186,7 @@ export function ImageExportDialog({
           size guard, whose message stands in for the browser's. */}
       <form
         ref={dialogRef}
-        className="export-dialog"
+        className="export-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="image-export-title"
@@ -258,20 +266,18 @@ export function ImageExportDialog({
 
         {kind === 'png' ? (
           <>
-            <p className="export-dialog-scope">
+            <p>
               Renders {viewScopeLabel} from the current camera, without gizmos
               or selection highlights.
             </p>
             <fieldset className="export-dialog-group">
               <legend>Size</legend>
-              <div className="export-dialog-presets">
+              <div className="export-dialog-presets oz-segmented">
                 {presets.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
-                    className={
-                      activePreset === preset.id ? 'active' : undefined
-                    }
+                    className="oz-segment"
                     aria-pressed={activePreset === preset.id}
                     onClick={() => {
                       setWidth(String(preset.width));
@@ -280,7 +286,7 @@ export function ImageExportDialog({
                   >
                     {preset.label}
                     {preset.id.startsWith('view') ? (
-                      <small>
+                      <small className="oz-segment-detail">
                         {preset.width} × {preset.height}
                       </small>
                     ) : null}
@@ -290,24 +296,22 @@ export function ImageExportDialog({
               <div className="export-dialog-size">
                 <label>
                   <span>Width (px)</span>
-                  <input
-                    type="number"
+                  <NumberInput
+                    whole
                     min={16}
                     max={maxSide}
-                    step={1}
                     value={width}
-                    onChange={(event) => setWidth(event.target.value)}
+                    onText={setWidth}
                   />
                 </label>
                 <label>
                   <span>Height (px)</span>
-                  <input
-                    type="number"
+                  <NumberInput
+                    whole
                     min={16}
                     max={maxSide}
-                    step={1}
                     value={height}
-                    onChange={(event) => setHeight(event.target.value)}
+                    onText={setHeight}
                   />
                 </label>
               </div>
@@ -333,7 +337,7 @@ export function ImageExportDialog({
           </>
         ) : (
           <>
-            <p className="export-dialog-scope">
+            <p>
               {kind === 'dxf'
                 ? 'Exact lines, arcs and circles, as a DXF R12 drawing in millimeters.'
                 : `Exact lines, arcs and circles at 1:1 in ${UNIT_NAMES[units]}.`}
@@ -369,15 +373,13 @@ export function ImageExportDialog({
           </label>
         ) : null}
 
-        <div className="export-dialog-status">
-          {kind === 'png' && pngUnavailable ? (
-            <p className="export-dialog-error" role="alert">
-              {pngUnavailable}
-            </p>
-          ) : null}
-        </div>
+        {kind === 'png' && pngUnavailable ? (
+          <p className="export-dialog-error" role="alert">
+            {pngUnavailable}
+          </p>
+        ) : null}
 
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onClose}>
             Cancel
           </button>

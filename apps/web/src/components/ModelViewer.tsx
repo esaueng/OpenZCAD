@@ -22,6 +22,7 @@ import {
 import { sketchReentryId } from '../lib/sketchStart';
 import type * as AnalysisOverlayTypes from '@openzcad/viewport/analysis-overlay';
 import type { ParameterVisualPreview } from '../lib/parameterVisualPreview';
+import type { PreviewTintedBody } from '../lib/previewBodyTint';
 import {
   createChipEntryButton,
   nameCommandChip,
@@ -76,7 +77,8 @@ import { mark, measure, timed } from '../lib/perf';
 import { trackGpuLost } from '../lib/diagnosticSignal';
 import { InteractionShaderWarmup } from './viewer/interactionShaderWarmup';
 import { usePreparedBodies } from './viewer/usePreparedBodies';
-import { meshBoundsStandIn } from './viewer/meshBoundsStandIn';
+import { drawnScreenReach } from './viewer/drawnReach';
+import { boundsStandIn, meshBoundsStandIn } from './viewer/meshBoundsStandIn';
 import { SelectionRecede } from './viewer/selectionRecede';
 import { faceAheadOfLeadEdge, facesAheadOfEdges } from './viewer/faceSetPick';
 import { releasePreparedBodyGeometry } from '../../../../packages/viewport/src/render/preparedBody';
@@ -92,7 +94,20 @@ import {
   buildSketchFilletHud,
   type SketchFilletHudState
 } from './viewer/sketchFilletHud';
-import { alreadyFacesSketch, sketchReturnUp } from './viewer/sketchCamera';
+import type { SketchEditOverlay } from '../hooks/useSketchEditPreview';
+import {
+  alreadyFacesSketch,
+  centredSketchPose,
+  clearSketchPose,
+  drawnPose,
+  lookIntoStage,
+  sameSketchObjects,
+  screenSlide,
+  sketchClearMove,
+  sketchReturnUp,
+  slideIntoStage,
+  withRelationsLane
+} from './viewer/sketchCamera';
 import { sketchObjectsInBox } from '../lib/sketch/boxSelect';
 import {
   createSketchCurve,
@@ -338,9 +353,11 @@ import {
   type CameraGlideStyle,
   type HandleVec3,
   type NdcFrame,
-  type WheelDevice
+  type WheelDevice,
+  tweenOrientationFor
 } from '@openzcad/viewport';
 import {
+  PREVIEW_BODY_COLOR,
   UNIT_TO_MM,
   VIEWPORT_FIELD_OF_VIEW_BOUNDS,
   XRAY_OPACITY_BOUNDS,
@@ -368,15 +385,22 @@ import {
   offsetTotalReading,
   rearmedChipMode,
   regionChipState,
+  settledDodge,
   continuesOffsetFace,
   type OffsetChipMode,
   type OffsetFaceIdentity
 } from '../lib/offsetChip';
-import { chipLeader, separateChips } from '../lib/commandChipLayout';
+import {
+  chipLeader,
+  type ChipBounds,
+  COMMAND_CHIP_GRIP_CLEARANCE_PX,
+  separateChips
+} from '../lib/commandChipLayout';
 import {
   compactStageObstacleRects,
   INSPECT_PALETTE_PLACED_EVENT
 } from '../lib/inspectPalette';
+import { openCommandOptionsRects } from '../lib/inPlace/optionsFold';
 import { faceLift } from '../lib/faceDepthBehind';
 import { faceTotalSpan } from '../lib/opposingPlaneSpan';
 import { roundShownLength, setLiveDiameter } from '../lib/liveLabels';
@@ -397,10 +421,29 @@ import {
   type ClearStageRequest
 } from '../lib/autoCamera';
 import {
+  boxKey,
+  CLEAR_STAGE_CAMERA,
+  fitStands,
+  givenBack,
+  heldThroughTurn,
+  holdView,
+  sameCanvas,
+  stillOwed,
+  takenSince,
+  viewBeforeSheet,
+  type CameraUse,
+  type StageCamera,
+  type StageFit
+} from '../lib/heldView';
+import {
+  compactSheetCovers,
+  compactFootSheetRect,
+  compactSheetStands,
+  compactSideSheetRect,
   cornersClearOfStage,
   cornersOffCanvas,
   cornersWithinFrame,
-  fitMargin,
+  fitFill,
   liftAboveFoot,
   measureClearStage,
   measureClearStageRequestFrame,
@@ -578,6 +621,7 @@ type SketchMoveEvent = Extract<
 >;
 import type { PlaneBasis } from '@openzcad/geometry';
 import type {
+  BodyId,
   PlaneId,
   SketchConstraintData,
   SketchObjectData,
@@ -608,13 +652,22 @@ import {
   type DatumAxisRigInput
 } from './viewer/datumAxisRig';
 import { AssemblyViewport } from './viewer/assemblyViewport';
+import { guardTapThrough } from './viewer/tapThroughGuard';
 import {
   createTouchNavigation,
+  strokeMayYield,
   NO_TOUCH_MODIFIERS,
   type TouchModifiers
 } from './viewer/touchNavigation';
 import {
   assemblyRenderBodies,
+  copiesAfterPick,
+  copiesStillPicked,
+  pickedAssemblyBody,
+  type PickedAssemblyCopies,
+  posedPositions,
+  posedTopology,
+  selectionOnCopies,
   type AssemblyViewModel
 } from '../lib/assembly/assemblyView';
 import { useAssemblyRuntime } from '../lib/assembly/assemblyRuntime';
@@ -642,6 +695,7 @@ import {
 } from '../lib/sketch/valueResolver';
 import { reducesMotion } from '../lib/reducedMotion';
 import { traceFaceDrag } from '../lib/faceDragTrace';
+import { numberKeyboard, readTypedNumber } from '../lib/typedNumber';
 import { releaseFocusOutside } from '../lib/viewportFocus';
 import {
   IMAGE_UNSELECTED_STYLE,
@@ -807,7 +861,12 @@ export type SketchEntryFrame =
       faceHash: number;
       center: { x: number; y: number; z: number };
     }
-  | { kind: 'content'; points: { x: number; y: number; z: number }[] };
+  | {
+      kind: 'content';
+      points: { x: number; y: number; z: number }[];
+      /** Back from a command started in it: as it was left, not refitted. */
+      resume?: boolean;
+    };
 
 export interface SketchModeState {
   basis: PlaneBasis;
@@ -1197,6 +1256,10 @@ function sectionPlaneKey(plane: THREE.Plane | null): string {
 }
 /** How far inside the canvas edge a command chip is kept, in CSS pixels. */
 const COMMAND_CHIP_MARGIN_PX = 12;
+/** How far the offset arrow's glyph reaches each way, in its rig's units. */
+const OFFSET_ARROW_REACH = 0.5;
+/** Half the width of its heads and its grip, in CSS pixels. */
+const OFFSET_ARROW_HALF_WIDTH_PX = 10;
 /** How far an axis name tag sits along its line from the line's origin. */
 const AXIS_LABEL_OFFSET_PX = 72;
 /** An axis tag closer than this to the canvas edge is moved or hidden. */
@@ -1206,11 +1269,13 @@ const AXIS_LABEL_MARGIN_PX = 24;
  * heights: `.handle-value-chip` is drawn at translate(-50%, -130%).
  */
 const COMMAND_CHIP_LIFT = 0.8;
-/**
- * Clearance a chip keeps from its own handle's grip, in CSS pixels: past
- * the ball's drawn size, so the chip never takes the press meant for it.
- */
-const COMMAND_CHIP_GRIP_CLEARANCE_PX = 14;
+/** The same for a pattern copy's tag, drawn under its point (-50%, 45%). */
+const INSTANCE_CHIP_LIFT = -0.95;
+function commandChipLift(chip: HTMLElement): number {
+  return chip.classList.contains('handle-instance-chip')
+    ? INSTANCE_CHIP_LIFT
+    : COMMAND_CHIP_LIFT;
+}
 
 /** One command value's handle in the viewport: its rig, if it drags, and chip. */
 interface CommandRigEntry {
@@ -1441,7 +1506,10 @@ export interface CommentPin {
   label: string;
   /** What a screen reader hears for the pin. */
   description: string;
+  /** Where it sits on the model as modelled. */
   point: Vector3;
+  /** The body it is on, whose pose an assembly's pin follows. */
+  bodyId?: string;
   resolved?: boolean;
   active?: boolean;
 }
@@ -1552,9 +1620,10 @@ export interface ModelViewerProps {
   /**
    * A value typed for a command that is creating a body, with the preview
    * it built: a preview that left the clear stage is reframed into it. Never
-   * set for an edit, whose camera is the user's.
+   * set for an edit, whose camera is the user's. `cancelled` once that
+   * command ends having made nothing: the view from before comes back.
    */
-  creationFrame?: AutoFrameRequest | null;
+  creationFrame?: AutoFrameRequest | 'cancelled' | null;
   /**
    * Added to when something has just opened over the stage (the section
    * controls, an assistant proposal's preview): the model, previews
@@ -2032,6 +2101,11 @@ export interface ModelViewerProps {
    */
   facePickSurfaces?: readonly string[] | null;
   /**
+   * The running command takes whole bodies: hovering any face or edge lights
+   * the body its click would take.
+   */
+  wholeBodyPick?: boolean;
+  /**
    * The body whose faces the host holds as a face set, when a Shift pick
    * adds to it. A Shift pick on that body then takes the face under the
    * pointer ahead of its boundary edge (`facesAheadOfEdges`).
@@ -2049,6 +2123,8 @@ export interface ModelViewerProps {
   sketchMode: SketchModeState | null;
   /** Corner targets and the transient draft for an active Sketch Fillet. */
   sketchFillet?: SketchFilletHudState | null;
+  /** An armed sketch modify tool's preview, and its answer to the pointer. */
+  sketchEdit?: SketchEditOverlay | null;
   /**
    * Where the text card's outline sits on the plane (the baseline origin a
    * click there would place), written as the pointer moves. The card's Place
@@ -2985,31 +3061,6 @@ function sameEdgeRigPlacement(a: EdgeRigPlacement, b: EdgeRigPlacement) {
 /** Screen gap between a pin's centre and its value chip. */
 const PIN_CHIP_GAP_PX = 44;
 
-/**
- * The compact workspace's sheet where it stands beside the stage (a phone
- * held landscape, U12), as measured: one that starts inside the canvas,
- * wherever that is. A sheet along the stage's foot starts at its left edge.
- * (The side sheet is `min(400px, 50vw)` wide, so on a 736 px screen it
- * starts exactly at the canvas's middle: a test against the middle missed
- * it.) Null otherwise, and for a full sheet, which leaves no stage.
- */
-function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
-  const sheet = canvas
-    .closest('.app-shell[data-shell="compact"]')
-    ?.querySelector<HTMLElement>(
-      '.compact-sheet:not([hidden], [data-detent="full"])'
-    );
-  if (!sheet) return null;
-  const rect = sheet.getBoundingClientRect();
-  const canvasRect = canvas.getBoundingClientRect();
-  return rect.width > 0 &&
-    rect.height > 0 &&
-    rect.left > canvasRect.left + 0.5 &&
-    rect.left < canvasRect.right
-    ? rect
-    : null;
-}
-
 /** Air kept between a push/pull's arrow or value and the side sheet. */
 const SIDE_SHEET_HANDLE_MARGIN_PX = 16;
 
@@ -3029,6 +3080,13 @@ const FOOT_SHEET_STATUS_CLEAR_PX = 56;
  * value, and below Objects it sat under the folded guide.
  */
 const HANDLE_CHIP_OBSTACLES = `${MODEL_PANEL_OBSTACLES}, .workspace-column-float > *, .workspace-tour`;
+
+/**
+ * A pinned handle's grip and its arrow, whichever way it points. Less above
+ * than below, so the pair has one nearest place: level, rounding picked the
+ * other side every frame.
+ */
+const PIN_KEEP_OUT_PX = { beside: 12, above: 40, below: 52 } as const;
 
 /**
  * How far inside the right lane's edge a pin's value chip may start before
@@ -3188,6 +3246,184 @@ function noteCameraRequest(
   context.cameraRequestedAt = Math.max(context.cameraRequestedAt, requestedAt);
 }
 
+/**
+ * Glides to a recorded view (a saved one, or the one a sheet gives back),
+ * then holds it exactly: the tween moves position and target, and the
+ * restore lands the orthographic zoom the glide does not carry.
+ */
+function glideToView(
+  context: Pick<SceneContext, 'camera' | 'startCameraTween' | 'restoreView'>,
+  view: ViewportCameraState,
+  projection: ProjectionMode
+) {
+  // Glide onto the roll the view was saved holding (upside down, say), so
+  // the closing restore lands where the glide already is instead of turning
+  // the picture over at the end.
+  const savedUp = view.up;
+  context.startCameraTween(
+    {
+      position: new THREE.Vector3(...view.position),
+      target: new THREE.Vector3(...view.target),
+      near: context.camera.near,
+      far: context.camera.far,
+      ...(savedUp ? { up: new THREE.Vector3(...savedUp) } : {})
+    },
+    () => context.restoreView(view, projection),
+    { ease: viewJumpEase }
+  );
+}
+
+function boxCorners({ min, max }: THREE.Box3): THREE.Vector3[] {
+  return Array.from(
+    { length: 8 },
+    (_, index) =>
+      new THREE.Vector3(
+        index & 1 ? max.x : min.x,
+        index & 2 ? max.y : min.y,
+        index & 4 ? max.z : min.z
+      )
+  );
+}
+
+/** A box's corners in normalized device coordinates through `camera`. */
+function projectedCorners(
+  box: THREE.Box3,
+  camera: THREE.Camera
+): THREE.Vector3[] {
+  camera.updateMatrixWorld();
+  return boxCorners(box).map((corner) => corner.project(camera));
+}
+
+/** The box around everything visible in `objects`. */
+function visibleBox(objects: readonly THREE.Object3D[]): THREE.Box3 {
+  const box = new THREE.Box3();
+  for (const object of objects) if (object.visible) box.expandByObject(object);
+  return box;
+}
+
+/** The roll the camera holds besides world up (a face view, a sketch). */
+function heldRoll(camera: THREE.Camera): { up?: THREE.Vector3 } {
+  return camera.up.z === 1 ? {} : { up: camera.up.clone() };
+}
+
+/** The whole canvas; a corner a hair past its edge still counts as on it. */
+const WHOLE_CANVAS: NdcFrame = {
+  minX: -1.02,
+  maxX: 1.02,
+  minY: -1.02,
+  maxY: 1.02
+};
+
+type StageCameraRef = MutableRefObject<StageCamera>;
+
+function cameraUse(
+  context: Pick<SceneContext, 'cameraInputAt' | 'cameraRequestedAt'>
+): CameraUse {
+  return {
+    inputAt: context.cameraInputAt(),
+    requestedAt: context.cameraRequestedAt
+  };
+}
+
+/** Records a fit the camera is about to make (`StageCamera.fit`). */
+function noteFit(stage: StageCameraRef, canvas: HTMLElement) {
+  const { width, height } = canvas.getBoundingClientRect();
+  stage.current = {
+    ...stage.current,
+    fit: { at: performance.now(), width, height },
+    resized: null
+  };
+}
+
+/**
+ * Records the fit a named view makes. Made beside a sheet standing over the
+ * compact stage, it is owed the room that sheet leaves: Top, chosen on a
+ * phone's Display page, stayed small in the top of the stage that page left.
+ * Fit itself is owed nothing: the view it makes is the user's, and stays as
+ * they put it when the sheet closes.
+ */
+function noteNamedFit(stage: StageCameraRef, canvas: HTMLElement) {
+  noteFit(stage, canvas);
+  if (!compactSheetCovers(canvas)) return;
+  stage.current = {
+    ...stage.current,
+    held: { view: null, at: performance.now() }
+  };
+}
+
+type HeldContext = Pick<
+  SceneContext,
+  | 'activeCamera'
+  | 'bodyGroup'
+  | 'cameraInputAt'
+  | 'cameraRequestedAt'
+  | 'captureView'
+  | 'projection'
+  | 'renderer'
+>;
+
+/**
+ * Keeps the view on screen, to give back later (`lib/heldView.ts`).
+ * `asItWas` gives it back however the window has changed meanwhile.
+ */
+function keepStageView(
+  context: HeldContext,
+  stage: StageCameraRef,
+  asItWas = false
+) {
+  const { width, height } = context.renderer.domElement.getBoundingClientRect();
+  const box = visibleBox(context.bodyGroup.children);
+  stage.current = {
+    ...stage.current,
+    held: holdView(
+      stage.current.held,
+      {
+        view: context.captureView(),
+        projection: context.projection,
+        at: performance.now(),
+        width,
+        height,
+        model: boxKey(box),
+        whole:
+          !asItWas &&
+          (box.isEmpty() ||
+            cornersWithinFrame(
+              projectedCorners(box, context.activeCamera),
+              WHOLE_CANVAS
+            )),
+        fit: stage.current.fit
+      },
+      cameraUse(context)
+    )
+  };
+}
+
+/** Glides back to the view held from before a sheet, where there is one. */
+function giveStageViewBack(
+  context: HeldContext & Parameters<typeof glideToView>[0],
+  stage: StageCameraRef
+) {
+  const back = viewBeforeSheet(
+    stage.current.held,
+    context.renderer.domElement.getBoundingClientRect(),
+    cameraUse(context)
+  );
+  if (!back) return;
+  stage.current = { ...CLEAR_STAGE_CAMERA, fit: back.fit };
+  glideToView(context, back.view, back.projection);
+}
+
+/**
+ * Keeps the compact stage's view before the app moves the camera for the
+ * sheet standing over it, to give back once that has gone. With no sheet up
+ * nothing would ask for it back, and it would wait for the next one to
+ * close; the regular workspace's panels stay open, so it holds none.
+ */
+function holdStageView(context: HeldContext, stage: StageCameraRef) {
+  if (compactSheetStands(context.renderer.domElement))
+    keepStageView(context, stage);
+}
+
 export function startRequestedView(
   context: Pick<
     SceneContext,
@@ -3199,9 +3435,13 @@ export function startRequestedView(
     | 'cancelCameraTween'
     | 'requestRender'
     | 'cameraRequestedAt'
+    | 'projection'
+    | 'syncOrthographic'
   >,
   request: ViewRequest,
-  handled: MutableRefObject<{ context: object; nonce: number } | null>
+  handled: MutableRefObject<{ context: object; nonce: number } | null>,
+  /** Where a named view lands instead, when it would lose the model. */
+  framed?: (view: CameraPose, direction: THREE.Vector3) => CameraPose | null
 ) {
   if (
     handled.current?.context === context &&
@@ -3224,39 +3464,76 @@ export function startRequestedView(
     return;
   }
   if (typeof target === 'object' && 'pose' in target) {
-    // A saved view glides to its pose, then holds it exactly: the tween
-    // moves position and target, and the restore lands the orthographic
-    // zoom the glide does not carry.
-    const [px, py, pz] = target.pose.position;
-    const [tx, ty, tz] = target.pose.target;
-    // Glide onto the roll the view was saved holding (upside down, say), so
-    // the closing restore lands where the glide already is instead of
-    // turning the picture over at the end.
-    const savedUp = target.pose.up;
-    context.startCameraTween(
-      {
-        position: new THREE.Vector3(px, py, pz),
-        target: new THREE.Vector3(tx, ty, tz),
-        near: camera.near,
-        far: camera.far,
-        ...(savedUp ? { up: new THREE.Vector3(...savedUp) } : {})
-      },
-      () => context.restoreView(target.pose, target.projection),
-      { ease: viewJumpEase }
-    );
+    glideToView(context, target.pose, target.projection);
     return;
   }
   const distance = Math.max(camera.position.distanceTo(controls.target), 1);
   const direction = viewDirectionFor(target);
+  const view: CameraPose = {
+    position: controls.target.clone().addScaledVector(direction, distance),
+    target: controls.target.clone(),
+    near: camera.near,
+    far: camera.far
+  };
+  const fit = framed?.(view, direction) ?? null;
   context.startCameraTween(
-    {
-      position: controls.target.clone().addScaledVector(direction, distance),
-      target: controls.target.clone(),
-      near: camera.near,
-      far: camera.far
-    },
-    undefined,
+    fit ?? view,
+    // A fit changes the zoom, which an orthographic view takes at its end.
+    fit
+      ? () => {
+          if (context.projection === 'orthographic')
+            context.syncOrthographic(true);
+        }
+      : undefined,
     { ease: viewJumpEase }
+  );
+}
+
+/**
+ * The compact stage's answer to a named view that turns the model out of it.
+ * A view turns about the camera's target, which a fit beside a sheet or
+ * above a tray slides off the model's middle: Top, tapped on a phone's cube
+ * over a part fitted a moment before, cut a third of it off the screen. One
+ * that was all in view is fitted from there, and so is any view of a part
+ * nobody has moved since it was fitted (`wasFit`): Front stood it against
+ * the left edge. A close look at part of it keeps its zoom, as everywhere.
+ */
+function stageNamedView(
+  context: Pick<
+    SceneContext,
+    'activeCamera' | 'bodyGroup' | 'camera' | 'renderer'
+  >,
+  stage: StageCameraRef,
+  view: CameraPose,
+  direction: THREE.Vector3,
+  wasFit: boolean
+): CameraPose | null {
+  const canvas = context.renderer.domElement;
+  if (!canvas.closest('.app-shell[data-shell="compact"]')) return null;
+  const targets = context.bodyGroup.children.filter((child) => child.visible);
+  const box = visibleBox(targets);
+  if (
+    box.isEmpty() ||
+    !cornersWithinFrame(
+      projectedCorners(box, context.activeCamera),
+      WHOLE_CANVAS
+    )
+  )
+    return null;
+  const camera = context.camera.clone();
+  camera.position.copy(view.position);
+  camera.quaternion.copy(tweenOrientationFor(direction));
+  if (!wasFit && cornersClearOfStage(canvas, projectedCorners(box, camera)))
+    return null;
+  const fill = fitFill(canvas);
+  noteNamedFit(stage, canvas);
+  return computeFitPose(
+    context.camera,
+    targets,
+    direction,
+    fill.margin,
+    measureClearStageRequestFrame(canvas),
+    fill
   );
 }
 
@@ -3401,10 +3678,12 @@ export function ModelViewer({
   facePickOnly = false,
   sectionPlanePick = false,
   facePickSurfaces = null,
+  wholeBodyPick = false,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
   sketchMode,
   sketchFillet,
+  sketchEdit,
   sketchTextAnchorRef,
   onSketchCommit,
   onSketchCommitComposite,
@@ -3489,14 +3768,14 @@ export function ModelViewer({
   // content waited for a dense body's preparation, a commit that dropped the
   // card lit the held frame's chip (verbs, "Validating") over the model.
   const {
-    selectedBodyIds,
-    selectedTopology,
+    selectedBodyIds: modelBodyIds,
+    selectedTopology: modelTopology,
     previewFaceHighlights,
-    focusFaces,
+    focusFaces: modelFocusFaces,
     selectionCallout,
     pickLabel,
     focusGhostBodies,
-    selectedEdges,
+    selectedEdges: modelEdges,
     offsetHandle,
     cylinderRadiusHandle,
     edgeHandle
@@ -3531,6 +3810,8 @@ export function ModelViewer({
   const assemblyDimmedKey = assemblyView
     ? assemblyView.otherBodyIds.join('\n')
     : null;
+  /** The saved pose View and Tweak draw: one object for as long as it holds. */
+  const restPose = assemblyView?.atRest ? assemblyView : null;
   /** Every selected assembly part is highlighted, including an additive pair. */
   const assemblySelectedComponentIds = useAssemblyRuntime(
     (s) => s.selectedComponentIds
@@ -3549,22 +3830,87 @@ export function ModelViewer({
     [assemblySelectedBodyKey]
   );
   const topologyPickListRef = useRef<TopologyPickList | null>(null);
-  const onSelectTopologyRef = useRef(onSelectTopology);
-  onSelectTopologyRef.current = onSelectTopology;
+  // At rest a part's further occurrences are drawn here alone: a pick on
+  // one is on the body they share, and shows on the one that was picked.
+  const [pickedCopies, setPickedCopies] = useState<PickedAssemblyCopies>(
+    () => new Map()
+  );
+  const notePick = (drawn: BodyId | undefined, additive: boolean) =>
+    setPickedCopies((picked) =>
+      copiesAfterPick(assemblyView, picked, drawn, additive)
+    );
+  const onModel = (selection: TopologySelection): TopologySelection => {
+    const bodyId = pickedAssemblyBody(assemblyView, selection.bodyId);
+    return bodyId === selection.bodyId ? selection : { ...selection, bodyId };
+  };
+  const {
+    selectedBodyIds,
+    selectedTopology,
+    selectedEdges,
+    focusFaces,
+    shownCopies
+  } = useMemo(() => {
+    const model = {
+      selectedBodyIds: modelBodyIds,
+      selectedTopology: modelTopology,
+      selectedEdges: modelEdges,
+      focusFaces: modelFocusFaces
+    };
+    // None while the parts stand as modelled: no copies are drawn then.
+    const shownCopies = new Map(
+      [...copiesStillPicked(pickedCopies, model)].filter(([source, copy]) =>
+        assemblyCopies?.get(source as BodyId)?.includes(copy as BodyId)
+      )
+    );
+    return { ...selectionOnCopies(model, shownCopies), shownCopies };
+  }, [
+    modelBodyIds,
+    modelTopology,
+    modelEdges,
+    modelFocusFaces,
+    pickedCopies,
+    assemblyCopies
+  ]);
+  // Only as the selection moves on: a pick can be noted before it lands.
+  useEffect(() => {
+    setPickedCopies((picked) =>
+      copiesStillPicked(picked, {
+        selectedBodyIds: modelBodyIds,
+        selectedTopology: modelTopology,
+        selectedEdges: modelEdges
+      })
+    );
+  }, [modelBodyIds, modelTopology, modelEdges]);
+  const selectTopology: typeof onSelectTopology = (
+    selection,
+    additive,
+    detail
+  ) => {
+    notePick(selection?.bodyId, additive);
+    onSelectTopology(selection && onModel(selection), additive, detail);
+  };
+  const onSelectTopologyRef = useRef(selectTopology);
+  onSelectTopologyRef.current = selectTopology;
   const facePickOnlyRef = useRef(facePickOnly);
   facePickOnlyRef.current = facePickOnly;
   const sectionPlanePickRef = useRef(sectionPlanePick);
   sectionPlanePickRef.current = sectionPlanePick;
   const facePickSurfacesRef = useRef(facePickSurfaces);
   facePickSurfacesRef.current = facePickSurfaces;
+  const wholeBodyPickRef = useRef(wholeBodyPick);
+  wholeBodyPickRef.current = wholeBodyPick;
   const faceSetPickBodyIdRef = useRef(faceSetPickBodyId);
   faceSetPickBodyIdRef.current = faceSetPickBodyId;
   const facePickOverEdgesRef = useRef(facePickOverEdges);
   facePickOverEdgesRef.current = facePickOverEdges;
   const topologyPicksHeldRef = useRef(topologyPicksHeld);
   topologyPicksHeldRef.current = topologyPicksHeld;
-  const onSelectEdgeChainRef = useRef(onSelectEdgeChain);
-  onSelectEdgeChainRef.current = onSelectEdgeChain;
+  const selectEdgeChain: typeof onSelectEdgeChain = (selections) => {
+    notePick(selections[0]?.bodyId, false);
+    onSelectEdgeChain(selections.map(onModel));
+  };
+  const onSelectEdgeChainRef = useRef(selectEdgeChain);
+  onSelectEdgeChainRef.current = selectEdgeChain;
   // Read per pick rather than rebuilding the scene: changing the filter must
   // not dispose the drag rigs mid-gesture.
   const selectionFilterRef = useRef(selectionFilter);
@@ -3645,7 +3991,8 @@ export function ModelViewer({
   const cylinderDimensionModeRef = useRef(cylinderDimensionMode);
   cylinderDimensionModeRef.current = cylinderDimensionMode;
   const onContextMenuRef = useRef(onContextMenu);
-  onContextMenuRef.current = onContextMenu;
+  onContextMenuRef.current = (x, y, selection, options) =>
+    onContextMenu(x, y, selection && onModel(selection), options);
   const onTouchHistoryRef = useRef(onTouchHistory);
   onTouchHistoryRef.current = onTouchHistory;
   const touchModifiersRef = useRef(touchModifiers);
@@ -3874,30 +4221,57 @@ export function ModelViewer({
     topologyId: string;
     point: { x: number; y: number; z: number };
   } | null>(null);
+  const stageCameraRef = useRef(CLEAR_STAGE_CAMERA);
+  /** The view a creation preview was framed out of, for its command's cancel. */
+  const creationReturnRef = useRef<{
+    view: ViewportCameraState;
+    projection: ProjectionMode;
+    at: number;
+  } | null>(null);
   const sketchModeRef = useRef(sketchMode);
   sketchModeRef.current = sketchMode;
   // I40: selecting sketch geometry opens its editor beside the rail, over
   // the canvas. When that card lands on the selection it edits, the view
-  // pans the selection clear of it, once per selection.
+  // pans the selection clear of it, once per selection, and again when a
+  // dimension or a size entered there moves or grows it (`resized`).
   // Returns false while the editor has not laid out yet.
-  const keepSketchSelectionClearRef = useRef<(() => boolean) | null>(null);
+  const keepSketchSelectionClearRef = useRef<
+    ((resized: boolean) => boolean) | null
+  >(null);
   const selectedSketchObjectId = sketchMode?.selectedObjectId ?? null;
+  // The list is made anew for every tool, snap or selection change; only an
+  // edit gives an object new data.
+  const sketchObjectsRef = useRef(sketchMode?.objects);
+  if (!sameSketchObjects(sketchObjectsRef.current, sketchMode?.objects))
+    sketchObjectsRef.current = sketchMode?.objects;
+  const sketchObjects = sketchObjectsRef.current;
+  const clearedSketchObjectRef = useRef<string | null>(null);
+  /** A drag's own commit is on its way: the hand chose where the shape is. */
+  const sketchPlacedByHandRef = useRef(false);
   useEffect(() => {
+    const resized = clearedSketchObjectRef.current === selectedSketchObjectId;
+    clearedSketchObjectRef.current = selectedSketchObjectId;
+    const placed = sketchPlacedByHandRef.current;
+    sketchPlacedByHandRef.current = false;
     if (!selectedSketchObjectId) return;
+    if (resized && (placed || sketchModeRef.current?.drawing)) return;
     // The editor is loaded on demand, so the first selection can take some
     // frames to show it: look each frame, for about a second.
     let frame = 0;
     let tries = 0;
     const attempt = () => {
       tries += 1;
-      if (keepSketchSelectionClearRef.current?.() !== false || tries > 60) {
+      if (
+        keepSketchSelectionClearRef.current?.(resized) !== false ||
+        tries > 60
+      ) {
         return;
       }
       frame = window.requestAnimationFrame(attempt);
     };
     frame = window.requestAnimationFrame(attempt);
     return () => window.cancelAnimationFrame(frame);
-  }, [selectedSketchObjectId]);
+  }, [selectedSketchObjectId, sketchObjects]);
   const onSelectRegionRef = useRef(onSelectRegion);
   onSelectRegionRef.current = onSelectRegion;
   const onHoverRegionRef = useRef(onHoverRegion);
@@ -3927,7 +4301,12 @@ export function ModelViewer({
   const commentPinFactoryRef = useRef<(() => HTMLDivElement) | null>(null);
   /** L08 comment pins, each placed at its point every frame. */
   const commentPinsRef = useRef<
-    { id: string; element: HTMLDivElement; origin: THREE.Vector3 }[]
+    {
+      id: string;
+      element: HTMLDivElement;
+      bodyId: string | undefined;
+      origin: THREE.Vector3;
+    }[]
   >([]);
   const planePickerOffsetRef = useRef(planePickerOffset);
   planePickerOffsetRef.current = planePickerOffset;
@@ -3946,6 +4325,9 @@ export function ModelViewer({
       element: HTMLDivElement;
       origin: THREE.Vector3;
       direction: THREE.Vector3;
+      size?: { width: number; height: number };
+      /** Where it stands, in canvas pixels, for the value chips to clear. */
+      box?: ChipBounds;
     }[]
   >([]);
   const axisPickerRigRef = useRef<ReturnType<typeof buildAxisPickerRig> | null>(
@@ -4203,6 +4585,10 @@ export function ModelViewer({
     target: THREE.Vector3;
     up: THREE.Vector3;
     projection: ProjectionMode;
+    /** Landed on exactly: a view a sheet had moved the camera from. */
+    view: ViewportCameraState | null;
+    /** The fit that made it, if it is still one. */
+    fit: StageFit | null;
   } | null>(null);
   /** Live offset-handle rig; owned by the offsetHandle effect below. */
   const offsetRigRef = useRef<DragRig | null>(null);
@@ -5113,6 +5499,8 @@ export function ModelViewer({
       INSPECT_PALETTE_PLACED_EVENT,
       onPalettePlaced
     );
+    // A command's Options open over its value chips (`toggle` only captures).
+    shellElement?.addEventListener('toggle', onPalettePlaced, true);
     const areaObserver = new MutationObserver(watchPanelLayer);
     if (viewerArea) areaObserver.observe(viewerArea, { childList: true });
     watchPanelLayer();
@@ -5885,6 +6273,8 @@ export function ModelViewer({
       event.shiftKey || touchModifiersRef.current.freeValues;
     let sketchSnapCycle = 0;
     let latestSketchPointerEvent: PointerEvent | null = null;
+    /** The pointer before the stroke in hand, where its preview stood. */
+    let beforeSketchStroke: PointerEvent | null = null;
     /**
      * Whether the pointer is over the canvas now. Tab cycles snaps only then:
      * once it had crossed the canvas, Tab was taken for good, and the
@@ -6000,7 +6390,7 @@ export function ModelViewer({
       // a typed offset left the viewport awake.
       disposeRetiringOverlays(retiringOverlaysRef.current);
     };
-    keepSketchSelectionClearRef.current = () => {
+    keepSketchSelectionClearRef.current = (resized) => {
       const mode = sketchModeRef.current;
       const object = mode?.selectedObjectId
         ? mode.objects.find(({ id }) => id === mode.selectedObjectId)
@@ -6020,67 +6410,76 @@ export function ModelViewer({
         top: Math.min(...cards.map((rect) => rect.top)) - canvasRect.top,
         bottom: Math.max(...cards.map((rect) => rect.bottom)) - canvasRect.top
       };
-      const screen = sketchContentFramePoints(
-        [object],
-        sketchModeResolver(mode),
-        mode.basis
-      ).flatMap((point) => {
-        const projected = projectToScreen(
-          new THREE.Vector3(point.x, point.y, point.z),
-          context.activeCamera,
-          canvasWidth(),
-          canvasHeight()
-        );
-        return projected ? [projected] : [];
-      });
-      if (screen.length === 0) return true;
-      const left = Math.min(...screen.map(({ x }) => x));
-      const right = Math.max(...screen.map(({ x }) => x));
-      const top = Math.min(...screen.map(({ y }) => y));
-      const bottom = Math.max(...screen.map(({ y }) => y));
-      const margin = 24;
-      // Only a selection the cards actually hide moves the view: most of
-      // it under them. One beside the cards, or merely touching them, stays
-      // where the user put it, so a press that follows lands where it was
-      // aimed. (A straight line's box is given some depth to measure.)
-      const pad = 4;
-      const box = {
-        left: left - pad,
-        right: right + pad,
-        top: top - pad,
-        bottom: bottom + pad
+      const boundsOf = (objects: typeof mode.objects) => {
+        const screen = sketchContentFramePoints(
+          objects,
+          sketchModeResolver(mode),
+          mode.basis
+        ).flatMap((point) => {
+          const projected = projectToScreen(
+            new THREE.Vector3(point.x, point.y, point.z),
+            context.activeCamera,
+            canvasWidth(),
+            canvasHeight()
+          );
+          return projected ? [projected] : [];
+        });
+        return screen.length === 0
+          ? null
+          : {
+              left: Math.min(...screen.map(({ x }) => x)),
+              right: Math.max(...screen.map(({ x }) => x)),
+              top: Math.min(...screen.map(({ y }) => y)),
+              bottom: Math.max(...screen.map(({ y }) => y))
+            };
       };
-      const hiddenWidth = Math.max(
-        0,
-        Math.min(box.right, cover.right) - Math.max(box.left, cover.left)
-      );
-      const hiddenHeight = Math.max(
-        0,
-        Math.min(box.bottom, cover.bottom) - Math.max(box.top, cover.top)
-      );
-      const boxArea = (box.right - box.left) * (box.bottom - box.top);
-      if (hiddenWidth * hiddenHeight < boxArea * 0.5) {
-        return true;
-      }
-      // The free span runs from the cards to the right lane's rails.
-      const lane = document
+      const railRect = document
         .querySelector('[role="toolbar"][aria-label="Relations"]')
         ?.getBoundingClientRect();
-      const freeLeft = cover.right + margin;
-      const freeRight =
-        (lane && lane.width > 0 ? lane.left : canvasRect.right) -
-        canvasRect.left -
-        margin;
-      if (freeRight <= freeLeft) return true;
-      // Its left edge just past the cards when it fits; centred in the
-      // free span when it does not.
-      const deltaX =
-        right - left <= freeRight - freeLeft
-          ? freeLeft - left
-          : (freeLeft + freeRight) / 2 - (left + right) / 2;
-      if (Math.abs(deltaX) < 1) return true;
+      const rail =
+        railRect && railRect.width > 0
+          ? {
+              left: railRect.left - canvasRect.left,
+              right: railRect.right - canvasRect.left,
+              top: railRect.top - canvasRect.top,
+              bottom: railRect.bottom - canvasRect.top
+            }
+          : null;
+      // One side of a rectangle or polygon is picked, and the card resizes
+      // the whole shape: the shape is what has to stay in view, where the
+      // room beside the card can hold it.
+      const shape = mode.composites?.find(({ edgeIds }) =>
+        edgeIds.some((id) => id === object.id)
+      );
+      const whole = shape
+        ? mode.objects.filter(({ id }) =>
+            shape.edgeIds.some((edgeId) => edgeId === id)
+          )
+        : [object];
+      const moveFor = (objects: typeof mode.objects, moving = false) => {
+        const bounds = boundsOf(objects);
+        const move =
+          bounds &&
+          sketchClearMove(bounds, cover, rail, canvasRect.width, moving);
+        return bounds && move ? { ...move, bounds } : null;
+      };
+      let move = moveFor(whole);
+      if (move && move.scale < 1 && !resized) move = moveFor([object]);
+      if (!move) return true;
       cameraRig.beginPinchDrag();
-      cameraRig.panByPixels(deltaX, 0);
+      if (resized && move.scale < 1) {
+        // A size just entered that no slide can show whole: backed off until
+        // the room beside the card holds it.
+        const { left, right, top, bottom } = move.bounds;
+        cameraRig.zoomByPinch(
+          move.scale,
+          canvasRect.left + (left + right) / 2,
+          canvasRect.top + (top + bottom) / 2
+        );
+        context.activeCamera.updateMatrixWorld();
+        move = moveFor(whole, true);
+      }
+      if (move) cameraRig.panByPixels(move.deltaX, 0);
       cameraRig.endOrbitDrag();
       return true;
     };
@@ -6551,11 +6950,14 @@ export function ModelViewer({
       const width = canvasWidth();
       const height = canvasHeight();
       for (const pin of pins) {
-        if (isBehindCamera(pin.origin, camera)) {
+        const pose = pin.bodyId && assemblyViewport.poseOf(pin.bodyId);
+        const point = pin.origin.clone();
+        if (pose) point.applyMatrix4(new THREE.Matrix4().fromArray(pose));
+        if (isBehindCamera(point, camera)) {
           pin.element.hidden = true;
           continue;
         }
-        const ndc = pin.origin.clone().project(camera);
+        const ndc = point.project(camera);
         const x = ((ndc.x + 1) / 2) * width;
         const y = ((1 - ndc.y) / 2) * height;
         if (x < 0 || y < 0 || x > width || y > height) {
@@ -6627,7 +7029,82 @@ export function ModelViewer({
           continue;
         }
         hud.showAt(label.element, at.x, at.y);
+        // Its name never changes, so its size is read once, as first shown.
+        label.size ??= {
+          width: label.element.offsetWidth,
+          height: label.element.offsetHeight
+        };
+        const { width: across, height: tall } = label.size;
+        label.box = {
+          left: at.x - across / 2,
+          right: at.x + across / 2,
+          top: at.y - tall / 2,
+          bottom: at.y + tall / 2
+        };
       }
+    }
+    /** Where the camera draws `world`, in canvas pixels. */
+    function canvasPoint(world: THREE.Vector3) {
+      const ndc = world.clone().project(context.activeCamera);
+      return {
+        x: ((ndc.x + 1) / 2) * canvasCssWidth,
+        y: ((1 - ndc.y) / 2) * canvasCssHeight
+      };
+    }
+    /**
+     * The region's or face's arrows as drawn, in canvas pixels, for the
+     * command chips to stand clear of: a short drag leaves an extrude's
+     * arrow right under the wall its Draft chip hangs from.
+     */
+    function offsetArrowBoxes() {
+      const rig = offsetRigRef.current;
+      if (!rig) return [];
+      const camera = context.activeCamera;
+      return [rig, ...regionFollowerRigsRef.current].flatMap(
+        ({ group, direction }) => {
+          if (isBehindCamera(group.position, camera)) return [];
+          const reach =
+            ((group.userData.gizmoScale as number | undefined) ?? 1) *
+            OFFSET_ARROW_REACH;
+          const ends = [reach, -reach].map((along) =>
+            canvasPoint(
+              group.position.clone().addScaledVector(direction, along)
+            )
+          );
+          const [tip, tail] = ends as [(typeof ends)[0], (typeof ends)[0]];
+          return [
+            {
+              left: Math.min(tip.x, tail.x) - OFFSET_ARROW_HALF_WIDTH_PX,
+              right: Math.max(tip.x, tail.x) + OFFSET_ARROW_HALF_WIDTH_PX,
+              top: Math.min(tip.y, tail.y) - OFFSET_ARROW_HALF_WIDTH_PX,
+              bottom: Math.max(tip.y, tail.y) + OFFSET_ARROW_HALF_WIDTH_PX
+            }
+          ];
+        }
+      );
+    }
+    /**
+     * The measured line behind that arrow, as spots along it: a chip that
+     * has to move off the arrow does not land across what it measures.
+     */
+    function offsetSpanSpots() {
+      const line = offsetRigRef.current?.chipLine?.();
+      if (
+        !line ||
+        isBehindCamera(line.start, context.activeCamera) ||
+        isBehindCamera(line.end, context.activeCamera)
+      )
+        return [];
+      const from = canvasPoint(line.start);
+      const to = canvasPoint(line.end);
+      const steps = Math.ceil(
+        Math.hypot(to.x - from.x, to.y - from.y) /
+          (COMMAND_CHIP_GRIP_CLEARANCE_PX * 2)
+      );
+      return Array.from({ length: steps + 1 }, (_, step) => ({
+        x: from.x + ((to.x - from.x) * step) / Math.max(steps, 1),
+        y: from.y + ((to.y - from.y) * step) / Math.max(steps, 1)
+      }));
     }
     /** Places each command chip at its handle; hides any off screen. */
     function updateCommandChips() {
@@ -6669,6 +7146,16 @@ export function ModelViewer({
       // under the bar and could not be tapped.
       const footTop = rigs.size > 0 ? bottomLaneTop() : null;
       const stageRect = renderer.domElement.getBoundingClientRect();
+      // On a phone Done stands in the sheet's row, across the foot or, held
+      // landscape, in one half of it: the foot of the chips over it alone.
+      const inCanvas = ({ left, right, top, bottom }: DOMRect) => ({
+        left: left - stageRect.left,
+        right: right - stageRect.left,
+        top: top - stageRect.top,
+        bottom: bottom - stageRect.top
+      });
+      const rowRect = compactFootSheetRect(renderer.domElement);
+      const row = rowRect && inCanvas(rowRect);
       const offsetRect = offsetChip.hidden
         ? null
         : offsetChip.getBoundingClientRect();
@@ -6694,7 +7181,11 @@ export function ModelViewer({
         .filter((element) => !element.matches(RIGHT_LANE_MODEL_PANELS))
         .map((element) => element.getBoundingClientRect())
         .filter((rect) => rect.width > 0 && rect.height > 0)
-        .concat(compactStageObstacleRects(renderer.domElement));
+        .concat(
+          compactStageObstacleRects(renderer.domElement),
+          rowRect ?? [],
+          openCommandOptionsRects(renderer.domElement)
+        );
       const topbarBottom =
         otherPanels.length > 0
           ? (renderer.domElement.ownerDocument
@@ -6719,7 +7210,7 @@ export function ModelViewer({
           commandDragRef.current?.valueId === valueId
         )!;
         const text = `${view.warning ? '⚠ ' : ''}${view.format(shownValue)}`;
-        setElementText(entry.chip, text);
+        renderChipText(entry.chip, text);
         nameCommandChip(entry.chip, view.describe?.(shownValue));
         entry.chip.hidden = false;
       }
@@ -6795,6 +7286,12 @@ export function ModelViewer({
         );
         const halfHeight = (chipHeights.get(valueId) ?? 0) / 2;
         const top = COMMAND_CHIP_MARGIN_PX * 2;
+        const foot =
+          row &&
+          x + halfWidth > row.left - COMMAND_CHIP_MARGIN_PX &&
+          x - halfWidth < row.right + COMMAND_CHIP_MARGIN_PX
+            ? Math.min(row.top, footTop ?? Infinity)
+            : footTop;
         // Never over a coil's end or a length arrow's head: a coil's anchor
         // is set off outward from the coil, which seen along that line
         // projects back onto the ball, and an arrow pointing down the screen
@@ -6832,11 +7329,11 @@ export function ModelViewer({
             const fitsAbove =
               above - chipHeight * (COMMAND_CHIP_LIFT + 0.5) >= top;
             const lowest =
-              footTop === null
+              foot === null
                 ? canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2
                 : Math.min(
                     canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2,
-                    footTop - COMMAND_CHIP_MARGIN_PX - halfHeight
+                    foot - COMMAND_CHIP_MARGIN_PX - halfHeight
                   );
             pointY =
               entry.rig.kind === LINEAR_RIG_KIND
@@ -6852,11 +7349,11 @@ export function ModelViewer({
           Math.max(pointY, top),
           Math.max(
             top,
-            footTop === null
+            foot === null
               ? canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2
               : Math.min(
                   canvasCssHeight - COMMAND_CHIP_MARGIN_PX * 2,
-                  footTop - COMMAND_CHIP_MARGIN_PX - halfHeight
+                  foot - COMMAND_CHIP_MARGIN_PX - halfHeight
                 )
           )
         );
@@ -6873,12 +7370,14 @@ export function ModelViewer({
                     stageRect.top +
                     y -
                     halfHeight -
-                    (chipHeights.get(valueId) ?? 0) * COMMAND_CHIP_LIFT,
+                    (chipHeights.get(valueId) ?? 0) *
+                      commandChipLift(entry.chip),
                   bottom:
                     stageRect.top +
                     y +
                     halfHeight -
-                    (chipHeights.get(valueId) ?? 0) * COMMAND_CHIP_LIFT
+                    (chipHeights.get(valueId) ?? 0) *
+                      commandChipLift(entry.chip)
                 },
                 otherPanels,
                 chipStage,
@@ -6888,7 +7387,7 @@ export function ModelViewer({
             : { dx: 0, dy: 0 };
         const warning = view.warning === true;
         const text = `${warning ? '⚠ ' : ''}${view.format(value)}`;
-        setElementText(entry.chip, text);
+        renderChipText(entry.chip, text);
         nameCommandChip(entry.chip, view.describe?.(value));
         markCommandChipWarning(entry, warning);
         shown.push({
@@ -6948,21 +7447,11 @@ export function ModelViewer({
       shown.sort((a, b) => a.order - b.order);
       const separated = separateChips(
         [
-          ...(offsetRect
-            ? [
-                {
-                  id: '__offset__',
-                  x: (offsetRect.left + offsetRect.right) / 2 - stageRect.left,
-                  y: (offsetRect.top + offsetRect.bottom) / 2 - stageRect.top,
-                  width: offsetRect.width,
-                  height: offsetRect.height
-                }
-              ]
-            : []),
-          ...shown.map(({ valueId, x, y }) => ({
+          ...shown.map(({ valueId, entry, x, y }) => ({
             id: valueId,
             x,
-            y: y - (chipHeights.get(valueId) ?? 0) * COMMAND_CHIP_LIFT,
+            y:
+              y - (chipHeights.get(valueId) ?? 0) * commandChipLift(entry.chip),
             width: chipWidths.get(valueId) ?? 0,
             height: chipHeights.get(valueId) ?? 0
           }))
@@ -6984,7 +7473,22 @@ export function ModelViewer({
                   canvasCssHeight - COMMAND_CHIP_MARGIN_PX,
                   footTop - COMMAND_CHIP_MARGIN_PX
                 )
-        }
+        },
+        [
+          ...shown.flatMap(({ entry }) =>
+            entry.rig ? [canvasPoint(entry.rig.group.position)] : []
+          ),
+          ...offsetSpanSpots()
+        ],
+        [
+          // The arrow's own value first, then the arrow, and any axis name.
+          ...(offsetRect ? [inCanvas(offsetRect)] : []),
+          ...(row ? [row] : []),
+          ...offsetArrowBoxes(),
+          ...axisLabelsRef.current.flatMap(({ element, box }) =>
+            box && !element.hidden ? [box] : []
+          )
+        ]
       );
       for (const { valueId, entry, x, y } of shown) {
         const { dx, dy } = separated.get(valueId) ?? { dx: 0, dy: 0 };
@@ -6996,7 +7500,7 @@ export function ModelViewer({
         const leader =
           Math.hypot(dx, dy) > 1
             ? chipLeader(
-                { x: chipX, y: chipY - height * COMMAND_CHIP_LIFT },
+                { x: chipX, y: chipY - height * commandChipLift(entry.chip) },
                 { x, y },
                 width,
                 height
@@ -9136,22 +9640,11 @@ export function ModelViewer({
     function placeComment(stack: ReturnType<typeof picker.pickAll>) {
       const surface = commentPlacementTarget(stack);
       if (!surface) return;
-      onSelectTopologyRef.current(surface.selection, false, {
-        point: {
-          x: surface.hit.point.x,
-          y: surface.hit.point.y,
-          z: surface.hit.point.z
-        },
-        ...(surface.faceNormal
-          ? {
-              normal: {
-                x: surface.faceNormal.x,
-                y: surface.faceNormal.y,
-                z: surface.faceNormal.z
-              }
-            }
-          : {})
-      });
+      onSelectTopologyRef.current(
+        surface.selection,
+        false,
+        pickDetail(surface)
+      );
     }
     placeCommentRef.current = (event) => placeComment(picker.pickAll(event));
 
@@ -9335,22 +9828,12 @@ export function ModelViewer({
           : null;
       const detail: PickDetail | undefined = result
         ? {
-            point: snapped?.point ?? {
-              x: result.hit.point.x,
-              y: result.hit.point.y,
-              z: result.hit.point.z
-            },
-            normal: result.faceNormal
-              ? {
-                  x: result.faceNormal.x,
-                  y: result.faceNormal.y,
-                  z: result.faceNormal.z
-                }
-              : undefined,
+            ...pickDetail(result),
             // The point the glyph named, by identity, so the measure pick
             // records that point rather than one derived from the selection.
             ...(snapped
               ? {
+                  point: snapped.point,
                   snap: {
                     kind: snapped.kind,
                     ...(snapped.source ? { source: snapped.source } : {})
@@ -9372,7 +9855,7 @@ export function ModelViewer({
         detail
       ) {
         lastEdgePickRef.current = {
-          bodyId: result.selection.bodyId,
+          bodyId: assemblyViewport.modelBodyOf(result.selection.bodyId),
           topologyId: result.selection.topologyId,
           point: detail.point
         };
@@ -9568,6 +10051,27 @@ export function ModelViewer({
       }
     }
 
+    /**
+     * How far the move already goes along a handle's axis, or about it; none
+     * while it has not. Let go, the handle said only its name again, and
+     * the distance just dragged was gone.
+     */
+    function heldMoveAmount(
+      focus: MoveGizmoFocus,
+      held: {
+        translation: MovePreview['translation'];
+        rotation: MovePreview['rotationDeg'];
+      } | null = null
+    ): number | undefined {
+      const preview = movePreviewRef.current;
+      if (focus.kind === 'center' || preview?.pivotMode) return undefined;
+      const amount =
+        focus.kind === 'ring'
+          ? (held?.rotation ?? preview?.rotationDeg)?.[focus.axis]
+          : (held?.translation ?? preview?.translation)?.[focus.axis];
+      return amount || undefined;
+    }
+
     function positionMoveGizmoHud(
       event: PointerEvent,
       focus: MoveGizmoFocus,
@@ -9581,9 +10085,9 @@ export function ModelViewer({
         value === undefined
           ? ''
           : focus.kind === 'ring'
-            ? ` · ${Math.round(value * 10) / 10}°`
-            : ` · ${Math.round(value * 100) / 100} ${unitLabelRef.current}`;
-      setElementText(moveGizmoHud, `${baseLabel}${suffix}`);
+            ? ` ${Math.round(value * 10) / 10}°`
+            : ` ${Math.round(value * 100) / 100} ${unitLabelRef.current}`;
+      renderChipText(moveGizmoHud, `${baseLabel}${suffix}`);
       moveGizmoHud.dataset.kind = focus.kind;
       moveGizmoHud.dataset.axis = focus.kind === 'center' ? 'free' : focus.axis;
       moveGizmoHud.style.setProperty(
@@ -9651,8 +10155,15 @@ export function ModelViewer({
     }
 
     /** Applies a hover now and tells the dwell that is what is on screen. */
-    function applyHover(result: PickCandidate | null) {
-      hoverDwellRef.current.reset(result);
+    function applyHover(under: PickCandidate | null) {
+      hoverDwellRef.current.reset(under);
+      const result: PickCandidate | null =
+        wholeBodyPickRef.current && under?.selection
+          ? {
+              ...under,
+              selection: { bodyId: under.selection.bodyId, kind: 'body' }
+            }
+          : under;
       // I01: Project takes the one edge under the pointer, never the rest
       // of the curve it was cut from, so its hover lights that edge alone.
       selection.applyHover(result, {
@@ -9666,20 +10177,27 @@ export function ModelViewer({
       }
     }
 
-    function pickDetail(candidate: PickCandidate): PickDetail {
+    /**
+     * Where a pick landed, as the model has it. View and Tweak draw an
+     * assembly's parts posed; Build, and every command and leader that
+     * starts at this point, has the part where it was modelled.
+     */
+    function pickDetail({
+      hit,
+      selection,
+      faceNormal
+    }: Pick<PickCandidate, 'hit' | 'selection' | 'faceNormal'>): PickDetail {
+      const point = hit.point.clone();
+      const normal = faceNormal?.clone();
+      const pose = selection && assemblyViewport.poseOf(selection.bodyId);
+      if (pose) {
+        const toModel = new THREE.Matrix4().fromArray(pose).invert();
+        point.applyMatrix4(toModel);
+        normal?.transformDirection(toModel);
+      }
       return {
-        point: {
-          x: candidate.hit.point.x,
-          y: candidate.hit.point.y,
-          z: candidate.hit.point.z
-        },
-        normal: candidate.faceNormal
-          ? {
-              x: candidate.faceNormal.x,
-              y: candidate.faceNormal.y,
-              z: candidate.faceNormal.z
-            }
-          : undefined
+        point: { x: point.x, y: point.y, z: point.z },
+        normal: normal && { x: normal.x, y: normal.y, z: normal.z }
       };
     }
 
@@ -9724,17 +10242,8 @@ export function ModelViewer({
           : 0;
       const point = { clientX: event.clientX, clientY: event.clientY, count };
       const candidate = pick(event);
-      const hit = candidate?.hit.point;
-      const normal = candidate?.faceNormal;
-      const faceHit: PickDetail | undefined =
-        candidate?.kind === 'face' && hit
-          ? {
-              point: { x: hit.x, y: hit.y, z: hit.z },
-              ...(normal
-                ? { normal: { x: normal.x, y: normal.y, z: normal.z } }
-                : {})
-            }
-          : undefined;
+      const faceHit =
+        candidate?.kind === 'face' ? pickDetail(candidate) : undefined;
       onContextMenuRef.current(
         event.clientX,
         event.clientY,
@@ -9848,6 +10357,36 @@ export function ModelViewer({
       return nearest?.rig ?? null;
     }
 
+    /**
+     * An armed sketch modify tool answers the pointer itself: the entity its
+     * click would take, or the span Trim would cut. The profile under it is
+     * not on offer then, so it does not light. Null clears the pointer's
+     * part, as it leaves the canvas.
+     */
+    function updateSketchEditHover(event: PointerEvent | null): boolean {
+      const edit = sketchEditRef.current;
+      const mode = sketchModeRef.current;
+      const rig = sketchRigRef.current;
+      if (!edit || !mode || !rig) return false;
+      applyHover(null);
+      if (!edit.hover) return true;
+      let objectId: string | null = null;
+      let at: { x: number; y: number } | null = null;
+      if (event) {
+        setRayFromEvent(event);
+        const { origin } = mode.basis;
+        objectId = rig.pickObject(
+          context.raycaster,
+          worldPerPixelAt(new THREE.Vector3(origin.x, origin.y, origin.z)) * 8
+        );
+        const { ray } = context.raycaster;
+        at = screenRayToPlanePoint(ray.origin, ray.direction, mode.basis);
+      }
+      rig.setEditPreview(edit.hover(objectId, at));
+      renderer.domElement.style.cursor = objectId ? 'pointer' : '';
+      return true;
+    }
+
     function applyHoverAt(event: PointerEvent) {
       // I01: a sketch step that takes a model reference lights only what its
       // click would take — the same stack, read the same way — so geometry
@@ -9884,10 +10423,16 @@ export function ModelViewer({
         }
         return;
       }
+      if (updateSketchEditHover(event)) return;
       const moveFocus = moveGizmoFocusFromHit(pickMoveGizmo(event));
       if (movePreviewRef.current && moveFocus) {
         updateMoveGizmoFocus(moveFocus);
-        positionMoveGizmoHud(event, moveFocus);
+        positionMoveGizmoHud(
+          event,
+          moveFocus,
+          false,
+          heldMoveAmount(moveFocus)
+        );
         renderer.domElement.style.cursor = 'grab';
         return;
       }
@@ -10130,7 +10675,7 @@ export function ModelViewer({
      * (not the left dock, nor a window floating over the model). Null when
      * nothing is drawn there. `withRail` counts the viewer's instrument rail
      * too, which is all that is left of the lane once a narrow window has
-     * folded the panels away.
+     * folded the panels away, and a sketch's relations beside it.
      */
     function rightLaneLeft(withRail = false): number | null {
       const canvasRect = renderer.domElement.getBoundingClientRect();
@@ -10139,7 +10684,7 @@ export function ModelViewer({
           .closest('.viewer-area')
           ?.querySelectorAll<HTMLElement>(
             `.stage-right > *, ${RIGHT_LANE_MODEL_PANELS}${
-              withRail ? ', .instrument-rail' : ''
+              withRail ? ', .instrument-rail, .sketch-relations' : ''
             }`
           ) ?? [])
       ]
@@ -10232,9 +10777,9 @@ export function ModelViewer({
           const displayValue = mode === 'diameter' ? rawValue * 2 : rawValue;
           text = `${mode === 'diameter' ? 'Ø' : 'R'} ${formatNumber(displayValue * shownScaleRef.current)} ${shownLabelRef.current}`;
         } else if (rig.kind === 'edge-radius') {
-          // The value alone: the arrow, its leader and the prompt already say
-          // what is being set, and a titled box covered the blend it named.
-          const prefix = edgeHandleOpRef.current === 'fillet' ? 'R' : 'C';
+          // Named as the keypad it opens names it.
+          const prefix =
+            edgeHandleOpRef.current === 'fillet' ? 'Radius' : 'Distance';
           const shownValue =
             shownScaleRef.current === 1
               ? value
@@ -10354,11 +10899,42 @@ export function ModelViewer({
         )
         .map(({ rect }) => rect)
         .filter((rect) => rect.width > 0 && rect.height > 0)
-        .concat(compactStageObstacleRects(renderer.domElement));
+        .concat(
+          compactStageObstacleRects(renderer.domElement),
+          compactFootSheetRect(renderer.domElement) ?? [],
+          openCommandOptionsRects(renderer.domElement)
+        );
+      // The open Tools drawer hangs outside its column's box. Beside it the
+      // stage can be too narrow for the pair on either side of its handle:
+      // the handle is something to come out from over as well, so the pair
+      // goes above it rather than onto it.
+      const drawer = renderer.domElement
+        .closest('.viewer-area')
+        ?.querySelector('.command-flyout')
+        ?.getBoundingClientRect();
+      if (drawer?.width && chip.dataset.variant !== 'line') {
+        otherPanels.push(drawer);
+        const pin = projectToScreen(
+          anchor,
+          context.activeCamera,
+          canvasWidth(),
+          canvasHeight()
+        );
+        if (pin)
+          otherPanels.push(
+            new DOMRect(
+              stageRect.left + pin.x - PIN_KEEP_OUT_PX.beside,
+              stageRect.top + pin.y - PIN_KEEP_OUT_PX.above,
+              PIN_KEEP_OUT_PX.beside * 2,
+              PIN_KEEP_OUT_PX.above + PIN_KEEP_OUT_PX.below
+            )
+          );
+      }
       const pills = [chip, radiusLabelChip]
         .filter((element) => !element.hidden)
         .map((element) => element.getBoundingClientRect());
-      chipDodge =
+      chipDodge = settledDodge(
+        chipDodge,
         pills.length > 0 && otherPanels.length > 0
           ? chipPanelDodge(
               {
@@ -10384,7 +10960,8 @@ export function ModelViewer({
                 ? null
                 : stageRect.top + footTop - COMMAND_CHIP_MARGIN_PX
             )
-          : { dx: 0, dy: 0 };
+          : { dx: 0, dy: 0 }
+      );
       const place = (element: HTMLElement, x: number, y: number) =>
         hud.showAt(
           element,
@@ -11378,19 +11955,46 @@ export function ModelViewer({
      * Beside the pointer, on its right unless that runs past the clear
      * stage: drawing toward the Relations rail clipped "40 × 31 mm" and its
      * snap hint under the rail (I7), so near it the readout takes the
-     * pointer's left instead.
+     * pointer's left instead. On the pointer's far side from where the shape
+     * started, above or below, so either way it stands outside the shape
+     * rather than on it. A finger covers what is under it: always above.
      */
     function showSketchReadout(event: PointerEvent) {
+      const { dragStart, chainAnchor } = sketchGestureRef.current;
+      const start = dragStart ?? chainAnchor;
+      const basis = sketchModeRef.current?.basis;
+      const from =
+        start && basis && event.pointerType !== 'touch'
+          ? projectToScreen(
+              new THREE.Vector3(
+                basis.origin.x + basis.u.x * start.x + basis.v.x * start.y,
+                basis.origin.y + basis.u.y * start.x + basis.v.y * start.y,
+                basis.origin.z + basis.u.z * start.x + basis.v.z * start.y
+              ),
+              context.activeCamera,
+              canvasWidth(),
+              canvasHeight()
+            )
+          : null;
+      const pointer = from && hud.toLocal(event.clientX, event.clientY);
+      const below = Boolean(from && pointer && pointer.y > from.y);
       if (!hud.showAtPointer(sketchDimLabel, event, 16, -28)) return;
+      const height = sketchDimLabel.offsetHeight;
+      const lift = below ? 20 : -height - 10;
+      hud.showAtPointer(sketchDimLabel, event, 16, lift);
       const now = performance.now();
       if (now - readoutStageReadAt > 250) {
         readoutStageReadAt = now;
-        readoutStageRight =
-          measureClearStage(renderer.domElement)?.rect.right ?? Infinity;
+        // The relations stand left of the lane the clear stage ends at.
+        readoutStageRight = Math.min(
+          measureClearStage(renderer.domElement)?.rect.right ?? Infinity,
+          document.querySelector('.sketch-relations')?.getBoundingClientRect()
+            .left ?? Infinity
+        );
       }
       const width = sketchDimLabel.offsetWidth;
       if (event.clientX + 16 + width > readoutStageRight) {
-        hud.showAtPointer(sketchDimLabel, event, -16 - width, -28);
+        hud.showAtPointer(sketchDimLabel, event, -16 - width, lift);
       }
     }
 
@@ -11681,23 +12285,42 @@ export function ModelViewer({
       width: 'Width',
       height: 'Height'
     } as const;
+    type SketchNumericKind = keyof typeof SKETCH_NUMERIC_LABELS;
 
     function renderSketchNumericHud(event: PointerEvent) {
-      const label = SKETCH_NUMERIC_LABELS[sketchNumericKind];
       const units = unitLabelRef.current;
+      const part = (kind: SketchNumericKind, raw: string | null) => {
+        const span = document.createElement('span');
+        const active = kind === sketchNumericKind;
+        span.textContent = `${SKETCH_NUMERIC_LABELS[kind]} ${
+          raw ? `${raw} ${units}` : active ? '…' : 'drag'
+        }`;
+        // The one the keys go to is marked; neither changes its place.
+        if (active) span.className = 'is-active';
+        return span;
+      };
       // A rectangle shows both sides at once, so it is clear which one Tab is
       // about to take you to and what the other already holds.
-      const text =
-        sketchNumericKind === 'width' || sketchNumericKind === 'height'
-          ? (() => {
-              const other = sketchNumericKind === 'width' ? 'Height' : 'Width';
-              return `${label}: ${sketchNumericRaw || '…'} ${units} · ${other}: ${
-                sketchNumericOther || 'drag'
-              } · Tab · Enter`;
-            })()
-          : `${label}: ${sketchNumericRaw || '…'} ${units} · Enter`;
-      setElementText(sketchDimLabel, text);
+      const pair =
+        sketchNumericKind === 'width' || sketchNumericKind === 'height';
+      const [width, height] =
+        sketchNumericKind === 'height'
+          ? [sketchNumericOther, sketchNumericRaw]
+          : [sketchNumericRaw, sketchNumericOther];
+      sketchDimLabel.replaceChildren(
+        ...(pair
+          ? [part('width', width), ' × ', part('height', height)]
+          : [part(sketchNumericKind, sketchNumericRaw)])
+      );
       sketchDimLabel.dataset.editing = 'true';
+      // Tab swaps a rectangle's sides, or a circle's radius and diameter.
+      sketchDimLabel.toggleAttribute(
+        'data-tabs',
+        pair ||
+          sketchNumericKind === 'radius' ||
+          sketchNumericKind === 'diameter'
+      );
+      drawTypedSketchShape();
       showSketchReadout(event);
     }
 
@@ -11708,12 +12331,20 @@ export function ModelViewer({
       hideSketchDimLabel();
     }
 
-    function commitSketchNumericEntry(): boolean {
+    /**
+     * What the typed numbers make of the gesture in hand, or null while they
+     * make nothing. Drawn as they are typed and written by Enter, so the
+     * shape on screen is the one that lands.
+     */
+    function typedSketchShape():
+      | { object: SketchObjectData; chainEnd?: SketchPoint }
+      | { composite: CompositeShape }
+      | null {
       const mode = sketchModeRef.current;
       const gesture = sketchGestureRef.current;
       const value = Number(sketchNumericRaw);
       if (!mode || !Number.isFinite(value) || value <= 0) {
-        return false;
+        return null;
       }
       if (
         mode.tool === 'circle' &&
@@ -11721,43 +12352,33 @@ export function ModelViewer({
         gesture.dragStart
       ) {
         const radius = sketchNumericKind === 'diameter' ? value / 2 : value;
-        const circle: SketchObjectData | null =
-          mode.circleMode === 'center-radius'
-            ? {
-                objectKind: 'circle',
-                centerX: gesture.dragStart.x,
-                centerY: gesture.dragStart.y,
-                radius
-              }
-            : (() => {
-                const direction = latestSketchPoint ?? {
-                  x: gesture.dragStart.x + 1,
-                  y: gesture.dragStart.y
-                };
-                const diameter = radius * 2;
-                const second = pointAtDistanceAlongDirection(
-                  gesture.dragStart,
-                  direction,
-                  diameter
-                );
-                return {
-                  objectKind: 'circle',
-                  centerX: (gesture.dragStart.x + second.x) / 2,
-                  centerY: (gesture.dragStart.y + second.y) / 2,
-                  radius
-                };
-              })();
-        if (!circle) {
-          return false;
+        if (mode.circleMode === 'center-radius') {
+          return {
+            object: {
+              objectKind: 'circle',
+              centerX: gesture.dragStart.x,
+              centerY: gesture.dragStart.y,
+              radius
+            }
+          };
         }
-        commitSketchObject(circle);
-        gesture.dragStart = null;
-        gesture.awaitingSecondPoint = false;
-        sketchRigRef.current?.setInProgress(null, false);
-        onSketchDrawingChangeRef.current(false);
-        finishSketchNumericEntry();
-        requestRender();
-        return true;
+        const direction = latestSketchPoint ?? {
+          x: gesture.dragStart.x + 1,
+          y: gesture.dragStart.y
+        };
+        const second = pointAtDistanceAlongDirection(
+          gesture.dragStart,
+          direction,
+          radius * 2
+        );
+        return {
+          object: {
+            objectKind: 'circle',
+            centerX: (gesture.dragStart.x + second.x) / 2,
+            centerY: (gesture.dragStart.y + second.y) / 2,
+            radius
+          }
+        };
       }
       if (mode.tool === 'rectangle' && gesture.dragStart) {
         // Whichever side was not typed keeps the size the drag is showing, so
@@ -11772,7 +12393,7 @@ export function ModelViewer({
           typedOther > 0
             ? typedOther
             : null;
-        const rectangle = typedRectangleShape(
+        const composite = typedRectangleShape(
           mode.rectangleMode === 'center' ? 'center' : 'corner',
           gesture.dragStart,
           live,
@@ -11781,17 +12402,7 @@ export function ModelViewer({
             height: sketchNumericKind === 'height' ? value : otherValue
           }
         );
-        if (!rectangle) {
-          return false;
-        }
-        commitSketchComposite(rectangle);
-        gesture.dragStart = null;
-        gesture.awaitingSecondPoint = false;
-        sketchRigRef.current?.setInProgress(null, false);
-        onSketchDrawingChangeRef.current(false);
-        finishSketchNumericEntry();
-        requestRender();
-        return true;
+        return composite && { composite };
       }
       if (mode.tool === 'polygon' && gesture.dragStart) {
         // The typed value is the circumradius; the pointer keeps the
@@ -11804,40 +12415,60 @@ export function ModelViewer({
           },
           value
         );
-        const polygon = inscribedPolygonShape(
+        const composite = inscribedPolygonShape(
           gesture.dragStart,
           vertex,
           mode.polygonSides
         );
-        if (!polygon) {
-          return false;
-        }
-        commitSketchComposite(polygon);
-        gesture.dragStart = null;
-        gesture.awaitingSecondPoint = false;
-        sketchRigRef.current?.setInProgress(null, false);
-        onSketchDrawingChangeRef.current(false);
-        finishSketchNumericEntry();
-        requestRender();
-        return true;
+        return composite && { composite };
       }
       if (mode.tool === 'line' && gesture.chainAnchor) {
-        const end = pointAtDistanceAlongDirection(
+        const chainEnd = pointAtDistanceAlongDirection(
           gesture.chainAnchor,
           latestSketchPoint ?? gesture.chainAnchor,
           value
         );
-        const line = lineObjectFromPoints(gesture.chainAnchor, end);
-        if (!line) {
-          return false;
-        }
-        commitSketchObject(line);
-        gesture.chainAnchor = end;
-        finishSketchNumericEntry();
-        requestRender();
-        return true;
+        const object = lineObjectFromPoints(gesture.chainAnchor, chainEnd);
+        return object && { object, chainEnd };
       }
-      return false;
+      return null;
+    }
+
+    function drawTypedSketchShape() {
+      const typed = typedSketchShape();
+      const rig = sketchRigRef.current;
+      if (!typed || !rig) return;
+      if ('composite' in typed) {
+        rig.setInProgress(typed.composite.corners, true);
+      } else if (typed.object.objectKind === 'circle') {
+        rig.setInProgress(circlePreviewPoints(typed.object), true);
+      } else if (typed.chainEnd) {
+        const { chainAnchor } = sketchGestureRef.current;
+        if (chainAnchor)
+          rig.setInProgress([chainAnchor, typed.chainEnd], false);
+      }
+      requestRender();
+    }
+
+    function commitSketchNumericEntry(): boolean {
+      const typed = typedSketchShape();
+      if (!typed) {
+        return false;
+      }
+      const gesture = sketchGestureRef.current;
+      if ('composite' in typed) commitSketchComposite(typed.composite);
+      else commitSketchObject(typed.object);
+      if ('chainEnd' in typed && typed.chainEnd) {
+        gesture.chainAnchor = typed.chainEnd;
+      } else {
+        gesture.dragStart = null;
+        gesture.awaitingSecondPoint = false;
+        sketchRigRef.current?.setInProgress(null, false);
+        onSketchDrawingChangeRef.current(false);
+      }
+      finishSketchNumericEntry();
+      requestRender();
+      return true;
     }
 
     /** Ends the curve tool's gesture after a commit or a refusal-free reset. */
@@ -12107,6 +12738,9 @@ export function ModelViewer({
       }
       if (event.key === 'Escape' && sketchNumericRaw !== null) {
         finishSketchNumericEntry();
+        // Back to the size under the pointer, not the one given up.
+        if (latestSketchPointerEvent)
+          updateSketchInProgress(latestSketchPointerEvent);
         event.preventDefault();
         event.stopPropagation();
         return true;
@@ -12241,7 +12875,7 @@ export function ModelViewer({
           rig.setInProgress([gesture.circleFirst, point], false);
           positionSketchDimLabel(
             event,
-            `${Math.round(Math.hypot(point.x - gesture.circleFirst.x, point.y - gesture.circleFirst.y) * 1000) / 1000} ${unitLabelRef.current} · centre 2 of 2`,
+            `${Math.round(Math.hypot(point.x - gesture.circleFirst.x, point.y - gesture.circleFirst.y) * 1000) / 1000} ${unitLabelRef.current} · center 2 of 2`,
             false
           );
           requestRender();
@@ -13001,6 +13635,7 @@ export function ModelViewer({
       };
       const rebased = primary.data;
       sketchMoveCommitPendingRef.current = pending;
+      sketchPlacedByHandRef.current = true;
       const settle = (accepted: boolean) => {
         if (sketchMoveCommitPendingRef.current !== pending) {
           return;
@@ -13010,6 +13645,7 @@ export function ModelViewer({
         // draws the result when it lands; redrawing here would flash the
         // old position for a frame first.
         if (!accepted) {
+          sketchPlacedByHandRef.current = false;
           redraw();
         }
       };
@@ -13764,9 +14400,11 @@ export function ModelViewer({
       frame: PlacementFrame;
       start: THREE.Vector3;
       end: THREE.Vector3;
-      startX: number;
-      startY: number;
+      /** The press it began with. */
+      press: PointerEvent;
       moved: boolean;
+      /** The model follows it: no second finger may take it back. */
+      reported: boolean;
     } | null = null;
     let footprintOutline: THREE.LineLoop | null = null;
     const drawFootprintOutline = () => {
@@ -13902,9 +14540,9 @@ export function ModelViewer({
         frame,
         start,
         end: start.clone(),
-        startX: event.clientX,
-        startY: event.clientY,
-        moved: false
+        press: event,
+        moved: false,
+        reported: false
       };
       return true;
     };
@@ -13922,12 +14560,26 @@ export function ModelViewer({
       if (hit) drag.end.set(hit.x, hit.y, hit.z);
       if (
         !drag.moved &&
-        Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 4
+        Math.hypot(
+          event.clientX - drag.press.clientX,
+          event.clientY - drag.press.clientY
+        ) > 4
       ) {
         drag.moved = true;
       }
       if (!drag.moved) return;
       drawFootprintOutline();
+      // A finger may yet be the first of two moving the view: the outline
+      // alone follows it until then, so nothing has to be put back. Past
+      // that it is a footprint for good, back near its press or not.
+      if (
+        !drag.reported &&
+        event.pointerType === 'touch' &&
+        strokeMayYield(drag.press, event, event.timeStamp)
+      ) {
+        return;
+      }
+      drag.reported = true;
       onFootprintRef.current?.(footprintGesture(drag, 'move'));
     };
     const endFootprint = (event: PointerEvent, report: boolean) => {
@@ -14127,6 +14779,7 @@ export function ModelViewer({
           return;
         }
         const gesture = sketchGestureRef.current;
+        beforeSketchStroke = latestSketchPointerEvent;
         const point = sketchPointAt(event);
         rememberPlacedSnap(point);
         if (
@@ -14628,7 +15281,9 @@ export function ModelViewer({
           );
           return;
         }
-        const liveBodies = bodiesRef.current.filter((body) => !body.consumed);
+        const liveBodies = bodiesRef.current.filter(
+          (body) => !body.consumed && !assemblyViewport.drawsCopy(body.bodyId)
+        );
         const filter = selectionFilterRef.current;
         const onTopology = onBoxSelectTopologyRef.current;
         // A Face or Edge filter says what the sweep is for; every other
@@ -14647,14 +15302,18 @@ export function ModelViewer({
           onTopology(
             timed('viewer.boxSelectTopology', () =>
               topologyInBox(
-                liveBodies.map((body) => ({
-                  bodyId: body.bodyId,
-                  positions: body.mesh.vertices,
-                  indices: body.mesh.indices,
-                  topology: body.topology,
-                  // A translucent appearance draws without depth writes.
-                  occludes: (body.opacity ?? 1) >= 1
-                })),
+                liveBodies.map((body) => {
+                  const pose = assemblyViewport.poseOf(body.bodyId);
+                  return {
+                    bodyId: body.bodyId,
+                    positions: posedPositions(body.mesh.vertices, pose),
+                    indices: body.mesh.indices,
+                    // Its edges carry points of their own: at the pose too.
+                    topology: posedTopology(body.topology, pose),
+                    // A translucent appearance draws without depth writes.
+                    occludes: (body.opacity ?? 1) >= 1
+                  };
+                }),
                 rect,
                 sweepMode,
                 {
@@ -14680,8 +15339,12 @@ export function ModelViewer({
             liveBodies.map((body) => ({
               bodyId: body.bodyId,
               // Kernel meshes are already world-space, so no placement is
-              // applied here either — see createObjectForBody.
-              positions: body.mesh.vertices,
+              // applied here either — see createObjectForBody. Only an
+              // assembly's pose is.
+              positions: posedPositions(
+                body.mesh.vertices,
+                assemblyViewport.poseOf(body.bodyId)
+              ),
               indices: body.mesh.indices
             })),
             rect,
@@ -14719,6 +15382,7 @@ export function ModelViewer({
         return;
       }
       if (moveDrag && event.pointerId === moveDrag.pointerId) {
+        const released = moveDrag.pendingValues;
         publishMoveDragResult(moveDrag);
         moveDrag = null;
         moveSnaps = [];
@@ -14729,7 +15393,12 @@ export function ModelViewer({
         const moveFocus = moveGizmoFocusFromHit(pickMoveGizmo(event));
         updateMoveGizmoFocus(moveFocus);
         if (moveFocus) {
-          positionMoveGizmoHud(event, moveFocus);
+          positionMoveGizmoHud(
+            event,
+            moveFocus,
+            false,
+            heldMoveAmount(moveFocus, released)
+          );
           renderer.domElement.style.cursor = 'grab';
         } else {
           moveGizmoHud.hidden = true;
@@ -15410,6 +16079,50 @@ export function ModelViewer({
       rightPanStartTarget = null;
       gestures.reset();
     };
+    /**
+     * Lets go of the stroke a finger had just begun when a second one lands,
+     * because the two are moving the view. Nothing is drawn, and the points
+     * placed before this press stay placed. A handle or geometry drag keeps
+     * its finger (false).
+     */
+    const yieldStroke = (pointerId: number): boolean => {
+      const mode = sketchModeRef.current;
+      const press = gestures.active;
+      if (footprintDrag?.pointerId === pointerId) {
+        // The model already follows it: only its own release ends it.
+        if (footprintDrag.reported) return false;
+        retireFootprintRef.current?.();
+      } else if (
+        mode &&
+        mode.tool !== 'select' &&
+        press?.pointerId === pointerId &&
+        press.captured
+      ) {
+        const gesture = sketchGestureRef.current;
+        const rig = sketchRigRef.current;
+        if (pendingDragEvent?.pointerId === pointerId) pendingDragEvent = null;
+        gestures.release(pointerId, null);
+        gesture.pressPoint = null;
+        if (gesture.dragStart && !gesture.awaitingSecondPoint) {
+          // This press placed the corner or centre; an earlier tap did not.
+          gesture.dragStart = null;
+          rig?.setInProgress(null, false);
+          onSketchDrawingChangeRef.current(false);
+        } else if (mode.drawing && beforeSketchStroke) {
+          // Back to the preview from before it followed this finger.
+          updateSketchInProgress(beforeSketchStroke);
+        }
+        rig?.setInference(null);
+        hideSketchSnapMarker();
+        hideSketchDimLabel();
+        sketchCenterTarget.hidden = true;
+      } else {
+        return false;
+      }
+      touchLoupe.hide();
+      requestRender();
+      return true;
+    };
     const handlePointerLeave = () => {
       pendingHoverEvent = null;
       lastReferenceHoverEvent = null;
@@ -15421,8 +16134,12 @@ export function ModelViewer({
       }
       clearMoveGizmoHover();
       applyHover(null);
+      updateSketchEditHover(null);
       hud.hide(measurePreviewChip);
       hud.hide(snapGlyph);
+      // What a sketch tool drew under the pointer goes with it. A move over
+      // the canvas asks for its own frame; nothing after this one would.
+      if (sketchRigRef.current) requestRender();
     };
     const handleDocumentPointerDown = (event: PointerEvent) => {
       if (
@@ -15506,13 +16223,16 @@ export function ModelViewer({
         return;
       }
       // Like F: keep the view direction, frame into the clear stage.
+      const fill = fitFill(renderer.domElement);
       const pose = computeFitPose(
         camera,
         bodyGroup.children,
         cameraRig.viewDirection(),
-        0,
-        measureFitFrame(renderer.domElement)
+        fill.margin,
+        measureFitFrame(renderer.domElement),
+        fill
       );
+      noteFit(stageCameraRef, renderer.domElement);
       cameraRig.startTween(
         pose,
         () => {
@@ -15599,6 +16319,7 @@ export function ModelViewer({
         }
         gestures.release(pointerId, '');
       },
+      yieldPress: yieldStroke,
       // Once a Pencil is in use, it draws; a finger moves the view.
       navigationOnly: () => {
         const mode = sketchModeRef.current;
@@ -15616,7 +16337,11 @@ export function ModelViewer({
         renderer.domElement.dataset.touchOrbit = 'true';
       },
       orbitBy: (deltaX, deltaY) => cameraRig.orbitByPixels(deltaX, deltaY),
-      beginPinch: () => cameraRig.beginPinchDrag(),
+      beginPinch: () => {
+        // It marks a point on the glass, which the view is leaving.
+        hideSketchSnapMarker();
+        cameraRig.beginPinchDrag();
+      },
       panBy: (deltaX, deltaY) => cameraRig.panByPixels(deltaX, deltaY),
       zoomBy: (scale, x, y) => cameraRig.zoomByPinch(scale, x, y),
       endNavigation: () => {
@@ -15780,6 +16505,8 @@ export function ModelViewer({
       host.addEventListener(type, preventPageGesture, { passive: false });
     }
 
+    const releaseTapThroughGuard = guardTapThrough(renderer.domElement);
+    window.addEventListener('pointerdown', touchNavigation.notePress, true);
     renderer.domElement.addEventListener('pointermove', routePointerMove, true);
     renderer.domElement.addEventListener('pointerdown', routePointerDown, true);
     renderer.domElement.addEventListener('pointerup', routePointerUp, true);
@@ -15908,6 +16635,30 @@ export function ModelViewer({
         stationaryDraws.reset();
         const width = viewerHost.clientWidth;
         const height = viewerHost.clientHeight;
+        // Read before the camera takes the new shape: a phone turned
+        // upright crops a model that was all in view, which a zoom the user
+        // made does too (`StageCamera.resized`).
+        const { resized } = stageCameraRef.current;
+        if (
+          canvasCssWidth > 0 &&
+          (width !== canvasCssWidth || height !== canvasCssHeight) &&
+          (!resized || takenSince(resized.at, cameraUse(context))) &&
+          viewerHost.closest('.app-shell[data-shell="compact"]')
+        ) {
+          const box = visibleBox(bodyGroup.children);
+          if (!box.isEmpty()) {
+            stageCameraRef.current = {
+              ...stageCameraRef.current,
+              resized: {
+                at: performance.now(),
+                whole: cornersWithinFrame(
+                  projectedCorners(box, context.activeCamera),
+                  WHOLE_CANVAS
+                )
+              }
+            };
+          }
+        }
         cameraRig.handleResize();
         renderer.setSize(width, height);
         canvasCssWidth = width;
@@ -16207,10 +16958,11 @@ export function ModelViewer({
       const offsetBodyProxyFrame = flushOffsetBodyProxy();
       if (!offsetBodyProxyFrame || !offsetDrag) syncOffsetVeil();
       updateOffsetChip();
-      // After the offset chip, which clears the keypad anchor without a rig
-      // of its own: the command's anchor has to be the frame's last word.
-      updateCommandChips();
       updateAxisLabels();
+      // After the offset chip, which clears the keypad anchor without a rig
+      // of its own: the command's anchor has to be the frame's last word. And
+      // after the axis names, which its chips stand clear of.
+      updateCommandChips();
       updateCommentPinsRef.current?.();
       // Read the current presentation after every preview has posed its meshes.
       // Reuse the body's bounds for the scale bar, then include sketches in the
@@ -16633,6 +17385,7 @@ export function ModelViewer({
         INSPECT_PALETTE_PLACED_EVENT,
         onPalettePlaced
       );
+      shellElement?.removeEventListener('toggle', onPalettePlaced, true);
       stopWatchingTheme();
       document.fonts?.removeEventListener?.('loadingdone', onCubeFontsLoaded);
       // The SVG paints the cube again for as long as it outlives this canvas.
@@ -16641,6 +17394,12 @@ export function ModelViewer({
       cubeLink = null;
       cubeOverlay.dispose();
       touchNavigation.dispose();
+      releaseTapThroughGuard();
+      window.removeEventListener(
+        'pointerdown',
+        touchNavigation.notePress,
+        true
+      );
       renderer.domElement.removeEventListener(
         'webglcontextlost',
         handleContextLost
@@ -17314,10 +18073,18 @@ export function ModelViewer({
         (body.opacity ?? 1) *
         xrayFactor *
         (dimmedForAssembly ? ASSEMBLY_DIMMED_OPACITY : 1);
+      // A result not applied yet is one mint in every command. Receding
+      // under its picked edge or face (Fillet, Shell) drew it a dull green,
+      // and the selection's lift over it (Scale) a teal.
+      const { previewFaces: addedFaces } = body as PreviewTintedBody;
+      const previewed =
+        body.color === PREVIEW_BODY_COLOR || addedFaces !== undefined;
       const recedeLevel = recede.set(
         body.bodyId,
         body.color,
-        dimmedForAssembly || (selectionRecedes && !isSelected) ? 1 : 0,
+        dimmedForAssembly || (selectionRecedes && !isSelected && !previewed)
+          ? 1
+          : 0,
         easeRecede
       );
       forEachMesh(object, (mesh) => {
@@ -17329,7 +18096,8 @@ export function ModelViewer({
         // not the sketch recede, which fades bodies only while sketching.
         if (syncBodyShadowCasting(mesh, faceOpacity))
           shadowCastersChanged = true;
-        const baseEmissive = isSelected ? SELECTION_EMISSIVE : 0x000000;
+        const baseEmissive =
+          isSelected && !previewed ? SELECTION_EMISSIVE : 0x000000;
         mesh.material.emissive.setHex(baseEmissive);
         mesh.userData.baseEmissive = baseEmissive;
         // A colour write, not a new material: nothing recompiles when the
@@ -17622,7 +18390,9 @@ export function ModelViewer({
                 // jump the instant it is clicked.
                 input.style.width = `${Math.ceil(valueButton.getBoundingClientRect().width)}px`;
                 input.value = String(shownRounded);
-                input.inputMode = 'decimal';
+                input.inputMode = numberKeyboard({ min: 0 });
+                input.enterKeyHint = 'done';
+                input.autocomplete = 'off';
                 input.setAttribute(
                   'aria-label',
                   `${dimension} in ${viewerShownUnits}`
@@ -17631,28 +18401,54 @@ export function ModelViewer({
                 input.focus();
                 input.select();
                 let done = false;
+                const reason = document.createElement('small');
+                reason.className = 'callout-refusal';
+                reason.id = `${body.bodyId}-${axis}-callout-refusal`;
+                reason.setAttribute('role', 'alert');
+                const refuse = (message: string) => {
+                  reason.textContent = message;
+                  input.setAttribute('aria-invalid', 'true');
+                  input.setAttribute('aria-describedby', reason.id);
+                  if (!reason.isConnected) pill.appendChild(reason);
+                };
                 const finish = (commit: boolean) => {
                   if (done) {
                     return;
                   }
+                  const text = input.value.trim();
+                  // Emptied or untouched, there is nothing to change.
+                  if (commit && text !== '' && text !== String(shownRounded)) {
+                    // Read by the shared reader, never as much of the text
+                    // as parses: "32,5" used to build a 32 mm body.
+                    const typed = readTypedNumber(text);
+                    if (!typed.ok) {
+                      refuse(typed.reason);
+                      return;
+                    }
+                    if (!(typed.value > 0)) {
+                      refuse(`${dimension} must be more than 0.`);
+                      return;
+                    }
+                    if (Math.abs(typed.value - shownRounded) > 1e-9) {
+                      done = true;
+                      pill.replaceChildren(valueButton);
+                      // Back into the stored unit.
+                      onResizePrimitiveFaceRef.current({
+                        bodyId,
+                        axis,
+                        value: typed.value / calloutScale
+                      });
+                      return;
+                    }
+                  }
                   done = true;
                   pill.replaceChildren(valueButton);
-                  const typed = Number.parseFloat(input.value);
-                  // Back into the stored unit; an untouched value is no edit.
-                  const next = typed / calloutScale;
-                  if (
-                    commit &&
-                    Number.isFinite(next) &&
-                    next > 0 &&
-                    Math.abs(typed - shownRounded) > 1e-9
-                  ) {
-                    onResizePrimitiveFaceRef.current({
-                      bodyId,
-                      axis,
-                      value: next
-                    });
-                  }
                 };
+                input.addEventListener('input', () => {
+                  reason.remove();
+                  input.removeAttribute('aria-invalid');
+                  input.removeAttribute('aria-describedby');
+                });
                 input.addEventListener('keydown', (keyEvent) => {
                   keyEvent.stopPropagation();
                   if (keyEvent.key === 'Enter') {
@@ -17676,6 +18472,32 @@ export function ModelViewer({
             }
           }
         }
+      }
+      const addedGeometry =
+        addedFaces && bodyMaterial
+          ? createFaceHighlightGeometry(object, addedFaces)
+          : null;
+      if (addedGeometry && bodyMaterial) {
+        // The body's own material in the preview hue, as a whole new body
+        // is drawn, under the edges.
+        const material = keepProgram(bodyMaterial.clone());
+        material.color.set(PREVIEW_BODY_COLOR);
+        material.emissive.setHex(0x000000);
+        material.stencilWrite = false;
+        // One step in front of the body's own face, behind its edges.
+        material.polygonOffsetUnits = 0;
+        const fill = new THREE.Mesh(addedGeometry, material);
+        fill.name = 'body-face-preview-added';
+        fill.renderOrder = VIEWPORT_RENDER_ORDER.SELECTED_FACE_FILL;
+        fill.userData.selectionOverlay = true;
+        fill.userData.ownColourFill = true;
+        fill.visible =
+          displayModeRef.current !== 'wireframe' || xrayRef.current;
+        fill.raycast = () => undefined;
+        const overlay = new THREE.Group();
+        overlay.name = 'body-preview-face-overlay';
+        overlay.add(fill);
+        object.add(overlay);
       }
       const previewFaces = previewFaceHighlights.flatMap((selection) =>
         selection.bodyId === body.bodyId
@@ -17829,6 +18651,11 @@ export function ModelViewer({
         focusBox.union(geometry.boundingBox);
       }
     }
+    // What follows is placed over the parts, so they take or leave the saved
+    // pose first. A live assembly has no callouts; it is posed below, where
+    // a playback frame lands alone.
+    if (restPose || assemblyDimmedKey === null)
+      assemblyViewportRef.current?.setView(restPose);
     if (callout?.anchor === 'focus') {
       for (const object of context.objectsByBodyId.values()) {
         // The focused faces' fill; a live blend preview never shares a
@@ -17851,8 +18678,11 @@ export function ModelViewer({
         context.renderer.domElement.dataset.e2eFocusFaces = String(
           focusFaces.length
         );
+        context.renderer.domElement.dataset.e2eFocusBody =
+          focusFaces[0]!.bodyId;
       } else {
         delete context.renderer.domElement.dataset.e2eFocusFaces;
+        delete context.renderer.domElement.dataset.e2eFocusBody;
       }
       // Whether the rest of the scene is receding behind a selection, which
       // a pixel probe would otherwise have to infer.
@@ -18010,6 +18840,7 @@ export function ModelViewer({
       // Into the clear stage on a phone, where the rails cover a third of
       // the canvas; the whole canvas otherwise.
       const canvas = context.renderer.domElement;
+      const fill = fitFill(canvas);
       const fitOpening = (frame: NdcFrame | undefined) => {
         fitCameraToObjects(
           context.camera,
@@ -18018,8 +18849,11 @@ export function ModelViewer({
             ...context.bodyGroup.children,
             ...waitingBodiesRef.current.map(meshBoundsStandIn)
           ],
-          frame
+          frame,
+          fill.margin,
+          fill
         );
+        noteFit(stageCameraRef, canvas);
         if (context.projection === 'orthographic') {
           context.syncOrthographic(true);
         }
@@ -18029,7 +18863,12 @@ export function ModelViewer({
         onViewSettledRef.current(view);
       };
       const open = () => {
-        let frame = measureOpeningFrame(canvas);
+        // Past the reveal it is a command's first body that arrives, and
+        // the command's own bar stands over the foot of the canvas: a new
+        // box had its near corner under it.
+        let frame = openingCoverHides(canvas)
+          ? measureOpeningFrame(canvas)
+          : measureCreationFrame(canvas);
         fitOpening(frame);
         context.hasFitCamera = true;
         // A model built before the workspace's panels mount (a second project
@@ -18053,6 +18892,7 @@ export function ModelViewer({
             );
           };
           let fitted = pose();
+          let fittedAspect = context.camera.aspect;
           const until = performance.now() + OPENING_FOLLOW_MS;
           const follow = () => {
             // Revealed (or past the deadline) before this frame ran: what is
@@ -18066,8 +18906,13 @@ export function ModelViewer({
               return;
             }
             const next = measureOpeningFrame(canvas);
-            if (!sameOpeningFrame(next, frame)) {
+            // A canvas of another shape shows the same frame at another size.
+            if (
+              !sameOpeningFrame(next, frame) ||
+              context.camera.aspect !== fittedAspect
+            ) {
               frame = next;
+              fittedAspect = context.camera.aspect;
               fitOpening(frame);
               fitted = pose();
               context.requestRender();
@@ -18178,6 +19023,7 @@ export function ModelViewer({
     viewerShownUnits,
     xrayFactor,
     pickLabel,
+    restPose,
     assemblyDimmedKey,
     assemblySelectedBodyIds
   ]);
@@ -18226,7 +19072,7 @@ export function ModelViewer({
     const controller = (parameterPreviewController.current ??=
       new ParameterPreviewController());
     context.scene.add(controller.group);
-    controller.update(parameterVisualPreview);
+    controller.update(parameterVisualPreview, assemblyView);
     if (parameterVisualPreview) {
       measure('parameter.preview.install', 'parameter.preview.input');
       performance.clearMarks?.('oz:parameter.preview.input');
@@ -18248,13 +19094,21 @@ export function ModelViewer({
       parameterPreviewFramed.current = true;
     }
     const hidden = new Set(
-      parameterVisualPreview?.flatMap((body) => body.replaces)
+      parameterVisualPreview?.flatMap(({ replaces }) =>
+        replaces.flatMap((id) => [id, ...(assemblyCopies?.get(id) ?? [])])
+      )
     );
     for (const [id, object] of context.objectsByBodyId) {
       object.visible = !hidden.has(id as GeometryBodyRepresentation['bodyId']);
     }
     context.requestRender();
-  }, [parameterVisualPreview, bodies, initialView]);
+  }, [
+    parameterVisualPreview,
+    bodies,
+    initialView,
+    assemblyView,
+    assemblyCopies
+  ]);
   useEffect(() => () => parameterPreviewController.current?.dispose(), []);
 
   // M13: a hovered measurement lights the edges and faces it measured, in
@@ -18836,6 +19690,7 @@ export function ModelViewer({
         const travel = anchor.sub(moved);
         const perspective = context.camera;
         const heldUp = perspective.up.clone();
+        holdStageView(context, stageCameraRef);
         context.startCameraTween(
           {
             position: perspective.position.clone().add(travel),
@@ -19434,12 +20289,11 @@ export function ModelViewer({
     };
   }, [offsetSetTicks, ticksShown]);
 
-  // The picked regions' Extrude card opens at the head of the right lane,
-  // over the stage's right third, and a profile there — where Finish Sketch
-  // tends to leave one — had its arrow and preview drawn under the card.
-  // Once the card is laid out, glide the view sideways (no orbit, no zoom)
-  // just far enough to put the regions and their arrows in the stage the
-  // panels leave clear. Once per pick or explicit panel request: value
+  // A profile at the stage's right, where Finish sketch tends to leave one,
+  // had its arrow and preview drawn under the panels docked there. Once
+  // they are laid out, glide the view sideways (no orbit, no zoom) just far
+  // enough to put the regions and their arrows in the stage the panels leave
+  // clear. Once per pick or explicit panel request: value
   // changes and later orbits keep the key. Ending the command never pans.
   const regionClearanceKey = regionHandle
     ? [
@@ -19515,7 +20369,7 @@ export function ModelViewer({
         const screen = span(target);
         const reach = span(arrows);
         // The value chip hangs right of the armed arrow's pin, and swaps to
-        // its left only when the card would cover it; keep its own side
+        // its left only when a panel would cover it; keep its own side
         // clear so it stays where it reads, not under the tool fold.
         const pin = regionRigRef.current?.group.position
           .clone()
@@ -19536,7 +20390,7 @@ export function ModelViewer({
           measurePickFrame(canvas),
           reach.left <= reach.right ? reach : screen
         );
-        // Only away from the card: a pick under the column or the tool fold
+        // Only away from the right: a pick under the column or the tool fold
         // on the left was never under it, and stays where the user put it.
         if (shift > -1 || !(bounds.width > 0)) {
           return;
@@ -19594,13 +20448,22 @@ export function ModelViewer({
   // A face re-armed by a commit (`movedFrom`) is watched too, so reopening
   // its value lifts it, but the sheet it is re-armed under only sets where
   // the sheet stood: the view is not moved off where a drag left its arrow.
+  //
+  // So are a running command's own handles, under the same rule: tapping a new
+  // box's Width brought the keypad up over the box, and the value was typed
+  // for a shape out of sight. Move's gizmo is one of them: its Options stood
+  // over the arrows its step says to drag.
   const footClearanceKey =
     regionClearanceKey ??
     (offsetHandle
       ? `${offsetHandle.movedFrom ? 'rearmed' : 'picked'}|${
           offsetHandle.bodyId
         }|${offsetHandle.topologyId}`
-      : null);
+      : commandHandles.length > 0
+        ? `command|${commandHandles.map((handle) => handle.valueId).join(',')}`
+        : movePreview && !movePreview.pointPick
+          ? `command|move|${movePreview.bodyId}`
+          : null);
   useEffect(() => {
     const context = contextRef.current;
     if (!context || !footClearanceKey) return;
@@ -19611,8 +20474,9 @@ export function ModelViewer({
     let frame = 0;
     let lastTop = Infinity;
     let stable = '';
-    // The first settled sheet a re-armed face sees is only where it stands.
-    let baselineOnly = footClearanceKey.startsWith('rearmed|');
+    // The first settled sheet a re-armed face or a command sees is only where
+    // it stands.
+    let baselineOnly = /^(rearmed|command)\|/.test(footClearanceKey);
     // Whether a hand took the camera (or held a handle) while the sheet
     // moved and settled: the camera's input count moved from where it stood
     // when the sheet started to (whatever the input was), or a handle drag
@@ -19629,11 +20493,15 @@ export function ModelViewer({
       stable = '';
       frame = requestAnimationFrame(check);
     };
+    const handleHeld = () =>
+      offsetDragActiveRef.current ||
+      moveDragActiveRef.current ||
+      commandDragRef.current !== null;
     function check() {
       if (
         context!.cameraGestureHeld() ||
         context!.cameraInputSerial() !== inputSerial ||
-        offsetDragActiveRef.current
+        handleHeld()
       ) {
         tookCamera = true;
       }
@@ -19656,48 +20524,42 @@ export function ModelViewer({
       // with the camera left to it while it rose.
       const risen = !baselineOnly && sheetRect.top < lastTop - 0.5;
       const handsOff =
-        !tookCamera &&
-        !context!.cameraGestureHeld() &&
-        !offsetDragActiveRef.current;
+        !tookCamera && !context!.cameraGestureHeld() && !handleHeld();
       lastTop = sheetRect.top;
       baselineOnly = false;
       tookCamera = false;
       watching = false;
+      // Drawn again now it stands: the value chips come out from under it.
+      context?.requestRender();
       if (!context || !risen || !handsOff) return;
       if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
       // Held landscape the sheet stands beside the stage instead.
       if (compactSideSheetRect(canvas)) return;
-      const rigs = [
+      const handles = [
         regionRigRef.current,
         ...regionFollowerRigsRef.current,
         offsetRigRef.current?.kind === 'offset-face'
           ? offsetRigRef.current
-          : null
-      ].filter((rig): rig is DragRig => rig !== null);
-      const handle = new THREE.Box3();
-      for (const rig of rigs) handle.expandByObject(rig.group);
-      if (handle.isEmpty()) return;
+          : null,
+        ...[...commandRigsRef.current.values()].map((entry) => entry.rig)
+      ].flatMap((rig) => (rig ? [rig.group] : []));
+      // Only while Move runs: the gizmo is emptied with it.
+      handles.push(context.moveGizmoGroup);
       const bounds = canvas.getBoundingClientRect();
       if (!(bounds.height > 0)) return;
       const camera = context.activeCamera;
-      const reach = { top: Infinity, bottom: -Infinity };
-      const corner = new THREE.Vector3();
-      for (let index = 0; index < 8; index += 1) {
-        corner
-          .set(
-            index & 1 ? handle.max.x : handle.min.x,
-            index & 2 ? handle.max.y : handle.min.y,
-            index & 4 ? handle.max.z : handle.min.z
-          )
-          .project(camera);
-        const y = bounds.top + ((1 - corner.y) / 2) * bounds.height;
-        reach.top = Math.min(reach.top, y);
-        reach.bottom = Math.max(reach.bottom, y);
-      }
-      const chip = offsetChipRef.current;
-      const chipRect =
-        chip && !chip.hidden ? chip.getBoundingClientRect() : null;
-      if (chipRect && chipRect.height > 0) {
+      const reach = drawnScreenReach(handles, camera, bounds);
+      if (!reach) return;
+      const handle = new THREE.Box3();
+      for (const group of handles) handle.expandByObject(group);
+      const chips = [
+        offsetChipRef.current,
+        ...[...commandRigsRef.current.values()].map((entry) => entry.chip)
+      ];
+      for (const chip of chips) {
+        if (!chip || chip.hidden) continue;
+        const chipRect = chip.getBoundingClientRect();
+        if (!(chipRect.height > 0)) continue;
         reach.top = Math.min(reach.top, chipRect.top);
         reach.bottom = Math.max(reach.bottom, chipRect.bottom);
       }
@@ -19726,6 +20588,7 @@ export function ModelViewer({
       const travel = anchor.sub(moved);
       const perspective = context.camera;
       const heldUp = perspective.up.clone();
+      holdStageView(context, stageCameraRef);
       context.startCameraTween(
         {
           position: perspective.position.clone().add(travel),
@@ -19757,6 +20620,12 @@ export function ModelViewer({
     };
   }, [footClearanceKey]);
 
+  /**
+   * Brings the armed planes into what a phone's sheet leaves of the stage.
+   * `fitOwed`: the camera has just been fitted beside that sheet, which is
+   * owed another fit as it goes, and not this view.
+   */
+  const framePlanesRef = useRef<((fitOwed?: boolean) => void) | null>(null);
   // Ghost planes while the Sketch tool waits for one. Installed and torn
   // down with the armed state; the render loop keeps their screen size.
   useEffect(() => {
@@ -19775,7 +20644,123 @@ export function ModelViewer({
     context.scene.add(rig.group);
     planePickerRigRef.current = rig;
     context.requestRender();
+    // The Sketch tool's chooser asks for one of these planes to be clicked:
+    // they are slid into the room between the rails and below its card, which
+    // covered the edge of Right YZ at 1280 px and the name of Top XY at
+    // 1024. The view comes back once a plane is chosen or the tool put away.
+    // A phone's sheet asks for its own room as it rises, grows or is turned
+    // (the clear-stage requests below): it hid all but a sliver of them.
+    const canvas = context.renderer.domElement;
+    const compact = canvas.closest('.app-shell[data-shell="compact"]') !== null;
+    let framed = false;
+    const glide = (position: THREE.Vector3, target: THREE.Vector3) => {
+      framed = true;
+      context.startCameraTween(
+        {
+          position,
+          target,
+          near: context.camera.near,
+          far: context.camera.far,
+          ...heldRoll(context.camera)
+        },
+        () => {
+          if (context.projection === 'orthographic') {
+            context.syncOrthographic(false);
+          }
+        },
+        { ease: viewJumpEase }
+      );
+    };
+    const lookPast = (stage: NdcFrame, fitOwed: boolean) => {
+      const { camera } = context;
+      const model = visibleBox(context.bodyGroup.children);
+      const alone = model.isEmpty();
+      // Behind the eye.
+      if (rig.corners().some((at) => Math.abs(at.project(camera).z) > 1))
+        return;
+      // A face of the part may be tapped too: it comes along, and where it
+      // leaves no room for them the view stays as the sheet left it.
+      const { direction, size } = lookIntoStage(
+        camera,
+        (share) => [...rig.corners(share), ...(alone ? [] : boxCorners(model))],
+        stage,
+        alone
+      );
+      rig.setSize(size);
+      context.requestRender();
+      if (!direction) return;
+      if (!fitOwed) keepStageView(context, stageCameraRef, alone);
+      const { position } = camera;
+      glide(
+        position.clone(),
+        position
+          .clone()
+          .addScaledVector(
+            direction,
+            position.distanceTo(context.controls.target)
+          )
+      );
+    };
+    const place = (fitOwed = false) => {
+      const stage = compact
+        ? measureClearStageRequestFrame(canvas)
+        : measureFitFrame(canvas);
+      if (!stage || context.cameraGestureHeld()) return;
+      if (compact && context.projection === 'perspective') {
+        lookPast(stage, fitOwed);
+        return;
+      }
+      const camera = context.activeCamera;
+      camera.updateMatrixWorld();
+      const corners = rig.corners().map((corner) => corner.project(camera));
+      const slide = cornersOffCanvas(corners)
+        ? null
+        : slideIntoStage(corners, stage);
+      if (!slide) return;
+      // Given back as it was, whatever the window does meanwhile.
+      if (!fitOwed) keepStageView(context, stageCameraRef, true);
+      const travel = screenSlide(
+        camera,
+        new THREE.Vector3(),
+        slide.dx,
+        slide.dy
+      );
+      glide(
+        context.camera.position.clone().add(travel),
+        context.controls.target.clone().add(travel)
+      );
+    };
+    let tries = 0;
+    const frame = () => {
+      tries += 1;
+      const card = canvas
+        .closest('.app-shell')
+        ?.querySelector('.sketch-plane-prompt');
+      if (card && tries >= 3) place();
+      // The card is loaded on demand; the planes are sized as drawn.
+      else if (tries < 60) waiting = requestAnimationFrame(frame);
+    };
+    let waiting = 0;
+    if (compact) framePlanesRef.current = place;
+    else waiting = requestAnimationFrame(frame);
     return () => {
+      cancelAnimationFrame(waiting);
+      framePlanesRef.current = null;
+      if (framed) {
+        // A sketch started from here takes the view held, to come back to.
+        requestAnimationFrame(() => {
+          if (contextRef.current !== context || sketchModeRef.current) return;
+          // A part framed beside a sheet still up has the sheet's own room,
+          // and one framed anew on a turned screen another fit: both are
+          // given back as the sheet goes.
+          if (
+            compactSheetStands(canvas) &&
+            !visibleBox(context.bodyGroup.children).isEmpty()
+          )
+            return;
+          giveStageViewBack(context, stageCameraRef);
+        });
+      }
       context.scene.remove(rig.group);
       rig.dispose();
       if (planePickerRigRef.current === rig) {
@@ -19821,7 +20806,15 @@ export function ModelViewer({
           element.setAttribute('aria-label', `Use the ${candidate.label}`);
           element.tabIndex = 0;
           element.dataset.testid = `axis-pick-${candidate.id}`;
-          const pick = () => onPickAxisRef.current?.(candidate.id);
+          const pick = () => {
+            onPickAxisRef.current?.(candidate.id);
+            // The tag has done its one job. Left focused, it took the Enter
+            // meant for the command's Done and picked the same line again.
+            element
+              .closest('.app-shell')
+              ?.querySelector<HTMLElement>('.in-place-command')
+              ?.focus({ preventScroll: true });
+          };
           const hover = (id: string | null) => {
             axisPickerRigRef.current?.setHover(id);
             context.requestRender();
@@ -19919,6 +20912,7 @@ export function ModelViewer({
       return {
         id: pin.id,
         element,
+        bodyId: pin.bodyId,
         origin: new THREE.Vector3(pin.point.x, pin.point.y, pin.point.z)
       };
     });
@@ -20543,8 +21537,15 @@ export function ModelViewer({
     overlay.watchObstacles(context.labelRenderer.domElement, () =>
       context.requestRender()
     );
+    // A browser hands a finger's press to a button some 10px off where it
+    // landed, unless what it landed on answers clicks itself: a tap on a line
+    // selected the relation standing beside it. So the canvas answers them.
+    const canvas = context.renderer.domElement;
+    const keepPress = () => {};
+    canvas.addEventListener('click', keepPress);
     context.requestRender();
     return () => {
+      canvas.removeEventListener('click', keepPress);
       context.scene.remove(overlay.group);
       overlay.dispose();
       if (sketchRelationsRef.current === overlay)
@@ -20557,6 +21558,8 @@ export function ModelViewer({
     sketchRelationStrokes,
     sketchRelationKeepOuts
   ]);
+  /** How the last sketch was seen when it was left, for its `resume`. */
+  const sketchLeftPoseRef = useRef<CameraPose | null>(null);
   const sketchEntryFrameRef = useRef<SketchEntryFrame | null>(null);
   sketchEntryFrameRef.current = sketchMode?.frame ?? null;
   useEffect(() => {
@@ -20580,14 +21583,35 @@ export function ModelViewer({
       moved: false,
       pressPoint: null
     };
-    // Save the pose to restore, then glide head-on to the plane.
+    // Save the pose to restore, then glide head-on to the plane. Started
+    // from the plane prompt, whose sheet had moved the camera to make room,
+    // it comes back to the view from before that sheet: the shrunken one
+    // stood in the top half of a stage with no sheet on it.
+    const use = cameraUse(context);
+    const before = viewBeforeSheet(
+      stageCameraRef.current.held,
+      context.renderer.domElement.getBoundingClientRect(),
+      use
+    );
+    const lastFit = before ? before.fit : stageCameraRef.current.fit;
     const returnPose = {
-      position: context.camera.position.clone(),
-      target: context.controls.target.clone(),
+      position: before
+        ? new THREE.Vector3(...before.view.position)
+        : context.camera.position.clone(),
+      target: before
+        ? new THREE.Vector3(...before.view.target)
+        : context.controls.target.clone(),
+      // Making room kept the direction and the roll.
       up: sketchReturnUp(context.camera),
-      projection: context.projection
+      projection: before?.projection ?? context.projection,
+      view: before?.view ?? null,
+      fit: fitStands(lastFit, use) ? lastFit : null
     };
     sketchReturnRef.current = returnPose;
+    // The sketch brings its own view, and gives back the one before it: what
+    // the stage outside it owed a sheet, or knew of its last fit and turn,
+    // says nothing of this one.
+    stageCameraRef.current = CLEAR_STAGE_CAMERA;
     const origin = new THREE.Vector3(
       sketchBasis.origin.x,
       sketchBasis.origin.y,
@@ -20656,6 +21680,9 @@ export function ModelViewer({
           stage
         );
       }
+      if (frame.resume && sketchLeftPoseRef.current) {
+        return sketchLeftPoseRef.current;
+      }
       if (frame.points.length === 0) {
         return null;
       }
@@ -20674,8 +21701,41 @@ export function ModelViewer({
         stage
       );
     })();
-    const distance = Math.max(context.camera.position.distanceTo(origin), 40);
-    const pose = sketchEntryPose(sketchBasis, distance);
+    const distance = Math.max(returnPose.position.distanceTo(origin), 40);
+    const entry = sketchEntryPose(sketchBasis, distance);
+    const planePose: CameraPose = {
+      position: new THREE.Vector3(
+        entry.position.x,
+        entry.position.y,
+        entry.position.z
+      ),
+      target: new THREE.Vector3(entry.target.x, entry.target.y, entry.target.z),
+      near: context.camera.near,
+      far: context.camera.far,
+      ...(sketchUp ? { up: sketchUp } : {})
+    };
+    // On a touch screen the docks, rails and sheets take most of the stage.
+    const clearPose = () => {
+      if (window.matchMedia?.('(pointer: coarse)').matches !== true)
+        return null;
+      const canvas = context.renderer.domElement;
+      return clearSketchPose(
+        context.camera,
+        planePose,
+        {
+          origin,
+          normal: new THREE.Vector3(
+            sketchBasis.normal.x,
+            sketchBasis.normal.y,
+            sketchBasis.normal.z
+          ),
+          up: sketchUp,
+          model: visibleBox(context.bodyGroup.children)
+        },
+        measureFitFrame(canvas),
+        (corners) => cornersClearOfStage(canvas, corners)
+      );
+    };
     const finishEntry = () => {
       finishSketchEntryRef.current = null;
       context.applyProjection('orthographic');
@@ -20694,21 +21754,17 @@ export function ModelViewer({
             near: context.camera.near,
             far: context.camera.far
           }
-        : (framedPose ?? {
-            position: new THREE.Vector3(
-              pose.position.x,
-              pose.position.y,
-              pose.position.z
-            ),
-            target: new THREE.Vector3(
-              pose.target.x,
-              pose.target.y,
-              pose.target.z
-            ),
-            near: context.camera.near,
-            far: context.camera.far,
-            ...(sketchUp ? { up: sketchUp } : {})
-          }),
+        : (framedPose ??
+            clearPose() ??
+            centredSketchPose(
+              context.camera,
+              planePose,
+              origin,
+              withRelationsLane(
+                context.renderer.domElement,
+                measureFitFrame(context.renderer.domElement)
+              )
+            )),
       finishEntry,
       { ease: sketchGlideEase, durationMs: SKETCH_GLIDE_MS }
     );
@@ -20740,10 +21796,20 @@ export function ModelViewer({
         centerTarget.hidden = true;
       }
       context.setRotationLocked(false);
+      stageCameraRef.current = CLEAR_STAGE_CAMERA;
       const saved = sketchReturnRef.current;
       sketchReturnRef.current = null;
       if (saved) {
+        sketchLeftPoseRef.current = drawnPose(context);
         context.applyProjection(saved.projection);
+        // Whatever was done to the sketch's view, a fit come back to is one.
+        if (saved.fit) {
+          stageCameraRef.current = {
+            ...CLEAR_STAGE_CAMERA,
+            fit: { ...saved.fit, at: performance.now() }
+          };
+        }
+        const { view } = saved;
         context.startCameraTween(
           {
             position: saved.position,
@@ -20752,7 +21818,7 @@ export function ModelViewer({
             near: context.camera.near,
             far: context.camera.far
           },
-          undefined,
+          view ? () => context.restoreView(view, saved.projection) : undefined,
           { ease: sketchGlideEase, durationMs: SKETCH_GLIDE_MS }
         );
       }
@@ -20778,6 +21844,13 @@ export function ModelViewer({
     sketchFilletHudRef.current?.update(sketchFillet, sketchBasis);
     contextRef.current?.requestRender();
   }, [sketchBasis, sketchFillet]);
+  // Set down with its picks lit; from there the pointer redraws it.
+  const sketchEditRef = useRef(sketchEdit);
+  sketchEditRef.current = sketchEdit;
+  useEffect(() => {
+    sketchRigRef.current?.setEditPreview(sketchEdit?.preview ?? null);
+    contextRef.current?.requestRender();
+  }, [sketchBasis, sketchEdit]);
   const filletPlan = sketchFillet?.plan ?? null;
   const filletFirstLine = sketchFillet?.firstLine;
   useEffect(() => {
@@ -21326,19 +22399,38 @@ export function ModelViewer({
       ...(parameterPreviewController.current?.group.children ?? []),
       ...(regionGroupRef.current?.children ?? [])
     ].filter((child) => child.visible);
+    // The open sketch is drawn by its own rig, not with the finished ones: a
+    // line that ran off the stage stayed off it.
+    const openSketch = sketchRigRef.current;
+    const drawn = openSketch
+      ?.objectOutlines()
+      .flatMap((object) => object.runs.flat());
+    if (sketchSnapMarkerRef.current) {
+      // Left where a finger last lifted, it would name a point gone from it.
+      sketchSnapMarkerRef.current.hidden = true;
+    }
+    if (drawn?.length) {
+      fitTargets.push(boundsStandIn(new THREE.Box3().setFromPoints(drawn)));
+    }
     if (fitTargets.length === 0) {
       return;
     }
     // Fit keeps the view the user chose (`4` and the view menu give home)
     // and frames into the stage the side panels leave clear. On a touch
-    // stage, short of its edges (`fitMargin`).
+    // stage it fills that, short of its edges (`fitFill`).
+    const canvas = context.renderer.domElement;
+    const fill = fitFill(canvas);
+    const heldUp = context.camera.up;
     const pose = computeFitPose(
       context.camera,
       fitTargets,
       context.viewDirection(),
-      fitMargin(context.renderer.domElement),
-      measureFitFrame(context.renderer.domElement)
+      fill.margin,
+      measureFitFrame(canvas),
+      // A sketch on a face stands rolled so its text reads: it stays so.
+      openSketch && heldUp.z !== 1 ? { ...fill, up: heldUp.clone() } : fill
     );
+    noteFit(stageCameraRef, canvas);
     context.startCameraTween(
       pose,
       () => {
@@ -21394,6 +22486,8 @@ export function ModelViewer({
       // view, because the clear stage changes with whatever card is open.
       AUTO_FRAME_MARGIN_NDC
     );
+    // What a turned screen had shown is no longer the view.
+    stageCameraRef.current = { ...stageCameraRef.current, resized: null };
     context.startCameraTween(
       pose,
       () => {
@@ -21414,7 +22508,23 @@ export function ModelViewer({
   // an existing body never moves the camera. The view keeps its direction.
   useEffect(() => {
     const context = contextRef.current;
-    if (!context || !creationFrame || !context.hasFitCamera) {
+    if (!creationFrame || creationFrame === 'cancelled') {
+      // Cancelled, what was framed has gone, and the model stood small in a
+      // view made for a row of copies. A view the user has moved since stays.
+      const back = creationReturnRef.current;
+      creationReturnRef.current = null;
+      if (
+        !context ||
+        !creationFrame ||
+        !back ||
+        takenSince(back.at, cameraUse(context))
+      )
+        return;
+      stageCameraRef.current = { ...stageCameraRef.current, held: null };
+      glideToView(context, back.view, back.projection);
+      return;
+    }
+    if (!context || !context.hasFitCamera) {
       return;
     }
     // Two frames: the preview's meshes and the panels' layout are in place.
@@ -21429,11 +22539,13 @@ export function ModelViewer({
         ) {
           return;
         }
-        const created = createdBodiesToFrame(
+        const createdIds = createdBodiesToFrame(
           creationFrame.before,
           creationFrame.after,
-          creationFrame.features
-        ).flatMap((bodyId) => {
+          creationFrame.features,
+          creationFrame.startsPattern
+        );
+        const created = createdIds.flatMap((bodyId) => {
           const object = context.objectsByBodyId.get(bodyId);
           return object?.visible ? [object] : [];
         });
@@ -21462,6 +22574,23 @@ export function ModelViewer({
           CREATION_FRAME_MARGIN,
           stage
         );
+        const before = creationReturnRef.current;
+        if (!before || takenSince(before.at, cameraUse(context))) {
+          creationReturnRef.current = {
+            view: context.captureView(),
+            projection: context.projection,
+            at: performance.now()
+          };
+        }
+        // From here the view is of what is being made. The keypad it was
+        // typed on goes at once: the view from before it is not given back,
+        // a box typed wider ran off both sides of that, but the box is
+        // fitted again in the room the keypad leaves.
+        stageCameraRef.current = {
+          ...stageCameraRef.current,
+          held: { view: null, at: performance.now(), bodies: createdIds },
+          resized: null
+        };
         // The same glide a fit makes; reduced motion lands it at once.
         context.startCameraTween(
           pose,
@@ -21485,10 +22614,6 @@ export function ModelViewer({
   // its own to replay. One withdrawn before it ran (its sheet closed, or
   // stopped standing over the stage) is no longer listed and never runs.
   const handledClearStageRef = useRef(latestClearStageId(clearStageRequests));
-  // A tablet inspector can temporarily fit the part into a much smaller
-  // area. Only give that space back automatically if we moved the camera
-  // for the sheet and the user hasn't taken it since.
-  const panelFitAt = useRef<number | null>(null);
   // When this viewer mounted: room asked back for a sheet that stood before
   // then was never taken here.
   const mountedAtRef = useRef(Infinity);
@@ -21499,7 +22624,8 @@ export function ModelViewer({
     const context = contextRef.current;
     if (
       !context ||
-      !context.hasFitCamera ||
+      // The sketch's planes are framed with no part to have been fitted.
+      !(context.hasFitCamera || framePlanesRef.current) ||
       !pendingClearStage(clearStageRequests, handledClearStageRef.current)
     ) {
       return;
@@ -21558,113 +22684,164 @@ export function ModelViewer({
         handledClearStageRef.current = latest;
         return;
       }
-      const targets = [
+      let targets = [
         ...context.bodyGroup.children,
         ...(parameterPreviewController.current?.group.children ?? [])
       ].filter((child) => child.visible);
-      const reached = new THREE.Box3();
-      for (const object of targets) reached.expandByObject(object);
+      // Whether they are a body still being made, in its value chips.
+      let making = false;
+      // Whether this fit is one the sheet standing is owed again.
+      let fitOwed = false;
+      const reached = visibleBox(targets);
+      // In a sketch the drawing is what must stay in view. It may lie beside
+      // the bodies, and a project's first sketch has none.
+      const sketch = sketchModeRef.current;
+      if (sketch?.frame?.kind === 'content' && sketch.frame.points.length > 0) {
+        const drawing = new THREE.Points(
+          new THREE.BufferGeometry().setFromPoints(
+            sketch.frame.points.map(({ x, y, z }) => new THREE.Vector3(x, y, z))
+          )
+        );
+        targets.push(drawing);
+        reached.expandByObject(drawing);
+      }
       // Nothing to frame yet: still owed, looked at again as bodies arrive.
+      // But a sketch's planes, the only thing there to tap, are.
+      const planes = framePlanesRef.current;
+      if (planes && pending.giveBack) {
+        // Drawn smaller for the sheet now pulled down off them.
+        planePickerRigRef.current?.setSize(1);
+        context.requestRender();
+      }
       if (reached.isEmpty()) {
+        if (planes) {
+          handledClearStageRef.current = latest;
+          if (pending.giveBack) giveStageViewBack(context, stageCameraRef);
+          else if (verdict !== 'drop') planes();
+        }
         return;
       }
       handledClearStageRef.current = latest;
+      const { held, fit, resized } = stageCameraRef.current;
       const canvas = context.renderer.domElement;
-      const camera = context.activeCamera;
-      camera.updateMatrixWorld();
-      const corners = Array.from({ length: 8 }, (_, index) =>
-        new THREE.Vector3(
-          index & 1 ? reached.max.x : reached.min.x,
-          index & 2 ? reached.max.y : reached.min.y,
-          index & 4 ? reached.max.z : reached.min.z
-        ).project(camera)
-      );
-      const tabletSheet = canvas
-        .closest('.app-shell[data-tablet-layout]')
-        ?.querySelector('.compact-sheet')
-        ?.getAttribute('data-detent');
-      // A phone's side sheet closed or turned upright: the room the viewer
-      // took beside it goes back to the stage it leaves, only if the viewer
-      // took it and the user has not taken the camera since. Otherwise the
-      // model stayed left of the gone sheet, and the narrower upright stage
-      // carried it off the screen (the iPhone simulator review). A model the
-      // turn left wholly off the screen is brought back whoever placed the
-      // camera: no view anyone chose shows none of it.
-      const giveBack = pending.giveBack === true && tabletSheet === undefined;
-      if (giveBack) {
-        const tookAt = panelFitAt.current;
-        panelFitAt.current = null;
-        const theirs =
-          verdict === 'drop' ||
-          tookAt === null ||
-          context.cameraInputAt() >= tookAt ||
-          context.cameraRequestedAt >= tookAt;
-        if (theirs && !cornersOffCanvas(corners)) return;
+      const corners = projectedCorners(reached, context.activeCamera);
+      const compact = canvas.closest('.app-shell[data-shell="compact"]');
+      const { width, height } = canvas.getBoundingClientRect();
+      const use = cameraUse(context);
+      // A model the change left wholly off the screen is brought back
+      // whoever placed the camera: no view anyone chose shows none of it. A
+      // zoom that still shows part of it stands.
+      const lost = cornersOffCanvas(corners);
+      if (pending.giveBack) {
+        // What rose over the stage has gone: the view from before it, if the
+        // camera moved for it and is still as that left it.
+        stageCameraRef.current = { ...stageCameraRef.current, held: null };
+        const back = givenBack(
+          held,
+          {
+            since: pending.since,
+            width,
+            height,
+            model: boxKey(visibleBox(context.bodyGroup.children)),
+            framed: (view) => {
+              const camera = context.camera.clone();
+              camera.position.set(...view.position);
+              if (view.up) camera.up.set(...view.up);
+              camera.lookAt(...view.target);
+              return cornersClearOfStage(
+                canvas,
+                projectedCorners(reached, camera)
+              );
+            },
+            lost,
+            sketching: sketch !== null
+          },
+          use
+        );
+        if (back === 'view' && held?.view) {
+          // As it was before the sheet, a fit or not.
+          stageCameraRef.current = { ...CLEAR_STAGE_CAMERA, fit: held.fit };
+          glideToView(context, held.view, held.projection);
+          return;
+        }
+        if (back === null) return;
+        const owed = stillOwed(held, pending.since, use);
+        const made = (owed?.view === null ? (owed.bodies ?? []) : []).flatMap(
+          (bodyId) => {
+            const object = context.objectsByBodyId.get(bodyId);
+            return object?.visible ? [object] : [];
+          }
+        );
+        if (made.length > 0) {
+          targets = made;
+          making = true;
+        }
+      } else {
+        let turned = pending.rescue === true;
+        if (verdict === 'drop') {
+          // The user's view stands. `rescue`: Fit pressed beside a phone's
+          // side sheet framed the model left of the middle, off the narrow
+          // stage once turned upright.
+          if (!turned || !lost) return;
+        } else {
+          // Turned, or its window resized, a view nobody has touched since it
+          // was fitted is fitted again; the one that filled an upright phone
+          // stood in the middle fifth of it held landscape.
+          const refit =
+            compact !== null &&
+            fitStands(fit, use) &&
+            !sameCanvas(fit, { width, height });
+          // In plain view, beside the guide's card or above it, it stays.
+          if (!refit && cornersClearOfStage(canvas, corners)) {
+            planes?.();
+            return;
+          }
+          // Zoomed in on a part of it, the user is looking there: a sheet
+          // opened over the stage must not back the camera out of it.
+          const whole =
+            resized && !takenSince(resized.at, use)
+              ? resized.whole
+              : cornersWithinFrame(corners, WHOLE_CANVAS);
+          if (compact && !refit && !whole && !(turned && lost)) return;
+          turned ||= refit;
+        }
+        if (turned) {
+          stageCameraRef.current = {
+            ...stageCameraRef.current,
+            held: heldThroughTurn(
+              held,
+              {
+                at: performance.now(),
+                sheetStands: compactSheetStands(canvas)
+              },
+              use
+            )
+          };
+          fitOwed = stageCameraRef.current.held?.view === null;
+        } else {
+          holdStageView(context, stageCameraRef);
+        }
       }
-      // Dropped, the user's view stands, but a phone turned upright that
-      // left none of the model on the screen brings it back
-      // (`ClearStageRequest.rescue`): Fit pressed beside the side sheet
-      // framed it left of the middle, off the narrow upright stage. A zoom
-      // that still shows part of it stays.
-      const rescued =
-        verdict === 'drop' &&
-        !giveBack &&
-        pending.rescue === true &&
-        tabletSheet === undefined &&
-        cornersOffCanvas(corners);
-      if (verdict === 'drop' && !giveBack && !rescued) return;
-      const measured = measureClearStageRequestFrame(canvas);
-      // Given back to, or brought back onto, a stage nothing covers: the
-      // whole canvas.
-      const stage =
-        measured ??
-        (giveBack || rescued
-          ? { minX: -1, maxX: 1, minY: -1, maxY: 1 }
-          : undefined);
-      if (!stage) {
-        return;
-      }
-      const sheet = tabletSheet;
-      const panelClosed = sheet === 'peek' || sheet === 'closed';
-      const previousFit = panelFitAt.current;
-      if (panelClosed) panelFitAt.current = null;
-      const tabletReclaim = panelClosed && previousFit !== null;
-      if (
-        tabletReclaim &&
-        (context.cameraInputAt() >= previousFit ||
-          context.cameraRequestedAt >= previousFit)
-      )
-        return;
-      const reclaim = giveBack || tabletReclaim;
-      // In plain view, beside the guide's card or above it, it stays.
-      // A pose the viewer took earlier and the user has left alone is still
-      // its own to give back: a side sheet reopened over a model already
-      // slid beside it found it clear, and forgetting that left the model
-      // beside the sheet once it closed (the iPhone simulator review).
-      if (!reclaim && cornersClearOfStage(canvas, corners)) {
-        return;
-      }
-      // Remembered so the room can be given back once the sheet has gone:
-      // the tablet's inspector at half, or anything a phone sheet asked
-      // for (only its side sheet gives back). Not a model brought back
-      // onto the screen over a view the user chose: that view was theirs.
-      if (sheet === 'half' || (sheet === undefined && !giveBack && !rescued))
-        panelFitAt.current = pending.since;
+      const stage = measureClearStageRequestFrame(canvas, { chips: making });
+      if (!stage) return;
+      const fill = fitFill(canvas);
       const pose = computeFitPose(
         context.camera,
         targets,
         context.viewDirection(),
-        // Leave room to grab the edge of the part in a narrow Split View,
-        // and on any touch stage, as Fit does.
-        sheet ? 0.08 : fitMargin(canvas),
-        stage
+        fill.margin,
+        stage,
+        { ...fill, ...(compact ? heldRoll(context.camera) : {}) }
       );
+      noteFit(stageCameraRef, canvas);
       context.startCameraTween(
         pose,
         () => {
           if (context.projection === 'orthographic') {
             context.syncOrthographic(true);
           }
+          // Unless the prompt went as this ran, its planes with it.
+          if (planes && !pending.giveBack) framePlanesRef.current?.(fitOwed);
         },
         { ease: viewJumpEase }
       );
@@ -21683,14 +22860,25 @@ export function ModelViewer({
     if (!context || !viewRequest) {
       return;
     }
-    startRequestedView(context, viewRequest, handledViewRequestRef);
+    // Read before the request itself counts as the camera being asked for.
+    const wasFit = fitStands(stageCameraRef.current.fit, cameraUse(context));
+    startRequestedView(
+      context,
+      viewRequest,
+      handledViewRequestRef,
+      sketchModeRef.current
+        ? undefined
+        : (view, direction) =>
+            stageNamedView(context, stageCameraRef, view, direction, wasFit)
+    );
   }, [viewRequest]);
 
   // A normal-to-face request uses the exact surface normal for orientation
   // and the selected face's display triangles for the target and framing.
   // The surface's own centre is only a fallback: it is the parametric
   // reference point, which on a cylinder-top disc sits on the rim. Body
-  // vertices are already world-space projections.
+  // vertices are already world-space projections, but for an assembly's
+  // pose: the face is looked at where it is drawn, on the part picked.
   useEffect(() => {
     const context = contextRef.current;
     if (!context || !normalToFaceRequest) {
@@ -21752,11 +22940,24 @@ export function ModelViewer({
         geometry.center.y,
         geometry.center.z
       );
+    const normal = new THREE.Vector3(
+      geometry.normal.x,
+      geometry.normal.y,
+      geometry.normal.z
+    );
+    const drawnAt = assemblyViewportRef.current?.poseOf(
+      shownCopies.get(body.bodyId) ?? body.bodyId
+    );
+    if (drawnAt) {
+      const placed = new THREE.Matrix4().fromArray(drawnAt);
+      for (const point of [...points, center]) point.applyMatrix4(placed);
+      normal.transformDirection(placed);
+    }
     const pose = computeNormalToFacePose(
       context.camera,
       points,
       center,
-      new THREE.Vector3(geometry.normal.x, geometry.normal.y, geometry.normal.z)
+      normal
     );
     if (!pose) {
       return;
@@ -21774,7 +22975,7 @@ export function ModelViewer({
       },
       { ease: viewJumpEase }
     );
-  }, [bodies, normalToFaceRequest]);
+  }, [bodies, normalToFaceRequest, shownCopies]);
 
   return (
     <div className="viewer-host" ref={hostRef}>

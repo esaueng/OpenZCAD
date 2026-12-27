@@ -60,6 +60,21 @@ export interface SketchLabelBoxes {
 }
 
 /**
+ * The sides a chip offset by `dx`, `dy` px stands off its geometry to: "up"
+ * over a level line, "up left" off a corner. Along an axis its box still
+ * straddles the anchor on (sideways, over that line) it stands to neither.
+ */
+export function relationChipAway(dx: number, dy: number): string {
+  const half = RELATION_GLYPH_PX / 2;
+  return [
+    dy < -half ? 'up' : dy > half ? 'down' : '',
+    dx < -half ? 'left' : dx > half ? 'right' : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
  * Relation glyphs as screen-space chips on the sketch plane. Each glyph is a
  * button that selects its relation (Delete then removes it). Chips stand off
  * the curve or point they describe, laid out every drawn frame so they never
@@ -126,6 +141,32 @@ export function buildSketchRelationGlyphs(
   // Whether each chip was last drawn (1) or hidden for want of room (0).
   const writtenShown = new Int8Array(count).fill(-1);
   const layout = new RelationGlyphLayout(count);
+  /**
+   * The glyph a press landed nearest to. A finger's reach is wider than the
+   * space between two chips, so one glyph's reach lies over its neighbour's
+   * box: whichever is drawn on top would take the neighbour's tap.
+   */
+  const nearestMark = (event: MouseEvent, hit: HTMLElement): HTMLElement => {
+    if (event.detail === 0) return hit;
+    let nearest = hit;
+    let least = Infinity;
+    for (const element of elements) {
+      if (element.style.visibility === 'hidden') continue;
+      for (const mark of element.children) {
+        const box = mark.getBoundingClientRect();
+        if (box.width === 0) continue;
+        const distance = Math.hypot(
+          Math.max(box.left - event.clientX, 0, event.clientX - box.right),
+          Math.max(box.top - event.clientY, 0, event.clientY - box.bottom)
+        );
+        if (distance < least) {
+          least = distance;
+          nearest = mark as HTMLElement;
+        }
+      }
+    }
+    return nearest;
+  };
   const toWorld = (x: number, y: number, out: Float64Array, at: number) => {
     out[at] = basis.origin.x + basis.u.x * x + basis.v.x * y;
     out[at + 1] = basis.origin.y + basis.u.y * x + basis.v.y * y;
@@ -158,7 +199,7 @@ export function buildSketchRelationGlyphs(
       mark.addEventListener('dblclick', (event) => event.stopPropagation());
       mark.addEventListener('click', (event) => {
         event.stopPropagation();
-        select(glyph.constraintId);
+        select(nearestMark(event, mark).dataset.constraintId!);
       });
       element.append(mark);
     }
@@ -197,6 +238,9 @@ export function buildSketchRelationGlyphs(
       planeDirection(-chip.normal.y, chip.normal.x, 0);
     }
     const label = new CSS2DObject(element);
+    // Under every other label: a finger's reach round a glyph never takes
+    // the tap of a dimension beside it.
+    label.renderOrder = -1;
     label.position.set(
       anchors[index * 3]!,
       anchors[index * 3 + 1]!,
@@ -505,6 +549,11 @@ export function buildSketchRelationGlyphs(
         written[index * 2] = dx;
         written[index * 2 + 1] = dy;
         elements[index]!.style.setProperty('translate', `${dx}px ${dy}px`);
+        // Which way a finger's reach may grow without covering the geometry
+        // the chip stands off (sketch-mode.css).
+        const away = relationChipAway(dx, dy);
+        if (elements[index]!.dataset.away !== away)
+          elements[index]!.dataset.away = away;
       }
     },
     refreshObstacles,

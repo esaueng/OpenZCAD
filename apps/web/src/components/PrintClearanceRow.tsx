@@ -1,3 +1,7 @@
+import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression
+} from '../lib/typedNumber';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, X } from 'lucide-react';
 import type { ParamValue, UnitSystem } from '@openzcad/shared';
@@ -69,12 +73,20 @@ export function PrintClearanceRow({
 
   const unit = UNIT_LABEL[units];
   const shown = error ?? clearance.error;
+  // One place at the row's end: Set while the field holds something new,
+  // Clear while it shows a clearance that is set, nothing at rest.
+  const changed = draft.trim() !== stored;
   return (
     <form
-      className="param-create"
+      className="param-section"
       onSubmit={(event) => {
         event.preventDefault();
-        const text = draft.trim();
+        const reading = readTypedExpression(draft);
+        if (!reading.ok) {
+          setError(`${reading.reason} Not changed.`);
+          return;
+        }
+        const text = reading.text.trim();
         if (text === stored) return;
         const numeric = Number(text);
         void submit(
@@ -82,13 +94,13 @@ export function PrintClearanceRow({
         );
       }}
     >
-      <div className="param-add">
-        <span className="param-value">Print clearance</span>
+      <div className="param-clearance">
+        <h3 className="param-section-title">Print clearance</h3>
         <input
-          className="mono"
-          placeholder={`none (${unit})`}
+          className="param-expression mono"
+          placeholder="none"
           value={draft}
-          spellCheck={false}
+          {...EXPRESSION_FIELD_PROPS}
           readOnly={!onSet}
           aria-label="Print clearance"
           aria-invalid={shown ? true : undefined}
@@ -99,27 +111,29 @@ export function PrintClearanceRow({
             setDraft(event.target.value);
           }}
         />
-        {onSet && (
+        <span className="param-value mono">
+          <span className="param-unit">{unit}</span>
+        </span>
+        {onSet && changed ? (
           <button
             type="submit"
-            className="icon-button"
+            className="row-more"
             title="Set print clearance"
             aria-label="Set print clearance"
           >
-            <Check size={13} aria-hidden="true" />
+            <Check size={14} aria-hidden="true" />
           </button>
-        )}
-        {onSet && clearance.stored !== undefined && (
+        ) : onSet && clearance.stored !== undefined ? (
           <button
             type="button"
-            className="icon-button"
+            className="row-more"
             title="Clear print clearance"
             aria-label="Clear print clearance"
             onClick={() => void submit(null)}
           >
-            <X size={13} aria-hidden="true" />
+            <X size={14} aria-hidden="true" />
           </button>
-        )}
+        ) : null}
       </div>
       {shown ? (
         <p id={feedbackId} className="parameter-feedback error" role="alert">

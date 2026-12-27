@@ -41,7 +41,6 @@ export interface ImagePlacement {
   point?: Vector3;
 }
 
-
 /**
  * The opacities Options offers: 100% down to 10% in tens, then the least
  * the record allows. The image card still sets any 5% step.
@@ -349,7 +348,7 @@ export const referenceImage: InPlaceToolSpec = {
       const picked = image.calibration.length;
       if (picked === 0) return 'Click the first of two points';
       if (picked === 1) return 'Click the second point';
-      return 'Tap the distance to type its real length';
+      return 'Click the distance to type its real length';
     }
     return 'Click to move it · drag the corner to scale, the ring to turn';
   },

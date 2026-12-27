@@ -55,6 +55,17 @@ export function platformShortcutLabel(
 }
 
 /**
+ * A control reference's key as this device writes it: "Ctrl+S" here (⌘S on a
+ * Mac), not the reference's own "Ctrl/Cmd+S", which disagreed with every
+ * tooltip and menu (I24).
+ */
+export function referenceKeyShown(key: string): string {
+  return key.includes('Ctrl/Cmd')
+    ? platformShortcutLabel(key.replaceAll('Ctrl/Cmd', 'Ctrl'))
+    : key;
+}
+
+/**
  * The lane's line when nothing is selected or armed: what the bar is, and the
  * key for the shortcut reference. It does not name the palette's own key: the
  * bar shows that as a badge at its end, and "Ctrl+K commands" beside a

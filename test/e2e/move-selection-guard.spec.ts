@@ -7,6 +7,7 @@ import {
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import {
+  clickWorldPoint,
   expect,
   expectBodyCount,
   locateEdge,
@@ -18,7 +19,8 @@ import {
   finishInPlaceCommand,
   openMoveOptions,
   ensureToolsDrawerOpen,
-  pressTool
+  pressTool,
+  waitForStillViewport
 } from './openzcad-fixtures';
 
 async function makePart(page: Page, name: string) {
@@ -596,7 +598,7 @@ test('a manual Sketch-filter profile pick settles the body Move before taking it
   const canvas = page.locator('.viewer-host canvas');
   const move = page.getByRole('form', { name: 'Move controls' });
   const ask = page.getByRole('alertdialog', { name: 'Apply the Move first?' });
-  const profileCard = page.getByRole('region', { name: 'Extrude operation' });
+  const profileBar = page.getByRole('group', { name: 'Extrude command' });
   const inspector = page.getByRole('region', { name: 'Feature inspector' });
   const moveRows = page.locator('.feature-row', { hasText: /^Move/ });
   const maxCards = await watchCardCount(page);
@@ -609,20 +611,20 @@ test('a manual Sketch-filter profile pick settles the body Move before taking it
 
   await pickProfile();
   await expect(ask).toBeVisible();
-  await expect(profileCard).toHaveCount(0);
+  await expect(profileBar).toHaveCount(0);
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(move.getByLabel('Move X in mm')).toHaveValue('5');
   await expect(move.locator('.move-target-name')).toHaveText(target);
   await expect(canvas).toHaveAttribute('data-e2e-selected-bodies', bodyId);
   await expect(canvas).toHaveAttribute('data-e2e-move-gizmo-x', /.+/);
-  await expect(profileCard).toHaveCount(0);
+  await expect(profileBar).toHaveCount(0);
   await expect(inspector).toHaveCount(0);
   await expect(moveRows).toHaveCount(0);
 
   await pickProfile();
   await ask.getByRole('button', { name: 'Discard' }).click();
   await expect(move).toHaveCount(0);
-  await expect(profileCard).toBeVisible();
+  await expect(profileBar).toBeVisible();
   await expect(canvas).not.toHaveAttribute('data-e2e-selected-bodies', /.+/);
   await revealModelPanel(page, 'History');
   await expect(moveRows).toHaveCount(0);
@@ -634,7 +636,7 @@ test('a manual Sketch-filter profile pick settles the body Move before taking it
   await ask.getByRole('button', { name: 'Apply' }).click();
   await expect(ask).toHaveCount(0);
   await expect(move).toHaveCount(0);
-  await expect(profileCard).toBeVisible();
+  await expect(profileBar).toBeVisible();
   await revealModelPanel(page, 'History');
   await expect(moveRows).toHaveCount(1);
   await expect(page.locator('.feature-row')).toHaveCount(3);
@@ -737,6 +739,59 @@ test('an Items body pick settles the original Move and preserves Shift selection
   await expect(page.locator('.feature-row')).toHaveCount(2);
   await expectBodyCount(page, 2);
   expect(await maxCards()).toBe(1);
+});
+
+test('Move with nothing selected asks for a body, and another click before moving changes it', async ({
+  page
+}) => {
+  const { canvas, move, ask, moveRows } = await makePart(page, 'Move asks');
+  await createPrimitiveInPlace(page, 'box', {
+    sizes: { width: '20', depth: '20', height: '20' },
+    at: { x: '90', y: '0' }
+  });
+  await expectBodyCount(page, 2);
+  await page.keyboard.press('Escape');
+  await expect(canvas).not.toHaveAttribute('data-e2e-selected-bodies', /.+/);
+  const bodyRows = page.locator('.body-row-main');
+  const selected = () => canvas.getAttribute('data-e2e-selected-bodies');
+
+  // It used to take the last body made, unasked.
+  await pressTool(page, /^Move \(M\)/);
+  const waiting = page.getByRole('group', { name: 'Move command' });
+  await expect(waiting).toContainText('Pick a body to move');
+  await expect(waiting.getByRole('button', { name: /^Done/ })).toBeDisabled();
+  await expect(move).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(waiting).toHaveCount(0);
+
+  // Both boxes on the stage, clear of the panels.
+  await page.keyboard.press('f');
+  await pressTool(page, /^Move \(M\)/);
+  await waitForStillViewport(page);
+  // The first box's top, clear of the second.
+  await clickWorldPoint(page, [30, 30, 60]);
+  await expect(move).toBeVisible();
+  const first = await selected();
+  expect(first).toBeTruthy();
+
+  // Nothing has moved: the other body is what was meant.
+  await bodyRows.last().click();
+  await expect.poll(selected).not.toBe(first);
+  await expect(move).toBeVisible();
+  const second = (await selected())!;
+  await expect(canvas).toHaveAttribute('data-e2e-move-gizmo-x', /.+/);
+  await bodyRows.first().click();
+  await expect.poll(selected).toBe(first);
+
+  // Once it has, a pick asks what to do with the Move, as ever.
+  await openMoveOptions(move);
+  await move.getByLabel('Move X in mm').fill('5');
+  await bodyRows.last().click();
+  await expect(ask).toBeVisible();
+  await ask.getByRole('button', { name: 'Discard' }).click();
+  await expect(move).toHaveCount(0);
+  await expect.poll(selected).toBe(second);
+  await expect(moveRows).toHaveCount(0);
 });
 
 test('a manual Face-filter drag cannot resize the primitive beneath an open Move', async ({

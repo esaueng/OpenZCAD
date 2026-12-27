@@ -32,7 +32,8 @@ import {
 } from '../../lib/assembly/assemblyRuntime';
 import {
   assemblyViewParts,
-  buildAssemblyView
+  buildAssemblyView,
+  restAssemblyView
 } from '../../lib/assembly/assemblyView';
 import { AssemblyPlayer } from '../assembly/AssemblyPlayer';
 import { AssemblyViewport } from './assemblyViewport';
@@ -260,6 +261,48 @@ afterEach(() => {
   assemblyRuntime.setActive(false);
   assemblyRuntime.reset();
   document.body.replaceChildren();
+});
+
+describe('the saved pose at rest (View, Tweak)', () => {
+  it('stands the parts where Assemble does and leaves the pointer to the model', () => {
+    const { manager, b } = scissors();
+    manager.execute(
+      commandFactories.updateAssemblyJoint({
+        jointId: 'joint_pivot',
+        values: [30]
+      })
+    );
+    const doc = manager.document;
+    const { viewport, objects, buildEvents, pointer } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    const rest = restAssemblyView(
+      doc,
+      assemblyViewParts(doc, () => true)
+    )!;
+    viewport.setView(rest);
+    const drawn = objects.get(b)!.matrix.elements.slice();
+    expect(Math.acos(drawn[0]!) * (180 / Math.PI)).toBeCloseTo(30);
+    expect(viewport.poseOf(b)).toEqual(rest.matrices.get(b));
+    // Build's own gestures, menus and picks, as with no assembly view.
+    expect(viewport.active).toBe(false);
+    pointer('pointerdown', 40, 0);
+    pointer('pointerup', 40, 0);
+    expect(buildEvents).toEqual(['pointerdown', 'pointerup']);
+    expect(getAssemblyRuntime().selectedComponentIds).toEqual([]);
+
+    // Assemble shows the same pose, and takes the pointer.
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    expect(viewport.active).toBe(true);
+    expect(objects.get(b)!.matrix.elements).toEqual(drawn);
+    // Build has none: the part is back where it was modelled.
+    viewport.setView(null);
+    expect(objects.get(b)!.matrixAutoUpdate).toBe(true);
+    expect(viewport.poseOf(b)).toBeUndefined();
+    viewport.dispose();
+  });
 });
 
 describe('Assemble viewport', () => {

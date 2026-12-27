@@ -708,7 +708,9 @@ test.describe('in the compact workspace', () => {
       const position = sheet.getByRole('spinbutton', { name: 'Cut position' });
       await position.fill(String((span.min + span.max) / 2));
       await position.press('Enter');
-      await sheet.getByRole('button', { name: 'Back', exact: true }).tap();
+      await sheet
+        .getByRole('button', { name: 'Close sheet', exact: true })
+        .tap();
       await chooseCompactMode(page, 'Build', { tap: true });
 
       // The +X face pushed in past the block's width: refused on release.

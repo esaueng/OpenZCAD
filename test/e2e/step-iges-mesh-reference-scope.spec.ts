@@ -796,7 +796,7 @@ test.describe('the compact project sheet at 390 px', () => {
         .tap();
       const sheet = page.locator('.compact-sheet');
       await expect(
-        sheet.getByRole('heading', { name: 'Project' })
+        sheet.getByRole('heading', { name: 'Project & file' })
       ).toBeVisible();
       const rows = ['file-export-step', 'file-export-iges'].map((id) =>
         sheet.locator(`[data-sheet-row="${id}"]`)

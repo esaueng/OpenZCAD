@@ -1,0 +1,11 @@
+/* What a forced palette would drop and no other file restores. The shared
+   switch keeps its state in primitives.css, a chosen segment in on-state.css. */
+@media (forced-colors: active) {
+  .rail-section-slider::-webkit-slider-runnable-track {
+    border: 1px solid CanvasText;
+  }
+
+  .rail-section-slider::-moz-range-track {
+    border: 1px solid CanvasText;
+  }
+}

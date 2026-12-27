@@ -16,5 +16,16 @@ export function modelingRefusalSummary(
   ) {
     return 'This cut would remove the entire target body. Reduce its size or move it.';
   }
+  // The Direction chosen points away from the body.
+  if (/through-all has no target/i.test(reason)) {
+    return /either side/i.test(reason)
+      ? 'There is no body to go through on either side of the sketch.'
+      : 'There is no body to go through on this side of the sketch. Try the other direction.';
+  }
+  // A hole that runs out through an edge or a corner is the usual reason its
+  // cut has no exact result; the general sentence named no way out.
+  if (operation === 'Hole' && /could not be cut exactly/i.test(reason)) {
+    return "This hole can't be cut here, usually because it breaks through an edge. Move it further in or make it smaller.";
+  }
   return null;
 }

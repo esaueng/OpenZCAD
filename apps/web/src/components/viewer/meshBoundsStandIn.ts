@@ -26,6 +26,11 @@ export function meshBoundsStandIn(
       );
     boundsByMesh.set(body.mesh, box);
   }
+  return boundsStandIn(box);
+}
+
+/** An invisible object that measures as `box`. Never added to a scene. */
+export function boundsStandIn(box: THREE.Box3): THREE.Object3D {
   const geometry = new THREE.BufferGeometry();
   geometry.boundingBox = box.clone();
   return new THREE.Mesh(geometry);

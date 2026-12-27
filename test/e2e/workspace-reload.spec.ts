@@ -51,10 +51,8 @@ for (const width of [1440, 390]) {
         page.getByRole('status', { name: 'Restoring workspace' })
       ).toBeVisible();
       await expect(page.locator('.workspace-reveal')).toHaveAttribute('inert');
-      await expect(
-        page.getByText('Loading model panels…').filter({ visible: true })
-      ).toHaveCount(0);
-      await expect(page.getByText('Loading 3D viewport…')).toHaveCount(0);
+      // One loading notice: nothing of the covered workspace reads beside it.
+      await expect(page.locator('[role="status"]:visible')).toHaveCount(1);
       await expect(
         page.getByRole('button', { name: 'Back to projects' })
       ).toBeVisible();

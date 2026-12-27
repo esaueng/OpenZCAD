@@ -208,7 +208,7 @@ export function FlatPatternDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="export-dialog flat-pattern-dialog"
+        className="flat-pattern-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="flat-pattern-title"
@@ -292,7 +292,7 @@ export function FlatPatternDialog({
               </span>
             </p>
             {drawn.rows.length === 0 ? (
-              <p className="export-dialog-scope">A flat sheet: no bends yet.</p>
+              <p>A flat sheet: no bends yet.</p>
             ) : (
               <div className="flat-pattern-table-wrap">
                 <table className="flat-pattern-table" aria-label="Bend table">
@@ -333,7 +333,7 @@ export function FlatPatternDialog({
         <div className="export-dialog-status" role="status">
           {notice}
         </div>
-        <div className="export-dialog-actions flat-pattern-actions">
+        <div className="oz-dialog-footer flat-pattern-actions">
           <button
             ref={closeRef}
             type="button"

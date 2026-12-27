@@ -151,7 +151,7 @@ export function ViewOptionsList({
   return (
     <div
       ref={ref}
-      className="context-menu view-options-menu"
+      className="context-menu oz-popover oz-menu view-options-menu"
       role="menu"
       aria-labelledby={`${id}-heading`}
       tabIndex={-1}

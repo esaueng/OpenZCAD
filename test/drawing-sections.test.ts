@@ -432,7 +432,21 @@ describe('a section down a blind bore', () => {
     expect(line.sight).toEqual([-1, 0]);
     expect(page.strokes.filter((s) => s.kind === 'chain')).toHaveLength(1);
     expect(page.strokes.filter((s) => s.kind === 'cutting')).toHaveLength(2);
-    expect(page.texts.filter((t) => t.text === 'A')).toHaveLength(2);
+    const letters = page.texts.filter((t) => t.text === 'A');
+    expect(letters).toHaveLength(2);
+    // Beside the arrows, not on them: the arrow's line ran through the
+    // letter, which read as struck through. The letter's middle stands clear
+    // by half its height, the head's half width (0.9 mm) and some paper.
+    for (const letter of letters) {
+      const middle = letter.y + letter.sizeMm / 2;
+      const arrowY = [line.from[1], line.to[1]].reduce((a, b) =>
+        Math.abs(b - middle) < Math.abs(a - middle) ? b : a
+      );
+      const clear = Math.abs(middle - arrowY) - 0.9 - letter.sizeMm / 2;
+      expect(clear).toBeGreaterThan(0.9);
+      // And still its arrow's own.
+      expect(clear).toBeLessThan(1.5);
+    }
     expect(page.texts.some((t) => t.text === 'SECTION A-A')).toBe(true);
     const svg = sheetPageToSvg(page, sheet.name);
     expect(svg).toContain('<g class="hatch"');

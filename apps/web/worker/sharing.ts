@@ -461,7 +461,8 @@ export async function acceptInvitation(
   userId: UserId,
   authenticatedEmail: string | undefined,
   value: unknown,
-  now = Math.floor(Date.now() / 1000)
+  now = Math.floor(Date.now() / 1000),
+  sessionGuard?: ProjectWriteOptions['sessionGuard']
 ): Promise<{ projectId: string; role: ProjectMemberRole }> {
   if (!authenticatedEmail) {
     throw new SharingRequestError(
@@ -476,7 +477,8 @@ export async function acceptInvitation(
     userId,
     email,
     await hashProjectInvitationToken(token),
-    now
+    now,
+    { sessionGuard }
   );
 }
 

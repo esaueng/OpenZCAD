@@ -32,165 +32,175 @@ function mode(page: Page, name: 'View' | 'Build' | 'Draw') {
 }
 
 async function viewCentreX(panel: Locator): Promise<number> {
-  return Number(await panel.getByLabel('Centre X (mm)').inputValue());
+  return Number(await panel.getByLabel('Center X (mm)').inputValue());
 }
 
-test('lays out, places, exports and fences a drawing sheet', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  test.setTimeout(180_000);
-  await stubApi(page);
-  await page.goto('/');
-  await page.getByLabel('Project name').fill('Drawing sheet');
-  await page.getByRole('button', { name: 'New project' }).click();
+test(
+  'lays out, places, exports and fences a drawing sheet',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Drawing sheet');
+    await page.getByRole('button', { name: 'New project' }).click();
 
-  const inspector = inspectorOf(page);
-  await createPrimitiveInPlace(page, 'box', {
-    sizes: { width: '30', depth: '20', height: '10' }
-  });
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Box' })
-  ).toBeVisible();
-
-  await mode(page, 'Draw').click();
-  const drawings = page.getByRole('region', { name: 'Drawings' });
-  await drawings.getByRole('button', { name: 'New drawing sheet' }).click();
-
-  // The starter: front, top, a side view and the isometric, all drawn.
-  const canvas = drawings.getByRole('application', { name: 'Sheet Sheet 1' });
-  for (const orientation of ['front', 'top', 'left', 'iso'])
+    const inspector = inspectorOf(page);
+    await createPrimitiveInPlace(page, 'box', {
+      sizes: { width: '30', depth: '20', height: '10' }
+    });
     await expect(
-      canvas.locator(`[data-view="${orientation}"]:not(.is-placeholder)`)
-    ).toHaveCount(1, { timeout: 20_000 });
-  await expect(
-    canvas.locator('.drawing-strokes.is-visible polyline').first()
-  ).toBeAttached();
-  await expect(canvas.locator('.drawing-texts')).toContainText('Drawing sheet');
-  await expect(canvas.locator('.drawing-texts')).toContainText('First angle');
+      page.locator('.feature-row-main', { hasText: 'Box' })
+    ).toBeVisible();
 
-  // Placement: the front view moves by field and by arrow key, and the top
-  // view projected from it keeps its column.
-  const panel = drawings.getByRole('complementary', {
-    name: 'Drawing properties'
-  });
-  await canvas.getByRole('button', { name: 'Front view' }).click();
-  await panel.getByLabel('Centre X (mm)').fill('120');
-  await panel.getByLabel('Centre X (mm)').press('Enter');
-  await expect.poll(() => viewCentreX(panel)).toBe(120);
-  await canvas.focus();
-  await page.keyboard.press('ArrowRight');
-  await expect.poll(() => viewCentreX(panel)).toBe(121);
-  await canvas.getByRole('button', { name: 'Top view' }).click();
-  await expect.poll(() => viewCentreX(panel)).toBe(121);
+    await mode(page, 'Draw').click();
+    const drawings = page.getByRole('region', { name: 'Drawings' });
+    await drawings.getByRole('button', { name: 'New drawing sheet' }).click();
 
-  // Scale: 1:2 halves the drawn span through the shared page transform.
-  // Escape leaves the view for the sheet's own settings.
-  await page.keyboard.press('Escape');
-  const frontBox = canvas.locator('[data-view="front"] .drawing-view-hit');
-  const scale = panel.getByLabel('Scale');
-  const initial = await scale.inputValue();
-  // The hit box pads 3 mm each side around the drawn span.
-  const span = async () => Number(await frontBox.getAttribute('width')) - 6;
-  await scale.selectOption('1:1');
-  await expect.poll(span).toBeCloseTo(30, 3);
-  await scale.selectOption('1:2');
-  await expect.poll(span).toBeCloseTo(15, 3);
-  await scale.selectOption(initial);
+    // The starter: front, top, a side view and the isometric, all drawn.
+    const canvas = drawings.getByRole('application', { name: 'Sheet Sheet 1' });
+    for (const orientation of ['front', 'top', 'left', 'iso'])
+      await expect(
+        canvas.locator(`[data-view="${orientation}"]:not(.is-placeholder)`)
+      ).toHaveCount(1, { timeout: 20_000 });
+    await expect(
+      canvas.locator('.drawing-strokes.is-visible polyline').first()
+    ).toBeAttached();
+    await expect(canvas.locator('.drawing-texts')).toContainText(
+      'Drawing sheet'
+    );
+    await expect(canvas.locator('.drawing-texts')).toContainText('First angle');
 
-  // A plain box hides nothing face-on; the isometric hides its far corner
-  // once its hidden lines are switched on.
-  await canvas.getByRole('button', { name: 'Isometric view' }).click();
-  await panel.getByLabel('Hidden lines').check();
-  await expect(
-    canvas.locator('.drawing-strokes.is-hidden polyline')
-  ).toHaveCount(3, {
-    timeout: 20_000
-  });
+    // Placement: the front view moves by field and by arrow key, and the top
+    // view projected from it keeps its column.
+    const panel = drawings.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    await canvas.getByRole('button', { name: 'Front view' }).click();
+    await panel.getByLabel('Center X (mm)').fill('120');
+    await panel.getByLabel('Center X (mm)').press('Enter');
+    await expect.poll(() => viewCentreX(panel)).toBe(120);
+    await canvas.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => viewCentreX(panel)).toBe(121);
+    await canvas.getByRole('button', { name: 'Top view' }).click();
+    await expect.poll(() => viewCentreX(panel)).toBe(121);
 
-  // Export: a vector PDF on A3 and an SVG in millimetres.
-  let downloadPromise = page.waitForEvent('download');
-  await drawings.getByRole('button', { name: 'Export PDF' }).click();
-  let download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe('Drawing-sheet-Sheet-1.pdf');
-  const pdf = (await readDownload(download)).toString('latin1');
-  expect(pdf.startsWith('%PDF-1.4')).toBe(true);
-  expect(pdf).toContain('/MediaBox [0 0 1190.551 841.89]');
-  await expect(page.getByRole('contentinfo')).toContainText(
-    'Exported the drawing to Drawing-sheet-Sheet-1.pdf.'
-  );
-  downloadPromise = page.waitForEvent('download');
-  await drawings.getByRole('button', { name: 'Export SVG' }).click();
-  download = await downloadPromise;
-  const svg = (await readDownload(download)).toString('utf8');
-  expect(svg).toContain('width="420mm" height="297mm"');
-  expect(svg).toContain(
-    '<g class="hidden" fill="none" stroke="#000000" stroke-width="0.25"'
-  );
-  expect(svg).toContain('stroke-dasharray="3 1.5"');
+    // Scale: 1:2 halves the drawn span through the shared page transform.
+    // Escape leaves the view for the sheet's own settings.
+    await page.keyboard.press('Escape');
+    const frontBox = canvas.locator('[data-view="front"] .drawing-view-hit');
+    const scale = panel.getByLabel('Scale');
+    const initial = await scale.inputValue();
+    // The hit box pads 3 mm each side around the drawn span.
+    const span = async () => Number(await frontBox.getAttribute('width')) - 6;
+    await scale.selectOption('1:1');
+    await expect.poll(span).toBeCloseTo(30, 3);
+    await scale.selectOption('1:2');
+    await expect.poll(span).toBeCloseTo(15, 3);
+    await scale.selectOption(initial);
 
-  // The fence: widen the box in Build, and the sheet goes stale. It keeps
-  // the drawing it made of the narrower box, usable and exportable, until
-  // the explicit Update.
-  await mode(page, 'Build').click();
-  await page.locator('.feature-row-main', { hasText: /^Box/ }).click();
-  await inspector.getByRole('textbox', { name: 'Width (X)' }).fill('45');
-  await inspector.getByRole('button', { name: 'Apply', exact: true }).click();
-  await expect(page.getByRole('contentinfo')).toContainText('Edited Box');
-  await mode(page, 'Draw').click();
-  const banner = drawings.getByRole('status');
-  await expect(banner).toContainText(
-    'The model changed. Update to redraw the views.',
-    {
+    // A plain box hides nothing face-on; the isometric hides its far corner
+    // once its hidden lines are switched on.
+    await canvas.getByRole('button', { name: 'Isometric view' }).click();
+    await panel.getByLabel('Hidden lines').check();
+    await expect(
+      canvas.locator('.drawing-strokes.is-hidden polyline')
+    ).toHaveCount(3, {
       timeout: 20_000
-    }
-  );
-  await expect(drawings.getByRole('button', { name: 'Export PDF' })).toBeEnabled();
-  await expect(canvas.locator('.drawing-view.is-placeholder')).toHaveCount(0);
-  await expect(drawings.locator('.drawing-banner')).toHaveCount(0);
+    });
 
-  await banner.getByRole('button', { name: 'Update' }).click();
-  await expect(banner).toHaveCount(0);
-  await expect(drawings.getByRole('button', { name: 'Export PDF' })).toBeEnabled({
-    timeout: 20_000
-  });
-  await expect(canvas.locator('.drawing-view.is-placeholder')).toHaveCount(0);
+    // Export: a vector PDF on A3 and an SVG in millimetres.
+    let downloadPromise = page.waitForEvent('download');
+    await drawings.getByRole('button', { name: 'Export PDF' }).click();
+    let download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('Drawing-sheet-Sheet-1.pdf');
+    const pdf = (await readDownload(download)).toString('latin1');
+    expect(pdf.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdf).toContain('/MediaBox [0 0 1190.551 841.89]');
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Exported the drawing to Drawing-sheet-Sheet-1.pdf.'
+    );
+    downloadPromise = page.waitForEvent('download');
+    await drawings.getByRole('button', { name: 'Export SVG' }).click();
+    download = await downloadPromise;
+    const svg = (await readDownload(download)).toString('utf8');
+    expect(svg).toContain('width="420mm" height="297mm"');
+    expect(svg).toContain(
+      '<g class="hidden" fill="none" stroke="#000000" stroke-width="0.25"'
+    );
+    expect(svg).toContain('stroke-dasharray="3 1.5"');
 
-  // Undo in the Drawing workspace takes back the sheet's own Update: stale
-  // again. The model edit underneath it is Build's and stays.
-  await page.keyboard.press('ControlOrMeta+z');
-  await expect(banner).toContainText(
-    'The model changed. Update to redraw the views.'
-  );
+    // The fence: widen the box in Build, and the sheet goes stale. It keeps
+    // the drawing it made of the narrower box, usable and exportable, until
+    // the explicit Update.
+    await mode(page, 'Build').click();
+    await page.locator('.feature-row-main', { hasText: /^Box/ }).click();
+    await inspector.getByRole('textbox', { name: 'Width (X)' }).fill('45');
+    await inspector.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(page.getByRole('contentinfo')).toContainText('Edited Box');
+    await mode(page, 'Draw').click();
+    const banner = drawings.getByRole('status');
+    await expect(banner).toContainText(
+      'The model changed. Update to redraw the views.',
+      {
+        timeout: 20_000
+      }
+    );
+    await expect(
+      drawings.getByRole('button', { name: 'Export PDF' })
+    ).toBeEnabled();
+    await expect(canvas.locator('.drawing-view.is-placeholder')).toHaveCount(0);
+    await expect(drawings.locator('.drawing-banner')).toHaveCount(0);
 
-  // Reopen: the sheet and its placement come back from the saved document.
-  await page.keyboard.press('ControlOrMeta+Shift+z');
-  await expect(banner).toHaveCount(0);
-  // The redo must reach the device store before the tab goes away.
-  await expect(page.locator('.save-state')).toHaveClass(/is-(synced|local)\b/);
-  await page.reload();
-  const reopened = page.getByRole('region', { name: 'Drawings' });
-  await expect(
-    reopened.getByRole('application', { name: 'Sheet Sheet 1' })
-  ).toBeVisible({
-    timeout: 30_000
-  });
-  await reopened
-    .getByRole('application', { name: 'Sheet Sheet 1' })
-    .getByRole('button', { name: 'Front view' })
-    .click();
-  await expect
-    .poll(() =>
-      viewCentreX(
-        reopened.getByRole('complementary', { name: 'Drawing properties' })
+    await banner.getByRole('button', { name: 'Update' }).click();
+    await expect(banner).toHaveCount(0);
+    await expect(
+      drawings.getByRole('button', { name: 'Export PDF' })
+    ).toBeEnabled({
+      timeout: 20_000
+    });
+    await expect(canvas.locator('.drawing-view.is-placeholder')).toHaveCount(0);
+
+    // Undo in the Drawing workspace takes back the sheet's own Update: stale
+    // again. The model edit underneath it is Build's and stays.
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(banner).toContainText(
+      'The model changed. Update to redraw the views.'
+    );
+
+    // Reopen: the sheet and its placement come back from the saved document.
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect(banner).toHaveCount(0);
+    // The redo must reach the device store before the tab goes away.
+    await expect(page.locator('.save-state')).toHaveClass(
+      /is-(synced|local)\b/
+    );
+    await page.reload();
+    const reopened = page.getByRole('region', { name: 'Drawings' });
+    await expect(
+      reopened.getByRole('application', { name: 'Sheet Sheet 1' })
+    ).toBeVisible({
+      timeout: 30_000
+    });
+    await reopened
+      .getByRole('application', { name: 'Sheet Sheet 1' })
+      .getByRole('button', { name: 'Front view' })
+      .click();
+    await expect
+      .poll(() =>
+        viewCentreX(
+          reopened.getByRole('complementary', { name: 'Drawing properties' })
+        )
       )
-    )
-    .toBe(121);
-  // The reopened model rebuilds before the sheet can read ready; headless
-  // runs stall seconds on first open, past the default 5 s.
-  await expect(reopened.getByRole('status')).toHaveCount(0, {
-    timeout: 30_000
-  });
-});
+      .toBe(121);
+    // The reopened model rebuilds before the sheet can read ready; headless
+    // runs stall seconds on first open, past the default 5 s.
+    await expect(reopened.getByRole('status')).toHaveCount(0, {
+      timeout: 30_000
+    });
+  }
+);
 
 test("runs Draw's tools from the command bar as their keys do, in Draw only (U12)", async ({
   page
@@ -416,6 +426,95 @@ test('refuses a drawing-only undo in the View workspace', async ({ page }) => {
   ).toBeVisible();
 });
 
+test('a notice that lasts stands above the paper, and holds still under a drag', async ({
+  page
+}) => {
+  test.setTimeout(90_000);
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Notice');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await createPrimitiveInPlace(page, 'box', {
+    sizes: { width: '60', depth: '60', height: '60' }
+  });
+  await mode(page, 'Draw').click();
+  const drawings = page.getByRole('region', { name: 'Drawings' });
+  await drawings.getByRole('button', { name: 'New drawing sheet' }).click();
+  const canvas = drawings.getByRole('application', { name: /^Sheet / });
+  await expect(
+    canvas.locator('.drawing-view:not(.is-placeholder)')
+  ).toHaveCount(4, { timeout: 30_000 });
+
+  // Fits the paper at this scale, but not where it is.
+  const iso = canvas.getByRole('button', { name: 'Isometric view' });
+  await iso.click();
+  const ratio = drawings.getByLabel('Custom ratio');
+  await ratio.fill('14:5');
+  await ratio.press('Tab');
+  const banner = drawings.locator('.drawing-banner.is-blocked');
+  await expect(banner).toContainText('runs off the paper');
+
+  // At 100% the sheet cannot be moved, so what stood over its top edge until
+  // the view was fixed could not be read.
+  const paper = canvas.locator('.drawing-paper');
+  const box = async (of: Locator) => (await of.boundingBox())!;
+  const blocked = await box(paper);
+  const notice = await box(banner);
+  expect(notice.y + notice.height).toBeLessThanOrEqual(blocked.y);
+
+  // A step hint hangs under the notice, over the paper, and moves neither.
+  await drawings
+    .getByRole('toolbar', { name: 'Annotation tools' })
+    .getByRole('button', { name: 'Note' })
+    .click();
+  const hint = drawings.locator('.drawing-tool-hint');
+  await expect(hint).toBeVisible();
+  expect((await box(hint)).y).toBeGreaterThanOrEqual(blocked.y);
+  expect(await box(paper)).toEqual(blocked);
+  expect(await box(banner)).toEqual(notice);
+  await page.keyboard.press('Escape');
+  await expect(hint).toHaveCount(0);
+
+  // The drag that answers it does not resize the paper under the pointer.
+  const held = await box(iso);
+  const x = held.x + held.width / 2;
+  const y = held.y + held.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 30, y - 60, { steps: 6 });
+  await expect.poll(async () => (await box(iso)).y).toBeLessThan(held.y);
+  expect(await box(paper)).toEqual(blocked);
+  await page.mouse.up();
+  await expect(banner).toHaveCount(0);
+  const clear = await box(paper);
+  expect(clear.height).toBeGreaterThan(blocked.height);
+
+  // Nor does a note carried over the paper's edge, until it is let go there.
+  await drawings
+    .getByRole('toolbar', { name: 'Annotation tools' })
+    .getByRole('button', { name: 'Note' })
+    .click();
+  await page.mouse.click(
+    clear.x + clear.width * 0.5,
+    clear.y + clear.height * 0.5
+  );
+  const words = drawings
+    .getByRole('complementary', { name: 'Drawing properties' })
+    .getByLabel('Text');
+  await words.fill('DEBURR');
+  await words.press('Enter');
+  const note = canvas.getByRole('button', { name: /^Note/ });
+  await expect(note).toBeVisible();
+  const at = await box(note);
+  await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(clear.x + clear.width + 20, at.y, { steps: 8 });
+  expect(await box(paper)).toEqual(clear);
+  await expect(banner).toHaveCount(0);
+  await page.mouse.up();
+  await expect(banner).toContainText('off the paper');
+});
+
 test('starts a sheet from the bodies on screen, not the export scope', async ({
   page
 }) => {
@@ -471,7 +570,9 @@ test('starts a sheet from the bodies on screen, not the export scope', async ({
   await expect(
     second.locator('.drawing-view:not(.is-placeholder)')
   ).toHaveCount(4);
-  await expect(drawings.getByLabel('Sheet bodies')).toHaveText('Bodies: Upper 1');
+  await expect(drawings.getByLabel('Sheet bodies')).toHaveText(
+    'Bodies: Upper 1'
+  );
   await mode(page, 'Build').click();
   await mode(page, 'Draw').click();
   await expect(second).toBeVisible();
@@ -487,7 +588,9 @@ test('starts a sheet from the bodies on screen, not the export scope', async ({
   await expect(
     second.locator('.drawing-view:not(.is-placeholder)')
   ).toHaveCount(4, { timeout: 30_000 });
-  await expect(drawings.getByLabel('Sheet bodies')).toHaveText('Bodies: Upper 1');
+  await expect(drawings.getByLabel('Sheet bodies')).toHaveText(
+    'Bodies: Upper 1'
+  );
 });
 
 test('sheet tabs edit the set, the title block numbers it, paper refits and the wheel zooms (review I62–I66, I2)', async ({
@@ -575,8 +678,12 @@ test('sheet tabs edit the set, the title block numbers it, paper refits and the 
   // I62: a new sheet takes the next unused name, never a second "Sheet 2".
   await tabs.getByRole('tab', { name: 'Sheet 1' }).click();
   await drawings.getByRole('button', { name: 'Delete sheet' }).click();
-  await drawings.getByRole('button', { name: 'New sheet', exact: true }).click();
-  await drawings.getByRole('button', { name: 'New sheet', exact: true }).click();
+  await drawings
+    .getByRole('button', { name: 'New sheet', exact: true })
+    .click();
+  await drawings
+    .getByRole('button', { name: 'New sheet', exact: true })
+    .click();
   // Details is now on A4, so the tabs also show each sheet's paper.
   await expect(tabs.locator('.drawing-sheet-tab-name')).toHaveText([
     'Details',

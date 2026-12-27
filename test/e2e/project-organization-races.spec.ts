@@ -124,7 +124,7 @@ test('a slow pin acknowledgement cannot clear a later failed unpin', async ({
   }
   await expect.poll(() => writes).toEqual([true, false]);
   await expect(
-    page.getByText(`Unpinned ${name}.`, { exact: true })
+    page.locator('.toast').getByText(`Unpinned ${name}.`, { exact: true })
   ).toBeVisible();
   await expect
     .poll(() => readMetadata(page))

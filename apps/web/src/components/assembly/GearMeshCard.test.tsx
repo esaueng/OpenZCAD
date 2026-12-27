@@ -297,7 +297,7 @@ describe('Place gears card', () => {
       expect(
         within(form).getByRole('combobox', { name: 'Gear that meshes with it' })
       ).toHaveValue('comp_b');
-      expect(within(form).getByText('Centre distance')).toBeInTheDocument();
+      expect(within(form).getByText('Center distance')).toBeInTheDocument();
       expect(within(form).getByText('60 mm')).toBeInTheDocument();
       expect(within(form).getByText('0.5, the other way')).toBeInTheDocument();
     }
@@ -520,7 +520,7 @@ describe('Place gears card', () => {
         )
       ).toBeVisible();
       const readout = within(form).getByLabelText('Mesh');
-      expect(readout).toHaveTextContent('Centre distance64 mm');
+      expect(readout).toHaveTextContent('Center distance64 mm');
       expect(readout).toHaveTextContent('0.6, the other way');
       fireEvent.click(within(form).getByRole('button', { name: 'Place' }));
       const set = manager.document.assembly!;

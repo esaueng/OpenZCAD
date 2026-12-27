@@ -197,7 +197,9 @@ export function buildSketchDimensions(
     else button.dataset.constraintId = annotation.id;
     button.dataset.dimensionRole = reference ? 'reference' : 'driving';
     button.dataset.dimensionKind = annotation.kind;
-    button.textContent = `${annotation.label} · ${reference ? 'Reference' : 'Driving'}`;
+    // The value alone: a dimension drives unless its label says otherwise, and
+    // a measured one is already in parentheses, as on a drawing.
+    button.textContent = annotation.label;
     button.setAttribute(
       'aria-label',
       reference

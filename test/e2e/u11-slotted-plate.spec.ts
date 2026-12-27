@@ -179,7 +179,7 @@ async function drawCenteredRectangle(page: Page, name: string) {
   await page.keyboard.press('5');
   await page.keyboard.press('0');
   await expect(page.locator('.sketch-dim-label')).toContainText(
-    'Height: 50 mm · Width: 80'
+    'Width 80 mm × Height 50 mm'
   );
   await page.keyboard.press('Enter');
   await expect(page.getByRole('contentinfo')).toContainText(
@@ -419,7 +419,7 @@ test(
         );
         await chooseBarOption(bar, 'Extent', 'Distance');
         await setBarValues(page, bar, { Distance: '10' });
-        await expect(bar).toContainText('Preview: New body', READY);
+        await expect(bar).toContainText('Auto: New body', READY);
         await finishInPlaceCommand(page, 'Extrude');
         await expect(canvas).toHaveAttribute(
           'data-e2e-rendered-bodies',
@@ -489,7 +489,7 @@ test(
         const bar = page.getByRole('group', { name: 'Fillet command' });
         await expect(bar).toContainText('2 edges ·');
         await enterCommandValue(page, 'radius', '1');
-        await expect(chip).toHaveText('R 1 mm');
+        await expect(chip).toHaveText('Radius 1 mm');
         await finishInPlaceCommand(page, 'Fillet');
         await expect
           .poll(() => readBlend(canvas, 1), READY)
@@ -512,7 +512,7 @@ test(
       await expect(page.locator('.feature-row-main')).toHaveCount(3);
       await filletRow.click();
       await expect(historyEdit).toContainText('2 edges ·');
-      await expect(chip).toHaveText('R 1 mm');
+      await expect(chip).toHaveText('Radius 1 mm');
       await enterCommandValue(page, 'radius', '2');
       await expect
         .poll(() => readBlend(canvas, 2), READY)
@@ -527,7 +527,7 @@ test(
       );
 
       await filletRow.click();
-      await expect(chip).toHaveText('R 1 mm');
+      await expect(chip).toHaveText('Radius 1 mm');
       await enterCommandValue(page, 'radius', '2');
       await expect
         .poll(() => readBlend(canvas, 2), READY)
@@ -576,7 +576,7 @@ test(
       });
       await filletRow.click();
       await expect(historyEdit).toContainText('2 edges ·');
-      await expect(chip).toHaveText('R 2 mm');
+      await expect(chip).toHaveText('Radius 2 mm');
     });
     expect(errors).toEqual([]);
   }

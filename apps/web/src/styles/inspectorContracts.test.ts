@@ -41,6 +41,12 @@ describe('inspector form rules', () => {
     expect(rule('.expr-preview.error')).toMatch(/white-space:\s*normal/);
   });
 
+  it('keeps a row of fields level when one of them shows a result', () => {
+    // Stretched to the tallest, the fields beside an expression's answer
+    // grew their own rows and stood lower than it.
+    expect(rule('.field-triple')).toMatch(/align-items:\s*start/);
+  });
+
   it('truncates only plain value cells in a key-value grid', () => {
     // On every descendant span the ellipsis clipped the material select,
     // the custom density unit and each inertia tensor row.

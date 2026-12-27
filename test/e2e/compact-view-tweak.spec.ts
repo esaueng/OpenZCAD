@@ -26,8 +26,10 @@ import {
   compactModeItem,
   compactModeMenu,
   compactModePill,
+  expectReachable,
   openCompactSearch,
-  newCompactProject
+  newCompactProject,
+  waitForSheetToSettle
 } from './compactHelpers';
 
 /**
@@ -183,9 +185,11 @@ async function settledControl(page: Page, control: Locator) {
     .toBe(true);
 }
 
-/** Taps the sheet's Back, returning to the tray at peek. */
+/** Taps the sheet's Close, returning to the tray at peek. */
 async function back(page: Page) {
-  await sheet(page).getByRole('button', { name: 'Back', exact: true }).tap();
+  await sheet(page)
+    .getByRole('button', { name: 'Close sheet', exact: true })
+    .tap();
   await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
 }
 
@@ -215,7 +219,7 @@ function layoutReport(page: Page): Promise<LayoutReport> {
     const cubeBox = cube && shown(cube) ? cube.getBoundingClientRect() : null;
     const chrome = [
       ...document.querySelectorAll(
-        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden]), .compact-overlay-host *'
+        '.compact-header, .compact-tabs, .compact-stage-controls > *, .compact-sheet:not([hidden])'
       )
     ].filter(shown);
     const overCube = cubeBox
@@ -357,16 +361,20 @@ test.describe('View and Tweak in the compact sheet', () => {
         // The page has the room to be used at half, held either way: the
         // side sheet held landscape, where half once left the workbench
         // about 90 px. Measured as the sheet's room from the workbench's top
-        // down, not the card's own height, which its one-line hint shrank.
+        // down: 180 px of it, or, now the sheet is as tall as what it holds,
+        // the whole card.
         await expectTidy(page);
-        const room = await workbench.evaluate((element) => {
+        const { room, whole } = await workbench.evaluate((element) => {
           const body = element
             .closest('.compact-sheet-body')!
             .getBoundingClientRect();
           const box = element.getBoundingClientRect();
-          return body.bottom - Math.max(box.top, body.top);
+          return {
+            room: body.bottom - Math.max(box.top, body.top),
+            whole: Math.floor(box.height)
+          };
         });
-        expect(room).toBeGreaterThanOrEqual(180);
+        expect(room).toBeGreaterThanOrEqual(Math.min(180, whole));
         await expect(
           workbench.getByRole('group', { name: 'Picks' })
         ).toBeInViewport({ ratio: 1 });
@@ -398,6 +406,20 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Section: on, then moved.
         await view('Section view').tap();
         const cut = sheet(page).getByRole('switch', { name: 'Section cut' });
+        // What it is leads its row and the switch ends it, on the edges of
+        // the rows below: it floated a third of the way in (v-iphone-2).
+        const edges = await cut.evaluate((element) => {
+          const page = element.closest('.compact-sheet')!;
+          const box = (selector: string) =>
+            page.querySelector(selector)!.getBoundingClientRect();
+          const slider = box('.rail-section-slider');
+          return {
+            lead: box('.rail-section-state').left - slider.left,
+            end: slider.right - element.getBoundingClientRect().right
+          };
+        });
+        expect(Math.abs(edges.lead)).toBeLessThanOrEqual(4);
+        expect(Math.abs(edges.end)).toBeLessThanOrEqual(4);
         await cut.tap();
         await expect(cut).toHaveAttribute('aria-checked', 'true');
         const offset = sheet(page).getByRole('slider', {
@@ -429,7 +451,7 @@ test.describe('View and Tweak in the compact sheet', () => {
         // …while neither the line nor its Turn off is drawn.
         expect(
           await sectionLine
-            .locator('.workspace-toast-body')
+            .locator('.workspace-toast-pill')
             .evaluate((line) => {
               const box = line.getBoundingClientRect();
               return box.width <= 1 && box.height <= 1;
@@ -449,11 +471,11 @@ test.describe('View and Tweak in the compact sheet', () => {
         await wireframe.tap();
         await expect(wireframe).toHaveAttribute('aria-pressed', 'true');
         // An analysis draws its panel in the page, not over the stage.
-        const draft = sheet(page).getByRole('button', {
+        const draft = sheet(page).getByRole('switch', {
           name: 'Draft analysis'
         });
         await draft.tap();
-        await expect(draft).toHaveAttribute('aria-pressed', 'true');
+        await expect(draft).toBeChecked();
         await expect(
           sheet(page).locator('.compact-analysis-host .analysis-panel')
         ).toBeVisible({ timeout: 30_000 });
@@ -471,9 +493,9 @@ test.describe('View and Tweak in the compact sheet', () => {
         await expectTidy(page);
         await analysisChip.tap();
         await expect(analysisChip).toHaveCount(0);
-        // Off for real: Display's Draft is no longer pressed.
+        // Off for real: Display's Draft is off again.
         await view('Display mode').tap();
-        await expect(draft).toHaveAttribute('aria-pressed', 'false');
+        await expect(draft).not.toBeChecked();
         await back(page);
 
         // Views: a standard view, and the sheet steps back to the tray.
@@ -524,6 +546,16 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Its toggle, Apply, keys and Backspace each a finger's size.
         await waitForSurfacesToSettle(page, ['.compact-sheet']);
         expect((await layoutReport(page)).smallTargets).toEqual([]);
+        // Over it the list keeps the edited row alone, and on a short phone
+        // not even that: each row more hid more of the model being typed for.
+        if (size.height > size.width) {
+          const list = await sheet(page)
+            .locator('.compact-sheet-body[data-page]')
+            .boundingBox();
+          expect(list?.height ?? 0).toBeLessThanOrEqual(
+            size.height > 700 ? 64 : 0
+          );
+        }
         // The pad adds to what the field holds: clear it, then the value.
         for (const key of ['Backspace', 'Backspace', '3', '0']) {
           await keypad.getByRole('button', { name: key, exact: true }).tap();
@@ -607,11 +639,11 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Draft analysis on, left on from View's Display page.
         await tapMode(page, 'View');
         await trayButton(page, 'View tools', 'Display mode').tap();
-        const draft = sheet(page).getByRole('button', {
+        const draft = sheet(page).getByRole('switch', {
           name: 'Draft analysis'
         });
         await draft.tap();
-        await expect(draft).toHaveAttribute('aria-pressed', 'true');
+        await expect(draft).toBeChecked();
         await back(page);
 
         // Build, with the long-named feature picked from search.
@@ -635,7 +667,9 @@ test.describe('View and Tweak in the compact sheet', () => {
         // Each chip a whole 44 px target, its words shown whole: none
         // squeezed, cut or clamped.
         const chips = await page
-          .locator('.compact-stage-controls > button')
+          .locator(
+            '.compact-stage-controls > button:has(.compact-selection-text)'
+          )
           .evaluateAll((elements) =>
             elements.map((element) => {
               const box = element.getBoundingClientRect();
@@ -710,7 +744,7 @@ test.describe('View and Tweak in the compact sheet', () => {
       const depthPad = page.getByRole('dialog', { name: /^depth value$/i });
       await expect(depthPad).toBeVisible();
       await page.keyboard.type('22');
-      // Apply, and Back in the same moment, while Depth is still being
+      // Apply, and Close in the same moment, while Depth is still being
       // checked: Width's keypad leaves with the page, and its draft, which
       // Depth's replaced, must cancel nothing.
       await page.evaluate(() => {
@@ -719,7 +753,7 @@ test.describe('View and Tweak in the compact sheet', () => {
         );
         document
           .querySelector<HTMLElement>(
-            '.compact-sheet button[aria-label="Back"]'
+            '.compact-sheet button[aria-label="Close sheet"]'
           )!
           .click();
       });
@@ -731,6 +765,63 @@ test.describe('View and Tweak in the compact sheet', () => {
       await expect(editWidth).toContainText('20');
     }
   );
+
+  // At the desktop's foot the player lay under the tablet's tray, half its
+  // controls out of reach, and across the scale bar and the undo pair.
+  for (const size of [...SIZES, { width: 1194, height: 834 }])
+    test(`plays an assembly from View at ${size.width}×${size.height}`, async ({
+      page
+    }) => {
+      test.setTimeout(180_000);
+      await page.setViewportSize(size);
+      await stubAnonymousApi(page);
+      await page.addInitScript(
+        ([key, layout]) => localStorage.setItem(key!, layout!),
+        [LAYOUT_KEY, size.width > 1000 ? 'tablet' : 'compact']
+      );
+      await page.goto('/');
+      await page.getByRole('button', { name: /^Open demo: Scissors/ }).tap();
+      await expect(
+        page.locator('.app-shell[data-shell="compact"]')
+      ).toBeVisible({ timeout: 60_000 });
+      // A tablet's header has room for the modes themselves.
+      if (size.width > 1000)
+        await page.getByRole('button', { name: 'View', exact: true }).tap();
+      else await tapMode(page, 'View');
+      const player = page.getByRole('group', { name: 'Motion player' });
+      await settledControl(page, player);
+      await expect(page.locator('.assembly-player')).toHaveCount(1);
+      await expectTidy(page);
+      // Clear of the tray, the undo pair, Fit and the tool palette.
+      const box = (await player.boundingBox())!;
+      for (const other of [
+        '.compact-sheet',
+        '.compact-history',
+        '.compact-fit',
+        '.inspect-palette'
+      ]) {
+        const near = await page.locator(other).first().boundingBox();
+        if (!near) continue;
+        const across =
+          Math.min(box.x + box.width, near.x + near.width) -
+          Math.max(box.x, near.x);
+        const down =
+          Math.min(box.y + box.height, near.y + near.height) -
+          Math.max(box.y, near.y);
+        // The tray's pill is a surface of its own: never touching it.
+        const apart = other === '.compact-sheet' ? -8 : 0;
+        expect(Math.min(across, down), other).toBeLessThanOrEqual(apart);
+      }
+      const loop = player.getByRole('button', { name: 'Loop' });
+      const looping = await loop.getAttribute('aria-pressed');
+      await loop.tap();
+      await expect(loop).not.toHaveAttribute('aria-pressed', looping!);
+      await player.getByRole('button', { name: 'Play', exact: true }).tap();
+      await expect(
+        player.getByRole('button', { name: 'Pause', exact: true })
+      ).toBeVisible();
+      await player.getByRole('button', { name: 'Stop' }).tap();
+    });
 
   test(
     'a view-only link’s visitor makes a copy from More',
@@ -799,6 +890,8 @@ test.describe('View and Tweak in the compact sheet', () => {
         name,
         exact: typeof name === 'string'
       });
+    const setting = (name: string) =>
+      sheet(page).getByRole('switch', { name, exact: true });
     // Each entry and the taps that reach its control from the tray.
     const routes: Record<string, () => Promise<Locator>> = {
       'view-measure': async () => view('Measure'),
@@ -813,10 +906,10 @@ test.describe('View and Tweak in the compact sheet', () => {
         await open('Display mode');
         return inSheet('Wireframe');
       },
-      'view-xray': async () => inSheet('X-ray'),
-      'view-grid': async () => inSheet('Grid'),
-      'view-projection': async () => inSheet('Orthographic'),
-      'view-orbit-mode': async () => inSheet('Turntable orbit'),
+      'view-xray': async () => setting('X-ray'),
+      'view-grid': async () => setting('Grid'),
+      'view-projection': async () => setting('Orthographic'),
+      'view-orbit-mode': async () => setting('Turntable orbit'),
       'view-fit': async () => inSheet('Fit view'),
       'view-front': async () => {
         await back(page);
@@ -852,6 +945,60 @@ test.describe('View and Tweak in the compact sheet', () => {
       await expect(control, id).toBeInViewport();
     }
   });
+
+  // Safari's own bars leave a phone held landscape about 330pt of page. The
+  // pad's last row, with 0 and the decimal point, stood under the sheet's
+  // foot, and nothing scrolled.
+  for (const size of [
+    { width: 667, height: 331 },
+    { width: 568, height: 320 }
+  ]) {
+    test(`keeps every key of a parameter's keypad in reach at ${size.width}×${size.height}`, async ({
+      page
+    }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize(size);
+      await openSharedBracket(page);
+      await tapMode(page, 'Tweak');
+      await trayButton(page, 'Tweak tools', 'Parameters').tap();
+      const width = sheet(page).getByRole('button', { name: 'Edit Width' });
+      const before = (await width.textContent())!;
+      await width.tap();
+      const pad = sheet(page).locator('.numeric-keypad');
+      await expect(pad).toBeVisible();
+      await waitForSheetToSettle(page);
+      const key = (text: string) =>
+        pad.locator('.keypad-key').filter({ hasText: text }).first();
+      for (const text of ['7', '1', '0', '.']) {
+        await expectReachable(key(text));
+      }
+      // A refusal under the value makes the pad taller than the stage: the
+      // keys scroll, and the value stays at the top of them.
+      await key('+').tap();
+      await key('+').tap();
+      await expect(pad.locator('.keypad-value')).toHaveAttribute(
+        'aria-invalid',
+        'true'
+      );
+      await sheet(page)
+        .locator('.compact-sheet-foot')
+        .evaluate((foot) => {
+          foot.scrollTop = foot.scrollHeight;
+        });
+      await expectReachable(key('0'));
+      await expectReachable(pad.locator('.keypad-value'));
+      // Close stays, clear of the row's own controls, and puts the old value
+      // back: the head it stands in gave the pad its room and left no way
+      // out but a valid value.
+      const close = sheet(page).getByRole('button', { name: 'Close sheet' });
+      await expectReachable(close);
+      await expectReachable(pad.getByRole('button', { name: 'Keypad' }));
+      await close.tap();
+      await expect(pad).toHaveCount(0);
+      await trayButton(page, 'Tweak tools', 'Parameters').tap();
+      await expect(width).toHaveText(before);
+    });
+  }
 });
 
 test.describe('View in the compact sheet with a mouse', () => {

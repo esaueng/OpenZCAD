@@ -15,6 +15,12 @@ import { defaultAppSettings } from '../lib/appSettings';
 import { COMPACT_ENTRIES } from '../lib/actions/registry';
 import { loadAssistantStatus } from '../lib/assistantStream';
 import {
+  PROFILE_CONNECTED,
+  SAVED_ON_DEVICE,
+  SAVED_TO_PROFILE,
+  SAVING_TO_PROFILE
+} from '../lib/settingsSaveStatus';
+import {
   loadSettingsViewState,
   updateSettingsViewState
 } from '../lib/settingsViewState';
@@ -24,7 +30,17 @@ vi.mock('../lib/assistantStream', () => ({
   loadAssistantStatus: vi.fn()
 }));
 
+/** The window the page is laid out in: an iPhone's unless a test says. */
+function sizeWindow(width: number, height: number) {
+  (
+    window as unknown as {
+      happyDOM: { setViewport(size: { width: number; height: number }): void };
+    }
+  ).happyDOM.setViewport({ width, height });
+}
+
 beforeEach(() => {
+  sizeWindow(390, 844);
   vi.mocked(loadAssistantStatus).mockImplementation(
     () => new Promise(() => {})
   );
@@ -38,6 +54,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  sizeWindow(1024, 768);
 });
 
 function compactProps(
@@ -86,6 +103,96 @@ function renderCompact(
 }
 
 const page = () => document.querySelector<HTMLElement>('.settings-page')!;
+
+describe('Settings on an iPad: the sections beside the open one', () => {
+  beforeEach(() => sizeWindow(820, 1180));
+
+  it('draws both columns, marks the open section and changes it in place', () => {
+    const { props } = renderCompact();
+    expect(page()).toHaveClass('is-split');
+    // The page is Settings whichever section is open; there is no list to go
+    // back to, and Close is its one way out.
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Settings'
+    );
+    expect(
+      screen.queryByRole('button', { name: 'Back to all settings' })
+    ).toBeNull();
+    const sections = within(
+      screen.getByRole('complementary', { name: 'Settings sections' })
+    );
+    const row = (name: string) => sections.getByRole('button', { name });
+    expect(row('General')).toHaveAttribute('aria-current', 'page');
+    expect(
+      screen.getByRole('radiogroup', { name: 'Default units' })
+    ).toBeVisible();
+
+    act(() => row('Appearance').focus());
+    fireEvent.click(row('Appearance'));
+    expect(row('Appearance')).toHaveAttribute('aria-current', 'page');
+    expect(row('General')).not.toHaveAttribute('aria-current');
+    expect(screen.getByRole('radiogroup', { name: 'Theme' })).toBeVisible();
+    // The row is still there, so it keeps the focus.
+    expect(row('Appearance')).toHaveFocus();
+
+    // Nothing was pushed: Escape leaves Settings.
+    fireEvent.keyDown(page(), { key: 'Escape' });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('is one column on a phone, upright or on its side', () => {
+    for (const [width, height] of [
+      [390, 844],
+      [844, 390]
+    ] as const) {
+      sizeWindow(width, height);
+      const { unmount } = renderCompact();
+      expect(page(), `${width} x ${height}`).not.toHaveClass('is-split');
+      expect(page()).toHaveClass('is-compact-list');
+      unmount();
+    }
+  });
+});
+
+describe('what Settings’ head says of a save', () => {
+  const said = () => document.querySelector('.settings-save-message')!;
+
+  it('marks a save that worked as passing, and keeps the rest to be read', () => {
+    for (const message of [
+      SAVED_ON_DEVICE,
+      SAVING_TO_PROFILE,
+      SAVED_TO_PROFILE,
+      PROFILE_CONNECTED
+    ]) {
+      const { unmount } = renderCompact({ message });
+      expect(said()).toHaveTextContent(message);
+      expect(said(), message).toHaveAttribute('data-tone', 'saved');
+      unmount();
+    }
+    renderCompact({ message: 'That code has expired. Send a new one.' });
+    expect(said()).not.toHaveAttribute('data-tone');
+  });
+
+  it('says each save again, not only the first', () => {
+    // Its text and tone are the same from one save to the next, so the
+    // finished fade held the line at nothing.
+    const { rerender, props } = renderCompact({ message: SAVED_ON_DEVICE });
+    const fade = { currentTime: 2_600 };
+    said().getAnimations = () => [fade as unknown as Animation];
+    rerender(<SettingsPage {...props} />);
+    expect(fade.currentTime).toBe(2_600);
+    rerender(
+      <SettingsPage
+        {...props}
+        settings={{
+          ...props.settings,
+          general: { ...props.settings.general, reopenLastProject: false }
+        }}
+      />
+    );
+    expect(fade.currentTime).toBe(0);
+  });
+});
 
 describe('compact Settings', () => {
   it('opens on the list of sections under the search', () => {
@@ -733,8 +840,40 @@ describe('compact Settings', () => {
       ).toBeNull();
     });
 
-    it('keeps the desktop page in its navigation order with the switch', () => {
+    it('folds the key editor on the touch-first page, and a search opens it', async () => {
+      Element.prototype.scrollIntoView ??= () => {};
+      asDevice(IPHONE, 5);
+      renderCompact();
+      fireEvent.click(screen.getByRole('button', { name: 'Controls' }));
+      const fold = () =>
+        document.querySelector<HTMLDetailsElement>(
+          '[data-fold="Keyboard shortcuts"]'
+        )!;
+      expect(fold().open).toBe(false);
+      expect(fold().textContent).toContain('Fillet');
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Back to all settings' })
+      );
+      fireEvent.change(screen.getByLabelText('Find a setting'), {
+        target: { value: 'fillet' }
+      });
+      fireEvent.click(screen.getAllByRole('button', { name: /^Controls/ })[0]!);
+      await waitFor(() => expect(fold().open).toBe(true));
+    });
+
+    it('draws no switches for fingers on a desktop without a touch screen', () => {
       asDevice('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', 0);
+      renderCompact({ compact: false, initialSection: 'controls' });
+      expect(groupTitles()[0]).toBe('Navigation');
+      expect(rowTitles()).not.toContain('Undo with two fingers');
+      expect(rowTitles()).not.toContain('Only Apple Pencil draws');
+      expect(document.querySelector('[data-fold="Keyboard shortcuts"]')).toBe(
+        null
+      );
+    });
+
+    it('keeps the desktop page in its navigation order with the switch', () => {
+      asDevice('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 10);
       renderCompact({ compact: false, initialSection: 'controls' });
       expect(groupTitles()[0]).toBe('Navigation');
       expect(groupTitles()).not.toContain('Touch');
@@ -775,12 +914,16 @@ describe('compact Settings', () => {
     );
     expect(last).toMatch(/min-height:\s*calc\(100% \+ 1px\)/);
     expect(last).toMatch(/align-content:\s*start/);
-    // A row lights only for a press, not under a finger starting a scroll.
-    expect(
-      body(
-        ".settings-page[data-shell='compact']\n  .settings-nav\n  nav\n  button:not(.active):active"
-      )
-    ).toMatch(/transition-delay:\s*\d+ms/);
+    // A row lights only for a press, not under a finger starting a scroll:
+    // the shared press (pressed.css) holds back on every list row.
+    const pressed = readFileSync(
+      resolve(__dirname, '../styles/components/pressed.css'),
+      'utf8'
+    );
+    const held = pressed.slice(pressed.indexOf('@media (pointer: coarse)'));
+    expect(held).toMatch(
+      /\.settings-nav nav button,[^{}]*:active \{\s*transition-delay:\s*\d+ms/
+    );
     const select = body(
       ".settings-page[data-shell='compact'] .setting-control select"
     );

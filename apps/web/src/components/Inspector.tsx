@@ -1,5 +1,10 @@
 import type { MassPropertiesRead } from '@openzcad/kernel-adapter/exact';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  typedExpressionText
+} from '../lib/typedNumber';
 import { unitLabel } from '../lib/measurements';
 import { useLengthReadout, type LengthReadout } from '../lib/displayUnits';
 import { importedMeshUnitsReadout } from '../lib/importUnits';
@@ -65,7 +70,7 @@ import {
   primitivePlacement
 } from '../lib/primitivePlacement';
 import type { AnyCommand } from '@openzcad/command-system';
-import { inPlaceToolForFeature } from '../lib/inPlace/edit';
+import { inPlaceToolForFeature } from '../lib/inPlace/editedFeature';
 import {
   evalParamValue,
   featureKindLabel,
@@ -626,7 +631,7 @@ export function BodyStats({
       setCustomError(null);
       return;
     }
-    const parsed = parseCustomDensityKgPerM3(Number(text));
+    const parsed = parseCustomDensityKgPerM3(Number(typedExpressionText(text)));
     if (parsed === null) {
       setCustomError(
         `Enter a positive density in kg/m³ (at most ${MAX_CUSTOM_DENSITY_KG_PER_M3.toLocaleString('en-US')}).`
@@ -723,8 +728,9 @@ export function BodyStats({
               <b>custom density</b>
               <span>
                 <input
-                  aria-label="Custom density in kilograms per cubic metre"
-                  inputMode="decimal"
+                  aria-label="Custom density in kilograms per cubic meter"
+                  inputMode={numberKeyboard({ min: 0 })}
+                  {...EXPRESSION_FIELD_PROPS}
                   value={customDraft}
                   onChange={(event) => onCustomDraftChange(event.target.value)}
                 />{' '}

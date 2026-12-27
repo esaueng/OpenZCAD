@@ -412,10 +412,10 @@ for (const size of [
         await expect(
           page.locator('.app-shell[data-shell="compact"]')
         ).toBeVisible({ timeout: 60_000 });
-        await page.getByRole('button', { name: 'More', exact: true }).click();
         const sheet = page.locator('.compact-sheet');
-        await sheet
-          .getByRole('button', { name: 'Panels', exact: true })
+        await page
+          .getByRole('group', { name: 'Panels' })
+          .getByRole('button', { name: 'History', exact: true })
           .click();
         rows = sheet.locator('.compact-row');
         if (size.full) {
@@ -671,8 +671,10 @@ test(
     // Deleted from History while the model is held mid-rebuild: the notice
     // offers Undo, and the line carries the rebuild's phase.
     const sheet = page.locator('.compact-sheet');
-    await page.getByRole('button', { name: 'More', exact: true }).click();
-    await sheet.getByRole('button', { name: 'Panels', exact: true }).click();
+    await page
+      .getByRole('group', { name: 'Panels' })
+      .getByRole('button', { name: 'History', exact: true })
+      .click();
     const rows = sheet.locator('.compact-row');
     await expect(rows).toHaveCount(HISTORY.length, { timeout: 30_000 });
     await page.evaluate(() => {

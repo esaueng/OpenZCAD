@@ -23,11 +23,12 @@ import { unitLabel } from './measurements';
 import { evalParamValue, formatNumber } from './model';
 
 /**
- * "5 edges · R 2 mm": a blend over several edges says how many, so two
- * fillets of one radius still read apart. A single edge needs no count.
+ * "R 2 mm · 5 edges": a blend over several edges says how many, so two
+ * fillets of one radius still read apart. A single edge needs no count. The
+ * size comes first: it is what a row too narrow for both has to keep.
  *
  * A rim a boolean split into four arcs is the one closed edge the user
- * clicked, and the readout said so; the row reads "closed edge · R 3.8 mm"
+ * clicked, and the readout said so; the row reads "R 3.8 mm · closed edge"
  * rather than a count of arcs. Without stored witnesses for every edge the
  * row keeps the plain count.
  */
@@ -42,7 +43,7 @@ function withEdgeCount(
   // The readout's own label, lower-cased to sit mid-row: "closed edge".
   const named = edges ? edgeSelectionName(edges).label : `${count} edges`;
   const label = `${named[0]!.toLowerCase()}${named.slice(1)}`;
-  return `${label} · ${value}`;
+  return `${value} · ${label}`;
 }
 
 const BOOLEAN_JOINERS: Record<BooleanOperation, string> = {
@@ -66,6 +67,33 @@ function booleanOperands(
     return names.join(ownEntry(BOOLEAN_JOINERS, operation) ?? ', ');
   }
   return `${bodyIds.length} bod${bodyIds.length === 1 ? 'y' : 'ies'}`;
+}
+
+/** What History calls a body on a row, where every other one is a body too. */
+const plainBodyName = (name: string) => name.replace(/\s+Body$/, '') || name;
+
+/**
+ * What a History row shows beside its name, where that is not the whole
+ * summary. A Boolean's row has its result's name already, and the body it
+ * works on is the same one down the list, so the row says what was added or
+ * cut, "− Boss bore": the operand that tells it from the row above. The
+ * tooltip keeps the whole sentence.
+ */
+export function featureRowValue(
+  feature: FeatureNode,
+  summary: string | null,
+  bodyName?: (bodyId: string) => string | undefined
+): string | null {
+  const data = feature.data;
+  if (data.featureKind !== 'boolean' || data.targetBodyIds.length < 2)
+    return summary;
+  const sign = ownEntry(BOOLEAN_JOINERS, data.operation)?.trim();
+  const tools = data.targetBodyIds.slice(1);
+  if (!sign) return summary;
+  if (tools.length > 2) return `${sign} ${tools.length} bodies`;
+  const names = tools.map((bodyId) => bodyName?.(bodyId)?.trim());
+  if (!names.every((name): name is string => Boolean(name))) return summary;
+  return `${sign} ${names.map(plainBodyName).join(', ')}`;
 }
 
 /** The app's Z-up face names, as the selection readout gives them. */
@@ -511,7 +539,7 @@ export function featureValueSummary(
       return {
         offset: 'at point',
         'edge-midpoint': 'edge midpoint',
-        'arc-center': 'arc centre',
+        'arc-center': 'arc center',
         'axis-plane': 'axis meets plane'
       }[data.definition.kind];
     case 'datum-csys':

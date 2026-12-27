@@ -36,7 +36,7 @@ export function ImportStorageDialog({
     <div className="modal-backdrop confirm-backdrop">
       <div
         ref={dialogRef}
-        className="confirm-dialog import-storage-dialog"
+        className="confirm-dialog import-storage-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${id}-title`}
@@ -59,7 +59,7 @@ export function ImportStorageDialog({
             it to your account to open it on other devices.
           </p>
         </div>
-        <div className="confirm-dialog-actions">
+        <div className="confirm-dialog-actions oz-dialog-footer">
           <button type="button" className="secondary" onClick={onCancel}>
             Cancel
           </button>

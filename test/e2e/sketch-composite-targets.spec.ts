@@ -195,7 +195,7 @@ for (const units of ['mm', 'inch'] as const) {
       exact: true
     });
     await resize.getByLabel('Width', { exact: true }).fill(String(f.width * 2));
-    await resize.getByRole('button', { name: 'Resize', exact: true }).click();
+    await resize.getByRole('button', { name: 'Apply', exact: true }).click();
     const resized = page.getByRole('button', {
       name: `Reference horizontal distance, (H ${f.width * 2} ${unit})`,
       exact: true
@@ -223,7 +223,7 @@ for (const units of ['mm', 'inch'] as const) {
       contentType: 'image/png'
     });
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
     await page.reload();

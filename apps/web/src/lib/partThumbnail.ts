@@ -374,16 +374,19 @@ function thumbnailRenderer(): THREE.WebGLRenderer {
   keptRenderer?.dispose();
   const renderer = new THREE.WebGLRenderer({
     antialias: currentRenderProfile().antialias,
-    alpha: false,
+    // The picture carries no ground of its own: the tile's shows through, in
+    // either theme. A near-black one baked in stood on the light shelf as a
+    // black slab.
+    alpha: true,
     powerPreference: 'low-power',
     preserveDrawingBuffer: true
   });
   renderer.setPixelRatio(1);
   renderer.setSize(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT, false);
-  renderer.setClearColor('#05080c', 1);
+  renderer.setClearColor('#000000', 0);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = STUDIO_RIG.toneMapping;
-  // A touch brighter than the viewport: a small card on a dark shelf.
+  // A touch brighter than the viewport, for a small card.
   renderer.toneMappingExposure = STUDIO_RIG.toneMappingExposure * 1.08;
   keptRenderer = renderer;
   return renderer;

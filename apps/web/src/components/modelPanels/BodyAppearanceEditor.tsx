@@ -12,8 +12,27 @@ import {
   DEFAULT_BODY_COLOR,
   type DerivedBodyRepresentation
 } from '@openzcad/shared';
+import { useTouchFrame } from '../../hooks/useWorkspaceShell';
+import { tabStops } from '../../lib/useModalFocus';
 import { ColorPicker } from '../ColorPicker';
 import type { BodyAppearancePreview } from '../ModelViewer';
+
+/** What each of `BODY_COLOR_PRESETS` is called, in its order. */
+const PRESET_NAMES = [
+  'Gray',
+  'Slate',
+  'Amber',
+  'Orange',
+  'Red',
+  'Pink',
+  'Violet',
+  'Blue',
+  'Sky'
+];
+const COLOR_PRESETS = BODY_COLOR_PRESETS.map((color, index) => ({
+  color,
+  name: PRESET_NAMES[index] ?? color
+}));
 
 export interface BodyAppearancePatch {
   color?: string | null;
@@ -39,9 +58,13 @@ export function BodyAppearanceEditor({
   const committed = useRef({ color: body.color, opacity: body.opacity ?? 1 });
   const contentRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ x: 8, y: 8 });
+  // A phone has no room beside the row: the editor is a sheet over the foot
+  // of the screen, with the body it colors in view above it.
+  const sheet = useTouchFrame() === 'phone';
 
   // Follow the row as its panel moves or scrolls, outside the dock's clipping.
   useLayoutEffect(() => {
+    if (sheet) return;
     let frame = 0;
     let placed = '';
     function place() {
@@ -82,7 +105,7 @@ export function BodyAppearanceEditor({
     }
     place();
     return () => cancelAnimationFrame(frame);
-  }, [anchorRef]);
+  }, [anchorRef, sheet]);
 
   useEffect(() => {
     committed.current = { color: body.color, opacity: body.opacity ?? 1 };
@@ -108,11 +131,14 @@ export function BodyAppearanceEditor({
     commit();
     onDismiss(restoreFocus);
   }
+  const sheetRef = useRef(sheet);
   const latest = useRef({ dismiss, onPreview });
   latest.current = { dismiss, onPreview };
 
   useEffect(() => {
-    contentRef.current?.querySelector('input')?.focus();
+    // In a sheet the field would bring the keyboard up over the colors.
+    if (sheetRef.current) contentRef.current?.focus();
+    else contentRef.current?.querySelector('input')?.focus();
     function onPointerDown(event: PointerEvent) {
       if (
         event.target instanceof Node &&
@@ -144,10 +170,34 @@ export function BodyAppearanceEditor({
     <div
       ref={contentRef}
       id={`body-appearance-${body.bodyId}`}
-      className="object-appearance"
-      style={{ left: position.x, top: position.y }}
+      className={`object-appearance oz-popover${sheet ? ' is-sheet' : ''}`}
+      style={sheet ? undefined : { left: position.x, top: position.y }}
       role="group"
+      tabIndex={-1}
       aria-label={`Appearance of ${body.name}`}
+      onKeyDown={(event) => {
+        // Tab past the last control, or back over the first, closes the
+        // editor and goes on from the row. The editor is the last thing in
+        // the page, so there Tab leaves the page: focus fell to <body> with
+        // the editor still open.
+        if (event.key !== 'Tab') return;
+        const stops = tabStops(event.currentTarget);
+        if (event.target !== stops.at(event.shiftKey ? 0 : -1)) return;
+        event.preventDefault();
+        dismiss(true);
+      }}
+      onBlur={(event) => {
+        // Focus moved elsewhere in the page: the editor goes with it rather
+        // than staying open behind it. Focus that went nowhere is a press,
+        // which the listener above answers.
+        const next = event.relatedTarget;
+        if (
+          next instanceof Node &&
+          !contentRef.current?.contains(next) &&
+          !anchorRef.current?.contains(next)
+        )
+          dismiss(false);
+      }}
     >
       <div className="object-appearance-heading">
         <span>
@@ -165,7 +215,7 @@ export function BodyAppearanceEditor({
       </div>
       <ColorPicker
         color={color}
-        presets={BODY_COLOR_PRESETS}
+        presets={COLOR_PRESETS}
         onChange={(nextColor) => {
           setColor(nextColor);
           onPreview({ bodyId: body.bodyId, color: nextColor });

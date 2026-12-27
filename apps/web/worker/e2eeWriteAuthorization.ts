@@ -250,17 +250,37 @@ export function liveCredentialSql(
   userId: string,
   iosPolicy: IosAppAttestPolicy | null
 ): { sql: string; binds: unknown[] } {
+  const row = liveCredentialRowSql(credential, userId, iosPolicy);
+  return {
+    sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+      AND ${row.sql}`,
+    binds: [userId, ...row.binds]
+  };
+}
+
+/**
+ * The credential part of {@link liveCredentialSql} alone, whatever erasure
+ * is under way: what the erasure's own request is admitted under, since a
+ * retry joins the request already open.
+ */
+export function liveCredentialRowSql(
+  credential: {
+    table: 'auth_sessions' | 'desktop_access_tokens';
+    tokenHash: string;
+  },
+  userId: string,
+  iosPolicy: IosAppAttestPolicy | null
+): { sql: string; binds: unknown[] } {
   const ios =
     credential.table === 'desktop_access_tokens'
       ? iosAttestedSql(iosPolicy)
       : { sql: '', binds: [] };
   return {
-    sql: `NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
-      AND EXISTS (SELECT 1 FROM ${credential.table}
+    sql: `EXISTS (SELECT 1 FROM ${credential.table}
         WHERE token_hash = ? AND user_id = ? AND expires_at >= unixepoch()
         ${credential.table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''}
         ${ios.sql})`,
-    binds: [userId, credential.tokenHash, userId, ...ios.binds]
+    binds: [credential.tokenHash, userId, ...ios.binds]
   };
 }
 

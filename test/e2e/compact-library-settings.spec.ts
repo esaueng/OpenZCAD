@@ -119,13 +119,14 @@ async function backToLibrary(page: Page) {
 /** Every finite animation at rest: a sheet fading in reads as transparent. */
 function settled(page: Page) {
   return page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every(
-        (animation) =>
-          animation.playState !== 'running' ||
-          animation.effect?.getComputedTiming().iterations === Infinity
-      )
+    document.getAnimations().every(
+      (animation) =>
+        animation.playState !== 'running' ||
+        // Tied to a scroll, not the clock (a dialog's more-below cue): it
+        // stands where the reader scrolled and never finishes.
+        !(animation.timeline instanceof DocumentTimeline) ||
+        animation.effect?.getComputedTiming().iterations === Infinity
+    )
   );
 }
 
@@ -263,7 +264,9 @@ async function openProjectSheet(page: Page, name: string) {
     .getByRole('button', { name, exact: true })
     .tap();
   const sheet = page.locator('.compact-sheet');
-  await expect(sheet.getByRole('heading', { name: 'Project' })).toBeVisible();
+  await expect(
+    sheet.getByRole('heading', { name: 'Project & file' })
+  ).toBeVisible();
   return sheet;
 }
 
@@ -434,6 +437,32 @@ for (const size of SIZES) {
         })
       );
       expect(covered).toEqual([]);
+      // The slid card's edge is straight against Archive: its preview's own
+      // rounded corner left a notch of the card's ground beside the button.
+      const corner = await actions.evaluate((group) => {
+        const box = group.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left - 1.5, box.top + 1.5);
+        return Boolean(hit?.closest('.start-tile-thumb'));
+      });
+      expect(corner, "the preview fills the slid card's corner").toBe(true);
+      // Some of the card stays in view, and each label is whole: at 360 wide
+      // two full-width actions covered the card, edge and all.
+      const fit = await actions.evaluate((group) => ({
+        peek:
+          group.getBoundingClientRect().left -
+          group.parentElement!.getBoundingClientRect().left,
+        cut: [...group.querySelectorAll('button')]
+          .filter((button) => button.scrollWidth > button.clientWidth)
+          .map((button) => button.textContent)
+      }));
+      expect(fit.peek).toBeGreaterThanOrEqual(9);
+      expect(fit.cut).toEqual([]);
+      // Trash is white on the danger fill, not the accent's navy on red.
+      const trash = actions.getByRole('button', {
+        name: 'Move Alpha part to trash'
+      });
+      await expect(trash).toHaveCSS('color', 'rgb(255, 255, 255)');
+      await expect(trash).toHaveCSS('background-color', 'rgb(220, 38, 38)');
       await actions.getByRole('button', { name: 'Archive Alpha part' }).tap();
       await expect(tile(page, 'Alpha part')).toHaveCount(0);
 
@@ -442,8 +471,9 @@ for (const size of SIZES) {
       const sheet = page.getByRole('menu', { name: 'Actions for Beta part' });
       await settled(page);
       const box = await expectOnScreen(page, sheet);
-      expect(box.y + box.height).toBeGreaterThan(size.height - 4);
-      await expectTouchSized(page, '.start-tile-menu');
+      // A card 8px in from the foot, as the head's ⋯ sheet is.
+      expect(box.y + box.height).toBeGreaterThan(size.height - 12);
+      await expectTouchSized(page, '.compact-action-sheet');
       await sheet.getByRole('menuitem', { name: 'Archive' }).tap();
       await expect(tile(page, 'Beta part')).toHaveCount(0);
 
@@ -773,7 +803,7 @@ for (const size of SIZES) {
       .getByRole('button', { name: 'History', exact: true });
     await expect(historyTab).toHaveClass(/tour-target/);
     await guide.getByRole('button', { name: 'Next' }).tap();
-    await expect(guide).toContainText('More › File › Export');
+    await expect(guide).toContainText('More › Project & file › Export');
     await expect(
       page.locator('.compact-header').getByRole('button', {
         name: 'More',
@@ -872,6 +902,44 @@ test(`trash at ${PHONE.width}×${PHONE.height}: a swipe trashes with Undo, and n
   await openCompactLibrary(page);
   await newProject(page, 'Trash part');
   await backToLibrary(page);
+
+  // The preview is square only beside the revealed actions: once they are
+  // gone it has its own corners again, at once (read once, not polled).
+  const preview = tile(page, 'Trash part').locator('.start-tile-thumb');
+  const corners = () =>
+    preview.evaluate((thumb) => getComputedStyle(thumb).borderRadius);
+  const atRest = await corners();
+  expect(atRest).not.toBe('0px');
+  await swipeLeft(page, tile(page, 'Trash part'));
+  const revealed = tile(page, 'Trash part').getByRole('group', {
+    name: 'Row actions'
+  });
+  await expect(revealed).toBeVisible();
+  expect(await corners()).toBe('0px');
+  // Left open while its card narrows, a row still shows some of the card
+  // beside its actions, and slides exactly as far as they reach.
+  await page.setViewportSize({ width: 360, height: PHONE.height });
+  await expect
+    .poll(async () => {
+      await settled(page);
+      return revealed.evaluate((group) => {
+        const actionsLeft = group.getBoundingClientRect().left;
+        const card = group.parentElement!;
+        return {
+          peeks: actionsLeft - card.getBoundingClientRect().left >= 9,
+          gap: Math.round(
+            actionsLeft -
+              card.querySelector('.start-tile-thumb')!.getBoundingClientRect()
+                .right
+          )
+        };
+      });
+    })
+    .toEqual({ peeks: true, gap: 0 });
+  await page.setViewportSize(PHONE);
+  await page.getByRole('heading', { name: 'Example projects' }).tap();
+  await expect(revealed).toHaveCount(0);
+  expect(await corners()).toBe(atRest);
 
   // Swiped to Trash: the tile menu's toast and its Undo.
   await swipeLeft(page, tile(page, 'Trash part'));
@@ -1521,4 +1589,46 @@ test('a phone list keeps its checkbox for the keyboard, its focus on ⋯, and it
   });
   for (const [head, cell] of columns)
     expect(Math.abs(head! - cell!)).toBeLessThanOrEqual(2);
+});
+
+test('settings on an iPad in the Tablet layout: the sections beside the open one', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await stubApi(page);
+  await page.addInitScript(() =>
+    localStorage.setItem('openzcad.layout:v1', 'tablet')
+  );
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /settings/i })
+    .first()
+    .tap();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  const nav = settings.locator('.settings-nav');
+  const content = settings.locator('.settings-content');
+  const row = nav.getByRole('button', { name: 'Appearance', exact: true });
+  await row.tap();
+  await expect(row).toHaveAttribute('aria-current', 'page');
+  await expect(
+    content.getByRole('radiogroup', { name: 'Theme' })
+  ).toBeVisible();
+  await expect(
+    settings.getByRole('button', { name: 'Back to all settings' })
+  ).toHaveCount(0);
+  const [list, page_] = await Promise.all([
+    nav.boundingBox(),
+    content.boundingBox()
+  ]);
+  expect(page_!.x).toBeGreaterThanOrEqual(list!.x + list!.width);
+  expect(Math.abs(page_!.y - list!.y)).toBeLessThanOrEqual(24);
+  await expectTouchSized(page, '.settings-nav');
+  // A choice confirms itself: the head's echo moves nothing under the
+  // finger, and goes.
+  const theme = content.getByRole('radio', { name: 'Light', exact: true });
+  const before = await theme.boundingBox();
+  await theme.tap();
+  await expect(theme).toBeChecked();
+  expect((await theme.boundingBox())!.y).toBeCloseTo(before!.y, 0);
 });

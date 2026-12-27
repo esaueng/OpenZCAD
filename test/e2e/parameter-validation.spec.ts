@@ -123,9 +123,10 @@ for (const guarded of [true, false])
     await input.fill('55');
     await input.press('Enter');
     await expect(page.getByRole('alert')).toContainText('No change applied');
-    await expect(input).toHaveValue('58');
+    // What was typed stays, to be corrected; the row says why.
+    await expect(input).toHaveValue('55');
     await expect(page.getByRole('alert')).toContainText(
-      guarded ? '56.910504' : 'positive'
+      guarded ? '56.910504' : 'would have no size at this value.'
     );
     await page.getByRole('button', { name: 'View details' }).click();
     await expect(

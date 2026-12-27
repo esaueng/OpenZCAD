@@ -131,6 +131,17 @@ describe('touch targets', () => {
     expect(block).toMatch(/--rail-w:\s*52px/);
   });
 
+  it('drops the rail’s group lines where a short iPad page cannot hold them', () => {
+    // Stage Manager at 796 × 556: the rail ran off the bottom, and with it
+    // Panel layout. A phone's rail folds instead.
+    expect(
+      mediaBlock(
+        targetSize,
+        '(pointer: coarse) and (min-width: 521px) and (min-height: 541px) and (max-height: 640px)'
+      )
+    ).toMatch(/\.instrument-rail \.rail-divider \{\s*display:\s*none/);
+  });
+
   it('keeps 40 px targets only on a phone on its side, where 44 px rows overflow', () => {
     const css = targetSize;
     const coarse = css.indexOf('@media (pointer: coarse) {');
@@ -156,6 +167,33 @@ describe('touch targets', () => {
       '(pointer: coarse)'
     );
     expect(block).toMatch(/\.start-account-head\s*\{[^}]*min-height:\s*44px/);
+  });
+
+  it('gives every control in the Assemble panel a 44 px line', () => {
+    // An iPad in the default layout draws the desktop's panel: its links,
+    // fields, joint types and segments were 24 to 40 px tall.
+    const css = read(join(componentsDir, 'touch-targets.css'));
+    const query = '(pointer: coarse) and (min-height: 541px)';
+    const block = mediaBlock(
+      css.slice(css.lastIndexOf(`@media ${query} {`)),
+      query
+    );
+    // One list with the panel's rows, buttons and checks.
+    const panel =
+      /\.assembly-panel\s*:is\(([\s\S]*?)\n\s*\),([^{]*)\{([^}]*)\}/.exec(
+        block
+      );
+    expect(panel?.[3]).toMatch(/min-height:\s*44px/);
+    for (const control of [
+      '.assembly-link-button',
+      '.assembly-kind-option',
+      '.assembly-position-apply',
+      '.assembly-study-action',
+      '.oz-segment',
+      'select',
+      'summary'
+    ])
+      expect(panel?.[1]).toContain(control);
   });
 
   it('keeps the split instrument rail columns as wide as its buttons', () => {

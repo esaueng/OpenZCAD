@@ -112,6 +112,23 @@ export function smallTouchTargets(
         }
         return min;
       };
+      /** Whether a list that scrolls shows only part of the control. */
+      const cutByScroller = (control: Element, box: DOMRect) => {
+        for (
+          let node = control.parentElement;
+          node && node !== document.body;
+          node = node.parentElement
+        ) {
+          if (
+            node.scrollHeight <= node.clientHeight + 1 ||
+            !/auto|scroll/.test(getComputedStyle(node).overflowY)
+          )
+            continue;
+          const list = node.getBoundingClientRect();
+          return box.top < list.top || box.bottom > list.bottom;
+        }
+        return false;
+      };
       const small = [];
       for (const control of controls) {
         let box = control.getBoundingClientRect();
@@ -153,9 +170,9 @@ export function smallTouchTargets(
         const opacity = Math.max(drawn(control), ...labels.map(drawn));
         let cx = box.x + box.width / 2;
         let cy = box.y + box.height / 2;
-        // Clipped by a scrolling list it stands at the edge of: scroll it
-        // to the list's middle and look again.
-        if (!lands(control, cx, cy)) {
+        // Clipped by a scrolling list it stands at the edge of, whole or in
+        // part: scroll it to the list's middle and look again.
+        if (!lands(control, cx, cy) || cutByScroller(control, box)) {
           control.scrollIntoView({ block: 'center', inline: 'center' });
           box = control.getBoundingClientRect();
           cx = box.x + box.width / 2;

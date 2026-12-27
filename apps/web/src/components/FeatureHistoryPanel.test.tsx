@@ -879,3 +879,39 @@ it('lists every feature a mirror pattern repeats under Uses (#2397)', () => {
     screen.queryByRole('button', { name: `Inspect ${holes[1]!.name}` })
   ).toBeNull();
 });
+
+it('folds a long list of affected steps and shows the rest on request', async () => {
+  let document = addPrimitiveFeature(
+    createProjectDocument('Long', toUserId('user_test')),
+    {
+      name: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 20, depth: 8 }
+    }
+  );
+  const body = document.bodyOrder[0]!;
+  for (let edge = 1; edge <= 8; edge += 1)
+    document = filletEdges(document, {
+      name: `Round ${edge}`,
+      targetBodyId: body,
+      edgeHashes: [edge],
+      size: 1
+    }).document;
+  render(
+    <FeatureHistoryPanel
+      document={document}
+      selectedId={listFeaturesInOrder(document)[0]!.id}
+      failure={null}
+      onSelect={vi.fn()}
+      onDismissFailure={vi.fn()}
+    />
+  );
+  expect(screen.getByText('Affects 8 later features')).toBeVisible();
+  const inspect = () => screen.getAllByRole('button', { name: /^Inspect / });
+  expect(inspect()).toHaveLength(5);
+  await userEvent.setup().click(screen.getByRole('button', { name: '3 more' }));
+  expect(inspect()).toHaveLength(8);
+  expect(screen.queryByRole('button', { name: /more$/ })).toBeNull();
+  // The button went; its focus is on the first row it showed.
+  await vi.waitFor(() => expect(inspect()[5]).toHaveFocus());
+});

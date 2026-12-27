@@ -92,7 +92,7 @@ describe('SpaceMouseSettings', () => {
     });
     expect(
       screen.getByRole('spinbutton', { name: 'Rotation speed' })
-    ).toHaveValue(100);
+    ).toHaveValue('100');
   });
 
   it('shows which directions are reversed', () => {

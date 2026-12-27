@@ -16,8 +16,7 @@ describe('refusal harvester chunk that stalls', () => {
         document,
         currentDocument: () => document,
         warnings: [],
-        rebuild,
-        track: vi.fn()
+        rebuild
       })
     );
     let started = performance.now();

@@ -1488,7 +1488,7 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
     case 'not-a-countersink':
       return 'These circles no longer make a countersunk hole: a cone on the same axis, opening onto the hole.';
     case 'mark-missing':
-      return 'The centre or intersection mark this measured to has been deleted, or no longer marks a point.';
+      return 'The center or intersection mark this measured to has been deleted, or no longer marks a point.';
     case 'not-parallel':
       return 'The two edges are no longer parallel in this view, so there is no line midway between them.';
     case 'collinear':

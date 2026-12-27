@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  nothingToStepMessage,
   commandOutcomeMessage,
   discardedRefusalMessage,
   historyStepElsewhere,
@@ -190,6 +191,19 @@ describe('command outcome messages', () => {
   });
 });
 
+describe('a history step with nothing to step to', () => {
+  it('says so in as many words', () => {
+    expect(nothingToStepMessage('undo')).toBe('Nothing to undo.');
+    expect(nothingToStepMessage('redo')).toBe('Nothing to redo.');
+  });
+
+  it('does not deny the older steps the history dropped', () => {
+    expect(nothingToStepMessage('undo', true)).toBe(
+      'No older undo steps kept.'
+    );
+  });
+});
+
 describe('history step messages', () => {
   it('says what Undo and Redo did rather than naming the command', () => {
     // 13 November review I22: the toast read "Undo Add box" after Ctrl+Z.
@@ -199,6 +213,21 @@ describe('history step messages', () => {
     );
     expect(historyStepMessage('undo', null)).toBe('Undid the last change.');
     expect(historyStepMessage('redo', ' ')).toBe('Redid the last change.');
+    expect(historyStepMessage('undo', 'Set parameter wall_h')).toBe(
+      'Undid the wall_h change.'
+    );
+    expect(historyStepMessage('redo', 'Set parameter width')).toBe(
+      'Redid the width change.'
+    );
+    // By the name its row shows, where the caller knows it.
+    expect(
+      historyStepMessage('undo', 'Set parameter hole_r', (name) =>
+        name === 'hole_r' ? 'Hole radius' : name
+      )
+    ).toBe('Undid the Hole radius change.');
+    expect(historyStepMessage('undo', 'Show lengths in inches')).toBe(
+      'Undid the change to inches.'
+    );
   });
 
   it('says a failed edit was discarded and history left alone (#1597)', () => {

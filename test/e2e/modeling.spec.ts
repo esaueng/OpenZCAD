@@ -29,6 +29,7 @@ import {
   pickPlanarFace,
   blendEdgesInPlace,
   openMoveOptions,
+  pickMoveBody,
   barChoice,
   editExtrudeFromHistory,
   setBarValues,
@@ -558,7 +559,7 @@ test('refuses suppression that would stale an attached sketch and allows pausing
   await expect(
     page.locator('.feature-row', { hasText: /^Sketch/ })
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Finish Sketch' }).click();
+  await page.getByRole('button', { name: 'Finish sketch' }).click();
 
   const box = page.locator('.feature-row', { hasText: /^Box/ });
   await box.getByRole('button', { name: 'Suppress Box' }).click();
@@ -994,17 +995,16 @@ test(
     await expect(page.getByRole('contentinfo')).toContainText(
       'Closed sketch profile selected'
     );
-    // The chip remains reachable when an off-centre profile projects beneath
-    // the taller Extrude editor.
+    // The chip remains reachable above the Extrude's bar.
     await expect
       .poll(async () => {
         const chip = await page
           .getByTestId('direct-manipulation-value')
           .boundingBox();
-        const card = await page
-          .getByRole('region', { name: 'Extrude operation', exact: true })
+        const bar = await page
+          .getByRole('group', { name: 'Extrude command' })
           .boundingBox();
-        return chip && card ? chip.x + chip.width - card.x : Infinity;
+        return chip && bar ? chip.y + chip.height - bar.y : Infinity;
       })
       .toBeLessThan(0);
     await page.getByTestId('direct-manipulation-value').click();
@@ -1154,7 +1154,7 @@ test('infers and stores an additive extrude from exact overlap', async ({
   // used to outrank the next command's plane picker until the page reloaded.
   await page.keyboard.press('Escape');
   await expect(
-    page.getByRole('button', { name: 'Edit Sketch', exact: true })
+    page.getByRole('button', { name: 'Edit sketch', exact: true })
   ).toBeVisible();
   await page.keyboard.press('s');
   await expect(
@@ -1162,7 +1162,7 @@ test('infers and stores an additive extrude from exact overlap', async ({
   ).toBeVisible();
   await expect(page.getByLabel('Sketch plane offset')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Edit Sketch', exact: true })
+    page.getByRole('button', { name: 'Edit sketch', exact: true })
   ).toHaveCount(0);
   await page.keyboard.press('Escape');
 
@@ -1190,7 +1190,7 @@ test('infers and stores an additive extrude from exact overlap', async ({
   expect(consoleErrors).toEqual([]);
 });
 
-test('the Edit Sketch offer does not outlive the mode it was made in', async ({
+test('the Edit sketch offer does not outlive the mode it was made in', async ({
   page
 }) => {
   test.setTimeout(90_000);
@@ -1227,7 +1227,7 @@ test('the Edit Sketch offer does not outlive the mode it was made in', async ({
     { timeout: 20_000 }
   );
   await page.keyboard.press('Escape');
-  const offer = page.getByRole('button', { name: 'Edit Sketch', exact: true });
+  const offer = page.getByRole('button', { name: 'Edit sketch', exact: true });
   await expect(offer).toBeVisible();
 
   // It used to ride along through View, Tweak and Draw until a tool cleared
@@ -1240,7 +1240,7 @@ test('the Edit Sketch offer does not outlive the mode it was made in', async ({
 
 // F011: the offer rode along into the next project, so a new, empty project
 // offered to edit a sketch it does not have.
-test('the Edit Sketch offer does not outlive its project', async ({ page }) => {
+test('the Edit sketch offer does not outlive its project', async ({ page }) => {
   test.setTimeout(90_000);
   await stubApi(page);
   await page.setViewportSize({ width: 1280, height: 720 });
@@ -1271,7 +1271,7 @@ test('the Edit Sketch offer does not outlive its project', async ({ page }) => {
   await finishInPlaceCommand(page, 'Extrude');
   await expectBodyCount(page, 1);
   await page.keyboard.press('Escape');
-  const offer = page.getByRole('button', { name: 'Edit Sketch', exact: true });
+  const offer = page.getByRole('button', { name: 'Edit sketch', exact: true });
   await expect(offer).toBeVisible();
 
   await page.getByTitle('Back to projects').click();
@@ -1946,7 +1946,7 @@ for (const modifier of [
 
 /**
  * A radius typed into the Fillet card that the kernel refuses used to leave
- * the handle on the edge reading a plain "R 80 mm", as if the preview were
+ * the handle on the edge reading a plain "Radius 80 mm", as if the preview were
  * good, while the refusal went only to the lane. The handle turns to its
  * warning state and the card says why; a size that builds clears both.
  */
@@ -2425,7 +2425,7 @@ test('grounds an AI fillet request onto every selected edge', async ({
   await expect(page.getByRole('contentinfo')).toContainText('warnings0');
   await expect(promptField(page)).toHaveAttribute(
     'placeholder',
-    'Search commands or ask'
+    'Ask, or search commands'
   );
   await expect(page.getByRole('button', { name: 'Deselect all' })).toHaveCount(
     0
@@ -2500,6 +2500,7 @@ test('rejects a disconnected Union proposed by the assistant before commit', asy
   await createPrimitiveInPlace(page, 'box', { name: 'Upper' });
 
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+  await pickMoveBody(page, 'Upper 1');
   const separateMove = page.getByRole('form', { name: 'Move controls' });
   await openMoveOptions(separateMove);
   await separateMove.getByLabel('Name').fill('Separate upper');
@@ -3040,6 +3041,7 @@ test(
     // Move the cutter into the box instead of leaving it tangent to the box's
     // origin corner, which is a deliberately degenerate boolean setup.
     await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    await pickMoveBody(page, 'Cylinder 1');
     const moveOverlay = page.getByRole('form', { name: 'Move controls' });
     await openMoveOptions(moveOverlay);
     await moveOverlay.getByLabel('Move X in mm').fill('30');
@@ -3370,7 +3372,7 @@ test('mesh export keeps the keyboard, its scope and its verdict together', async
   };
   await openExport();
   const dialog = page.getByRole('dialog', { name: /Export mesh/ });
-  const scope = dialog.locator('.export-dialog-scope');
+  const scope = dialog.locator('p').first();
   await expect(scope).toContainText('Exports Box 1 ');
 
   await dialog.getByRole('button', { name: /Check watertightness/ }).click();
@@ -3433,6 +3435,7 @@ test(
     });
 
     await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    await pickMoveBody(page, 'Upper 1');
     const liftMove = page.getByRole('form', { name: 'Move controls' });
     await openMoveOptions(liftMove);
     await liftMove.getByLabel('Name').fill('Lift upper');
@@ -3491,7 +3494,9 @@ test(
     await page.keyboard.press('m');
     const overlay = page.getByRole('form', { name: 'Move controls' });
     await expect(overlay).toBeVisible();
-    await expect(page.getByText(/Drag an arrow to move/)).toBeVisible();
+    await expect(overlay.getByRole('status')).toContainText(
+      'drag the arrows or rings'
+    );
 
     // Exact values through the overlay commit one undoable Move feature.
     await openMoveOptions(overlay);
@@ -3520,7 +3525,7 @@ test(
 );
 
 /**
- * F15: opening Union over a Move card holding dX 60 left both cards open and
+ * F15: opening Union over a Move card holding X 60 left both cards open and
  * the move uncommitted. One command card holds the lane: an unapplied Move is
  * applied or discarded first (asked once, in-page — a native confirm is
  * answered Cancel unseen in embedded browsers), and a Move still at zero
@@ -3552,6 +3557,8 @@ test('opening a tool over an unapplied Move asks once and never stacks two cards
     await expect(ask).toBeVisible();
     await expect(ask).toContainText('before Union opens');
   };
+
+  await page.locator('.body-row-main', { hasText: 'Upper 1' }).first().click();
 
   // Cancel keeps the Move card, its value and nothing else.
   await openPendingMove();
@@ -3619,6 +3626,14 @@ test('opening a history editor preserves an unapplied Move until its choice is s
   const selectedRows = page.locator('.feature-row-main[aria-pressed="true"]');
   const openPendingEdit = async () => {
     await moveTool.click();
+    // Two halves and neither selected: Move asks which, and Objects names it.
+    await expect(
+      page.getByRole('group', { name: 'Move command' })
+    ).toContainText('Pick a body to move');
+    await page
+      .locator('.body-row:not(.consumed) .body-row-main')
+      .last()
+      .click();
     await openMoveOptions(move);
     await move.getByLabel('Move X in mm').fill('3');
     await expect(moveTool).toHaveAttribute('aria-pressed', 'true');
@@ -3717,6 +3732,7 @@ test('opening a primitive history editor settles an unapplied Move before changi
   const selectedRows = page.locator('.feature-row-main[aria-pressed="true"]');
   const openPendingEdit = async () => {
     await moveTool.click();
+    await pickMoveBody(page, 'Other box 1');
     await openMoveOptions(move);
     await move.getByLabel('Move X in mm').fill('4');
     const target = await move
@@ -3798,6 +3814,7 @@ test('opening Measure over an unapplied Move settles the card from the ruler and
   const moveRows = page.locator('.feature-row', { hasText: /^Move/ });
   const openMove = async () => {
     await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    await pickMoveBody(page, 'Box 2');
     await openMoveOptions(move);
     await move.getByLabel('Move X in mm').fill('7');
   };
@@ -3856,6 +3873,7 @@ test('Remus resolves the former face-plane tangent-union refusal', async ({
   await createPrimitiveInPlace(page, 'box');
   await createPrimitiveInPlace(page, 'cylinder');
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+  await pickMoveBody(page, 'Cylinder 1');
   const shift = page.getByRole('form', { name: 'Move controls' });
   await openMoveOptions(shift);
   await shift.getByLabel('Move X in mm').fill('15');
@@ -3889,6 +3907,7 @@ test('Remus resolves the former small-radius tangent-union fallback', async ({
 
   // Moving along X keeps the axis in the y = 0 face plane.
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+  await pickMoveBody(page, 'Cylinder 1');
   const shiftX = page.getByRole('form', { name: 'Move controls' });
   await openMoveOptions(shiftX);
   await shiftX.getByLabel('Move X in mm').fill('15');
@@ -3975,14 +3994,22 @@ test('the panel refuses a zero extrude and keeps a boolean name honest', async (
     page,
     page.locator('.feature-row-main', { hasText: 'Extrude' }).first()
   );
-  await setBarValues(page, edit, { Distance: '0' });
-  await expect(edit).toContainText('Distance cannot be zero');
+  // Refused as it is typed: Enter keeps the entry open with the reason, and
+  // the bar gives the same one.
+  await edit.locator('details.in-place-command-options summary').click();
+  await edit.getByRole('button', { name: 'Distance', exact: true }).click();
+  await extrudeKeypad.getByRole('textbox').fill('0');
+  await extrudeKeypad.getByRole('textbox').press('Enter');
+  await expect(extrudeKeypad).toContainText('Enter a distance other than 0');
+  await expect(edit).toContainText('Enter a distance other than 0');
   await expect(edit.getByRole('button', { name: 'Done' })).toBeDisabled();
+  await extrudeKeypad.getByRole('textbox').press('Escape');
+  await expect(extrudeKeypad).toHaveCount(0);
 
   // Negative is documented as valid — extrude below the plane — so the guard
   // must not swallow it.
   await setBarValues(page, edit, { Distance: '-8' });
-  await expect(edit).not.toContainText('Distance cannot be zero');
+  await expect(edit).not.toContainText('Enter a distance other than 0');
   await expect(edit.getByRole('button', { name: 'Done' })).toBeEnabled();
 });
 
@@ -4014,7 +4041,7 @@ test('each sketch plane label names the plane it actually opens', async ({
     // Finish rather than Escape: leaving an empty sketch by Escape parks the
     // workspace in a state where the plane prompt will not re-open.
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(
       page.getByRole('toolbar', { name: 'Sketch tools' })
@@ -4087,10 +4114,15 @@ test('Move is one UI: the gizmo names the feature and picks the body', async ({
   await page.keyboard.press('Escape');
 
   await page.getByRole('button', { name: /^Move \(M\)/ }).click();
-  const move = page.getByRole('form', { name: 'Move controls' });
-  await expect(move).toBeVisible();
+  // It asks which body rather than taking the last one made; Options name
+  // them, for a pick without the pointer.
+  const waiting = page.getByRole('group', { name: 'Move command' });
+  await expect(waiting).toContainText('Pick a body to move');
   // The feature inspector must not offer a second, differently-labelled Move.
   await expect(inspector).toHaveCount(0);
+  await pickMoveBody(page, 'Lower 1');
+  await expect(waiting).toHaveCount(0);
+  const move = page.getByRole('form', { name: 'Move controls' });
 
   // Both things the retired form carried now live here: a Name and a body
   // picker. Choosing a body from the picker is what the form existed for.
@@ -4143,11 +4175,16 @@ test('types an exact rectangle while drawing it', async ({ page }) => {
   // Width, Tab, height, Enter. Tab swaps sides rather than converting, because
   // a rectangle's two sides are independent.
   await page.keyboard.type('40');
-  await expect(page.locator('.sketch-dim-label')).toContainText('Width: 40');
+  await expect(page.locator('.sketch-dim-label')).toContainText('Width 40 mm');
   await page.keyboard.press('Tab');
   await page.keyboard.type('20');
-  await expect(page.locator('.sketch-dim-label')).toContainText('Height: 20');
-  await expect(page.locator('.sketch-dim-label')).toContainText('Width: 40');
+  // Each side keeps its place and its unit; the keys go to the marked one.
+  await expect(page.locator('.sketch-dim-label')).toHaveText(
+    'Width 40 mm × Height 20 mm'
+  );
+  await expect(page.locator('.sketch-dim-label .is-active')).toHaveText(
+    'Height 20 mm'
+  );
   await page.keyboard.press('Enter');
 
   // Extruding is the honest check that the typed numbers reached the geometry:
@@ -4819,7 +4856,7 @@ test('an open sketch chain does not light the profile tools', async ({
   await expect(
     page.locator('.feature-row-main', { hasText: 'Sketch' })
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Finish Sketch' }).click();
+  await page.getByRole('button', { name: 'Finish sketch' }).click();
 
   // One line is a sketch, but not a profile: the tiles say what is missing
   // instead of opening a form that refuses.

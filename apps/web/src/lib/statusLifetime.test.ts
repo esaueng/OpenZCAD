@@ -172,4 +172,13 @@ describe('withdrawStatus', () => {
     const retired = { ...shown, at: 0 };
     expect(withdrawStatus(retired, retired.text)).toBe(retired);
   });
+
+  it('gives a refusal the warning tone whatever its words', () => {
+    expect(statusEntryTone({ text: 'Start the line on a view.' })).toBe(
+      'ready'
+    );
+    expect(
+      statusEntryTone({ text: 'Start the line on a view.', refusal: true })
+    ).toBe('warning');
+  });
 });

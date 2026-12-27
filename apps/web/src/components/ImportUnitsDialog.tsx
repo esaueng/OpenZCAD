@@ -49,7 +49,7 @@ export function ImportUnitsDialog({
           is its submit. */}
       <form
         ref={dialogRef}
-        className="export-dialog import-units-dialog"
+        className="import-units-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="import-units-title"
@@ -73,7 +73,7 @@ export function ImportUnitsDialog({
           <Ruler size={16} aria-hidden="true" />
           Units for {fileName}
         </h2>
-        <p id="import-units-scope" className="export-dialog-scope">
+        <p id="import-units-scope">
           This file doesn&apos;t say its unit. Choose one.
         </p>
         <fieldset className="export-dialog-group">
@@ -108,7 +108,7 @@ export function ImportUnitsDialog({
           />
           Always read unitless files this way (change it in Settings)
         </label>
-        <div className="export-dialog-actions">
+        <div className="oz-dialog-footer">
           <button
             type="button"
             className="secondary"

@@ -134,6 +134,28 @@ export function useMigrationLockedProjects(): ReadonlySet<string> {
 }
 
 /**
+ * What a freshness pull of the open project was started under, asked again
+ * before anything it fetched is used. False from the start while sync is
+ * halted or the project is locked for a move to encrypted storage, and once
+ * either happens, or the project turns out to be stored in another format:
+ * the document that answers then is the encrypted copy that replaced the
+ * one this workspace has open, and this pull does not swap it in. Reopening
+ * the project loads it, as does a later pull started under the new format.
+ */
+export function freshnessPullAuthorization(options: {
+  readonly projectId: string;
+  isHalted(): boolean;
+  isEncrypted(projectId: string): boolean;
+}): () => boolean {
+  const { projectId } = options;
+  const encrypted = options.isEncrypted(projectId);
+  return () =>
+    !options.isHalted() &&
+    !lockedView.has(projectId) &&
+    options.isEncrypted(projectId) === encrypted;
+}
+
+/**
  * Saves this page's pending edits to a project before it is encrypted;
  * the open workspace registers it.
  */

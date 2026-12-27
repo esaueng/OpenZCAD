@@ -187,8 +187,8 @@ test(
       .selectOption('horizontal');
     await choose(
       panel,
-      'Rectangle 1 · Centre',
-      'Rectangle (parametric) · Centre'
+      'Rectangle 1 · Center',
+      'Rectangle (parametric) · Center'
     );
     const horizontal = page.getByRole('button', {
       name: 'Reference horizontal distance, (H 30 mm)',
@@ -210,7 +210,7 @@ test(
     await expect(angle).toBeVisible();
     await expect(panel.getByRole('listitem')).toHaveCount(2);
     await expect(panel.getByRole('listitem').first()).toContainText(
-      'Rectangle 1 · Centre ↔ Rectangle (parametric) · Centre'
+      'Rectangle 1 · Center ↔ Rectangle (parametric) · Center'
     );
 
     const stored = findSketch(await exportDocument(page), f.sketch.sketchId)!;
@@ -275,7 +275,7 @@ test(
       .click();
     await page.mouse.move(centre!.x + 25, centre!.y + 25, { steps: 4 });
     await page.mouse.move(centre!.x, centre!.y, { steps: 4 });
-    await expect(marker).toHaveAttribute('data-label', 'Rectangle 1 · Centre');
+    await expect(marker).toHaveAttribute('data-label', 'Rectangle 1 · Center');
     await page.keyboard.press('Escape');
 
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
@@ -285,7 +285,7 @@ test(
     await expect(angle).toBeVisible();
 
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
     await page.reload();

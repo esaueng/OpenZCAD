@@ -63,7 +63,7 @@ const NOTHING: CommandSelection = {
 const TOOL_COUNT = Object.keys(TOOL_META).length;
 
 /** With one body and no sketch, nothing picked: what the rail suggests. */
-const IDLE_SUGGESTIONS: ToolId[] = ['chamfer', 'shell'];
+const IDLE_SUGGESTIONS: ToolId[] = ['chamfer', 'shell', 'mirror'];
 
 /** The rail with the drawer's state and the pins held the way App holds them. */
 function Harness({
@@ -219,6 +219,27 @@ describe('CommandCard', () => {
     expect(revolve).toHaveTextContent('Revolve');
     // Its key reads on the row, not only in the tooltip.
     expect(revolve.querySelector('kbd')).toHaveTextContent('R');
+  });
+
+  it('keeps the suggestions where they are under the hand', () => {
+    const props = { selection: NOTHING, onLaunchTool: vi.fn() };
+    const { container, rerender } = render(
+      <Harness {...props} recentTools={[]} />
+    );
+    const before = suggestedRail(container);
+    expect(before).toEqual(IDLE_SUGGESTIONS);
+    const ranked: ToolId[] = ['gear', 'shell'];
+    // Shell runs: the one pressed is lit where it was, and nothing joins it.
+    rerender(<Harness {...props} recentTools={ranked} activeTool="shell" />);
+    expect(suggestedRail(container)).toEqual(before);
+    // Done, with the pointer still on the rail: still nothing moves.
+    const rail = screen.getByRole('toolbar', { name: 'Feature tools' });
+    fireEvent.pointerEnter(rail);
+    rerender(<Harness {...props} recentTools={ranked} activeTool={null} />);
+    expect(suggestedRail(container)).toEqual(before);
+    // It leaves: the newly used tool joins, the others keep their places.
+    fireEvent.pointerLeave(rail);
+    expect(suggestedRail(container)).toEqual(['chamfer', 'shell', 'gear']);
   });
 
   it('pins the original verbs by default, Sketch lit, with suggestions under them', () => {

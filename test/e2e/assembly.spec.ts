@@ -8,18 +8,24 @@ import {
 } from '@openzcad/document-core';
 import {
   DEFAULT_APP_SETTINGS,
+  axisAngleQuaternion,
   toUserId,
+  transformPoint,
   type AssemblyFrame,
+  type AssemblyPlacement,
   type BodyId,
-  type ProjectDocument
+  type ProjectDocument,
+  type Vector3
 } from '@openzcad/shared';
 import { APP_SETTINGS_STORAGE_KEY } from '../../apps/web/src/lib/appSettings';
 import {
+  clickWorldPoint,
   createProject,
   expect,
   expectBodyCount,
   stubApi,
-  test
+  test,
+  waitForStillViewport
 } from './openzcad-fixtures';
 
 /**
@@ -312,7 +318,9 @@ for (const width of [1440, 390]) {
         .getByRole('button', { name: 'Reset sample' })
         .click();
       await expect(
-        page.getByText('Reset Scissors. It opens as the original.')
+        page
+          .locator('.toast')
+          .getByText('Reset Scissors. It opens as the original.')
       ).toBeVisible();
       await sample.click();
       await ready('30');
@@ -579,7 +587,31 @@ test(
       await expect(activate('Blade A 2')).toBeFocused();
       await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '3');
 
+      // The active part's row offers nothing to activate: over "Not joined"
+      // the word read "Not Active". Another part's row still does.
       const xField = placement.getByRole('spinbutton', { name: 'X' });
+      await xField.focus();
+      const offered = async (part: string) => {
+        const row = activate(part).locator('..');
+        await row.hover({ position: { x: 20, y: 10 } });
+        // Once its fade is over: at the start of it either answer reads 0.
+        return row.evaluate(async (element) => {
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          );
+          await Promise.all(
+            element
+              .getAnimations({ subtree: true })
+              .map((each) => each.finished)
+          );
+          return getComputedStyle(
+            element.querySelector('.assembly-row-text-action')!
+          ).opacity;
+        });
+      };
+      expect(await offered('Blade A 2')).toBe('0');
+      expect(await offered('Blade A')).toBe('1');
+
       await xField.fill('45');
       const before = await canvas.screenshot();
       await xField.press('Enter');
@@ -696,9 +728,9 @@ test(
     const joints = panel(page).getByRole('region', { name: 'Joints' });
     const canvas = page.locator('canvas').first();
     const before = await canvas.screenshot();
-    await joints.getByRole('button', { name: 'Set up motion' }).click();
+    await joints.getByRole('button', { name: 'Make it move' }).click();
 
-    const setup = panel(page).getByRole('region', { name: 'Set up motion' });
+    const setup = panel(page).getByRole('region', { name: 'Make it move' });
     await expect(
       setup.getByRole('combobox', { name: 'Part that stays put' })
     ).toHaveValue('comp_a');
@@ -745,6 +777,7 @@ test(
   { tag: '@ci-smoke' },
   async ({ page }) => {
     test.setTimeout(120_000);
+    const moving = 'Upper blade and thumb loop';
     let loose = createProjectDocument(
       'Inch motion setup',
       toUserId('user_e2e'),
@@ -763,14 +796,14 @@ test(
       addAssemblyComponents(loose, {
         components: [
           { componentId: 'comp_a', name: 'Base', bodyId: a, grounded: true },
-          { componentId: 'comp_b', name: 'Slider', bodyId: b, grounded: false }
+          { componentId: 'comp_b', name: moving, bodyId: b, grounded: false }
         ]
       })
     );
     await assemble(page);
     const joints = panel(page).getByRole('region', { name: 'Joints' });
-    await joints.getByRole('button', { name: 'Set up motion' }).click();
-    const setup = panel(page).getByRole('region', { name: 'Set up motion' });
+    await joints.getByRole('button', { name: 'Make it move' }).click();
+    const setup = panel(page).getByRole('region', { name: 'Make it move' });
     // Sized in inches: the 1 in tall base, or 2 in before its size is
     // read — never 5 or 50, the millimetre defaults read as inches.
     const slideTo = Number(
@@ -782,38 +815,31 @@ test(
     await setup.getByRole('button', { name: 'Create and play' }).click();
     await expect(setup).toHaveCount(0);
     await joints
-      .getByRole('button', { name: 'Pause Slider slide', exact: true })
+      .getByRole('button', { name: `Pause ${moving} slide`, exact: true })
       .click();
+    // The joint is named after the part: in the part's own row it gives way,
+    // where it left the part as "Upper bla…".
+    const named = panel(page)
+      .getByRole('region', { name: 'Parts' })
+      .locator('.assembly-row-name', { hasText: moving });
+    expect(
+      await named.evaluate((name) => name.scrollWidth <= name.clientWidth)
+    ).toBe(true);
     await expect(joints).toContainText(/\d\.\d\d in/);
     await expect(joints).not.toContainText(' mm');
 
-    const motion = panel(page).getByRole('button', {
-      name: 'Make it move',
-      exact: true
-    });
-    await expect(motion).toHaveAttribute('aria-disabled', 'true');
-    // It stays focusable so the reason can be read and heard: pressing it
-    // says why instead of opening a card that starts in an error.
-    await motion.focus();
-    await page.keyboard.press('Enter');
+    // Every part is fixed or already moves on a joint: there is nothing to
+    // set up, so nothing offers to.
     await expect(
-      panel(page).getByRole('region', { name: 'Set up motion' })
+      panel(page).getByRole('button', { name: 'Make it move', exact: true })
     ).toHaveCount(0);
-    await expect(
-      page
-        .getByText('Every part is fixed or already moves on a joint', {
-          exact: false
-        })
-        .first()
-    ).toBeVisible();
   }
 );
 
 // #2374: with both ends of a joint fixed, the header's "1 can’t move"
-// warning squeezed "Make it move" to three lines and pushed the Joint button
-// about 28 px past the 304px sidebar's right edge, its label cut and part of
-// it unclickable. The header's actions now wrap below the title and warning
-// instead, whole, at every width that draws the sidebar.
+// warning pushed the Joint button about 28 px past the 304px sidebar's right
+// edge, its label cut and part of it unclickable. The header is one row at
+// every width that draws the sidebar: the title, the warning, Joint whole.
 for (const [width, height] of [
   [1440, 900],
   [1280, 800],
@@ -843,24 +869,23 @@ for (const [width, height] of [
       ).toBeVisible({ timeout: 30_000 });
       const header = sidebar.locator('.assembly-panel-header');
       const joint = header.getByRole('button', { name: 'Joint', exact: true });
-      const motion = header.getByRole('button', {
-        name: 'Make it move',
-        exact: true
-      });
       await expect(joint).toBeEnabled();
       const outer = (await sidebar.boundingBox())!;
-      for (const button of [joint, motion]) {
-        const box = (await button.boundingBox())!;
-        expect(box.x).toBeGreaterThanOrEqual(outer.x);
-        expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
-        expect(box.y).toBeGreaterThanOrEqual(outer.y);
-        expect(box.y + box.height).toBeLessThanOrEqual(outer.y + outer.height);
-        // Each label stays on one line rather than being squeezed.
-        expect(box.height).toBeLessThan(32);
-      }
+      const box = (await joint.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(outer.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
+      expect(box.y).toBeGreaterThanOrEqual(outer.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(outer.y + outer.height);
+      // Its label stays on one line, beside the title rather than under it.
+      expect(box.height).toBeLessThan(32);
+      const title = (await header
+        .getByRole('heading', { name: 'Assembly' })
+        .boundingBox())!;
+      expect(
+        Math.abs(box.y + box.height / 2 - (title.y + title.height / 2))
+      ).toBeLessThan(2);
       // The whole Joint button takes the pointer: its far edge is the
       // button, not the stage beneath a clipped sidebar.
-      const box = (await joint.boundingBox())!;
       const hit = await page.evaluate(
         ([x, y]) =>
           document.elementFromPoint(x!, y!)?.closest('button')?.textContent,
@@ -870,3 +895,236 @@ for (const [width, height] of [
     }
   );
 }
+
+// View and Tweak drew every part where it was modelled, so an assembly
+// jumped apart on the way to them and back on the way to Assemble.
+test('View and Tweak show the pose Assemble shows', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const document = blades('Saved pose', true);
+  const assembly = document.assembly!;
+  await openDocument(page, {
+    ...document,
+    assembly: {
+      ...assembly,
+      joints: assembly.joints.map((joint) => ({ ...joint, values: [30] }))
+    }
+  });
+  const parts = async () => {
+    await waitForStillViewport(page);
+    return page.locator('.viewer-host canvas').evaluate(
+      (element) =>
+        new Promise<number[]>((resolve) => {
+          element.dispatchEvent(
+            new CustomEvent('openzcad:e2e-bodies-in-view', {
+              detail: {
+                resolve: ({
+                  screen
+                }: {
+                  screen: Record<'left' | 'top' | 'right' | 'bottom', number>;
+                }) =>
+                  resolve([
+                    screen.left,
+                    screen.top,
+                    screen.right,
+                    screen.bottom
+                  ])
+              }
+            })
+          );
+        })
+    );
+  };
+  const furthest = (a: number[], b: number[]) =>
+    Math.max(...a.map((value, index) => Math.abs(value - b[index]!)));
+  const mode = (name: string) =>
+    page.getByRole('button', { name, exact: true }).click();
+
+  const modelled = await parts();
+  await assemble(page);
+  await expect(panel(page)).toContainText('30.0°');
+  const assembled = await parts();
+  expect(furthest(assembled, modelled)).toBeGreaterThan(20);
+  for (const name of ['View', 'Tweak']) {
+    await mode(name);
+    expect(furthest(await parts(), assembled), name).toBeLessThan(1);
+  }
+  // Build edits each part where it is modelled.
+  await mode('Build');
+  expect(furthest(await parts(), modelled)).toBeLessThan(1);
+});
+
+/**
+ * A block, and one arm used twice, each turned and moved well away from where
+ * it was modelled. The poses tilt the arm's top face, so a point and a normal
+ * read in the wrong space cannot pass for the right ones.
+ */
+const ARM_POSES: Record<'arm' | 'copy', AssemblyPlacement> = {
+  arm: {
+    translation: { x: 45, y: 25, z: 30 },
+    rotation: axisAngleQuaternion({ x: 1, y: 0, z: 0 }, (35 * Math.PI) / 180)
+  },
+  copy: {
+    translation: { x: -45, y: -30, z: 40 },
+    rotation: axisAngleQuaternion({ x: 0, y: 1, z: 0 }, (30 * Math.PI) / 180)
+  }
+};
+
+function posedArms(name: string, armDepth = 8): ProjectDocument {
+  let document = createProjectDocument(name, toUserId('user_e2e'));
+  for (const [bodyName, dimensions] of [
+    ['Block', { width: 30, height: 30, depth: 10 }],
+    ['Arm', { width: 40, height: 24, depth: armDepth }]
+  ] as const)
+    document = addPrimitiveFeature(document, {
+      name: bodyName,
+      bodyName,
+      primitiveKind: 'box',
+      dimensions
+    });
+  const [block, arm] = document.bodyOrder as [BodyId, BodyId];
+  return addAssemblyComponents(document, {
+    components: [
+      { componentId: 'block', name: 'Block', bodyId: block, grounded: true },
+      ...(['arm', 'copy'] as const).map((componentId) => ({
+        componentId,
+        name: componentId === 'arm' ? 'Arm 1' : 'Arm 2',
+        bodyId: arm,
+        grounded: true,
+        placement: ARM_POSES[componentId]
+      }))
+    ]
+  });
+}
+
+// Picks and Normal to face read View's posed parts; Build edits them as
+// modelled. A point taken off the posed part stood the arrow, a new hole and
+// a PMI leader off it, and Space looked at where the part was modelled.
+test.describe('a face picked where the assembly stands', () => {
+  // Off the middle of the arm's top face, as the arm was modelled.
+  const PICKED = { x: 29, y: 6, z: 8 };
+  const viewerData = (page: Page) =>
+    page
+      .locator('.viewer-host canvas')
+      .evaluate((element) => ({ ...(element as HTMLElement).dataset }));
+  const onScreen = (page: Page, points: readonly Vector3[]) =>
+    page.locator('.viewer-host canvas').evaluate(
+      (element, at) =>
+        new Promise<{ x: number; y: number }[]>((resolve) => {
+          element.dispatchEvent(
+            new CustomEvent('openzcad:e2e-project-points', {
+              detail: {
+                points: at,
+                resolve: (state: { points: { x: number; y: number }[] }) =>
+                  resolve(state.points)
+              }
+            })
+          );
+        }),
+      points.map(({ x, y, z }) => [x, y, z])
+    );
+
+  for (const part of ['arm', 'copy'] as const) {
+    test(`is looked at there, and armed on the ${part === 'arm' ? 'part' : "part's second copy"} as modelled in Build`, async ({
+      page
+    }) => {
+      const { rotation: q, translation: t } = ARM_POSES[part];
+      const placed = (point: Vector3) => transformPoint({ q, t }, point);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await openDocument(page, posedArms('Posed pick'));
+      await page.getByRole('button', { name: 'View', exact: true }).click();
+      await page.keyboard.press('f');
+      await waitForStillViewport(page);
+      const at = placed(PICKED);
+      await clickWorldPoint(page, [at.x, at.y, at.z]);
+      // The occurrence under the pointer is the one that lights up.
+      const shown = expect.poll(
+        async () => (await viewerData(page)).e2eSelectedBodies ?? ''
+      );
+      if (part === 'arm') await shown.toMatch(/^body_/);
+      else await shown.toMatch(/^assembly-instance:copy:/);
+
+      await page.keyboard.press('Space');
+      await waitForStillViewport(page);
+      // Head-on: the face's own normal runs straight at the eye.
+      const [middle, above] = await onScreen(page, [
+        placed({ x: 20, y: 12, z: 8 }),
+        placed({ x: 20, y: 12, z: 18 })
+      ]);
+      expect(
+        Math.hypot(above!.x - middle!.x, above!.y - middle!.y)
+      ).toBeLessThan(3);
+
+      await page.getByRole('button', { name: 'Build', exact: true }).click();
+      await expect
+        .poll(async () => {
+          const data = await viewerData(page);
+          return ['X', 'Y', 'Z'].map(
+            (axis) =>
+              Math.round(Number(data[`e2eChipAnchorWorld${axis}`]) * 100) / 100
+          );
+        })
+        .toEqual([PICKED.x, PICKED.y, PICKED.z]);
+    });
+  }
+
+  // Everything after the first click lit the arm's first occurrence: a second
+  // face, another part added, even a menu that selects nothing.
+  test('stays lit on the copy picked as more is picked, and no longer', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    // Deep enough for its side to be clicked clear of the edges.
+    const document = posedArms('Picked copy', 20);
+    const [block, arm] = document.bodyOrder;
+    await openDocument(page, document);
+    await page.getByRole('button', { name: 'View', exact: true }).click();
+    await page.keyboard.press('f');
+    await waitForStillViewport(page);
+    const { rotation: q, translation: t } = ARM_POSES.copy;
+    const onCopy = (point: Vector3) => transformPoint({ q, t }, point);
+    const press = async (
+      { x, y, z }: Vector3,
+      options: Parameters<Page['mouse']['click']>[2] = {}
+    ) => {
+      const [at] = await onScreen(page, [{ x, y, z }]);
+      await page.mouse.move(at!.x, at!.y);
+      await page.mouse.click(at!.x, at!.y, options);
+    };
+    const lit = async () => {
+      const data = await viewerData(page);
+      return [data.e2eSelectedBodies, data.e2eFocusBody];
+    };
+    const copy = expect.stringMatching(/^assembly-instance:copy:/);
+
+    await press(onCopy({ x: 29, y: 6, z: 20 }));
+    await expect.poll(lit).toEqual([copy, undefined]);
+
+    // The viewport's menu, opened over another part.
+    const onBlock = { x: 24, y: 6, z: 10 };
+    await press(onBlock, { button: 'right' });
+    await expect(page.getByRole('menu')).toBeVisible();
+    await page.waitForTimeout(200);
+    expect(await lit()).toEqual([copy, undefined]);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu')).toHaveCount(0);
+
+    // Shift: a second face of the copy, then another part beside it.
+    await page.keyboard.down('Shift');
+    await press(onCopy({ x: 29, y: 0, z: 10 }));
+    await expect.poll(lit).toEqual([copy, copy]);
+    await press(onBlock);
+    await page.keyboard.up('Shift');
+    await expect
+      .poll(async () => (await lit())[0]?.split(',').sort())
+      .toEqual([copy, block]);
+
+    // Let go, and chosen by name: the part itself, not the copy clicked before.
+    await page.keyboard.press('Escape');
+    await expect.poll(lit).toEqual([undefined, undefined]);
+    await page
+      .getByRole('complementary', { name: 'Parts' })
+      .getByRole('button', { name: 'Arm', exact: true })
+      .click();
+    await expect.poll(lit).toEqual([arm, undefined]);
+  });
+});

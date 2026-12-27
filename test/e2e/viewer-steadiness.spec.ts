@@ -771,13 +771,31 @@ function expectSameCamera(actual: CameraState, expected: CameraState) {
   }
 }
 
+/** The drawn bodies' box on the screen. */
+const modelOnScreen = (page: Page) =>
+  page.locator('.viewer-host canvas').evaluate(
+    (element) =>
+      new Promise<{ top: number; bottom: number } | null>((resolve) => {
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-bodies-in-view', {
+            detail: {
+              resolve: (state: {
+                screen: { top: number; bottom: number } | null;
+              }) => resolve(state.screen)
+            }
+          })
+        );
+      })
+  );
+
 // Opening or closing a panel, a menu or a workbench, or changing mode, used
 // to Fit the model again into whatever stage the panels left clear: the
 // model jumped sideways each time Parts or Parameters opened, and back when
 // they closed. The view is the user's: only Fit and other explicit framing
 // move it. A phone's sheet covers the model's half of the stage, so there
 // the model slides above it once, as it first comes up; from then on the
-// view stays, the sheet closing included.
+// view stays, the sheet closing included, until View's parts list comes up
+// over it.
 for (const viewport of [
   { name: 'desktop', width: 1440, height: 900 },
   { name: 'phone', width: 390, height: 844 }
@@ -806,19 +824,7 @@ for (const viewport of [
       if (viewport.name === 'phone') {
         start = await restingCamera(page);
         // The one move a phone makes: the model above the sheet, not under.
-        const model = await page.locator('.viewer-host canvas').evaluate(
-          (element) =>
-            new Promise<{ bottom: number } | null>((resolve) => {
-              element.dispatchEvent(
-                new CustomEvent('openzcad:e2e-bodies-in-view', {
-                  detail: {
-                    resolve: (state: { screen: { bottom: number } | null }) =>
-                      resolve(state.screen)
-                  }
-                })
-              );
-            })
-        );
+        const model = await modelOnScreen(page);
         const sheet = await page.locator('.tweak-flyouts').boundingBox();
         expect(model, 'the model is drawn').not.toBeNull();
         expect(sheet, 'the sheet is up').not.toBeNull();
@@ -839,9 +845,83 @@ for (const viewport of [
       }
 
       await page.getByRole('button', { name: 'View', exact: true }).click();
-      expectSameCamera(await restingCamera(page), start);
+      if (viewport.name === 'phone') {
+        // Left open, the parts list heads View's stage, right where the model
+        // stood above Tweak's sheet: the model comes out from under it.
+        start = await restingCamera(page);
+        const model = await modelOnScreen(page);
+        const list = await page.locator('.view-mode-rail').boundingBox();
+        expect(model, 'the model is drawn').not.toBeNull();
+        expect(list, 'the parts list is up').not.toBeNull();
+        expect(model!.top).toBeGreaterThanOrEqual(list!.y + list!.height - 1);
+      } else {
+        expectSameCamera(await restingCamera(page), start);
+      }
       await page.getByRole('button', { name: 'Build', exact: true }).click();
       expectSameCamera(await restingCamera(page), start);
     }
   );
 }
+
+// View's and Tweak's panels were centred on their rail, so they stood at a
+// different height for every model, and a refused value's extra line moved
+// every row under the pointer. Enter let go of the field it committed.
+test('View’s and Tweak’s panels hold their place while a value is edited', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await stubAnonymousApi(page);
+  await page.goto('/');
+  await page
+    .getByRole('button', { name: /Open demo: Mounting Bracket/ })
+    .click();
+  const mode = (name: string) =>
+    page.getByRole('button', { name, exact: true }).click();
+  const top = async (panel: Locator) => {
+    await expect(panel).toBeVisible({ timeout: 90_000 });
+    return Math.round((await panel.boundingBox())!.y);
+  };
+  const parts = page.getByRole('complementary', { name: 'Parts' });
+  await expect(
+    page.getByRole('button', { name: 'Tweak', exact: true })
+  ).toBeVisible({ timeout: 90_000 });
+  await expectBodyCount(page, 1);
+  await mode('View');
+  const place = await top(parts);
+  await mode('Tweak');
+  expect(await top(parts)).toBe(place);
+  // Both fit the window, the list whole: only the table gives up height.
+  const rows = parts.locator('.view-mode-rail-list');
+  expect(
+    await rows.evaluate((list) => list.scrollHeight - list.clientHeight)
+  ).toBe(0);
+
+  const table = page.locator('.tweak-panel');
+  const width = page.getByLabel('Expression for width', { exact: true });
+  const tableTop = await top(table);
+  const row = (await width.boundingBox())!.y;
+  await width.fill('nope+');
+  await width.press('Enter');
+  await expect(table.getByRole('alert')).toBeVisible();
+  expect(await top(table)).toBe(tableTop);
+  expect((await width.boundingBox())!.y).toBe(row);
+  await expect(width).toBeFocused();
+
+  // The caret stays through a commit, and undo there is the document's.
+  await width.fill('90');
+  await width.press('Enter');
+  await expect(page.getByText('Parameter Width updated.')).toBeVisible();
+  await expect(table.getByRole('alert')).toHaveCount(0);
+  await expect(width).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(width).toHaveValue('80');
+  await expect(width).toBeFocused();
+
+  // Close hands the keyboard back to the rail's own button.
+  await parts.getByRole('button', { name: 'Close parts' }).press('Enter');
+  await expect(parts).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: 'Show the parts list' })
+  ).toBeFocused();
+});

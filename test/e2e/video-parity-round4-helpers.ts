@@ -168,8 +168,9 @@ export async function pointerProbe(
           t.some((e) => e.kind === 'refusal') ||
           [...document.querySelectorAll('.edit-refusal-line')].some(
             (e) =>
-              e.textContent?.includes('Solid unchanged') &&
-              e.getClientRects().length > 0
+              /Solid unchanged|last \w+ that builds|not applied/.test(
+                e.textContent ?? ''
+              ) && e.getClientRects().length > 0
           ) ||
           (p &&
             t.some(

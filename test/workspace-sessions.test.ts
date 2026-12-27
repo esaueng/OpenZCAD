@@ -1,6 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { projectLiveAccessExistsSql } from '@openzcad/cloudflare-adapters';
+import { ProjectNotFoundError } from '@openzcad/persistence';
 import {
   loadWorkspaceSessions,
   parseWorkspaceSession,
@@ -46,6 +48,9 @@ beforeEach(() => {
   sqlite.exec(`PRAGMA foreign_keys=ON;
     CREATE TABLE users (id TEXT PRIMARY KEY);
     CREATE TABLE projects (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', document_version INTEGER);
+    CREATE TABLE user_settings (user_id TEXT PRIMARY KEY, settings_json TEXT NOT NULL);
+    CREATE TABLE project_members (project_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT NOT NULL);
+    INSERT INTO project_members VALUES ('project_a', 'user_b', 'viewer');
     INSERT INTO users VALUES ('user_a'), ('user_b');
     INSERT INTO projects VALUES ('project_a', 'user_a', 'active', 2), ('project_b', 'user_a', 'active', 2);`);
   sqlite.exec(
@@ -79,32 +84,55 @@ beforeEach(() => {
         }
       };
       return statement;
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      return results;
     }
   } as unknown as D1Database;
 });
 afterEach(() => sqlite.close());
 
+/** As the route saves it: under the caller's live read access. */
+const save = (user: string, session: ReturnType<typeof input>) =>
+  saveWorkspaceSession(
+    db,
+    user,
+    session,
+    projectLiveAccessExistsSql(
+      { PROJECT_SHARING_ENABLED: 'true' },
+      session.projectId,
+      user,
+      'read'
+    )
+  );
+
 describe('private workspace sessions', () => {
   it('hides trashed sessions from members while preserving owner restore access', async () => {
-    await saveWorkspaceSession(db, 'user_a', input());
-    await saveWorkspaceSession(db, 'user_b', input());
+    await save('user_a', input());
+    await save('user_b', input());
     sqlite.exec("UPDATE projects SET status='deleted' WHERE id='project_a'");
 
-    expect(await loadWorkspaceSessions(db, 'user_a', 'project_a')).toHaveLength(1);
+    expect(await loadWorkspaceSessions(db, 'user_a', 'project_a')).toHaveLength(
+      1
+    );
     expect(await loadWorkspaceSessions(db, 'user_b', 'project_a')).toEqual([]);
-    await expect(
-      saveWorkspaceSession(db, 'user_b', input(2))
-    ).rejects.toThrow('Sync the project');
-    await saveWorkspaceSession(db, 'user_a', input(2));
+    await expect(save('user_b', input(2))).rejects.toBeInstanceOf(
+      ProjectNotFoundError
+    );
+    await save('user_a', input(2));
 
     sqlite.exec("UPDATE projects SET status='archived' WHERE id='project_a'");
-    expect(await loadWorkspaceSessions(db, 'user_b', 'project_a')).toHaveLength(1);
+    expect(await loadWorkspaceSessions(db, 'user_b', 'project_a')).toHaveLength(
+      1
+    );
   });
 
   it('isolates accounts and projects and ignores retries and out-of-order updates', async () => {
-    await saveWorkspaceSession(db, 'user_a', input(2));
-    await saveWorkspaceSession(db, 'user_a', input(1));
-    await saveWorkspaceSession(db, 'user_a', input(2));
+    await save('user_a', input(2));
+    await save('user_a', input(1));
+    await save('user_a', input(2));
     expect(await loadWorkspaceSessions(db, 'user_b', 'project_a')).toEqual([]);
     expect(await loadWorkspaceSessions(db, 'user_a', 'project_b')).toEqual([]);
     const sessions = await loadWorkspaceSessions(db, 'user_a', 'project_a');
@@ -115,10 +143,10 @@ describe('private workspace sessions', () => {
 
   it('refuses a session ahead of the durable model and accepts it after model sync', async () => {
     await expect(
-      saveWorkspaceSession(db, 'user_a', { ...input(), documentVersion: 3 })
+      save('user_a', { ...input(), documentVersion: 3 })
     ).rejects.toThrow('Sync the project');
     sqlite.exec("UPDATE projects SET document_version=3 WHERE id='project_a'");
-    await saveWorkspaceSession(db, 'user_a', {
+    await save('user_a', {
       ...input(),
       documentVersion: 3
     });
@@ -128,12 +156,11 @@ describe('private workspace sessions', () => {
   });
 
   it('bounds per-project sessions and removes them with project or account deletion', async () => {
-    for (let n = 0; n < 25; n++)
-      await saveWorkspaceSession(db, 'user_a', input(1, `session_${n}`));
+    for (let n = 0; n < 25; n++) await save('user_a', input(1, `session_${n}`));
     expect(await loadWorkspaceSessions(db, 'user_a', 'project_a')).toHaveLength(
       20
     );
-    await saveWorkspaceSession(db, 'user_b', input());
+    await save('user_b', input());
     sqlite.exec("DELETE FROM users WHERE id='user_a'");
     expect(await loadWorkspaceSessions(db, 'user_a', 'project_a')).toHaveLength(
       0

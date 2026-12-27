@@ -308,6 +308,24 @@ test('rail and row icons take a 24 px pointer target without taking a neighbourâ
     }
     await page.locator('.feature-row-main', { hasText: 'Upper' }).hover();
     expect(await targetConflicts(page), step).toEqual([]);
+    // Showing a parameter's delete neither covers its name nor moves a row.
+    const parameter = page.locator('.param-row');
+    const rename = parameter.locator('.param-name-button');
+    const atRest = await rename.boundingBox();
+    await parameter.hover();
+    await expect(parameter.locator('.row-delete')).toHaveCSS('opacity', '1');
+    expect(await targetConflicts(page), `${step}, parameter`).toEqual([]);
+    expect(await rename.boundingBox()).toEqual(atRest);
+    // Nor does it lie over the end of the name while that is typed.
+    await rename.click();
+    const typed = (await parameter
+      .getByRole('textbox', { name: 'Rename parameter w' })
+      .boundingBox())!;
+    const remove = (await parameter.locator('.row-delete').boundingBox())!;
+    expect(typed.width).toBeGreaterThan(60);
+    expect(typed.x + typed.width).toBeLessThanOrEqual(remove.x);
+    await page.keyboard.press('Escape');
+    await page.locator('.feature-row-main', { hasText: 'Upper' }).hover();
     const edges = await timelineEdges(page);
     expect(edges.handleCentreIsHandle, step).toBe(true);
     expect(edges.rows.length).toBe(2);

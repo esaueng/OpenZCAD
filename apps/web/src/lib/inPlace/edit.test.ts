@@ -42,14 +42,16 @@ import {
   inPlaceEditOwnRefusal,
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
-  inPlaceEditSeed,
   inPlaceEditUnbuiltTarget,
   inPlaceEditSourceSketchIds,
-  inPlaceFeatureUpdate,
   inPlaceToolForFeature,
   laterDirectEdit,
   laterInPlaceSteps,
-  laterStepsOnBody,
+  laterStepsOnBody
+} from './editedFeature';
+import {
+  inPlaceEditSeed,
+  inPlaceFeatureUpdate,
   type InPlaceEditContext
 } from './edit';
 import {

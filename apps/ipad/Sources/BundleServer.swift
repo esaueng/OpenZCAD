@@ -11,6 +11,10 @@ final class BundleServer: NSObject, WKURLSchemeHandler {
     /// The native-supplied blank page the earlier prototype's storage is
     /// restored into before the workspace loads.
     static let bootstrapPath = "__native_bootstrap__"
+    /// The empty document both bootstrap steps run in. It draws nothing of its
+    /// own, so the launch colour stays up behind it in either appearance.
+    static let blankPage = "<!doctype html><html style=\"background:transparent\"><head>"
+        + "<meta name=\"color-scheme\" content=\"light dark\"></head><body></body></html>"
     /// Every workspace document's policy. Frames are refused outright, so
     /// only the main frame can reach the native message handler; the one
     /// remote connection is the live-room socket on the API host.
@@ -47,7 +51,7 @@ final class BundleServer: NSObject, WKURLSchemeHandler {
         }
         let bootstrap = url.path == "/\(Self.bootstrapPath)"
         let resource = Self.resource(root: root, target: url.path.isEmpty ? "/" : url.path)
-        let data = bootstrap ? Data("<!doctype html><html><body></body></html>".utf8)
+        let data = bootstrap ? Data(Self.blankPage.utf8)
             : resource.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) }
         let policy = Self.policy
         let response = HTTPURLResponse(url: url, statusCode: data == nil ? 404 : 200,

@@ -32,7 +32,7 @@ import {
 const MARGIN = 24;
 const FACE_SEAM = 2.5;
 const CORNER_SEAM = 1.8;
-const FOCUS_SEAM = 1.5;
+const FOCUS_SEAM = 2;
 const ARM_WIDTH = 2.2;
 /** Atlas texels per CSS pixel: labels only ever shrink, and DPR is ≤ 2. */
 const TEXT_SCALE = 4;
@@ -77,14 +77,6 @@ function ease(t: number): number {
 
 function facetKey(facet: CubeFacet): string {
   return `${facet.kind}:${facet.index}`;
-}
-
-function sameFacet(
-  a: CubeFacet | null,
-  kind: CubeFacet['kind'],
-  index: number
-) {
-  return a?.kind === kind && a.index === index;
 }
 
 /** Triangles built on the CPU each frame, drawn in one call. */
@@ -592,13 +584,8 @@ export class OrientationCubeOverlay {
     }
     projection.faces.forEach((face, index) => {
       if (!face) return;
-      const focused = sameFacet(this.highlight.focusVisible, 'face', index);
       this.facets.fill(face.outline, this.fillFor('face', index, face.facing));
-      this.facets.stroke(
-        face.outline,
-        focused ? FOCUS_SEAM : FACE_SEAM,
-        focused ? this.palette.focus : this.palette.seam
-      );
+      this.facets.stroke(face.outline, FACE_SEAM, this.palette.seam);
       if (atlas) {
         this.faceText.glyph(
           face.label,
@@ -609,17 +596,23 @@ export class OrientationCubeOverlay {
     });
     projection.corners.forEach((corner, index) => {
       if (!corner) return;
-      const focused = sameFacet(this.highlight.focusVisible, 'corner', index);
       this.facets.fill(
         corner.outline,
         this.fillFor('corner', index, corner.facing)
       );
-      this.facets.stroke(
-        corner.outline,
-        focused ? FOCUS_SEAM : CORNER_SEAM,
-        focused ? this.palette.focus : this.palette.seam
-      );
+      this.facets.stroke(corner.outline, CORNER_SEAM, this.palette.seam);
     });
+    // Last, over every facet: facets share their edges, so a ring drawn with
+    // its own facet lost each side to the neighbour painted after it.
+    const focus = this.highlight.focusVisible;
+    const ringed =
+      focus &&
+      (focus.kind === 'face' ? projection.faces : projection.corners)[
+        focus.index
+      ];
+    if (ringed) {
+      this.facets.stroke(ringed.outline, FOCUS_SEAM, this.palette.focus);
+    }
     for (const batch of [
       this.under,
       this.underText,

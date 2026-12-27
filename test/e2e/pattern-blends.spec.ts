@@ -294,7 +294,7 @@ test(
     await expect
       .poll(() => pickBossTop(canvas, bossTop), { timeout: 30_000 })
       .toBe(true);
-    await expect(bar).toContainText('tap a copy to skip it');
+    await expect(bar).toContainText('click a copy to skip it');
     await expect
       .poll(() => pickRoundedCorner(canvas), { timeout: 30_000 })
       .toBe(true);

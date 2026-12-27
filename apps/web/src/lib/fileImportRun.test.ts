@@ -6,6 +6,7 @@ import {
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import type { FileImportHost } from './fileImportRun';
+import type { ImportProgressSink } from './importProgress';
 
 /**
  * Importing a DXF, STL or mesh, and applying a Shapr3D pair, load this
@@ -98,6 +99,45 @@ describe('file import run', () => {
     );
     expect(listFeaturesInOrder(manager.document)).toHaveLength(0);
     expect(setStatus).not.toHaveBeenCalled();
+  });
+
+  it('says in plain words that an STL cannot be read, with the figures as detail', async () => {
+    const raw =
+      'Binary STL declares 1629514868 triangles requiring 81475743484 bytes, but the file has 480.';
+    vi.doMock('./meshImportWorkerClient', () => ({
+      importStlInDisposableWorker: () => Promise.reject(new Error(raw))
+    }));
+    const manager = new CommandManager(project());
+    const { fake, setStatus } = host(manager);
+    const progress = { start: vi.fn(), finish: vi.fn() };
+    const input = (abort: AbortController) => ({
+      file: new File(['not an stl'], 'bad.stl'),
+      contentType: 'model/stl',
+      importManager: manager,
+      abort,
+      progress: progress as unknown as ImportProgressSink,
+      cleanup: { failure: null }
+    });
+    try {
+      const { importStlFile } = await run();
+      await importStlFile(fake, input(new AbortController()));
+      const message = 'The file is damaged or is not an STL.';
+      expect(progress.finish).toHaveBeenCalledExactlyOnceWith({
+        tone: 'error',
+        message
+      });
+      expect(setStatus).toHaveBeenCalledExactlyOnceWith(message, {
+        detail: raw
+      });
+      expect(listFeaturesInOrder(manager.document)).toHaveLength(0);
+
+      // A cancelled read is the workspace's to report.
+      const canceled = new AbortController();
+      canceled.abort();
+      await expect(importStlFile(fake, input(canceled))).rejects.toThrow(raw);
+    } finally {
+      vi.doUnmock('./meshImportWorkerClient');
+    }
   });
 
   it('keeps watching an import name, as the naming helper it now carries', async () => {

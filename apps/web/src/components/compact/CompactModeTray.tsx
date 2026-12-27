@@ -9,7 +9,7 @@ import {
 } from './CompactTweakTray';
 import { CompactViewTray, type CompactViewTrayProps } from './CompactViewTray';
 
-export type { CompactMeasure } from './CompactViewTray';
+export type { CompactMeasure } from './compactSlots';
 export type {
   CompactSketchTrayProps,
   CompactTweakTrayProps,

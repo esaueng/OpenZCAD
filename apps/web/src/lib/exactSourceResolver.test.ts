@@ -19,7 +19,9 @@ import {
   deleteSourceBlobIfUnreferenced,
   loadSourceBlob,
   putSourceBlob,
-  saveLocalProject
+  saveLocalProject,
+  scopedTransaction,
+  settled
 } from './localProjectStore';
 import {
   confirmExactSourceAvailable,
@@ -97,6 +99,36 @@ describe('anonymous shared STEP source preload', () => {
     expect(await loadSourceBlob(checksumSha256)).toEqual(source);
     await preloadSharedImportSources(document, 'share_token', fetcher);
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('claims what the link shows, telling its own bytes from ones already here', async () => {
+    const claimsHeld = () =>
+      scopedTransaction('readonly', ['sourceBlobClaims'], async (store) =>
+        (
+          (await settled(store('sourceBlobClaims').getAll())) as {
+            checksumSha256: string;
+            view?: boolean;
+            fetched?: boolean;
+          }[]
+        ).filter((claim) => claim.view)
+      );
+    const { document, source, checksumSha256 } =
+      await sharedImport('artifact_source');
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => new Response(source));
+    await preloadSharedImportSources(document, 'share_token', fetcher);
+    expect(await claimsHeld()).toMatchObject([
+      { checksumSha256, view: true, fetched: true }
+    ]);
+
+    globalThis.indexedDB = new IDBFactory();
+    await putSourceBlob(source);
+    await preloadSharedImportSources(document, 'share_token', fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [held] = await claimsHeld();
+    expect(held).toMatchObject({ checksumSha256, view: true });
+    expect(held).not.toHaveProperty('fetched');
   });
 
   it('refuses damaged and device-only sources before opening the model', async () => {

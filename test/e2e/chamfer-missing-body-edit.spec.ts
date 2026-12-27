@@ -145,7 +145,7 @@ test(
     const status = edit.getByRole('status');
     await expect(status).toContainText(SENTENCE, { timeout: 30_000 });
     await expect(status).not.toContainText(/click the edges/i);
-    await expect(edit).toContainText('Needs attention');
+    await expect(edit).toContainText('Not built');
     await expect(edit.getByRole('button', { name: 'Done' })).toBeDisabled();
     // No "pick it again" on the status line either.
     await expect(page.getByText(/no longer resolves/)).toHaveCount(0);
@@ -183,7 +183,7 @@ test(
     await expect(box).not.toContainText('suppressed', { timeout: 30_000 });
     await expect(edit).toBeVisible();
     await expect(status).not.toContainText(SENTENCE, { timeout: 30_000 });
-    await expect(edit).not.toContainText('Needs attention');
+    await expect(edit).not.toContainText('Not built');
     // Its stored edge resolves on the rebuilt box, so Done can apply it.
     await expect(edit.getByRole('button', { name: 'Done' })).toBeEnabled({
       timeout: 30_000

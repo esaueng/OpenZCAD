@@ -236,15 +236,28 @@ export function bodiesDrawnAsBuilt(view: ViewportGeometry): Set<BodyId> {
  * built. Under a parameter stand-in or a Move pose the box describes
  * geometry that is not on screen, so the label falls back to standing
  * outside the whole model. Unchanged annotations keep their identity.
+ *
+ * `posed`: the bodies an assembly at rest draws elsewhere, where the
+ * annotations already stand (`measurementsAtRest`), so their boxes hold.
  */
 export function measurementAnnotationsOnScreen(
   annotations: MeasurementViewportAnnotation[],
-  view: ViewportGeometry
+  view: ViewportGeometry,
+  posed?: { has(bodyId: BodyId): boolean }
 ): MeasurementViewportAnnotation[] {
   if (!annotations.some((annotation) => annotation.extent)) {
     return annotations;
   }
-  const asBuilt = bodiesDrawnAsBuilt(view);
+  const asBuilt = bodiesDrawnAsBuilt(
+    posed
+      ? {
+          ...view,
+          drawnElsewhere: view.drawnElsewhere.filter(
+            (bodyId) => !posed.has(bodyId as BodyId)
+          )
+        }
+      : view
+  );
   const placed = annotations.map((annotation) => {
     if (!annotation.extent || asBuilt.has(annotation.extent.bodyId)) {
       return annotation;

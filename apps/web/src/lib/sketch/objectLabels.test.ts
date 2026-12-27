@@ -134,6 +134,50 @@ describe('sketch display labels', () => {
 });
 
 describe('constraint refusal copy (I35)', () => {
+  it('names the dimension in the way, not the joint the conflict runs through', () => {
+    const { document, sketch } = threeLines();
+    const [a, b] = sketch.objectIds;
+    const stored = {
+      ...sketch,
+      constraints: [
+        {
+          constraintId: toSketchConstraintId('scon_joint'),
+          data: {
+            constraintKind: 'coincident' as const,
+            a: { objectId: a!, point: 'end' as const },
+            b: { objectId: b!, point: 'start' as const }
+          }
+        },
+        {
+          constraintId: toSketchConstraintId('scon_size'),
+          data: {
+            constraintKind: 'distance' as const,
+            a: { objectId: a!, point: 'start' as const },
+            b: { objectId: a!, point: 'end' as const },
+            value: 50
+          }
+        }
+      ]
+    };
+    const joint = { constraintId: 'scon_joint', maxResidual: 9 };
+    expect(
+      topResidualConstraints(document, stored, [
+        joint,
+        { constraintId: 'scon_size', maxResidual: 3 }
+      ])
+    ).toEqual(['Distance 50 · start of Line 1 ↔ end of Line 1']);
+    // With no dimension in it, the relation is still named: none at all, or
+    // one the failed solve only left short of its own tolerance.
+    for (const residuals of [
+      [joint],
+      [joint, { constraintId: 'scon_size', maxResidual: 1e-7 }]
+    ]) {
+      expect(topResidualConstraints(document, stored, residuals)).toEqual([
+        expect.stringMatching(/^Coincident/)
+      ]);
+    }
+  });
+
   it('never names the refused constraint as its own culprit', () => {
     const { document, sketch } = threeLines();
     const [a, b] = sketch.objectIds;

@@ -33,8 +33,8 @@ export const JOINT_KIND_META: Readonly<
   Record<AssemblyJointKind, JointKindMeta>
 > = {
   rigid: { label: 'Rigid', hint: 'Locked together' },
-  revolute: { label: 'Revolute', hint: 'Turns about an axis' },
-  slider: { label: 'Slider', hint: 'Slides along an axis' },
+  revolute: { label: 'Revolute', hint: 'Turns on an axis' },
+  slider: { label: 'Slider', hint: 'Slides on an axis' },
   cylindrical: { label: 'Cylindrical', hint: 'Turns and slides' },
   ball: { label: 'Ball', hint: 'Turns any way' },
   planar: { label: 'Planar', hint: 'Slides on a plane' }

@@ -2044,12 +2044,11 @@ describe('assistant integration', () => {
         classification: 'invalid_json',
         terminalEvent: 'response.completed',
         outputBytes: output.length,
-        outputSha256:
-          '0c21a879c732a67910d80988df4919d794f6a070aab610ef865032a28046b021',
-        outputHashComplete: true
+        outputCaptureComplete: true
       })
     );
     const logged = JSON.stringify(consoleError.mock.calls);
+    expect(logged).not.toContain('outputSha256');
     expect(logged).not.toContain(output);
     expect(logged).not.toContain('secret-key');
     expect(logged).not.toContain(input.prompt);

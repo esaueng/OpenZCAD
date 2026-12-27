@@ -467,7 +467,7 @@ describe(
     const CORNER_REFUSAL = (degrees: string) =>
       `The sweep path has a ${degrees}° corner next to an arc. A mitre is cut only between straight lines: set Corners to Round, or join the arc tangentially.`;
     const FOLD_REFUSAL =
-      'The sweep would fold through itself: the path runs along the profile, or the profile is too big for a bend and reaches past the bend’s centre. Draw the profile across the path, or use a larger bend radius or a smaller profile.';
+      'The sweep would fold through itself: the path runs along the profile, or the profile is too big for a bend and reaches past the bend’s center. Draw the profile across the path, or use a larger bend radius or a smaller profile.';
     const farStart = (units: UnitSystem, offset: number, radius: number) =>
       profileSketch(createProjectDocument('Far', user, units), {
         objectKind: 'circle',

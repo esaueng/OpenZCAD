@@ -241,6 +241,11 @@ export function EncryptionContacts({
             }}
           />
         ) : null}
+        {!book && !error ? (
+          <p className="encryption-loading" role="status">
+            Loading people…
+          </p>
+        ) : null}
         {book && book.contacts.length === 0 ? (
           <SettingRow
             title="No one yet"

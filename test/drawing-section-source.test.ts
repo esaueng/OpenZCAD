@@ -9,6 +9,7 @@ import {
 } from '@openzcad/shared';
 import type { ComposedView } from '../apps/web/src/lib/drawing/sheetPage';
 import {
+  sectionLineFromDrag,
   sectionSourceAt,
   sectionSourceRefusal,
   sectionSourceRefusalAt
@@ -222,5 +223,40 @@ describe('section source eligibility (#2222)', () => {
       sectionSourceAt(sheet, views, [front.centerMm.x, front.centerMm.y], 'mm')
         ?.view.viewId
     ).toBe(front.viewId);
+  });
+
+  it('takes a line started just outside a view, from the nearest one', () => {
+    const right: DrawingView = {
+      ...front,
+      viewId: id('right'),
+      orientation: 'right',
+      centerMm: { x: 130, y: 100 }
+    };
+    const views = composed([front, right, iso]);
+    const sheet = sheetOf([front, right, iso]);
+    const at = (x: number, y: number) =>
+      sectionSourceAt(sheet, views, [x, y], 'mm')?.view.viewId;
+    // The front ends at x 110 and the right view starts at 120.
+    expect(at(81, 100)).toBe(front.viewId);
+    expect(at(79, 100)).toBeUndefined();
+    expect(at(113, 100)).toBe(front.viewId);
+    expect(at(118, 100)).toBe(right.viewId);
+    // In a view that takes no section, a near one does not stand in for it.
+    const crowded = [{ ...iso, centerMm: { x: 85, y: 100 } }, front];
+    expect(
+      sectionSourceAt(sheetOf(crowded), composed(crowded), [80, 100], 'mm')
+    ).toBeNull();
+
+    const drag = (start: [number, number], end: [number, number]) =>
+      sectionLineFromDrag(sheet, views[0]!, start, end, 'mm');
+    // From beside the view across it: a cut at that height.
+    expect(drag([82, 102], [118, 102])).toMatchObject({
+      axis: 'horizontal',
+      at: 2
+    });
+    // Along under the view, or past its corner: no cut.
+    expect(drag([90, 92], [110, 92])).toBeNull();
+    expect(drag([88, 90], [82, 96])).toBeNull();
+    expect(drag([88, 92], [96, 100])).toMatchObject({ axis: 'free' });
   });
 });

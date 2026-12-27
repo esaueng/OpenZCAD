@@ -184,7 +184,7 @@ for (const signedIn of [true, false]) {
         ] as const) {
           await tab.bringToFront();
           await tab.reload({ waitUntil: 'domcontentloaded' });
-          await expect(tab).toHaveTitle('OpenZCAD');
+          await expect(tab).toHaveTitle(/ · OpenZCAD$/);
           await expect(
             tab.getByRole('button', { name: 'Rename project' })
           ).toContainText(name);

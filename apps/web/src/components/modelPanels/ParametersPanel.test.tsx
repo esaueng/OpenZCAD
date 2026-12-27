@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BodyRepresentation, ParameterNode } from '@openzcad/shared';
 import { ParametersPanel, parameterCount } from './ParametersPanel';
 
@@ -54,6 +54,84 @@ describe('ParametersPanel', () => {
     expect(parameterCount(parameters)).toBe(2);
   });
 
+  describe('under a finger', () => {
+    const media = window.matchMedia;
+    beforeEach(() => {
+      window.matchMedia = ((query: string) => ({
+        matches: query === '(pointer: coarse)',
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      })) as unknown as typeof window.matchMedia;
+    });
+    afterEach(() => {
+      window.matchMedia = media;
+    });
+
+    it('keeps the Tweak toggle and Delete in one menu at the row’s end', () => {
+      const onExposeParameter = vi.fn();
+      const onDeleteParameter = vi.fn();
+      renderPanel({
+        parameters: [parameter('w', '60')],
+        parameterValues: { w: 60 },
+        exposedParameterNames: new Set(['w']),
+        onExposeParameter,
+        onDeleteParameter
+      });
+      expect(
+        screen.queryByRole('button', { name: 'Delete parameter w' })
+      ).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: 'Hide w in Tweak mode' })
+      ).toBeNull();
+      // The name still renames; the menu is a button of its own.
+      expect(
+        screen.getByRole('button', { name: 'Rename parameter w' })
+      ).toBeInTheDocument();
+      const more = screen.getByRole('button', {
+        name: 'More actions for parameter w'
+      });
+      fireEvent.click(more);
+      expect(more).toHaveAttribute('aria-expanded', 'true');
+      fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Hide from Tweak' })
+      );
+      expect(onExposeParameter).toHaveBeenCalledWith('w', false);
+      expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.click(more);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+      expect(onDeleteParameter).toHaveBeenCalledWith('w');
+    });
+  });
+
+  it('opens a row’s actions on a right-click, but not over its field', () => {
+    const onDeleteParameter = vi.fn();
+    const onExposeParameter = vi.fn();
+    renderPanel({
+      parameters: [
+        { name: 'w', expression: '30', parameterId: 'p1' }
+      ] as unknown as ParameterNode[],
+      parameterValues: { w: 30 },
+      onDeleteParameter,
+      onExposeParameter
+    });
+    // The field keeps the browser's own menu: Paste is there.
+    fireEvent.contextMenu(screen.getByLabelText('Expression for w'));
+    expect(screen.queryByRole('menu')).toBeNull();
+
+    const name = screen.getByRole('button', { name: 'Rename parameter w' });
+    expect(fireEvent.contextMenu(name)).toBe(false);
+    const menu = within(screen.getByRole('menu', { name: 'w' }));
+    expect(
+      menu.getAllByRole('menuitem').map((item) => item.textContent)
+    ).toEqual(expect.arrayContaining(['Rename', 'Show in Tweak', 'Delete']));
+    fireEvent.click(menu.getByRole('menuitem', { name: 'Show in Tweak' }));
+    expect(onExposeParameter).toHaveBeenCalledWith('w', true);
+    fireEvent.contextMenu(name);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    expect(onDeleteParameter).toHaveBeenCalledWith('w');
+  });
+
   it('offers the bodies it is given to a new toggle parameter', () => {
     renderPanel({
       bodies: [
@@ -61,13 +139,14 @@ describe('ParametersPanel', () => {
       ] as unknown as BodyRepresentation[],
       onConfigureToggle: vi.fn()
     });
-    fireEvent.change(screen.getByLabelText('New parameter type'), {
-      target: { value: 'toggle' }
-    });
+    fireEvent.click(screen.getByRole('radio', { name: 'On/off' }));
     const editor = within(
       screen.getByRole('group', { name: 'Show these bodies when on' })
     );
     expect(editor.getByLabelText('Plate')).toBeInTheDocument();
+    // Said, not drawn as a field with nothing to press.
+    expect(editor.getByText(/^It starts on\. Off hides/)).toBeInTheDocument();
+    expect(screen.queryByText('Starts', { exact: true })).toBeNull();
   });
 
   describe('the print clearance (L09)', () => {
@@ -93,7 +172,13 @@ describe('ParametersPanel', () => {
         units: 'inch'
       });
       const input = screen.getByLabelText('Print clearance');
-      expect(input).toHaveAttribute('placeholder', 'none (in)');
+      expect(input).toHaveAttribute('placeholder', 'none');
+      // The unit stands beside the field, as a parameter's does.
+      expect(input.closest('form')).toHaveTextContent(/^Print clearancein/);
+      // Nothing typed and nothing stored: nothing to set or clear.
+      expect(
+        screen.queryByRole('button', { name: /print clearance$/ })
+      ).toBeNull();
       fireEvent.change(input, { target: { value: '0.008' } });
       await act(async () => {
         fireEvent.click(

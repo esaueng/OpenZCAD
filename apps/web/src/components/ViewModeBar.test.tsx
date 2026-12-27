@@ -111,3 +111,32 @@ describe('the View mode bar’s order (I52)', () => {
     expect(onToggleXray).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Undo and Redo on the View mode bar', () => {
+  // The desktop had them in Build alone, so an edit made in Tweak or
+  // Assemble could be taken back only by those who knew the key.
+  it('leads the bar with the pair, greyed with the reason when spent', () => {
+    const onUndo = vi.fn();
+    const onRedo = vi.fn();
+    renderBar('turntable', undefined, {
+      history: { canUndo: true, canRedo: false, onUndo, onRedo }
+    });
+    const names = screen
+      .getAllByRole('button')
+      .map((button) => button.getAttribute('aria-label'));
+    expect(names.slice(0, 2)).toEqual(['Undo', 'Redo']);
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(onUndo).toHaveBeenCalledOnce();
+    const redo = screen.getByRole('button', { name: 'Redo' });
+    expect(redo).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(redo);
+    expect(onRedo).not.toHaveBeenCalled();
+    fireEvent.focus(redo);
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Nothing to redo');
+  });
+
+  it('leaves them out where the history cannot be stepped', () => {
+    renderBar('turntable');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+});

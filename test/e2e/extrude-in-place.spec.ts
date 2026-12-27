@@ -240,7 +240,7 @@ test('Extrude in place: a draft dragged on its wall, typed on its chip, kept bes
   );
   const valueBounds = (await page.getByTestId('direct-manipulation-value').boundingBox())!;
   expect(valueBounds.width).toBeGreaterThan(valueBounds.height);
-  await expect(bar).toContainText('Preview: New body');
+  await expect(bar).toContainText('Auto: New body');
   await testInfo.attach('extrude-controls', { body: await page.screenshot({ path: testInfo.outputPath('extrude-controls.png') }), contentType: 'image/png' });
   // The bar's Options read the same value.
   const options = bar.locator('details.in-place-command-options');

@@ -31,6 +31,7 @@ import {
   type MotionSetupMove
 } from '../../lib/assembly/motionSetup';
 import { JointKindIcon } from './JointKindIcon';
+import { LimitInput } from './JointToolCard';
 import { PlaybackControl } from './PlaybackControl';
 import { isLiveBody } from './useAssemblyModel';
 
@@ -42,7 +43,7 @@ export interface MotionSetupCardProps {
   bounds?: MotionSetupBounds;
 }
 
-/** The saved assembly as Set up motion reads it (no transient values). */
+/** The saved assembly as Make it move reads it (no transient values). */
 export function motionSetupContext(
   document: ProjectDocument,
   bounds?: MotionSetupBounds
@@ -61,7 +62,7 @@ export function motionSetupContext(
   };
 }
 
-/** Opens Set up motion with defaults read from the assembly. */
+/** Opens Make it move with defaults read from the assembly. */
 export function openMotionSetup(
   document: ProjectDocument,
   options: { bounds?: MotionSetupBounds; reducedMotion?: boolean } = {}
@@ -85,7 +86,7 @@ const MOVES: readonly {
 ];
 
 /**
- * Set up motion (AS02/AS06): one card that makes a part move without picking
+ * Make it move (AS02/AS06): one card that makes a part move without picking
  * joint geometry — what stays, what moves, slide or turn along X, Y or Z,
  * how far, and how it cycles — previewing the exact motion in the viewport
  * while the card is open. Create saves an ordinary joint with its range and
@@ -111,6 +112,8 @@ function MotionSetupForm({
   );
   // Until the range is typed by hand, changing the move or axis resizes it.
   const [rangeEdited, setRangeEdited] = useState(false);
+  // Ends of the range that show text they refused, not what Create would save.
+  const [refusedEnds, setRefusedEnds] = useState<readonly string[]>([]);
   const result = useMemo(
     () =>
       context
@@ -165,13 +168,13 @@ function MotionSetupForm({
     createMotionFromSetup({ document, execute, onStatus }, context, draft);
 
   return (
-    <section className="assembly-joint-tool" aria-label="Set up motion">
+    <section className="assembly-joint-tool" aria-label="Make it move">
       <header className="assembly-joint-tool-header">
-        <h2 className="assembly-panel-title">Set up motion</h2>
+        <h2 className="assembly-panel-title">Make it move</h2>
         <button
           type="button"
           className="assembly-icon-button"
-          aria-label="Close Set up motion"
+          aria-label="Close Make it move"
           title="Cancel (Esc)"
           onClick={() => assemblyRuntime.closeMotionSetup()}
         >
@@ -281,23 +284,25 @@ function MotionSetupForm({
           </div>
           <span className="assembly-muted">
             {draft.move === 'slide'
-              ? 'Along the world axis, through the part’s centre.'
-              : 'About the world axis, through the part’s centre.'}
+              ? 'Along the world axis, through the part’s center.'
+              : 'About the world axis, through the part’s center.'}
           </span>
         </SetupStep>
         <SetupStep index={4} title="Range">
           <span className="assembly-limit-range">
-            <SetupNumber
+            <LimitInput
               label={draft.move === 'slide' ? 'Slide from' : 'Turn from'}
               value={draft.range.min}
+              onRefused={setRefusedEnds}
               onChange={(min) =>
                 setRange({ min, max: Math.max(min, draft.range.max) })
               }
             />
             <span className="assembly-muted">to</span>
-            <SetupNumber
+            <LimitInput
               label={draft.move === 'slide' ? 'Slide to' : 'Turn to'}
               value={draft.range.max}
+              onRefused={setRefusedEnds}
               onChange={(max) =>
                 setRange({ min: Math.min(max, draft.range.min), max })
               }
@@ -362,7 +367,12 @@ function MotionSetupForm({
         <button
           type="button"
           className="primary"
-          disabled={'error' in result}
+          disabled={'error' in result || refusedEnds.length > 0}
+          title={
+            refusedEnds.length > 0
+              ? `Correct “${refusedEnds[0]}” first`
+              : undefined
+          }
           onClick={create}
         >
           Create and play
@@ -389,47 +399,5 @@ function SetupStep({
         {children}
       </span>
     </li>
-  );
-}
-
-function SetupNumber({
-  label,
-  value,
-  onChange
-}: {
-  label: string;
-  value: number;
-  onChange(value: number): void;
-}) {
-  const [draft, setDraft] = useState(String(value));
-  const [shown, setShown] = useState(value);
-  // A new value from outside (a reset) replaces what is typed.
-  if (shown !== value) {
-    setShown(value);
-    setDraft(String(value));
-  }
-  const commit = () => {
-    const parsed = Number(draft.trim());
-    if (draft.trim() !== '' && Number.isFinite(parsed) && parsed !== value)
-      onChange(parsed);
-    else setDraft(String(value));
-  };
-  return (
-    <span className="assembly-number">
-      <input
-        type="text"
-        inputMode="decimal"
-        aria-label={label}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            commit();
-          }
-        }}
-      />
-    </span>
   );
 }

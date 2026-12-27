@@ -57,15 +57,26 @@
   text-overflow: ellipsis;
 }
 
+/* A grid, not wrapped flex: that asked for every line's width end to end,
+   so two short lines stood in a card of the full width. */
 .tooltip[data-multiline] {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  justify-items: start;
+  gap: 4px 6px;
   white-space: normal;
 }
 
 .tooltip[data-multiline] .tooltip-description {
-  flex-basis: 100%;
+  grid-column: 1 / -1;
   overflow: visible;
   text-overflow: clip;
+}
+
+.tooltip-note {
+  grid-column: 1 / -1;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
 }
 
 @keyframes tooltip-in {

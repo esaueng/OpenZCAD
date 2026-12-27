@@ -110,8 +110,10 @@ describe('About OpenZCAD', () => {
     // Shared rows are not repeated on the cards.
     expect(free).not.toHaveTextContent('Private AI');
     expect(
-      within(premium).getByRole('button', { name: 'Upgrade · coming soon' })
-    ).toBeDisabled();
+      // A tag: the tab's one filled button could not be pressed.
+      within(premium).getByText('Coming soon')
+    ).toBeVisible();
+    expect(within(premium).queryByRole('button')).toBeNull();
     fireEvent.click(within(about).getByText('How credits work'));
     expect(about).toHaveTextContent('$10 a month or $50 a year');
   });

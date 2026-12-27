@@ -406,21 +406,11 @@ function classifyFailure(
   return null;
 }
 
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(value));
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, '0')
-  ).join('');
-}
-
 async function logFailure(
   state: DiagnosticState,
   context: DiagnosticContext,
   classification: AssistantResponseFailureClassification
 ): Promise<void> {
-  const outputSha256 = state.captureComplete
-    ? await sha256Hex(state.output)
-    : null;
   console.error('AI Responses stream failed:', {
     requestId: context.requestId,
     provider: safeLabel(context.provider),
@@ -430,8 +420,7 @@ async function logFailure(
     terminalEvent: state.terminalEvent ?? null,
     terminalStatus: state.terminalStatus ?? null,
     outputBytes: state.outputBytes,
-    outputSha256,
-    outputHashComplete: state.captureComplete
+    outputCaptureComplete: state.captureComplete
   });
 }
 

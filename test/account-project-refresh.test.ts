@@ -12,6 +12,10 @@ import {
 } from '../apps/web/src/lib/api';
 import { CloudProjectAutosave } from '../apps/web/src/lib/cloudProjectAutosave';
 import {
+  freshnessPullAuthorization,
+  setMigrationElsewhere
+} from '../apps/web/src/lib/migrationStatus';
+import {
   LocalProjectSaveSupersededError,
   LocalProjectWriteFencedError
 } from '../apps/web/src/lib/localProjectStore';
@@ -102,6 +106,169 @@ function harness() {
     }
   };
 }
+
+describe('a freshness pull overlapping a move to encrypted storage', () => {
+  function pull() {
+    const h = harness();
+    const encrypted = { now: false };
+    const projectId = h.before.projectId;
+    const authorized = freshnessPullAuthorization({
+      projectId,
+      isHalted: () => h.controller.isHalted,
+      isEncrypted: () => encrypted.now
+    });
+    return { h, encrypted, projectId, authorized };
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    [
+      'autosave is halted for it',
+      ({ h, projectId }: ReturnType<typeof pull>) =>
+        h.controller.haltForMigration(projectId)
+    ],
+    [
+      'the project is locked for it',
+      ({ projectId }: ReturnType<typeof pull>) =>
+        setMigrationElsewhere(projectId, true)
+    ],
+    [
+      'the project is found stored encrypted',
+      ({ encrypted }: ReturnType<typeof pull>) => {
+        encrypted.now = true;
+      }
+    ]
+  ])('applies nothing it fetched once %s', async (_, move) => {
+    const p = pull();
+    expect(p.authorized()).toBe(true);
+    // The document answers with the encrypted copy that replaced this one.
+    move(p);
+    expect(p.authorized()).toBe(false);
+    expect(
+      await applyAccountProjectRefresh({
+        ...p.h.options,
+        isActive: p.authorized
+      })
+    ).toBe('stale');
+    expect(p.h.options.saveLocal).not.toHaveBeenCalled();
+    expect(p.h.options.apply).not.toHaveBeenCalled();
+    expect(p.h.controller.syncedVersion).toBe(p.h.before.version);
+    setMigrationElsewhere(p.projectId, false);
+    p.h.controller.dispose();
+  });
+
+  // The tab keeps the project throughout: only the pull is called off.
+  it.each([
+    [
+      'autosave is halted',
+      ({ h, projectId }: ReturnType<typeof pull>) =>
+        h.controller.haltForMigration(projectId)
+    ],
+    [
+      'the project is locked',
+      ({ projectId }: ReturnType<typeof pull>) =>
+        setMigrationElsewhere(projectId, true)
+    ]
+  ])(
+    'stores nothing when its device write waits on quota relief while %s',
+    async (_, move) => {
+      const p = pull();
+      const ownership = claim(p.projectId);
+      const relief = gate();
+      const retrying = gate();
+      p.h.options.saveLocal.mockImplementation(
+        ownedRefreshWrite(ownership.read, async (document, { fence }) => {
+          retrying.open();
+          await relief.wait;
+          if (!fence())
+            throw new LocalProjectWriteFencedError(document.projectId);
+          p.h.storeElsewhere(document);
+        })
+      );
+      const pulling = applyAccountProjectRefresh({
+        ...p.h.options,
+        isActive: p.authorized
+      });
+      await retrying.wait;
+      move(p);
+      relief.open();
+      expect(await pulling).toBe('stale');
+      expect(ownership.read()?.owned).toBe(true);
+      expect(p.h.disk).toBe(p.h.before);
+      expect(p.h.baseline).toBe(p.h.before.version);
+      expect(p.h.controller.syncedVersion).toBe(p.h.before.version);
+      expect(p.h.options.apply).not.toHaveBeenCalled();
+      expect(p.h.options.saveBaseline).not.toHaveBeenCalled();
+      expect(ownership.holds).toBe(0);
+      setMigrationElsewhere(p.projectId, false);
+      p.h.controller.dispose();
+    }
+  );
+
+  it('still restores the user’s edit after its own conflict halt ends the pull', async () => {
+    const p = pull();
+    const ownership = claim(p.projectId);
+    const local = {
+      ...p.h.before,
+      name: 'Unsaved local edit',
+      version: p.h.before.version + 1
+    };
+    let writes = 0;
+    p.h.options.saveLocal.mockImplementation(
+      ownedRefreshWrite(ownership.read, async (document, { fence }) => {
+        expect(fence()).toBe(true);
+        p.h.storeElsewhere(document);
+        if (++writes > 1) return;
+        p.h.setLive(local);
+        p.h.controller.schedule(local);
+      })
+    );
+    expect(
+      await applyAccountProjectRefresh({
+        ...p.h.options,
+        isActive: p.authorized
+      })
+    ).toBe('diverged');
+    expect(p.authorized()).toBe(false);
+    expect(p.h.disk).toBe(local);
+    p.h.controller.dispose();
+  });
+
+  it('neither hydrates nor lifts the halt when it starts during the device write', async () => {
+    const p = pull();
+    const saveLocal = p.h.options.saveLocal.getMockImplementation()!;
+    p.h.options.saveLocal.mockImplementationOnce(async (document) => {
+      p.h.controller.haltForMigration(p.projectId);
+      return saveLocal(document);
+    });
+    expect(
+      await applyAccountProjectRefresh({
+        ...p.h.options,
+        isActive: p.authorized
+      })
+    ).toBe('stale');
+    expect(p.h.options.apply).not.toHaveBeenCalled();
+    expect(p.h.controller.isHalted).toBe(true);
+    p.h.controller.dispose();
+  });
+
+  it.each([false, true])(
+    'still applies an ordinary pull of the same format (encrypted: %s)',
+    async (stored) => {
+      const h = harness();
+      const authorized = freshnessPullAuthorization({
+        projectId: h.before.projectId,
+        isHalted: () => h.controller.isHalted,
+        isEncrypted: () => stored
+      });
+      expect(
+        await applyAccountProjectRefresh({ ...h.options, isActive: authorized })
+      ).toBe('applied');
+      expect(h.options.apply).toHaveBeenCalledWith(h.remote);
+      h.controller.dispose();
+    }
+  );
+});
 
 describe('account freshness pull', () => {
   it('restores a racing local edit and retains the old fence for conflict resolution', async () => {

@@ -79,6 +79,7 @@ function fakeTab(document = boxDocument()) {
   const host: LiveAgentHost = {
     document: () => tab.manager?.document ?? null,
     projectEpoch: () => tab.epoch,
+    consentRequired: () => false,
     userBusy: () => tab.busy,
     editRefusal: (drawing) => (drawing ? tab.drawingRefusal : tab.refusal),
     selection: () => tab.selection,

@@ -669,7 +669,7 @@ export const datumPoint: InPlaceToolSpec = {
     const [ref] = slots.refs;
     if (!ref) return 'Drag X, Y, Z · or pick an edge end, edge or arc';
     if (ref.kind === 'edge') return 'At the middle of the edge';
-    if (ref.kind === 'circle') return 'At the centre of the arc';
+    if (ref.kind === 'circle') return 'At the center of the arc';
     return 'Drag X, Y, Z from the picked point';
   },
   ready: () => true,

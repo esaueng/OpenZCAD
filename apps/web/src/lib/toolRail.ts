@@ -1,3 +1,4 @@
+import { rankedCommands } from './commandSearch';
 import { RAIL_TOOLS, toolApplies, type CommandContext } from './commandContext';
 import {
   TOOL_GROUPS,
@@ -157,7 +158,10 @@ export function toolFits(
 /**
  * What the document is ready for with nothing picked, most telling first: a
  * closed profile wants a solid made from it, two bodies a boolean, one body
- * its edges finished, and an empty document something to start from.
+ * its edges finished, and a document with no body something to start from.
+ * Long enough to fill the rail's three places past the default pins: it
+ * holds them all whatever is in them, and with two the third read as a
+ * missing icon over the More button.
  */
 function idleCandidates(availability: ToolAvailability): ToolId[] {
   const closed =
@@ -166,9 +170,10 @@ function idleCandidates(availability: ToolAvailability): ToolId[] {
   const tools: ToolId[] = [];
   if (closed > 0) tools.push('extrude', 'revolve');
   if (bodies >= 2) tools.push('union', 'subtract');
-  if (bodies >= 1) tools.push('fillet', 'hole', 'chamfer', 'shell');
-  if (bodies === 0 && availability.sketchCount === 0) {
-    tools.push('sketch', 'box', 'cylinder', 'sphere');
+  if (bodies >= 1) {
+    tools.push('fillet', 'hole', 'chamfer', 'shell', 'mirror', 'split');
+  } else {
+    tools.push('sketch', 'box', 'cylinder', 'sphere', 'cone', 'torus');
   }
   return tools;
 }
@@ -206,6 +211,25 @@ export function suggestedTools(
   return out;
 }
 
+/**
+ * The next suggestions laid over the ones already on the rail: a tool still
+ * suggested keeps its place, and a new one takes the place of one that went.
+ * The button just pressed used to jump to the head of the list, which put a
+ * different tool under the pointer for the second press.
+ */
+export function settleSuggestions(
+  shown: readonly ToolId[],
+  next: readonly ToolId[]
+): ToolId[] {
+  const fresh = next.filter((tool) => !shown.includes(tool));
+  const kept = shown.flatMap((tool) => {
+    if (next.includes(tool)) return [tool];
+    const replacement = fresh.shift();
+    return replacement ? [replacement] : [];
+  });
+  return [...kept, ...fresh].slice(0, next.length);
+}
+
 export interface DrawerGroup {
   label: string;
   tools: ToolId[];
@@ -214,8 +238,10 @@ export interface DrawerGroup {
 /**
  * The drawer's groups for a filter and a search: every tool by default, in
  * palette order under the palette's headings; `fits` keeps the ones that can
- * run now on the pick; a query matches label, group and hint, and lists
- * matches whatever the filter says. The armed tool is always listed, so its
+ * run now on the pick; a query lists its matches whatever the filter says,
+ * found and ordered as the command bar finds them (`rankedCommands`): by
+ * name and by what else a tool is called before its hint, whose words used
+ * to bury Fillet under every tool that mentions an edge. The armed tool is always listed, so its
  * lit row says what is running. Empty groups drop out.
  */
 export function drawerGroups(
@@ -225,21 +251,35 @@ export function drawerGroups(
   query = '',
   armed: ToolId | null = null
 ): DrawerGroup[] {
-  const needle = query.trim().toLowerCase();
+  if (query.trim()) return searchedGroups(query);
   return TOOL_GROUPS.map((group) => ({
     label: group.label,
-    tools: group.tools.filter((tool) => {
-      if (needle) {
-        const meta = TOOL_META[tool];
-        return [meta.label, meta.short ?? '', group.label, meta.hint].some(
-          (text) => text.toLowerCase().includes(needle)
-        );
-      }
-      return (
+    tools: group.tools.filter(
+      (tool) =>
         filter === 'all' ||
         tool === armed ||
         toolFits(context, availability, tool)
-      );
-    })
+    )
   })).filter((group) => group.tools.length > 0);
+}
+
+/** Matches best first, under their headings: the best match's group leads. */
+function searchedGroups(query: string): DrawerGroup[] {
+  const tools = TOOL_GROUPS.flatMap((group) =>
+    group.tools.map((tool) => {
+      const meta = TOOL_META[tool];
+      return {
+        id: `tool-${tool}`,
+        tool,
+        label: meta.label,
+        group: group.label,
+        keywords: meta.short ? [meta.short] : [],
+        description: meta.hint
+      };
+    })
+  );
+  const groups = new Map<string, ToolId[]>();
+  for (const { group, tool } of rankedCommands(tools, query))
+    groups.set(group, [...(groups.get(group) ?? []), tool]);
+  return [...groups].map(([label, listed]) => ({ label, tools: listed }));
 }

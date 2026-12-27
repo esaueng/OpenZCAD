@@ -1366,6 +1366,20 @@ describe('an assistant with no provider', () => {
     );
   });
 
+  it('offers no Sign in where the server has none', async () => {
+    vi.stubEnv('DEV', false);
+    const unavailable =
+      'The assistant is not available on this server. Verified recipes still work.';
+    const props = { effectiveAssistant: unconfigured, onSignIn: vi.fn() };
+    await renderPanel({ ...props, signInOffered: false });
+    expect(screen.getByText(unavailable)).toBeVisible();
+    expect(screen.queryByText(/sign in/i)).toBeNull();
+    cleanup();
+    await renderPanel(props);
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeVisible();
+    expect(screen.queryByText(unavailable)).toBeNull();
+  });
+
   it('tells a signed-in user the deployment has no provider', async () => {
     vi.stubEnv('DEV', false);
     await renderPanel({ effectiveAssistant: unconfigured, signedIn: true });
@@ -1690,6 +1704,68 @@ describe('the stream as a record', () => {
     expect(screen.queryByText(/offline/)).toBeNull();
   });
 
+  it('does not blame the network where the server has no sign-in', async () => {
+    window.localStorage.clear();
+    // Signed out, the Worker answers the status check with a 401.
+    render(
+      <AssistantPanel
+        document={doc}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive
+        signInOffered={false}
+        onSignIn={vi.fn()}
+      />
+    );
+    expect(
+      await screen.findByText(
+        'The assistant is not available on this server. Verified recipes still work.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/can't be reached|sign in/i)).toBeNull();
+    // What is offered works: nothing under it is dimmed.
+    expect(screen.getByText('Works without the assistant')).toBeVisible();
+    const openers = window.document.querySelectorAll<HTMLButtonElement>(
+      '.assistant-suggestion'
+    );
+    expect(openers.length).toBeGreaterThan(0);
+    expect([...openers].every((opener) => !opener.disabled)).toBe(true);
+  });
+
+  it('offers signing in, and only what works without it, to a signed-out ask', async () => {
+    window.localStorage.clear();
+    const onSignIn = vi.fn();
+    render(
+      <AssistantPanel
+        document={doc}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive
+        onSignIn={onSignIn}
+      />
+    );
+    const signIn = await screen.findByRole('button', { name: 'Sign in' });
+    expect(screen.getByText('Sign in to use the assistant.')).toBeVisible();
+    expect(screen.queryByText(/can't be reached/)).toBeNull();
+    expect(screen.getByText('Works without signing in')).toBeVisible();
+    // Nothing offered is dead: each opener runs on this device.
+    const openers = Array.from(
+      window.document.querySelectorAll<HTMLButtonElement>(
+        '.assistant-suggestion'
+      )
+    );
+    expect(openers.length).toBeGreaterThan(0);
+    expect(openers.every((opener) => !opener.disabled)).toBe(true);
+    fireEvent.click(signIn);
+    expect(onSignIn).toHaveBeenCalledOnce();
+  });
+
   it('announces a reply once it lands, from a region that was already there', async () => {
     window.localStorage.clear();
     const reply = `data: ${JSON.stringify({
@@ -1789,5 +1865,197 @@ describe('the assistant thread', () => {
     ).toBeGreaterThan(0);
     // No recipe stands loose under the thread (Analyze is not offered here).
     expect(document.querySelector('.assistant-actions-row')).toBeNull();
+  });
+});
+
+/**
+ * A recipe marked Verified is the app's own work: no model summary leaves
+ * the device and no credit is spent. Its offer can drop out between the pick
+ * and Enter (the part is being measured again), and the label then went to
+ * the AI as an ordinary question.
+ */
+describe('a verified recipe whose offer drops out before Enter', () => {
+  const RECIPE = 'Auto-parameterize model';
+  const asked = () =>
+    vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')
+      .length;
+
+  async function pickRecipe() {
+    window.localStorage.clear();
+    const props: ComponentProps<typeof AssistantPanel> = {
+      document: allEdgeDocument(),
+      selection: { bodyIds: [], featureIds: [], topologies: [] },
+      onApply: vi.fn().mockResolvedValue(true),
+      onPreview: vi.fn().mockResolvedValue({ ok: true }),
+      onDraft: vi.fn(),
+      collapsed: false,
+      onCollapsedChange: vi.fn(),
+      confirmDestructive: false,
+      effectiveAssistant: {
+        configured: true,
+        provider: 'openai',
+        model: 'test-model',
+        reasoningEffort: 'high'
+      }
+    };
+    const view = render(<AssistantPanel {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Auto-param/ }));
+    expect(props.onDraft).toHaveBeenLastCalledWith(RECIPE);
+    const send = (next: Partial<typeof props>) =>
+      act(async () => {
+        view.rerender(
+          <AssistantPanel
+            {...props}
+            {...next}
+            request={{ id: 1, text: RECIPE }}
+          />
+        );
+      });
+    return { props, send };
+  }
+
+  it('still runs on the device for the model it was picked for', async () => {
+    const { props, send } = await pickRecipe();
+    // The same model re-measured: a new object, the same version.
+    await send({ document: { ...props.document } });
+    await waitFor(() =>
+      expect(props.onPreview).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          proposalId: `auto_parameterize_v2_${props.document.version}`
+        })
+      )
+    );
+    expect(asked()).toBe(0);
+  });
+
+  it.each([
+    [
+      'the model',
+      (props: ComponentProps<typeof AssistantPanel>) => ({
+        document: { ...props.document, version: props.document.version + 1 }
+      })
+    ],
+    [
+      'the selection',
+      (props: ComponentProps<typeof AssistantPanel>) => ({
+        selection: {
+          bodyIds: [...props.document.bodyOrder],
+          featureIds: [],
+          topologies: []
+        }
+      })
+    ]
+  ])('hands it back and asks nobody once %s changed', async (_, change) => {
+    const { props, send } = await pickRecipe();
+    await send(change(props));
+    expect(
+      screen.getByText(/verified recipe no longer fits.*Nothing was sent/)
+    ).toBeInTheDocument();
+    expect(props.onDraft).toHaveBeenLastCalledWith(RECIPE);
+    expect(props.onDraft).toHaveBeenCalledTimes(2);
+    // No proposal was previewed.
+    expect(
+      vi.mocked(props.onPreview).mock.calls.filter(([shown]) => shown)
+    ).toEqual([]);
+    expect(asked()).toBe(0);
+  });
+
+  it('asks nobody when it is tried again after a reload without its offer', async () => {
+    window.localStorage.clear();
+    const document = allEdgeDocument();
+    const props: ComponentProps<typeof AssistantPanel> = {
+      document,
+      selection: { bodyIds: [], featureIds: [], topologies: [] },
+      onApply: vi.fn().mockResolvedValue(true),
+      onPreview: vi.fn(async (shown) =>
+        shown
+          ? { ok: false as const, reason: 'Refused.' }
+          : { ok: true as const }
+      ),
+      onDraft: vi.fn(),
+      collapsed: false,
+      onCollapsedChange: vi.fn(),
+      confirmDestructive: false,
+      effectiveAssistant: {
+        configured: true,
+        provider: 'openai',
+        model: 'test-model',
+        reasoningEffort: 'high'
+      }
+    };
+    const first = render(<AssistantPanel {...props} />);
+    fireEvent.click(await screen.findByRole('button', { name: /^Auto-param/ }));
+    await act(async () => {
+      first.rerender(
+        <AssistantPanel {...props} request={{ id: 1, text: RECIPE }} />
+      );
+    });
+    await screen.findAllByText(/did not pass exact geometry preflight/);
+    first.unmount();
+
+    // Reopened from the stored thread, with the part gone.
+    const empty = {
+      ...createProjectDocument('Block', toUserId('user_a')),
+      projectId: document.projectId
+    };
+    render(<AssistantPanel {...props} document={empty} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(
+      (
+        await screen.findAllByText(
+          /verified recipe no longer fits.*Nothing was sent/
+        )
+      ).length
+    ).toBeGreaterThan(0);
+    expect(asked()).toBe(0);
+  });
+
+  it('asks nobody for one that failed before turns were marked', async () => {
+    window.localStorage.clear();
+    const empty = createProjectDocument('Block', toUserId('user_a'));
+    saveAssistantThread(
+      empty.projectId,
+      [
+        {
+          kind: 'user',
+          id: 'old_recipe',
+          text: RECIPE,
+          attachments: [],
+          answers: [],
+          at: 1
+        },
+        {
+          kind: 'message',
+          id: 'old_refusal',
+          text: 'This verified recipe did not pass exact geometry preflight. Nothing was changed.\n\nRefused.',
+          tone: 'error',
+          at: 2
+        }
+      ],
+      2
+    );
+    render(
+      <AssistantPanel
+        document={empty}
+        selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+        onApply={vi.fn().mockResolvedValue(true)}
+        onPreview={vi.fn().mockResolvedValue({ ok: true })}
+        collapsed={false}
+        onCollapsedChange={vi.fn()}
+        confirmDestructive={false}
+        effectiveAssistant={{
+          configured: true,
+          provider: 'openai',
+          model: 'test-model',
+          reasoningEffort: 'high'
+        }}
+      />
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect(
+      (await screen.findAllByText(/recipe no longer fits.*Nothing was sent/))
+        .length
+    ).toBeGreaterThan(0);
+    expect(asked()).toBe(0);
   });
 });

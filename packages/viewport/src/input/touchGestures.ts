@@ -31,6 +31,12 @@ export interface TouchSample {
   y: number;
   /** Milliseconds on one monotonic clock (`PointerEvent.timeStamp`). */
   time: number;
+  /**
+   * When the finger did it, on the same clock, where `time` is when a busy
+   * page got round to it: two fingers tapped quickly were taken for a hold
+   * when a slow frame came between.
+   */
+  happened?: number;
 }
 
 export type TouchPhase = 'start' | 'move' | 'end' | 'cancel';
@@ -123,6 +129,7 @@ export class TouchGestureRecognizer {
   private readonly options: TouchGestureOptions;
   private readonly contacts = new Map<number, Contact>();
   private mode: Mode = 'idle';
+  /** When the first finger landed, by `happened`. */
   private sequenceStart = 0;
   private longPressAt = 0;
   private maxFingers = 0;
@@ -162,7 +169,7 @@ export class TouchGestureRecognizer {
       case 'idle':
         this.mode = 'press';
         this.primary = sample.pointerId;
-        this.sequenceStart = sample.time;
+        this.sequenceStart = sample.happened ?? sample.time;
         this.longPressAt = sample.time + this.options.longPressMs;
         this.maxFingers = 1;
         this.multiTapAllowed = true;
@@ -259,7 +266,8 @@ export class TouchGestureRecognizer {
           this.contacts.size === 0 &&
           this.multiTapAllowed &&
           (this.maxFingers === 2 || this.maxFingers === 3) &&
-          sample.time - this.sequenceStart <= this.options.multiTapMs
+          (sample.happened ?? sample.time) - this.sequenceStart <=
+            this.options.multiTapMs
         ) {
           out.push({ type: 'multi-tap', fingers: this.maxFingers });
         }
@@ -292,6 +300,21 @@ export class TouchGestureRecognizer {
   claim(pointerId: number): TouchGesture[] {
     if (!this.contacts.has(pointerId)) return [];
     return this.abandon();
+  }
+
+  /**
+   * The host gave a claimed finger back as a second one was landing: it is
+   * the first of that pair, never a tap or a drag of its own.
+   */
+  unclaim(pointerId: number): void {
+    const contact = this.contacts.get(pointerId);
+    if (!contact || this.mode !== 'settling' || this.contacts.size !== 1) {
+      return;
+    }
+    this.multiTapAllowed =
+      distance(contact.x, contact.y, contact.startX, contact.startY) <=
+      this.options.slopPx;
+    this.enterFingers();
   }
 
   /** Reports a long press once its deadline has passed. */

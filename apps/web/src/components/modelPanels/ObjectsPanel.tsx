@@ -12,6 +12,7 @@ import {
   ChevronRight,
   CircleDashed,
   Combine,
+  Ellipsis,
   Eye,
   EyeOff,
   FileBox,
@@ -23,6 +24,7 @@ import {
   Link2,
   Link2Off,
   Move3d,
+  Palette,
   Pencil,
   PenLine,
   RotateCw,
@@ -50,6 +52,8 @@ import {
 } from '@openzcad/shared';
 import { useArrivals } from '../../hooks/useArrivals';
 import { WindowedRow, WINDOWED_ROW_THRESHOLD } from '../WindowedRow';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { useRowMenu, type RowMenuFor, type RowMenuItem } from '../useRowMenu';
 import { useCollapsedFolders } from '../../lib/objectFolderView';
 import { datumPlaneRows } from '../../lib/datumPlanes';
 import { useKeyboardRowEnter } from '../../lib/keyboardRowEnter';
@@ -184,6 +188,7 @@ const RENAME_ICON = <Pencil size={12} aria-hidden="true" />;
 const ISOLATE_ICON = <Scan size={12} aria-hidden="true" />;
 const SHOWN_ICON = <Eye size={12} aria-hidden="true" />;
 const HIDDEN_ICON = <EyeOff size={12} aria-hidden="true" />;
+const MORE_ICON = <Ellipsis size={16} aria-hidden="true" />;
 
 function bodyIcon(body: DerivedBodyRepresentation) {
   return (
@@ -379,6 +384,11 @@ export function ObjectsPanel({
   const foldersEditable = objectFolderActions?.editable ?? false;
   // Enter on a row reached by keyboard picks it, as Space does.
   const rowEnter = useKeyboardRowEnter();
+  const rowMenu = useRowMenu();
+  // Under a finger in the regular layout a row has one More button instead
+  // of 24px icons that show on hover; the touch layouts size their own.
+  const coarsePointer = useMediaQuery('(pointer: coarse)');
+  const actionsInMenu = coarsePointer && !compactShell;
   // The body whose name is a field right now (ZC-127): double-click or F2.
   const [renamingBodyId, setRenamingBodyId] = useState<string | null>(null);
   const [appearanceBodyId, setAppearanceBodyId] = useState<BodyId | null>(null);
@@ -609,6 +619,95 @@ export function ObjectsPanel({
     ];
   }
 
+  /** A row's More button, in place of its hover icons under a finger. */
+  function moreButton(name: string, row: RowMenuFor) {
+    return (
+      <button
+        type="button"
+        className="row-more"
+        title="More actions"
+        aria-label={`More actions for ${name}`}
+        aria-haspopup="menu"
+        aria-expanded={rowMenu.openId === row.id}
+        onClick={(event) => rowMenu.openBelow(event.currentTarget, row)}
+      >
+        {MORE_ICON}
+      </button>
+    );
+  }
+
+  function folderMenu(
+    folder: ObjectFolder,
+    bodyIds: BodyId[],
+    allHidden: boolean
+  ): RowMenuFor {
+    const items: RowMenuItem[] = [];
+    if (foldersEditable)
+      items.push({
+        id: 'rename',
+        label: 'Rename',
+        icon: <Pencil size={14} />,
+        shortcut: 'F2',
+        run: () => setRenamingFolderId(folder.id)
+      });
+    if (bodyIds.length > 0)
+      items.push({
+        id: 'hide',
+        label: allHidden ? 'Show' : 'Hide',
+        icon: allHidden ? <Eye size={14} /> : <EyeOff size={14} />,
+        run: () => objectFolderActions?.setBodiesHidden(bodyIds, !allHidden)
+      });
+    if (foldersEditable)
+      items.push({
+        id: 'delete',
+        label: 'Delete folder',
+        detail: 'Keeps what it holds',
+        icon: <Trash2 size={14} />,
+        danger: true,
+        section: true,
+        run: () => objectFolderActions?.remove(folder.id)
+      });
+    return { id: folder.id, heading: folder.name, items };
+  }
+
+  function bodyMenu(
+    body: DerivedBodyRepresentation,
+    state: { live: boolean; hidden: boolean; isolated: boolean }
+  ): RowMenuFor {
+    const items: RowMenuItem[] = [];
+    if (state.live) {
+      if (onRenameBody)
+        items.push({
+          id: 'rename',
+          label: 'Rename',
+          icon: <Pencil size={14} />,
+          shortcut: 'F2',
+          run: () => setRenamingBodyId(body.bodyId)
+        });
+      if (onPreviewBodyAppearance && onCommitBodyAppearance)
+        items.push({
+          id: 'color',
+          label: 'Color and opacity…',
+          icon: <Palette size={14} />,
+          run: () => setAppearanceBodyId(body.bodyId)
+        });
+      if (onIsolateBody)
+        items.push({
+          id: 'isolate',
+          label: state.isolated ? 'Exit isolation' : 'Isolate',
+          icon: <Scan size={14} />,
+          run: () => onIsolateBody(body.bodyId)
+        });
+      items.push({
+        id: 'hide',
+        label: state.hidden ? 'Show' : 'Hide',
+        icon: state.hidden ? <Eye size={14} /> : <EyeOff size={14} />,
+        run: () => onToggleBodyVisibility(body.bodyId)
+      });
+    }
+    return { id: body.bodyId, heading: body.name, items };
+  }
+
   function renderFolder(folder: ObjectFolder, depth: number): ReactNode[] {
     const expanded = !collapsedFolders.collapsed.has(folder.id);
     const bodyIds = folderBodyIds(folder.id);
@@ -617,6 +716,7 @@ export function ObjectsPanel({
     const allSelected =
       bodyIds.length > 0 && bodyIds.every((id) => selectedBodyIds.includes(id));
     const editable = foldersEditable;
+    const menu = folderMenu(folder, bodyIds, allHidden);
     const icon = expanded ? (
       <FolderOpen size={13} aria-hidden="true" />
     ) : (
@@ -633,6 +733,7 @@ export function ObjectsPanel({
           startDrag(event, { bodyIds: [], folderIds: [folder.id] }, folder.name)
         }
         onDragEnd={endDrag}
+        onContextMenu={(event) => rowMenu.openAt(event, menu)}
         {...dropZone(folder.id)}
       >
         <button
@@ -690,53 +791,61 @@ export function ObjectsPanel({
             {liveOnlyFolder(folder.id) ? LIVE_ONLY_FLAG : null}
           </button>
         )}
-        {editable && renamingFolderId !== folder.id && (
-          <button
-            type="button"
-            className="row-visibility object-rename"
-            title={`Rename folder ${folder.name} (F2)`}
-            aria-label={`Rename folder ${folder.name}`}
-            onClick={() => setRenamingFolderId(folder.id)}
-          >
-            <Pencil size={12} aria-hidden="true" />
-          </button>
-        )}
-        {bodyIds.length > 0 && (
-          <button
-            type="button"
-            className={`row-visibility${allHidden ? ' is-hidden' : ''}`}
-            title={
-              allHidden
-                ? `Show folder ${folder.name}`
-                : `Hide folder ${folder.name}`
-            }
-            aria-label={
-              allHidden
-                ? `Show folder ${folder.name}`
-                : `Hide folder ${folder.name}`
-            }
-            aria-pressed={allHidden}
-            onClick={() =>
-              objectFolderActions?.setBodiesHidden(bodyIds, !allHidden)
-            }
-          >
-            {allHidden ? (
-              <EyeOff size={12} aria-hidden="true" />
-            ) : (
-              <Eye size={12} aria-hidden="true" />
+        {actionsInMenu ? (
+          menu.items.length > 0 && moreButton(folder.name, menu)
+        ) : (
+          <>
+            {editable && (
+              <span className="row-hover-actions">
+                {renamingFolderId !== folder.id && (
+                  <button
+                    type="button"
+                    className="row-visibility object-rename"
+                    title={`Rename folder ${folder.name} (F2)`}
+                    aria-label={`Rename folder ${folder.name}`}
+                    onClick={() => setRenamingFolderId(folder.id)}
+                  >
+                    <Pencil size={12} aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="row-visibility object-folder-delete"
+                  title={`Delete folder ${folder.name} — what it holds moves up a level`}
+                  aria-label={`Delete folder ${folder.name}`}
+                  onClick={() => objectFolderActions?.remove(folder.id)}
+                >
+                  <Trash2 size={12} aria-hidden="true" />
+                </button>
+              </span>
             )}
-          </button>
-        )}
-        {editable && (
-          <button
-            type="button"
-            className="row-visibility object-folder-delete"
-            title={`Delete folder ${folder.name} — what it holds moves up a level`}
-            aria-label={`Delete folder ${folder.name}`}
-            onClick={() => objectFolderActions?.remove(folder.id)}
-          >
-            <Trash2 size={12} aria-hidden="true" />
-          </button>
+            {bodyIds.length > 0 && (
+              <button
+                type="button"
+                className={`row-visibility${allHidden ? ' is-hidden' : ''}`}
+                title={
+                  allHidden
+                    ? `Show folder ${folder.name}`
+                    : `Hide folder ${folder.name}`
+                }
+                aria-label={
+                  allHidden
+                    ? `Show folder ${folder.name}`
+                    : `Hide folder ${folder.name}`
+                }
+                aria-pressed={allHidden}
+                onClick={() =>
+                  objectFolderActions?.setBodiesHidden(bodyIds, !allHidden)
+                }
+              >
+                {allHidden ? (
+                  <EyeOff size={12} aria-hidden="true" />
+                ) : (
+                  <Eye size={12} aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </>
         )}
       </div>
     );
@@ -763,6 +872,7 @@ export function ObjectsPanel({
         ? bodyAppearancePreview
         : null;
     const color = preview?.color ?? body.color ?? DEFAULT_BODY_COLOR;
+    const menu = bodyMenu(body, { live, hidden, isolated });
     const draggable =
       foldersEditable &&
       live &&
@@ -788,6 +898,7 @@ export function ObjectsPanel({
           startDrag(event, { bodyIds, folderIds: [] }, body.name);
         }}
         onDragEnd={endDrag}
+        onContextMenu={(event) => rowMenu.openAt(event, menu)}
       >
         {(expanded) => (
           <>
@@ -835,6 +946,63 @@ export function ObjectsPanel({
                 {liveOnlyBody(body.bodyId) ? LIVE_ONLY_FLAG : null}
               </button>
             )}
+            {live && !actionsInMenu && (
+              // Over the end of the name while the row is in use, so at rest
+              // the name has the whole row and the swatches one column at
+              // the panel's edge.
+              <span className="row-hover-actions">
+                {renamable && renamingBodyId !== body.bodyId && (
+                  // Double-click alone is not enough: the first click selects, and
+                  // the Inspector that opens for the selection can move the row
+                  // before the second click lands.
+                  <button
+                    type="button"
+                    className="row-visibility object-rename"
+                    title={`Rename body ${body.name} (F2)`}
+                    aria-label={`Rename body ${body.name}`}
+                    onClick={() => setRenamingBodyId(body.bodyId)}
+                  >
+                    {expanded && RENAME_ICON}
+                  </button>
+                )}
+                {live && onIsolateBody && (
+                  <button
+                    type="button"
+                    className={`row-visibility${isolated ? ' is-active' : ''}`}
+                    title={isolated ? 'Exit isolation' : `Isolate ${body.name}`}
+                    aria-label={
+                      isolated
+                        ? `Exit isolation of ${body.name}`
+                        : `Isolate body ${body.name}`
+                    }
+                    aria-pressed={isolated}
+                    onClick={() => onIsolateBody(body.bodyId)}
+                  >
+                    {expanded && ISOLATE_ICON}
+                  </button>
+                )}
+                {live && (
+                  <button
+                    type="button"
+                    className={`row-visibility ${hidden ? 'is-hidden' : ''}`}
+                    title={
+                      hidden
+                        ? `Show body ${body.name}`
+                        : `Hide body ${body.name}`
+                    }
+                    aria-label={
+                      hidden
+                        ? `Show body ${body.name}`
+                        : `Hide body ${body.name}`
+                    }
+                    aria-pressed={hidden}
+                    onClick={() => onToggleBodyVisibility(body.bodyId)}
+                  >
+                    {expanded && (hidden ? HIDDEN_ICON : SHOWN_ICON)}
+                  </button>
+                )}
+              </span>
+            )}
             {live && (
               <button
                 type="button"
@@ -854,52 +1022,7 @@ export function ObjectsPanel({
                 }
               />
             )}
-            {renamable && renamingBodyId !== body.bodyId && (
-              // Double-click alone is not enough: the first click selects, and
-              // the Inspector that opens for the selection can move the row
-              // before the second click lands.
-              <button
-                type="button"
-                className="row-visibility object-rename"
-                title={`Rename body ${body.name} (F2)`}
-                aria-label={`Rename body ${body.name}`}
-                onClick={() => setRenamingBodyId(body.bodyId)}
-              >
-                {expanded && RENAME_ICON}
-              </button>
-            )}
-            {live && onIsolateBody && (
-              <button
-                type="button"
-                className={`row-visibility${isolated ? ' is-active' : ''}`}
-                title={isolated ? 'Exit isolation' : `Isolate ${body.name}`}
-                aria-label={
-                  isolated
-                    ? `Exit isolation of ${body.name}`
-                    : `Isolate body ${body.name}`
-                }
-                aria-pressed={isolated}
-                onClick={() => onIsolateBody(body.bodyId)}
-              >
-                {expanded && ISOLATE_ICON}
-              </button>
-            )}
-            {live && (
-              <button
-                type="button"
-                className={`row-visibility ${hidden ? 'is-hidden' : ''}`}
-                title={
-                  hidden ? `Show body ${body.name}` : `Hide body ${body.name}`
-                }
-                aria-label={
-                  hidden ? `Show body ${body.name}` : `Hide body ${body.name}`
-                }
-                aria-pressed={hidden}
-                onClick={() => onToggleBodyVisibility(body.bodyId)}
-              >
-                {expanded && (hidden ? HIDDEN_ICON : SHOWN_ICON)}
-              </button>
-            )}
+            {live && actionsInMenu && expanded && moreButton(body.name, menu)}
             {appearanceOpen &&
               onPreviewBodyAppearance &&
               onCommitBodyAppearance && (
@@ -1344,6 +1467,7 @@ export function ObjectsPanel({
           showConsumed &&
           consumedBodies.map((body) => renderBodyRow(body))}
       </div>
+      {rowMenu.menu}
     </>
   );
 }

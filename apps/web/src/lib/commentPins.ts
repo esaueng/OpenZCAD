@@ -19,6 +19,9 @@ export function commentPinsOf(
               id: comment.commentId,
               label: String(index + 1),
               description: `Comment ${index + 1} by ${comment.authorName}: ${comment.text}`,
+              ...(comment.anchor.bodyId
+                ? { bodyId: comment.anchor.bodyId }
+                : {}),
               point: {
                 x: comment.anchor.point[0],
                 y: comment.anchor.point[1],

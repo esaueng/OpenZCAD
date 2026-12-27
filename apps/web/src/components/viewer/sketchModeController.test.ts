@@ -228,6 +228,28 @@ describe('sketch mode defined colours', () => {
     }
   });
 
+  // Finish pressed with Offset still armed left its dashed preview on the GPU.
+  it('frees an edit preview still lit as the sketch closes', () => {
+    const rig = buildSketchModeRig(basis, resolution);
+    rig.setObjects([{ id: 'ent_line', data: line() }], null, resolve);
+    rig.setEditPreview({
+      sources: ['ent_line'],
+      added: [line({ y1: 5, y2: 5 })],
+      removed: null
+    });
+    const lines = rig.group
+      .getObjectByName('sketch-edit-preview')!
+      .children.filter((child): child is Line2 => child instanceof Line2);
+    expect(lines.length).toBeGreaterThan(0);
+    const freed = new Set<unknown>();
+    for (const { geometry, material } of lines) {
+      geometry.addEventListener('dispose', () => freed.add(geometry));
+      material.addEventListener('dispose', () => freed.add(material));
+    }
+    rig.dispose();
+    expect(freed.size).toBe(lines.length * 2);
+  });
+
   it('leaves under-defined geometry in the normal style', () => {
     const rig = buildSketchModeRig(basis, resolution);
     try {

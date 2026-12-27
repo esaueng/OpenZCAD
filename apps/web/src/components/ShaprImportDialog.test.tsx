@@ -77,7 +77,7 @@ describe('ShaprImportDialog', () => {
 
     expect(screen.getByText('Exact geometry is authoritative')).toBeVisible();
     expect(
-      screen.getByText('Values and the metre scale are unverified.')
+      screen.getByText('Values and the meter scale are unverified.')
     ).toBeVisible();
     // What Auto-parameterize does with them is under More.
     await userEvent.click(

@@ -122,10 +122,14 @@ async function capture(page: Page, name: string) {
         void Promise.all(
           document
             .getAnimations()
-            .filter((animation) =>
-              Number.isFinite(
-                animation.effect?.getComputedTiming().iterations ?? 1
-              )
+            .filter(
+              (animation) =>
+                // One tied to a scroll (a dialog's more-below cue) never
+                // finishes.
+                animation.timeline instanceof DocumentTimeline &&
+                Number.isFinite(
+                  animation.effect?.getComputedTiming().iterations ?? 1
+                )
             )
             .map((animation) => animation.finished.catch(() => undefined))
         ).then(() => done());

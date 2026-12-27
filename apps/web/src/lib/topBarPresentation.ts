@@ -1,6 +1,6 @@
 import {
+  Blocks,
   Box,
-  Cog,
   DraftingCompass,
   Eye,
   SlidersHorizontal
@@ -61,7 +61,8 @@ export const WORKSPACE_MODE_OPTIONS: ReadonlyArray<{
     mode: 'assemble',
     label: 'Assemble',
     hint: 'Join bodies and move them. The model stays locked.',
-    Icon: Cog
+    // Not a gear: Settings stands at the bar's other end with one.
+    Icon: Blocks
   },
   {
     mode: 'drawing',

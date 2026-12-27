@@ -4,6 +4,7 @@ import {
   expect,
   finishInPlaceCommand,
   openMoveOptions,
+  pickMoveBody,
   pickObjectsBody,
   stubApi,
   test,
@@ -71,6 +72,7 @@ test(
       page.locator('.feature-row-main', { hasText: 'Bore tool' })
     ).toBeVisible();
     await page.getByRole('button', { name: /^Move \(M\)/ }).click();
+    await pickMoveBody(page, 'Bore tool 1');
     const move = page.getByRole('form', { name: 'Move controls' });
     await openMoveOptions(move);
     await move.getByLabel('Move X in mm').fill('20');

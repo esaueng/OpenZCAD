@@ -195,6 +195,7 @@ describe('dependency audits select inputs without suppressing new advisory check
     expect(audit).toContain(
       'cargo audit --file apps/desktop/device-keys/Cargo.lock'
     );
+    expect(audit).toContain('cargo audit --file packages/mls/crate/Cargo.lock');
     expect(
       readFileSync('.github/workflows/dependency-review.yml', 'utf8')
     ).toContain('fail-on-severity: high');

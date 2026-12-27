@@ -57,6 +57,11 @@ export interface AssemblyJointToolState {
    * null leaves a value unlimited. Cleared when the kind changes.
    */
   limits?: (AssemblyDofLimit | null)[];
+  /**
+   * The limit fields that hold text they refused, by label: `limits` still
+   * has the number before it, so nothing is created until it is put right.
+   */
+  refusedLimits?: readonly string[];
 }
 
 export type AssemblyPlaybackState =
@@ -88,7 +93,7 @@ export type AssemblyPlaybackState =
       startedAtMs: number;
     };
 
-/** Set up motion's draft while its card is open (never saved until Create). */
+/** Make it move's draft while its card is open (never saved until Create). */
 export interface AssemblyMotionSetupState {
   draft: MotionSetupDraft;
   /** The joint Create would add, shown and swept in the viewport; null when invalid. */
@@ -778,7 +783,7 @@ export const assemblyRuntime = {
   closeJointTool(): void {
     if (state.jointTool) patch({ jointTool: null, editOverrides: new Map() });
   },
-  /** Opens Set up motion with a starting draft; stops playback and the joint tool. */
+  /** Opens Make it move with a starting draft; stops playback and the joint tool. */
   openMotionSetup(draft: MotionSetupDraft, previewing = true): void {
     patch({
       playback: null,

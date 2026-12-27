@@ -170,7 +170,9 @@ async function openDevice(
 async function createFolderWithProject(page: Page) {
   await page.getByRole('checkbox', { name: `Select ${PROJECT_NAME}` }).check();
   await page.getByRole('button', { name: 'Move to', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'New folder', exact: true }).click();
+  await page
+    .getByRole('menuitem', { name: 'New folder…', exact: true })
+    .click();
   const field = page.getByRole('textbox', { name: 'Folder name' });
   await field.fill(FOLDER_NAME);
   await field.press('Enter');

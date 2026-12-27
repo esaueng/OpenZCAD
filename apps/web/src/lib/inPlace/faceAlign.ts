@@ -412,7 +412,7 @@ export const faceAlignSpec: InPlaceToolSpec = {
     if (slots.faces.length === 0)
       return 'Click a flat face on the body to move';
     if (slots.faces.length === 1) return 'Click a flat face on the target body';
-    return 'Drag the offset, or tap it to type';
+    return 'Drag the offset, or click it to type';
   },
   ready: (slots, options, ctx) =>
     linked(options)

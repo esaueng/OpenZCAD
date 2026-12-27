@@ -70,7 +70,10 @@ export function DataDownload({
           if (isCurrent()) setProgress(message);
         }
       });
-      if (isCurrent()) {
+      if (!isCurrent()) return;
+      if (!result) {
+        setProgress('Download cancelled. Nothing was saved.');
+      } else {
         setCompleted({ revision: startedFor, summary: result });
         setProgress(
           `Your data download is ready. ${result.includedProjects} project backup${result.includedProjects === 1 ? '' : 's'} included; ${result.skippedProjects.length} skipped.`

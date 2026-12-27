@@ -184,7 +184,7 @@ export function ProjectConflictDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="conflict-dialog"
+        className="conflict-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="project-conflict-title"

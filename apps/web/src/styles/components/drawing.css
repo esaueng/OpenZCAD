@@ -42,16 +42,15 @@
   height: 100%;
   outline: none;
   touch-action: none;
-}
-
-.drawing-canvas:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+  /* The sheet's shadow, cast by the canvas: the fitted sheet meets it on
+     its tight axis, and a shadow of the paper's own was cut there to a
+     straight line. In screen pixels, too: on the paper it was measured in
+     the sheet's millimetres and grew with it, past the gap beside it. */
+  filter: drop-shadow(0 1px 3px rgb(0 0 0 / 30%));
 }
 
 .drawing-paper {
   fill: #ffffff;
-  filter: drop-shadow(0 2px 10px rgb(0 0 0 / 35%));
 }
 
 .drawing-strokes {
@@ -161,21 +160,65 @@
   fill: transparent;
 }
 
+/* What stops the sheet, then the step in hand. The first stands above the
+   paper for as long as it lasts: at 100% the paper cannot be moved out from
+   under it. Only where that would leave the paper too small to make out (its
+   floor, below) does this give way, and the banner overhangs. Clicks fall
+   through to the sheet (a pick near the paper's top edge must land on the
+   paper); the buttons take theirs. */
+.drawing-stage-notes {
+  position: relative;
+  z-index: 1;
+  min-height: 0;
+  margin-left: var(--draw-rail-w);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+/* The step hangs over the paper's top edge and takes no height: in flow, each
+   one pushed the paper down as it came and back up as it went. */
+.drawing-stage-step {
+  position: relative;
+  top: 8px;
+  flex: none;
+  width: 100%;
+  height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.drawing-stage-step > * {
+  flex: none;
+}
+
+.drawing-stage-notes button {
+  pointer-events: auto;
+}
+
 .drawing-banner {
+  box-sizing: border-box;
+  flex: none;
+  max-width: min(720px, calc(100% - 24px));
+  margin-bottom: 8px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  padding: 8px 12px;
+  padding: 8px 8px 8px 12px;
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
+  border: var(--border-thin);
+  box-shadow: var(--shadow-1);
   color: var(--color-text);
   font-size: var(--fs-sm);
 }
 
 .drawing-banner span {
-  flex: 1 1 auto;
+  flex: 1 1 240px;
 }
 
 .drawing-banner button {
@@ -302,13 +345,13 @@
 .drawing-field select {
   min-width: 0;
   min-height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
-  color: var(--color-text);
   font: inherit;
   font-size: var(--fs-sm);
+}
+
+/* A field explained keeps its line with the others in its row. */
+.drawing-field-row:has(.typed-refusal) {
+  align-items: flex-start;
 }
 
 .drawing-field-row {
@@ -343,16 +386,17 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
   margin: 0;
-  padding: 8px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  padding: 0;
+  border: 0;
 }
 
 .drawing-bodies legend {
-  padding: 0 4px;
+  padding: 0 0 6px;
   color: var(--color-text-muted);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
 }
 
 .drawing-hint {
@@ -381,12 +425,23 @@
 
 .drawing-empty {
   margin: auto;
-  max-width: 420px;
+  max-width: 360px;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  gap: 8px;
   color: var(--color-text-muted);
+  text-align: center;
+  text-wrap: balance;
+}
+
+.drawing-empty-mark {
+  margin-bottom: 4px;
+  color: var(--color-text-subtle);
+}
+
+.drawing-empty button {
+  margin-top: 8px;
 }
 
 .drawing-empty h2 {
@@ -589,13 +644,8 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border: 1px solid var(--color-accent);
+  border: 1px solid var(--color-border);
   border-radius: var(--radius-sm);
-}
-
-.drawing-auto-actions {
-  display: flex;
-  gap: 6px;
 }
 
 .drawing-audit-reason {
@@ -624,7 +674,8 @@
   cursor: grabbing;
 }
 
-.drawing-zoom {
+.drawing-zoom,
+.drawing-history {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -648,13 +699,21 @@
   cursor: pointer;
 }
 
-.drawing-zoom-button:hover:not(:disabled) {
+/* With no sheet there is no sheet bar: the pair stands where the bar's end
+   would be, over the empty stage. */
+.drawing-workspace > .drawing-history {
+  position: absolute;
+  top: var(--stage-top);
+  right: var(--island-gap);
+}
+
+.drawing-zoom-button:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--color-surface-hover);
 }
 
-.drawing-zoom-button:disabled {
-  color: var(--color-text-subtle);
+.drawing-zoom-button:is(:disabled, [aria-disabled='true']) {
   cursor: default;
+  opacity: var(--opacity-disabled);
 }
 
 .drawing-zoom-level {
@@ -885,7 +944,7 @@
 
 .drawing-sheet-new:disabled {
   cursor: default;
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 
 .drawing-stage-actions {
@@ -931,6 +990,15 @@
   background: var(--color-warning);
 }
 
+/* Not up to date with the paper: export is refused until it is. */
+.drawing-sync.is-warning {
+  color: var(--color-warning);
+}
+
+.drawing-sync.is-warning .drawing-sync-dot {
+  background: var(--color-warning);
+}
+
 .drawing-sync-update {
   display: inline-flex;
   align-items: center;
@@ -950,7 +1018,7 @@
 }
 
 .drawing-sync-update:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
   cursor: default;
 }
 
@@ -976,7 +1044,7 @@
   display: block;
   height: 100%;
   background: var(--color-accent);
-  transition: width 200ms ease-out;
+  transition: width var(--dur-base) var(--ease-out);
 }
 
 /* ── Canvas area: the sheet, with the tool rail floating at its left ── */
@@ -985,8 +1053,20 @@
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
-  /* The rail's column: the fitted paper never sits under it. */
-  padding-left: 52px;
+  flex-direction: column;
+}
+
+/* The rail's column: the fitted paper never sits under it. */
+.drawing-canvas-area > * {
+  --draw-rail-w: 52px;
+}
+
+.drawing-canvas {
+  flex-basis: 0;
+  /* Less the tool row's 62px, where that is in the column too. */
+  min-height: min(120px, 100% - 62px);
+  width: calc(100% - var(--draw-rail-w));
+  margin-left: var(--draw-rail-w);
 }
 
 .drawing-tool-rail {
@@ -994,9 +1074,6 @@
   left: 0;
   top: 50%;
   transform: translateY(-50%);
-  max-height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1010,6 +1087,9 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.drawing-rail-group + .drawing-rail-group {
   padding-top: 4px;
   margin-top: 2px;
   border-top: 1px solid var(--color-border);
@@ -1045,26 +1125,44 @@
   color: var(--color-text-dim);
 }
 
+/* Every tool at once, at any height: one column takes 922px, and on a laptop
+   its last seven tools stood below a fold nothing pointed to (J54). Below
+   that the groups stand two abreast. */
+@media (min-width: 1101px) and (min-height: 861px) {
+  .drawing-canvas-area {
+    container: drawing-stage / size;
+  }
+}
+
+@container drawing-stage (max-height: 921px) {
+  .drawing-canvas-area > * {
+    --draw-rail-w: 88px;
+  }
+
+  .drawing-rail-group {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+  }
+}
+
 /* A short canvas must never let its rail escape into sheet tabs or export
    actions, nor clip its own last tools. Keep annotation tools in their own
-   scrolling row on compact workspaces, leaving the paper and properties
+   wrapping row on compact workspaces, leaving the paper and properties
    independently scrollable. Below about 860 px the vertical rail cannot
    show every tool at once. */
 @media (max-width: 1100px), (max-height: 860px) {
-  .drawing-canvas-area {
-    flex-direction: column;
-    padding-left: 0;
-    gap: 8px;
+  .drawing-canvas-area > * {
+    --draw-rail-w: 0px;
   }
 
   .drawing-tool-rail {
     position: static;
     transform: none;
     flex: 0 0 auto;
+    margin-top: 8px;
     flex-direction: row;
     flex-wrap: wrap;
     max-width: 100%;
-    max-height: none;
     overflow-x: auto;
     overflow-y: hidden;
     align-self: stretch;
@@ -1073,18 +1171,18 @@
   .drawing-rail-group {
     display: contents;
   }
-
-  .drawing-workspace .drawing-tool-hint {
-    position: static;
-    order: -1;
-    transform: none;
-    flex: 0 0 auto;
-    max-width: none;
-    box-sizing: border-box;
-  }
 }
 
 @media (max-width: 520px) {
+  /* The whole width, and its button beside the text: four rows, not five. */
+  .drawing-banner {
+    max-width: 100%;
+  }
+
+  .drawing-banner span {
+    flex-basis: 150px;
+  }
+
   .drawing-stage {
     padding-bottom: calc(var(--command-bar-h) + var(--island-gap) * 3 + 64px);
   }
@@ -1095,13 +1193,65 @@
   }
 }
 
-/* The active tool's next step, over the top of the sheet. */
+/* Wrapped on a phone, the actions and the tools took up to seven rows
+   between them and left the sheet no height at all. One row each, read
+   sideways; an edge that hides more fades out, and clears at the row's end. */
+@media (max-width: 520px), (max-height: 520px) {
+  .drawing-stage-actions,
+  .drawing-tool-rail {
+    --row-ground: var(--color-bg);
+    --row-gap: 8px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .drawing-tool-rail {
+    --row-ground: var(--color-surface);
+    --row-gap: 2px;
+  }
+
+  .drawing-stage-actions > * {
+    flex: none;
+  }
+
+  @supports (animation-timeline: scroll()) {
+    .drawing-stage-actions::after,
+    .drawing-tool-rail::after {
+      content: '';
+      position: sticky;
+      right: 0;
+      z-index: 1;
+      flex: 0 0 28px;
+      align-self: stretch;
+      margin-left: calc(-28px - var(--row-gap));
+      background: linear-gradient(to left, var(--row-ground), transparent);
+      pointer-events: none;
+      --row-scroll: scroll(nearest inline);
+      animation: dialog-more linear both;
+      animation-timeline: var(--row-scroll);
+      animation-range: calc(100% - 32px) 100%;
+      opacity: 0;
+    }
+  }
+}
+
+/* On its side a phone has the width for the tabs and the actions at once. */
+@media (max-height: 520px) and (min-width: 521px) {
+  .drawing-stage-bar {
+    flex-wrap: nowrap;
+  }
+
+  .drawing-sheet-strip {
+    min-width: 160px;
+  }
+}
+
+/* The active tool's next step. */
 .drawing-tool-hint {
-  position: absolute;
-  top: 8px;
-  left: calc(50% + 26px);
-  transform: translateX(-50%);
-  max-width: min(560px, calc(100% - 80px));
+  box-sizing: border-box;
+  max-width: min(560px, calc(100% - 24px));
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1112,13 +1262,19 @@
   color: var(--color-text);
   font-size: var(--fs-xs);
   line-height: 1.45;
-  /* Clicks fall through to the sheet: a pick or placement near the paper's
-     top edge must land on the paper, not on the hint over it. */
-  pointer-events: none;
+}
+
+.drawing-tool-hint > span {
+  flex: 1 1 auto;
+}
+
+.drawing-tool-hint-apply {
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 0 10px;
 }
 
 .drawing-tool-hint-cancel {
-  pointer-events: auto;
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -1184,7 +1340,6 @@
    black on white. */
 .drawing-workspace.is-dark-paper .drawing-paper {
   fill: #1b1e23;
-  filter: drop-shadow(0 2px 10px rgb(0 0 0 / 55%));
 }
 
 .drawing-workspace.is-dark-paper .drawing-strokes {

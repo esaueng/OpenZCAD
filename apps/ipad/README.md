@@ -64,9 +64,9 @@ node scripts/run-ipad-simulator.mjs --test
 The shared scheme includes native resource-boundary, app-icon, private-origin,
 storage-copy and phone/tablet idiom tests plus Xcode UI smoke tests against the
 actual WKWebView. Run it on an iPad and with `--iphone`. On the phone the
-smoke reaches header actions (Back to projects, Export STEP) through the
-command bar, because the full layout's header sits under the status bar until
-the compact header honours the safe area (U12 slice 2). The touch
+smoke runs Export STEP from the command bar, because the compact header has no
+File menu, and takes the name the new project was given, because the phone's
+library has no name field. The touch
 sketch-and-extrude smoke is skipped on the phone until the compact sketch
 layout (slice 6) gives it a phone flow.
 The smoke uses a separate persistent WebKit data store and uniquely named
@@ -84,8 +84,11 @@ IndexedDB records remain intact. The copy preserves schemas, indexes, record
 keys, history, typed binary arrays, files, blobs, dates, and settings. An
 unsupported record or a copy above 64 MiB fails without altering the original.
 
-Exports use the native download delegate and Files export picker. The app's Documents folder is visible
-in Files. The workspace fills the screen in portrait and landscape and the
+Exports use the native download delegate and the system share sheet (Save to Files, AirDrop, a slicer);
+the page hears how the sheet ended through `openzcad-native-export` (`apps/web/src/lib/saveFile.ts`).
+Projects live in the web view's storage, so the app shows no folder in Files. The launch screen and the
+failure screen use the `LaunchBackground` colour, which matches the page's `theme-color`; the status bar
+follows the theme chosen in the app. The workspace fills the screen in portrait and landscape and the
 Home indicator auto-hides. The app adopts the scene lifecycle required by
 current iPadOS and iOS.
 

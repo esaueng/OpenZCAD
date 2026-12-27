@@ -1,5 +1,10 @@
 import { cachedSchemaProbe } from '@openzcad/cloudflare-adapters';
 import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
+import {
   ACCOUNT_RECORD_KEY_CHANGED_CODE,
   ACCOUNT_RECORD_KEY_CHANGED_MESSAGE,
   accountRecordKeyFence
@@ -185,28 +190,38 @@ export async function saveShareLinkNames(
   db: D1Database,
   userId: string,
   input: SaveShareLinkNamesInput,
-  now = new Date().toISOString()
+  now = new Date().toISOString(),
+  /** The admitting session; the write lands only while it is live. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<ShareLinkNamesSnapshot> {
   const revision = input.expectedRevision + 1;
   const fence = await accountRecordKeyFence(db, userId, input.record);
   if (!fence) refuseStaleKey();
+  const session = liveSession ?? { sql: '1', binds: [] };
   const result =
     input.expectedRevision === 0
       ? await db
           .prepare(
             `INSERT INTO e2ee_share_link_names
                (user_id, revision, sequence, record, updated_at)
-             SELECT ?, 1, ?, ?, ? WHERE ${fence.sql}
+             SELECT ?, 1, ?, ?, ? WHERE ${fence.sql} AND ${session.sql}
              ON CONFLICT(user_id) DO NOTHING`
           )
-          .bind(userId, input.sequence, input.record, now, ...fence.binds)
+          .bind(
+            userId,
+            input.sequence,
+            input.record,
+            now,
+            ...fence.binds,
+            ...session.binds
+          )
           .run()
       : await db
           .prepare(
             `UPDATE e2ee_share_link_names
              SET revision = ?, sequence = ?, record = ?, updated_at = ?
              WHERE user_id = ? AND revision = ? AND sequence < ?
-               AND ${fence.sql}`
+               AND ${fence.sql} AND ${session.sql}`
           )
           .bind(
             revision,
@@ -216,10 +231,12 @@ export async function saveShareLinkNames(
             userId,
             input.expectedRevision,
             input.sequence,
-            ...fence.binds
+            ...fence.binds,
+            ...session.binds
           )
           .run();
   if (result.meta?.changes !== 1) {
+    if (!(await sessionStillLive(db, liveSession))) throw sessionEnded();
     if (await fence.moved()) refuseStaleKey();
     throw new ShareLinkNamesConflictError(await loadShareLinkNames(db, userId));
   }

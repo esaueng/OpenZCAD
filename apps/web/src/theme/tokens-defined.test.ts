@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -188,5 +188,108 @@ describe('compact workspace tokens', () => {
         .map((name) => `${name} (${sheet})`)
     );
     expect(missing).toEqual([]);
+  });
+});
+
+/**
+ * Values the tokens already name, written out again (design review, system).
+ * Each list below is what is left on purpose; anything new takes a token.
+ */
+describe('literals the tokens replace', () => {
+  const css = new Map(
+    stylesheets.map((sheet) => [
+      basename(sheet),
+      readFileSync(sheet, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+    ])
+  );
+  const found = (pattern: RegExp, names = [...css.keys()]) =>
+    names
+      .filter((name) => name !== 'tokens.css')
+      .flatMap((name) =>
+        [...css.get(name)!.matchAll(pattern)].map(
+          (match) => `${name}: ${match[0].replace(/\s+/g, ' ')}`
+        )
+      );
+
+  it('sizes the compact shell’s type from its own scale', () => {
+    // 12, 14 and 16px are off the scale on purpose: a badge, a chip, and the
+    // floor under which iOS zooms a focused field.
+    expect(
+      found(/font-size:\s*(11|13|15|17|20|24)px/g, [
+        'compact-shell.css',
+        'compact-surfaces.css',
+        'touch-workspace.css'
+      ])
+    ).toEqual([]);
+  });
+
+  it('times and eases the compact shell’s motion from the tokens', () => {
+    const css = found(/(?:transition|animation):[^;]*;/g, [
+      'compact-shell.css'
+    ]).filter(
+      (entry) =>
+        /\b\d+ms\b|cubic-bezier/.test(entry) && !/: 0ms|infinite/.test(entry)
+    );
+    expect(css).toEqual([]);
+  });
+
+  it('paints the model’s own chips from the HUD tokens', () => {
+    expect(
+      found(
+        /#(?:eaf1ff|dbe3f5|1c2026|fff4dc|101316)\b|rgba\((?:16, 19, 22|18, 21, 24|15, 17, 20|26, 30, 36|252, 253, 255)/gi
+      )
+    ).toEqual([]);
+  });
+
+  it('sets nothing under the type scale but the figures inside a mark', () => {
+    // Two marks 14 and 22px tall, where the scale's smallest step does not
+    // fit, and three drawn labels, sized in their drawing's own units. Then
+    // the tool tray's words on the narrowest phone, where 11px cut one off.
+    const small = [...css].flatMap(([name, text]) =>
+      [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter(([, , rules]) =>
+          /font-size:\s*(?:\d|10)(?:\.\d+)?px/.test(rules!)
+        )
+        .map(([, selector]) => `${name}: ${selector!.trim()}`)
+    );
+    expect(small).toEqual([
+      'compact-shell.css: .compact-tray-caption',
+      'drawing.css: .drawing-annotation-broken text',
+      'quiet-stage.css: .rail-badge',
+      'quiet-stage.css: .workspace-column .sketch-rail .sketch-dof-chip',
+      'viewport-overlays.css: .cube-face-label',
+      'viewport-overlays.css: .orientation-axis-label'
+    ]);
+    const tray = css.get('compact-shell.css')!;
+    const before = tray.slice(0, tray.search(/font-size:\s*10px/));
+    const phone = before.slice(before.lastIndexOf('@media'));
+    expect(phone).toMatch(/^@media \(max-width: 340px\)/);
+    // Still inside that block: it and the rule itself are open.
+    expect(phone.split('{').length - phone.split('}').length).toBe(2);
+  });
+
+  it('dims what is disabled by the one token', () => {
+    // A corner a fillet cannot take stays readable against the sketch.
+    const allowed = ['sketch-mode.css: .sketch-fillet-corner:disabled'];
+    const dims = [...css].flatMap(([name, text]) =>
+      [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+        .filter(
+          ([, selector, rules]) =>
+            /:disabled|aria-disabled|\[inert\]/.test(
+              selector!.replace(/:not\((?:[^()]|\([^()]*\))*\)/g, '')
+            ) && /(?<![-\w])opacity:\s*(?:0?\.\d+|[1-9]\d?%)/.test(rules!)
+        )
+        .map(([, selector]) => `${name}: ${selector!.trim()}`)
+    );
+    expect(dims.filter((entry) => !allowed.includes(entry))).toEqual([]);
+  });
+
+  it('weighs type with the two weights the tokens name', () => {
+    // The HUD's typed-prefix letter and a refusal's headline sit between.
+    expect(found(/font-weight:\s*(?:500|700)\b/g)).toEqual([]);
+  });
+
+  it('stacks by name past the shell’s own few layers', () => {
+    expect(found(/z-index:\s*\d{3,}/g)).toEqual([]);
   });
 });

@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   describeFailure,
-  describeProjectImportFailure,
-  describeShaprImportFailure,
-  describeShareOpenFailure,
-  unsupportedImportMessage,
   OFFLINE_FAILURE_MESSAGE,
   SERVER_FAILURE_MESSAGE,
   UNREACHABLE_FAILURE_MESSAGE,
   UNREADABLE_REPLY_MESSAGE
 } from './plainFailure';
+import {
+  describeProjectImportFailure,
+  describeShaprImportFailure,
+  describeStlImportFailure,
+  unsupportedImportMessage
+} from './importFailureText';
+import { describeShareOpenFailure } from './shareOpenFailure';
 
 class HttpError extends Error {
   constructor(
@@ -152,7 +155,40 @@ describe('describeShaprImportFailure', () => {
   });
 });
 
+describe('describeStlImportFailure', () => {
+  it('says a file that is no STL is damaged or is none, keeping the figures as detail', () => {
+    const raw =
+      'Binary STL declares 1852400160 triangles requiring 92620008084 bytes, but the file has 375.';
+    expect(describeStlImportFailure(new Error(raw))).toEqual({
+      kind: 'unreadable',
+      message: 'The file is damaged or is not an STL.',
+      detail: raw
+    });
+  });
+
+  it('leaves the refusals that say what to do', () => {
+    const facet = 'ASCII STL facet 3 has more than three vertices.';
+    expect(describeStlImportFailure(new Error(facet)).message).toContain(facet);
+  });
+});
+
 describe('describeShareOpenFailure', () => {
+  it('says a refused link is off, with the raw refusal under Details', () => {
+    for (const status of [401, 403]) {
+      expect(
+        describeShareOpenFailure(
+          Object.assign(new Error('Authentication required.'), { status }),
+          null
+        )
+      ).toEqual({
+        message: 'This link no longer works. The owner may have turned it off.',
+        guidance: 'Ask the owner for a new link.',
+        retryable: false,
+        detail: `${status}: Authentication required.`
+      });
+    }
+  });
+
   it('does not send the visitor after the connection for a 500', () => {
     const failure = describeShareOpenFailure(
       new HttpError(500, 'Internal error'),

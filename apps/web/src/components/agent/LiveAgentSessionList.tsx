@@ -5,10 +5,36 @@ import { Group, SettingRow } from '../settingsControls';
 const SCOPE_WORDS = { read: 'Read', preflight: 'Preflight', edit: 'Edit' };
 
 /**
- * Settings › AI › Live agents (L21 slice B5): the agents connected to this
+ * How to connect one, as far as this visit can: the command is in the list
+ * only signed in with a project open, and a search for it anywhere else
+ * found nothing.
+ */
+function howToConnect({
+  signedIn,
+  signInAvailable,
+  workspaceOpen
+}: LiveAgentSessionListProps): string {
+  if (signedIn)
+    return workspaceOpen
+      ? 'Search commands for “Connect an agent” to link your own agent to this tab with a code.'
+      : 'Open a project, then search commands for “Connect an agent”.';
+  return signInAvailable
+    ? 'Sign in and open a project to connect your own agent.'
+    : 'Connecting your own agent needs an account, which this server does not offer.';
+}
+
+export interface LiveAgentSessionListProps {
+  signedIn: boolean;
+  /** False once the server has said it has no sign-in (`signInOffered`). */
+  signInAvailable: boolean;
+  workspaceOpen: boolean;
+}
+
+/**
+ * Settings › AI › Connect an AI agent (L21 slice B5): the agents connected to this
  * tab, each with its scope, project and Disconnect.
  */
-export function LiveAgentSessionList() {
+export function LiveAgentSessionList(props: LiveAgentSessionListProps) {
   const connections = useSyncExternalStore(
     liveAgentConnections.subscribe,
     liveAgentConnections.list
@@ -17,12 +43,9 @@ export function LiveAgentSessionList() {
     (view) => view.phase === 'connected' || view.phase === 'paused'
   );
   return (
-    <Group title="Live agents">
+    <Group title="Connect an AI agent">
       {live.length === 0 ? (
-        <SettingRow
-          title="No agent connected"
-          hint="Connect one with openzcad-mcp --live, or a connect code from the command palette."
-        />
+        <SettingRow title="No agent connected" hint={howToConnect(props)} />
       ) : (
         live.map((view) => (
           <SettingRow

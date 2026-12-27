@@ -129,6 +129,28 @@ describe('the library selection bar, loaded cold', () => {
     ).toBeInTheDocument();
   });
 
+  // The library's notices stand on the bar, whatever its height: a phone's
+  // is two rows, and lifted by the desktop bar's one a notice covered it.
+  it('publishes its height while it stands, for the notices above it', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 393, 130.4)
+    );
+    const height = () =>
+      document.documentElement.style.getPropertyValue(
+        '--start-selection-bar-h'
+      );
+    await renderLibrary();
+    await act(async () => chunk.release());
+    expect(height()).toBe('');
+    const pick = screen.getByRole('checkbox', { name: 'Select Alpha plate' });
+    fireEvent.click(pick);
+    await screen.findByRole('toolbar', { name: '1 project selected' });
+    expect(height()).toBe('131px');
+    fireEvent.click(pick);
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    expect(height()).toBe('');
+  });
+
   it('keeps the library when the chunk cannot load', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     // The failed chunk is re-fetched past the cache for the Reload offered.

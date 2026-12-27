@@ -438,9 +438,17 @@ try {
   const statusText = await execute(sessionId, documentStatusScript);
   assert.match(statusText, /warnings\s*0/i);
   assert.match(statusText, /rev /);
-  assert.match(
-    await execute(sessionId, 'return document.body.innerText;'),
-    /Mounting Bracket/
+  // Check the open document itself. A label elsewhere (such as the demo
+  // card) must not satisfy this check, and the title can settle after status.
+  await waitForScript(
+    sessionId,
+    'The Mounting Bracket workspace title',
+    `var title = document.querySelector('.topbar .breadcrumb strong');
+    return Boolean(
+      title && title.getClientRects().length &&
+      getComputedStyle(title).visibility === 'visible' &&
+      title.textContent.includes('Mounting Bracket')
+    );`
   );
 
   const nativeDisplay = await readDisplayState(sessionId);
@@ -810,7 +818,12 @@ try {
   await waitForScript(
     sessionId,
     'Box selection',
-    `return document.body.innerText.includes('1 body selected');`
+    `var toast = document.querySelector('footer.workspace-toast:not(.hidden)');
+    return Boolean(
+      toast && toast.getClientRects().length &&
+      getComputedStyle(toast).visibility === 'visible' &&
+      toast.textContent.includes('1 body selected')
+    );`
   );
 
   const statusAfterInputs = await execute(sessionId, documentStatusScript);

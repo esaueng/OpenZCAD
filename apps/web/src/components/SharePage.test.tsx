@@ -34,4 +34,14 @@ describe('SharePage', () => {
       screen.getByRole('button', { name: 'Back to projects' }).className
     ).toBe('secondary');
   });
+
+  it('offers OpenZCAD, not projects, to a visitor who has none', () => {
+    render(
+      <SharePage state={failed(false)} hasProjects={false} onBack={vi.fn()} />
+    );
+    expect(
+      screen.getByRole('button', { name: 'Go to OpenZCAD' })
+    ).toBeVisible();
+    expect(screen.queryByText('Back to projects')).toBeNull();
+  });
 });

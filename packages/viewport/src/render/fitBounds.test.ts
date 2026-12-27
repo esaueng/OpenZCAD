@@ -211,4 +211,74 @@ describe('Fit bounds of an installed body (#2394)', () => {
       STAGE.maxX + 1e-6
     );
   });
+
+  // The UI review: a phone held landscape showed the fitted part 140 px wide
+  // on an 852 px screen, since a fit keeps the model to half the canvas's
+  // height whatever its frame.
+  it('fills its frame to the margin when asked not to pad', () => {
+    const model = new THREE.Mesh(new THREE.BoxGeometry(SIZE.x, SIZE.y, SIZE.z));
+    model.updateMatrixWorld();
+    const camera = new THREE.PerspectiveCamera(45, 852 / 393, 0.1, 5000);
+    const margin = 0.1;
+    const reach = (padded: boolean) => {
+      const pose = computeFitPose(camera, [model], FRONT, margin, STAGE, {
+        padded
+      });
+      const from = camera.clone();
+      from.position.copy(pose.position);
+      from.lookAt(pose.target);
+      from.updateMatrixWorld();
+      const corners = Array.from({ length: 8 }, (_, index) =>
+        new THREE.Vector3(
+          (index & 1 ? 0.5 : -0.5) * SIZE.x,
+          (index & 2 ? 0.5 : -0.5) * SIZE.y,
+          (index & 4 ? 0.5 : -0.5) * SIZE.z
+        ).project(from)
+      );
+      const middle = {
+        x: (STAGE.minX + STAGE.maxX) / 2,
+        y: (STAGE.minY + STAGE.maxY) / 2
+      };
+      // How much of the frame's half-size the farthest corner takes.
+      return Math.max(
+        ...corners.map((corner) =>
+          Math.max(
+            Math.abs(corner.x - middle.x) / ((STAGE.maxX - STAGE.minX) / 2),
+            Math.abs(corner.y - middle.y) / ((STAGE.maxY - STAGE.minY) / 2)
+          )
+        )
+      );
+    };
+    expect(reach(false)).toBeCloseTo(1 - margin, 3);
+    expect(reach(true)).toBeLessThan(0.7);
+  });
+
+  it('lands with the roll it is given', () => {
+    const model = new THREE.Mesh(new THREE.BoxGeometry(SIZE.x, SIZE.y, SIZE.z));
+    model.updateMatrixWorld();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
+    const above = new THREE.Vector3(0, 0, 1);
+    const up = new THREE.Vector3(1, 0, 0);
+    expect(computeFitPose(camera, [model], above).up).toBeUndefined();
+    const pose = computeFitPose(camera, [model], above, 0, STAGE, { up });
+    expect(pose.up?.toArray()).toEqual([1, 0, 0]);
+    // Framed left of the middle, along the roll it lands with: X up, the
+    // camera slides along Y.
+    expect(pose.target.x).toBeCloseTo(
+      computeFitPose(
+        camera,
+        [model],
+        above,
+        0,
+        {
+          ...STAGE,
+          minX: -1,
+          maxX: 1
+        },
+        { up }
+      ).target.x,
+      0
+    );
+    expect(Math.abs(pose.target.y)).toBeGreaterThan(1);
+  });
 });

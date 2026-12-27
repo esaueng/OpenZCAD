@@ -160,7 +160,7 @@ test('an incomplete link closes Settings and leaves the share actions keyboard a
   ).toBeVisible();
   await page.keyboard.press('Tab');
   await expect(
-    page.getByRole('button', { name: 'Back to projects' })
+    page.getByRole('button', { name: 'Go to OpenZCAD' })
   ).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('tab', { name: 'Projects 0' })).toBeVisible();
@@ -199,7 +199,7 @@ for (const link of [
     await expect(
       page.getByRole('heading', { name: 'This share link is incomplete' })
     ).toBeVisible();
-    await page.getByRole('button', { name: 'Back to projects' }).click();
+    await page.getByRole('button', { name: 'Go to OpenZCAD' }).click();
     await expect(page.getByRole('tab', { name: 'Projects 0' })).toBeVisible();
     expect(new URL(page.url()).hash).toBe('');
   });
@@ -322,7 +322,7 @@ test('loading a share hides the shelf and Back cancels a late completion', async
     ).toBeVisible();
     await expect.poll(() => requested).toBe(true);
     await expect(page.getByRole('tab', { name: /^Projects/ })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Back to projects' }).click();
+    await page.getByRole('button', { name: 'Go to OpenZCAD' }).click();
     const response = shareLoadResponse(page);
     release();
     await response;

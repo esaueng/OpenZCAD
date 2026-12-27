@@ -49,7 +49,7 @@ export function AssistantConsentDialog({
     >
       <div
         ref={ref}
-        className="assistant-consent-dialog"
+        className="assistant-consent-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -102,7 +102,7 @@ export function AssistantConsentDialog({
             {error}
           </p>
         ) : null}
-        <div className="assistant-consent-actions">
+        <div className="assistant-consent-actions oz-dialog-footer">
           {/* Blocked while the allow is being stored, like the backdrop and
               Escape: a decline then would close the dialog while the
               consent it means to refuse still lands. */}

@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  compactSheetCovers,
+  compactSheetStands,
+  compactFootSheetRect,
+  compactSideSheetRect,
   cornersClearOfStage,
   cornersOffCanvas,
   cornersWithinFrame,
-  fitMargin,
+  fitFill,
   guideShapesClearStage,
   measureClearStage,
   measureClearStageRequestFrame,
@@ -15,6 +19,7 @@ import {
   sameOpeningFrame,
   liftAboveFoot,
   shiftIntoFrame,
+  TABLET_FIT_MARGIN,
   TOUCH_FIT_MARGIN
 } from './fitFrame';
 
@@ -324,6 +329,7 @@ describe('measureClearStage', () => {
   it('frames a tablet inside the floating header, rail and tools', () => {
     const shell = document.createElement('div');
     shell.className = 'app-shell';
+    shell.dataset.shell = 'compact';
     shell.dataset.tablet = 'true';
     const { workspace, canvas } = workspaceStage();
     shell.append(workspace);
@@ -356,6 +362,7 @@ describe('measureClearStage', () => {
   it('checks for clipping after a tablet inspector narrows the canvas without covering it', () => {
     const shell = document.createElement('div');
     shell.className = 'app-shell';
+    shell.dataset.shell = 'compact';
     shell.dataset.tablet = 'true';
     const { workspace, canvas } = workspaceStage();
     shell.append(workspace);
@@ -966,6 +973,28 @@ describe('measureCreationFrame', () => {
     });
   });
 
+  it('leaves a value chip’s room under the compact header', () => {
+    // The height's chip stands over the top of what is being made: framed up
+    // to the header's edge, it ended under the header's pills.
+    const canvas = stage();
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.append(canvas.closest('.viewer-area')!);
+    document.body.append(shell);
+    const regular = measureCreationFrame(canvas);
+    shell.dataset.shell = 'compact';
+    const compact = measureCreationFrame(canvas);
+    const fit = measureFitFrame(canvas) ?? { minY: -1, maxY: 1 };
+    expect(regular.maxY).toBe(1);
+    expect(((fit.maxY - compact.maxY) / 2) * 768).toBeCloseTo(48, 6);
+    expect(compact.minY).toBe(fit.minY);
+    // The same room once a keypad goes and the stage it covered is given
+    // back, and only while there are chips to leave it for.
+    const back = measureClearStageRequestFrame(canvas)!;
+    const chips = measureClearStageRequestFrame(canvas, { chips: true })!;
+    expect(((back.maxY - chips.maxY) / 2) * 768).toBeCloseTo(48, 6);
+  });
+
   it('does not frame above a lane that takes most of the stage', () => {
     // A phone's sheet: framing into the sliver above it would shrink the
     // preview to nothing.
@@ -1053,14 +1082,15 @@ describe('liftAboveFoot', () => {
   });
 });
 
-describe('fitMargin', () => {
+describe('fitFill', () => {
   afterEach(() => {
     document.body.replaceChildren();
   });
 
   // The iPhone simulator review: Fit ran the bracket from one edge of an
-  // upright phone to the other.
-  it('keeps a touch stage short of its edges, and the desktop as it was', () => {
+  // upright phone to the other. The UI review: held landscape, the padding
+  // a desktop's fit keeps left it 140 px wide on a screen six times that.
+  it('fills a touch stage short of its edges, and leaves the desktop as it was', () => {
     const shell = document.createElement('div');
     shell.className = 'app-shell';
     shell.dataset.shell = 'compact';
@@ -1069,10 +1099,219 @@ describe('fitMargin', () => {
     document.body.append(shell);
     expect(TOUCH_FIT_MARGIN).toBeGreaterThan(0);
     expect(TOUCH_FIT_MARGIN).toBeLessThan(0.2);
-    expect(fitMargin(canvas)).toBe(TOUCH_FIT_MARGIN);
+    expect(fitFill(canvas)).toEqual({
+      margin: TOUCH_FIT_MARGIN,
+      padded: false
+    });
+    shell.dataset.tablet = 'true';
+    expect(TABLET_FIT_MARGIN).toBeLessThan(0.2);
+    expect(fitFill(canvas)).toEqual({
+      margin: TABLET_FIT_MARGIN,
+      padded: false
+    });
+    delete shell.dataset.tablet;
     delete shell.dataset.shell;
-    expect(fitMargin(canvas)).toBe(0);
-    expect(fitMargin(document.createElement('canvas'))).toBe(0);
+    const desktop = { margin: 0, padded: true };
+    expect(fitFill(canvas)).toEqual(desktop);
+    expect(fitFill(document.createElement('canvas'))).toEqual(desktop);
+  });
+});
+
+describe('the compact stage', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  /** As the browser measures: a DOMRect, whose sides are getters. */
+  function measured(
+    element: HTMLElement,
+    ...[left, top, right, bottom]: [number, number, number, number]
+  ) {
+    element.getBoundingClientRect = () =>
+      new (class {
+        get left() {
+          return left;
+        }
+        get top() {
+          return top;
+        }
+        get right() {
+          return right;
+        }
+        get bottom() {
+          return bottom;
+        }
+        get width() {
+          return right - left;
+        }
+        get height() {
+          return bottom - top;
+        }
+      })() as DOMRect;
+    return element;
+  }
+
+  /** The compact shell with its canvas full-bleed under its bars. */
+  function compact(
+    screen: [number, number],
+    foot: number,
+    { tablet = false } = {}
+  ) {
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    shell.dataset.shell = 'compact';
+    if (tablet) shell.dataset.tablet = '';
+    const workspace = document.createElement('main');
+    workspace.className = 'workspace';
+    measured(workspace, 0, 0, screen[0], foot);
+    const area = document.createElement('div');
+    area.className = 'viewer-area';
+    const canvas = document.createElement('canvas');
+    measured(canvas, 0, 0, ...screen);
+    area.append(canvas);
+    workspace.append(area);
+    shell.append(workspace);
+    document.body.append(shell);
+    const add = (
+      name: string,
+      bounds: [number, number, number, number],
+      attributes: Record<string, string> = {}
+    ) => {
+      const element = document.createElement('div');
+      element.className = name;
+      for (const [key, value] of Object.entries(attributes))
+        element.setAttribute(key, value);
+      shell.append(measured(element, ...bounds));
+      return element;
+    };
+    return { canvas, add };
+  }
+
+  const palette = (more: Record<string, string> = {}) => ({
+    'data-orientation': 'vertical',
+    ...more
+  });
+
+  // The canvas runs on under the panel bar and the home indicator, so the
+  // scene has no seam there; the stage still ends where the bar starts.
+  it('ends at the workspace’s foot, not at the full-bleed canvas’s', () => {
+    const { canvas } = compact([393, 852], 760);
+    const { rect, frame } = measureClearStage(canvas)!;
+    expect(rect.bottom).toBe(760);
+    expect(frame!.minY).toBeCloseTo(1 - (760 / 852) * 2, 12);
+  });
+
+  // The iPad review: the opened part ran under the palette, kept 100 px
+  // clear on the left. Only the opening fit, read under the cover, kept
+  // clear of it: Fit measured the palette as a DOMRect and lost its sides.
+  it('frames beside the inspection palette at its edge', () => {
+    const { canvas, add } = compact([834, 1194], 1194, { tablet: true });
+    const tools = add('inspect-palette', [774, 734, 826, 924], palette());
+    expect(measureClearStage(canvas)!.rect.right).toBeCloseTo(774 - 12);
+    // Folded to its grip it takes a corner, not a side.
+    tools.classList.add('is-collapsed');
+    expect(measureClearStage(canvas)!.rect.right).toBe(834);
+    tools.classList.remove('is-collapsed');
+    // In the row it stands where the row does.
+    tools.setAttribute('data-in-row', '');
+    expect(measureClearStage(canvas)!.rect.right).toBe(834);
+  });
+
+  it('frames beside a palette on the left, and past one parked over the middle', () => {
+    const { canvas, add } = compact([393, 852], 760);
+    const tools = add('inspect-palette', [8, 300, 60, 490], palette());
+    expect(measureClearStage(canvas)!.rect.left).toBeCloseTo(72);
+    measured(tools, 170, 300, 222, 490);
+    expect(measureClearStage(canvas)!.rect).toMatchObject({
+      left: 0,
+      right: 393
+    });
+  });
+
+  it('keeps a side sheet’s palette out of its stage too', () => {
+    const { canvas, add } = compact([1194, 834], 834, { tablet: true });
+    add('compact-sheet', [798, 76, 1182, 802], { 'data-detent': 'half' });
+    // Left of the canvas's middle or not, it closes the stage's right.
+    add('inspect-palette', [738, 450, 790, 640], palette());
+    expect(measureClearStage(canvas)!.rect.right).toBeCloseTo(738 - 12);
+  });
+
+  // The iPad review: a tap on a face threw the model 300 px to the left.
+  // The tray centred at the foot was taken for an inspector at the side.
+  it('finds no side sheet in a tray centred along the foot', () => {
+    const { canvas, add } = compact([1194, 834], 834, { tablet: true });
+    const sheet = add('compact-sheet', [453, 738, 741, 802], {
+      'data-detent': 'peek'
+    });
+    expect(compactSideSheetRect(canvas)).toBeNull();
+    expect(compactFootSheetRect(canvas)?.top).toBe(738);
+    measured(sheet, 798, 76, 1182, 802);
+    expect(compactSideSheetRect(canvas)?.left).toBe(798);
+    expect(compactFootSheetRect(canvas)).toBeNull();
+    // Half of a phone's width held landscape, starting at its very middle.
+    const phone = compact([736, 414], 349);
+    phone.add('compact-sheet', [368, 52, 736, 349], { 'data-detent': 'half' });
+    expect(compactSideSheetRect(phone.canvas)?.left).toBe(368);
+  });
+
+  // The keypad on a short phone reaches the header: a new box's values went
+  // up and stood over the project's name.
+  it('finds no sheet to come out from under where no stage is left', () => {
+    const { canvas, add } = compact([360, 640], 548);
+    add('compact-header', [0, 0, 360, 72]);
+    const sheet = add('compact-sheet', [0, 484, 360, 548], {
+      'data-detent': 'peek'
+    });
+    expect(compactFootSheetRect(canvas)?.top).toBe(484);
+    sheet.dataset.detent = 'half';
+    measured(sheet, 0, 161, 360, 548);
+    expect(compactFootSheetRect(canvas)).toBeNull();
+  });
+
+  it('tells a sheet standing over the stage from one at rest or shut', () => {
+    const { canvas, add } = compact([393, 852], 760);
+    expect(compactSheetStands(canvas)).toBe(false);
+    const sheet = add('compact-sheet', [0, 700, 393, 760], {
+      'data-detent': 'peek'
+    });
+    expect(compactSheetStands(canvas)).toBe(false);
+    for (const detent of ['half', 'full']) {
+      sheet.dataset.detent = detent;
+      expect(compactSheetStands(canvas)).toBe(true);
+    }
+    sheet.hidden = true;
+    expect(compactSheetStands(canvas)).toBe(false);
+  });
+
+  it('counts a sheet still gliding away as over the stage', () => {
+    const { canvas, add } = compact([393, 852], 760);
+    const sheet = add('compact-sheet', [0, 700, 393, 760], {
+      'data-detent': 'peek'
+    });
+    expect(compactSheetCovers(canvas)).toBe(false);
+    let playState = 'running';
+    sheet.getAnimations = () => [{ playState } as Animation];
+    expect(compactSheetCovers(canvas)).toBe(true);
+    playState = 'finished';
+    expect(compactSheetCovers(canvas)).toBe(false);
+    sheet.dataset.detent = 'half';
+    expect(compactSheetCovers(canvas)).toBe(true);
+  });
+
+  it('counts a model under a bar of the shell as covered', () => {
+    const { canvas, add } = compact([393, 852], 760);
+    add('compact-header', [0, 0, 393, 111]);
+    add('compact-stage-controls', [8, 636, 385, 680]);
+    const at = (x: number, y: number) => ({
+      x: (x / 393) * 2 - 1,
+      y: 1 - (y / 852) * 2,
+      z: 0
+    });
+    expect(cornersClearOfStage(canvas, [at(40, 200), at(350, 600)])).toBe(true);
+    expect(cornersClearOfStage(canvas, [at(40, 80), at(350, 600)])).toBe(false);
+    expect(cornersClearOfStage(canvas, [at(40, 200), at(350, 660)])).toBe(
+      false
+    );
   });
 });
 

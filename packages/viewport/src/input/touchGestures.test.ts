@@ -293,6 +293,59 @@ describe('the host taking a finger', () => {
     expect(t.up(3, 200, 100, 120)).toMatchObject([{ type: 'tap', count: 1 }]);
   });
 
+  it('takes a finger given back into the pair it is landing in', () => {
+    const t = setup();
+    t.down(1, 100, 100, 0);
+    t.recognizer.claim(1);
+    t.move(1, 105, 100, 20);
+    t.recognizer.unclaim(1);
+    expect(t.recognizer.nextDeadline()).toBeNull();
+    t.down(2, 205, 100, 30);
+    t.move(2, 255, 100, 50);
+    expect(t.types()).toEqual(['pinch:start', 'pinch:move']);
+    expect(t.log[1]).toMatchObject({ scale: 1.5, dx: 25 });
+    t.up(1, 105, 100, 60);
+    t.up(2, 255, 100, 70);
+    expect(t.types().at(-1)).toBe('pinch:end');
+  });
+
+  it('counts a finger given back towards a two-finger tap, from its own press', () => {
+    const t = setup();
+    const tap = (id: number, start: number, gap: number) => {
+      t.down(id, 100, 100, start);
+      t.recognizer.claim(id);
+      t.recognizer.unclaim(id);
+      t.down(id + 1, 200, 100, start + gap);
+      t.up(id, 100, 100, start + gap + 40);
+      t.up(id + 1, 200, 100, start + gap + 50);
+    };
+    tap(1, 0, 30);
+    expect(t.log).toEqual([{ type: 'multi-tap', fingers: 2 }]);
+    // A finger that had rested on the glass is no tap.
+    tap(3, 1000, multiTapMs);
+    expect(t.log).toHaveLength(1);
+  });
+
+  it('times a two-finger tap by the fingers, not by when a busy page heard of them', () => {
+    const { recognizer } = setup();
+    const at = (pointerId: number, happened: number, late: number) => ({
+      pointerId,
+      x: pointerId * 100,
+      y: 100,
+      time: happened + late,
+      happened
+    });
+    const tap = (start: number, held: number, late: number) => {
+      recognizer.down(at(1, start, 0));
+      recognizer.down(at(2, start + 20, 0));
+      recognizer.up(at(1, start + held, late));
+      return recognizer.up(at(2, start + held + 10, late));
+    };
+    expect(tap(0, 90, 400)).toEqual([{ type: 'multi-tap', fingers: 2 }]);
+    // Held for longer than a tap, it is none, however prompt the page.
+    expect(tap(2000, multiTapMs + 20, 0)).toEqual([]);
+  });
+
   it('cancels a drag in progress when its finger is claimed', () => {
     const t = setup();
     t.down(1, 100, 100, 0);

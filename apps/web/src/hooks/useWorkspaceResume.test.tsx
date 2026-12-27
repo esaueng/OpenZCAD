@@ -37,7 +37,8 @@ const options = () => ({
   userId: 'user_a',
   documentVersion: 2,
   synced: true,
-  getState: () => state,
+  suspended: () => false,
+  getState: () => state as WorkspaceResumeState | null,
   applyState: vi.fn(),
   resetView: vi.fn()
 });
@@ -126,6 +127,130 @@ describe('workspace resume', () => {
     expect(workspaceSessionApi.save).toHaveBeenCalledTimes(2);
     unmount();
   });
+  it('sends what was done before the view was there, once it is', async () => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = null;
+    const { rerender, unmount } = renderHook(
+      (props) => useWorkspaceResume(props),
+      { initialProps: { ...options(), getState: () => shown } }
+    );
+    await act(async () => {});
+    // A redo as the project opens: the model takes longer than the wait.
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    shown = state;
+    rerender({ ...options(), documentVersion: 3, getState: () => shown });
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    expect(workspaceSessionApi.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        documentVersion: 3,
+        state: expect.objectContaining({ camera: state.camera }) as unknown
+      })
+    );
+    // And no more of its own accord.
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it('sends nothing by itself after a saved version was over the view', async () => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = state;
+    const { unmount } = renderHook(() =>
+      useWorkspaceResume({
+        ...options(),
+        suspended: () => shown === null,
+        getState: () => shown
+      })
+    );
+    await act(async () => {});
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    // Pressed in the preview, which then goes without another press.
+    shown = null;
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    shown = { ...state, projection: 'perspective' };
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it.each([
+    ['was opened by the first press', state],
+    ['was already up at the first release', null]
+  ])('sends nothing by itself after a saved version %s', async (_, first) => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = first;
+    const { unmount } = renderHook(() =>
+      useWorkspaceResume({
+        ...options(),
+        suspended: () => shown === null,
+        getState: () => shown
+      })
+    );
+    await act(async () => {});
+    await act(() => window.dispatchEvent(new Event('keyup')));
+    shown = null;
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    // It goes without another press.
+    shown = state;
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    // The next press on the project is sent as ever.
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  it('sends the default view chosen over another device once it is framed', async () => {
+    let shown: WorkspaceResumeState | null = state;
+    const { result, unmount } = renderHook(() =>
+      useWorkspaceResume({
+        ...options(),
+        getState: () => shown,
+        resetView: () => {
+          shown = null;
+        }
+      })
+    );
+    await act(async () => {});
+    // The button's own release comes while the offer is still open.
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    act(() => result.current.choose(false));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    shown = { ...state, projection: 'perspective' };
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(workspaceSessionApi.save).toHaveBeenCalledOnce();
+    expect(
+      vi.mocked(workspaceSessionApi.save).mock.calls[0]?.[0].state.projection
+    ).toBe('perspective');
+    unmount();
+  });
+
+  it('stops waiting for a view as the page is left', async () => {
+    vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
+    let shown: WorkspaceResumeState | null = null;
+    const { unmount } = renderHook(() =>
+      useWorkspaceResume({ ...options(), getState: () => shown })
+    );
+    await act(async () => {});
+    await act(() => window.dispatchEvent(new Event('pointerup')));
+    await act(() => window.dispatchEvent(new Event('pagehide')));
+    // Back through the browser's history, the same page goes on.
+    shown = state;
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(workspaceSessionApi.save).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('does not promote an idle session when the page is closed or reloaded', async () => {
     vi.mocked(workspaceSessionApi.load).mockResolvedValue([]);
     const { unmount } = renderHook(() => useWorkspaceResume(options()));

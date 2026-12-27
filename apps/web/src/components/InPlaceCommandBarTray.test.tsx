@@ -76,8 +76,8 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
     expect(bar).toHaveClass('is-tray');
     const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
     expect(bar.firstElementChild).toBe(row);
-    // At most four words: the step and Done.
-    expect(visibleWords(row)).toEqual(['Arrows', 'Done']);
+    // The step and Done.
+    expect(visibleWords(row)).toEqual(['Drag', 'arrows', 'Done']);
     const names = within(row)
       .getAllByRole('button')
       .map((button) => button.getAttribute('aria-label') ?? button.textContent);
@@ -112,10 +112,16 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
       )
     );
     const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
-    expect(visibleWords(row)).toEqual(['Arrows', 'Auto', 'Done']);
+    expect(visibleWords(row)).toEqual(['Drag', 'arrows', 'Auto', 'Done']);
+    const options = within(row).getByRole('button', {
+      name: 'Extrude options, Auto'
+    });
+    // The picture every other command's Options has: "Auto" alone did not
+    // say it opens anything (iphone-7).
+    expect(options.querySelector('.lucide-sliders-horizontal')).not.toBeNull();
     expect(
-      within(row).getByRole('button', { name: 'Extrude options, Auto' })
-    ).toBeInTheDocument();
+      options.querySelector('.compact-tray-options-word')
+    ).toHaveTextContent(/^Auto$/);
   });
 
   it('opens its Options in the flow under the row and asks the sheet for room', () => {
@@ -291,7 +297,7 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
       )
     );
     expect(container.querySelector('.compact-step-chip')).toHaveTextContent(
-      'Needs attention'
+      'Not built'
     );
     expect(screen.getByRole('status')).toHaveTextContent(/too large/);
     expect(seen).toContain('half');
@@ -390,7 +396,7 @@ describe('Move drawn as the compact tray', () => {
       )
     );
     const row = container.querySelector<HTMLElement>('.compact-tray-row')!;
-    expect(visibleWords(row)).toEqual(['Drag', 'Done']);
+    expect(visibleWords(row)).toEqual(['Drag', 'arrows', 'Done']);
     expect(
       within(row)
         .getAllByRole('button')

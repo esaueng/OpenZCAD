@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import { parameterDisplayName } from '../../apps/web/src/lib/parameterDisplayName';
 import {
   expectBodyCount,
   openAssistant,
@@ -94,7 +95,7 @@ async function setParameter(page: Page, name: string, value: string) {
   // A refused edit also keeps the typed value until its check settles, so
   // the readout is the assertion: the edit was validated and committed.
   await expect(page.getByRole('contentinfo').getByRole('status')).toHaveText(
-    new RegExp(`Parameter ${name} updated\\.`),
+    new RegExp(`Parameter ${parameterDisplayName(name)} updated\\.`),
     { timeout: 180_000 }
   );
   await expectExactReady(page);
@@ -302,7 +303,7 @@ test('applies a parameter typed while the second verified suggestion is still la
   await width.fill('48');
   await width.press('Enter');
   await expect(page.getByRole('contentinfo').getByRole('status')).toHaveText(
-    /Parameter opening_width updated\./,
+    /Parameter Opening width updated\./,
     { timeout: 180_000 }
   );
   await expect(applied).toHaveCount(2);
@@ -346,7 +347,7 @@ test('offers and grows the arm height on a holder whose arms are solid', async (
   await expect(page.getByRole('alert')).toHaveText(
     'holder_height must be at least 21.3 mm. No change applied.View details'
   );
-  await expect(height).toHaveValue('32');
+  await expect(height).toHaveValue('1');
   await page.getByRole('button', { name: 'Build', exact: true }).click();
   await expect(page.getByRole('contentinfo')).toContainText('warnings0');
   await expectBodyCount(page, 1);

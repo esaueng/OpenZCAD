@@ -449,6 +449,17 @@ function sessionTargetMissing(
     : (session.edit?.targetMissing ?? null);
 }
 
+/**
+ * A command another tool took over from, as it stood: its picks, values and
+ * options, good for the model they were made on.
+ */
+export interface HeldInPlaceCommand {
+  title: string;
+  picks: number;
+  session: Session;
+  baseVersion: number | null | undefined;
+}
+
 export interface InPlaceCommand {
   active: boolean;
   /**
@@ -473,6 +484,8 @@ export interface InPlaceCommand {
   request: InPlaceRequest | null;
   inferredProfileOperation?: ProfileOperationData;
   hint: string;
+  /** What the preview is missing on screen only, for Technical details. */
+  previewDetail: string | null;
   refusal: string | null;
   /**
    * The kernel's typed record of {@link refusal}, when the rebuild that
@@ -572,6 +585,8 @@ export interface InPlaceCommand {
   addFaces(faces: readonly FacePick[]): number | null;
   /** A body click (any of its faces): refused when the tool takes none. */
   pickBody(body: BodyPick): boolean;
+  /** A boolean's Base and first Tool, each in the other's place. */
+  swapBodies(): void;
   /**
    * An edge click: it joins the command's edges, or a picked one comes back
    * out; an edge of another body starts the set over. Refused (false) when
@@ -643,7 +658,18 @@ export interface InPlaceCommand {
    * `false` (refused) leaves it open to correct and retry.
    */
   settleEdit(edit: InPlaceEditSeed, committed: boolean): void;
-  /** Ends the command; `quiet` when another action already says why. */
+  /**
+   * The new feature the last quiet {@link cancel} ended with work in it (two
+   * picks or more, or a value set by hand), once: null for one cheap to
+   * start over, and for an edit, whose feature stands.
+   */
+  takeDropped(): HeldInPlaceCommand | null;
+  /**
+   * Starts a dropped command again as it was, `clear` first closing what
+   * took its place. False, with nothing closed, once the model has changed
+   * under its picks.
+   */
+  resume(held: HeldInPlaceCommand, clear: () => void): boolean;
   /** Ends the command; false while a Done is still validating (not quiet). */
   cancel(quiet?: boolean): boolean;
   /**
@@ -716,6 +742,9 @@ function withPlane(latest: Session, plane: PlanePick | null): Session {
       : {})
   };
 }
+
+/** The kernel adapter's advisory for a valid solid drawn with gaps. */
+const DRAWN_GAPS = /is a valid solid, but its display mesh has gaps/;
 
 export function useInPlaceCommand(
   options: UseInPlaceCommandOptions
@@ -856,6 +885,7 @@ export function useInPlaceCommand(
       datumLabel: (featureId) => optionsRef.current.datumLabel(featureId),
       linearSnap: options.linearSnap ?? null,
       bodyBounds: (bodyId) => optionsRef.current.bodyBounds?.(bodyId) ?? null,
+      bodyName: (bodyId) => optionsRef.current.bodyName?.(bodyId),
       liveBodyIds: () => optionsRef.current.liveBodyIds?.() ?? [],
       evaluate: (value) => optionsRef.current.evaluate?.(value) ?? null,
       touched: sessionTouched,
@@ -2490,6 +2520,19 @@ export function useInPlaceCommand(
     return true;
   }, []);
 
+  const swapBodies = useCallback(() => {
+    if (committingRef.current) return;
+    setSession((latest) => {
+      const [base, tool, ...rest] = latest?.slots.bodies ?? [];
+      return latest && base && tool
+        ? {
+            ...latest,
+            slots: { ...latest.slots, bodies: [tool, base, ...rest] }
+          }
+        : latest;
+    });
+  }, []);
+
   const pickEdge = useCallback((edge: EdgePick) => {
     if (committingRef.current) return false;
     // An edit whose target body is not built has nothing to pick on it.
@@ -3132,6 +3175,26 @@ export function useInPlaceCommand(
 
   const isCommitting = useCallback(() => committingRef.current, []);
 
+  const takeDropped = useCallback(() => {
+    const dropped = droppedRef.current;
+    droppedRef.current = null;
+    return dropped;
+  }, []);
+
+  const resume = useCallback(
+    (held: HeldInPlaceCommand, clear: () => void) => {
+      // Its picks name faces and bodies of the model as it was.
+      if (held.baseVersion !== optionsRef.current.baseVersion) return false;
+      clear();
+      end();
+      sessionCount.current += 1;
+      setSession({ ...held.session, id: sessionCount.current });
+      return true;
+    },
+    [end]
+  );
+
+  const droppedRef = useRef<HeldInPlaceCommand | null>(null);
   const cancel = useCallback(
     (quiet = false) => {
       if (!spec) return true;
@@ -3149,6 +3212,10 @@ export function useInPlaceCommand(
         );
         return false;
       }
+      droppedRef.current =
+        quiet && !committingRef.current
+          ? heldCommand(sessionRef.current, optionsRef.current.baseVersion)
+          : null;
       end();
       if (!quiet) {
         optionsRef.current.onStatus(
@@ -3245,6 +3312,28 @@ export function useInPlaceCommand(
     };
   }, [spec, targetMissingSentence]);
 
+  const previewNotes =
+    previewValid && previewedKey === requestKey ? (previewAdvisory ?? []) : [];
+  // Gaps in the drawing of a sound solid are nothing to act on, and the
+  // sentence buried the step it followed: it waits under Technical details.
+  const meshNotes = previewNotes.filter((note) =>
+    DRAWN_GAPS.test(note.message)
+  );
+  const stepNotes = previewNotes.filter((note) => !meshNotes.includes(note));
+  const previewNoteText = (warning: FeatureWarning) =>
+    blendRefusalText(
+      warning.message,
+      options.units
+        ? {
+            units: options.units,
+            ...(options.displayUnits
+              ? { displayUnits: options.displayUnits }
+              : {})
+          }
+        : null,
+      warning.featureName
+    );
+
   return {
     active: session !== null,
     sessionId: session?.id ?? null,
@@ -3262,28 +3351,15 @@ export function useInPlaceCommand(
     hint: spec
       ? [
           spec.hint(slots, chosen, ctx, request),
-          previewValid && previewedKey === requestKey && previewAdvisory
-            ? `Note: ${previewAdvisory
-                .map((warning) =>
-                  blendRefusalText(
-                    warning.message,
-                    options.units
-                      ? {
-                          units: options.units,
-                          ...(options.displayUnits
-                            ? { displayUnits: options.displayUnits }
-                            : {})
-                        }
-                      : null,
-                    warning.featureName
-                  )
-                )
-                .join(' · ')}`
+          stepNotes.length > 0
+            ? `Note: ${stepNotes.map(previewNoteText).join(' · ')}`
             : null
         ]
           .filter(Boolean)
           .join(' · ')
       : '',
+    previewDetail:
+      meshNotes.length > 0 ? meshNotes.map(previewNoteText).join(' ') : null,
     refusal:
       targetMissingSentence ??
       entryRefusal?.message ??
@@ -3345,6 +3421,7 @@ export function useInPlaceCommand(
     pickFace,
     addFaces,
     pickBody,
+    swapBodies,
     pickEdge,
     setEdges,
     holdSplitTool,
@@ -3363,6 +3440,8 @@ export function useInPlaceCommand(
     restoreValue,
     done,
     settleEdit,
+    takeDropped,
+    resume,
     cancel,
     isCommitting
   };
@@ -3447,6 +3526,35 @@ export function mergeSweptFaces(
     next.push(face);
   }
   return next;
+}
+
+/** What ending `session` now would lose, or null when that is next to nothing. */
+function heldCommand(
+  session: Session | null,
+  baseVersion: number | null | undefined
+): HeldInPlaceCommand | null {
+  if (!session || session.edit) return null;
+  const { slots } = session;
+  const picks =
+    [
+      slots.profiles,
+      slots.path,
+      slots.guide,
+      slots.faces,
+      slots.bodies,
+      slots.edges,
+      slots.refs,
+      session.splitTools ?? []
+    ].reduce((sum, picked) => sum + picked.length, 0) +
+    [slots.axisId ?? slots.axisLine, slots.plane, slots.image].filter(Boolean)
+      .length;
+  if (picks < 2 && session.touched.length === 0) return null;
+  return {
+    title: IN_PLACE_TOOL_SPECS[session.tool].title,
+    picks,
+    session,
+    baseVersion
+  };
 }
 
 /** A session's slots as the specs read them (its axis left unresolved). */

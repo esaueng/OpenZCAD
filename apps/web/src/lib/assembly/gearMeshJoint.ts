@@ -184,7 +184,7 @@ export function gearMeshJoint(
 }
 
 /**
- * Mesh gears' Mesh: fixes a floating base gear first (as Set up motion
+ * Mesh gears' Mesh: fixes a floating base gear first (as Make it move
  * does), then adds the meshing joint and selects it.
  */
 export function createGearMeshFromSetup(

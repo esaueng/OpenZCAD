@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import type { UnitSystem } from '@openzcad/shared';
+import { EXPRESSION_FIELD_PROPS } from '../lib/typedNumber';
 import {
   appendKeypadKey,
   convertDimensionInput,
@@ -27,6 +28,7 @@ import {
   keypadDockedPosition,
   keypadInPlacePosition,
   keypadKeptPosition,
+  NONZERO_DISTANCE,
   radialSizeError,
   type DimensionMode,
   type EditControlState,
@@ -39,6 +41,7 @@ import {
 import { unitLabel } from '../lib/measurements';
 import { watchKeyboardInset } from '../lib/keyboardInset';
 import { MODEL_PANEL_OBSTACLES } from '../lib/selectionCalloutView';
+import { foldCommandOptions } from '../lib/inPlace/optionsFold';
 import { formatNumber } from '../lib/model';
 import {
   fieldNumberText,
@@ -57,6 +60,7 @@ import type { SelectionCalloutOperation } from '../lib/selectionCallout';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import {
   COMPACT_OVERLAY_HOST_PENDING,
+  KEYPAD_HANDOFF_ATTRIBUTE,
   useCompactOverlayHost
 } from './compact/compactSlots';
 import { EditRefusal } from './EditRefusal';
@@ -97,6 +101,13 @@ export interface KeypadRequest {
   initialIsStored?: boolean;
   /** A count is a plain whole number: no unit chips, no conversion. */
   unitKind: 'length' | 'angle' | 'count';
+  /**
+   * What a plain number typed here is in, for a value that takes no unit
+   * chips: an untyped parameter that is only ever used as a length.
+   */
+  unitNote?: string;
+  /** Zero is no size here (an Extrude's distance): refused as it is typed. */
+  nonZero?: boolean;
   /** Radial display/entry notation; committed values are always radii. */
   dimensionMode?: DimensionMode;
   /** Total extent whose entered value normalizes to a signed offset. */
@@ -127,6 +138,8 @@ export interface KeypadHold {
   x: number;
   y: number;
   side: KeypadPlacement['side'] | 'sheet';
+  /** The value whose chip it stands over, however many Tabs ago. */
+  valueId?: string;
 }
 
 /** What Tab leaves behind: the entry to commit, or null to leave the value as it was. */
@@ -335,11 +348,11 @@ function dockedPanelBands(host: HTMLElement): KeypadExclusion[] {
   const hostRect = host.getBoundingClientRect();
   // The column on the left, the command card, the inspector and every model
   // panel drawn on the right (each docked column, the unpinned panel, the
-  // phone lane), and any direct-mode strip; the keypad keeps clear of all
-  // of them.
+  // phone lane), the view and relation rails beside them, and any
+  // direct-mode strip; the keypad keeps clear of all of them.
   return [
     ...area.querySelectorAll(
-      `.command-float, .inspector-float, ${MODEL_PANEL_OBSTACLES}, .palette-float, .workspace-column-float`
+      `.command-float, .inspector-float, ${MODEL_PANEL_OBSTACLES}, .palette-float, .workspace-column-float, .instrument-rail`
     )
   ].flatMap((panel) => {
     const rect = panel.getBoundingClientRect();
@@ -361,16 +374,7 @@ function valueChipBox(
   host: HTMLElement,
   commandValueId: string | undefined
 ): { left: number; top: number; right: number; bottom: number } | null {
-  const chip =
-    (commandValueId
-      ? host.querySelector<HTMLElement>(
-          `[data-testid="command-handle-${commandValueId}"]`
-        )
-      : null) ??
-    host.querySelector<HTMLElement>(
-      '[data-testid="direct-manipulation-value"]'
-    ) ??
-    host.querySelector<HTMLElement>('.handle-value-chip');
+  const chip = valueChipOf(host, commandValueId);
   const rect = chip?.getBoundingClientRect();
   if (!chip || !rect || rect.width <= 0 || rect.height <= 0) return null;
   if (getComputedStyle(chip).visibility === 'hidden') return null;
@@ -381,6 +385,24 @@ function valueChipBox(
     right: rect.right - hostRect.left,
     bottom: rect.bottom - hostRect.top
   };
+}
+
+/** The chip an entry stands in for: its own value's, or the handle's. */
+function valueChipOf(
+  host: HTMLElement,
+  commandValueId: string | undefined
+): HTMLElement | null {
+  return (
+    (commandValueId
+      ? host.querySelector<HTMLElement>(
+          `[data-testid="command-handle-${commandValueId}"]`
+        )
+      : null) ??
+    host.querySelector<HTMLElement>(
+      '[data-testid="direct-manipulation-value"]'
+    ) ??
+    host.querySelector<HTMLElement>('.handle-value-chip')
+  );
 }
 
 /** The operation tag the viewport draws beside a handle's value chip. */
@@ -639,7 +661,9 @@ function NumericKeypadControl({
     const sizeError =
       request.dimensionMode && mode && result.ok && result.value !== undefined
         ? radialSizeError(result.value, mode, unitLabel('length', shown))
-        : null;
+        : request.nonZero && result.ok && result.value === 0
+          ? NONZERO_DISTANCE
+          : null;
     return sizeError
       ? {
           ok: false,
@@ -710,6 +734,12 @@ function NumericKeypadControl({
           : undefined
       );
   }, [returnTarget, returnsToCommandBar]);
+  // A value typed from its chip in the model takes over from the command's
+  // open Options, as one pressed inside them does: the sheet stood over the
+  // field, with only its tick in sight.
+  useLayoutEffect(() => {
+    foldCommandOptions(document, KEYPAD_HANDOFF_ATTRIBUTE);
+  }, []);
   const selectInitial = useRef(request.selectInitial ?? true);
   const initialPreviewed = useRef(false);
   const untouchedPrefill = useRef(request.selectInitial !== false);
@@ -808,6 +838,26 @@ function NumericKeypadControl({
         height: Math.min(host.clientHeight, visual?.height ?? Infinity)
       };
     };
+    let covered: HTMLElement | null = null;
+    const coverChip = (chip: HTMLElement | null) => {
+      if (covered === chip) return;
+      if (covered) delete covered.dataset.editing;
+      if (chip) chip.dataset.editing = '';
+      covered = chip;
+    };
+    // The field is the chip while it stands in its place: the chip under it,
+    // moved on by the live preview, showed a letter beside the field. Stepped
+    // here by Tab, it still stands over the first value's chip, and its own
+    // value's shows what is typed where that value is.
+    const standsOver = held ? heldAt?.valueId : request.commandValueId;
+    const coverChipUnder = () => {
+      const host = root.parentElement;
+      coverChip(
+        host && placed?.side === 'over' && (!held || standsOver)
+          ? valueChipOf(host, standsOver)
+          : null
+      );
+    };
     const place = (placement: KeypadPlacement) => {
       sheetArea?.style.removeProperty('--keypad-sheet-h');
       const host = root.parentElement;
@@ -819,6 +869,7 @@ function NumericKeypadControl({
       root.dataset.placement = placement.side;
       setPlacement(placement.side);
       placed = { ...placement, y };
+      coverChipUnder();
       placedFor = host ? hostSize(host) : null;
     };
     const measure = (host: HTMLElement) => {
@@ -989,6 +1040,10 @@ function NumericKeypadControl({
       ?.closest('.viewer-area')
       ?.querySelector<HTMLElement>('.command-bar-lane');
     if (lane) observer?.observe(lane);
+    // A value typed here can have the viewport draw another's chip anew, the
+    // covered one's included.
+    const redrawn = new MutationObserver(coverChipUnder);
+    if (host) redrawn.observe(host, { childList: true, subtree: true });
     window.addEventListener('resize', reposition);
     // The phone sheet rides above the on-screen keyboard, which shrinks the
     // visual viewport rather than the layout one; a placed control keeps
@@ -1015,8 +1070,10 @@ function NumericKeypadControl({
     });
     return () => {
       observer?.disconnect();
+      redrawn.disconnect();
       window.removeEventListener('resize', reposition);
       stopKeyboardInset();
+      coverChip(null);
       sheetArea?.style.removeProperty('--keypad-sheet-h');
       anchorRef.current = null;
     };
@@ -1100,7 +1157,13 @@ function NumericKeypadControl({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [evaluation.ok, evaluation.isExpression, normalizedValue, normalizedRaw]);
 
-  const entryError = evaluation.ok ? null : (evaluation.error ?? 'invalid');
+  // A new extrude's distance opens at zero, which nobody has entered yet: it
+  // cannot be applied, and is not called a mistake until it is typed or tried.
+  const [zeroTried, setZeroTried] = useState(false);
+  const zeroWaiting =
+    evaluation.error === NONZERO_DISTANCE && value === prefill && !zeroTried;
+  const entryError =
+    evaluation.ok || zeroWaiting ? null : (evaluation.error ?? 'invalid');
   // A name no parameter defines yet is offered for definition in place, as
   // an expression field offers it: "foo is not defined yet · Define foo =
   // [30]". It used to end at the bare "Unknown identifier" error.
@@ -1293,6 +1356,7 @@ function NumericKeypadControl({
   // the exact check on that value before anything is applied, so neither
   // path ever commits an earlier value's preview against newer input.
   const commit = () => {
+    if (zeroWaiting) setZeroTried(true);
     if (state === 'ready' || (state === 'checking' && !checking)) commitNow();
   };
 
@@ -1308,7 +1372,13 @@ function NumericKeypadControl({
     const at: KeypadHold = {
       x: box.left,
       y: box.top,
-      side: (root.dataset.placement as KeypadHold['side'] | undefined) ?? 'over'
+      side:
+        (root.dataset.placement as KeypadHold['side'] | undefined) ?? 'over',
+      // A place in the phone's sheet was never taken up on the stage.
+      valueId:
+        request.heldAt && request.heldAt.side !== 'sheet'
+          ? request.heldAt.valueId
+          : request.commandValueId
     };
     const untouched =
       untouchedPrefill.current &&
@@ -1386,7 +1456,7 @@ function NumericKeypadControl({
       : '';
   // An empty field is waiting for a value, not wrong: Apply waits, but it
   // is not called an error until something unreadable is typed.
-  const unreadable = state === 'invalid' && value.trim() !== '';
+  const unreadable = state === 'invalid' && value.trim() !== '' && !zeroWaiting;
   // A face offset's number is either the Total size the face leaves or the
   // signed distance it moves, and the two read nothing alike: typing 5 for
   // a 24 mm body's top face moved it by -19 (QA 2026-11-14 finding #9). The
@@ -1414,6 +1484,39 @@ function NumericKeypadControl({
       .filter(Boolean)
       .join(' ') || undefined;
   const applyName = `Apply ${label.toLowerCase()}`;
+  // In a running tool's tray its Done stands just over the keypad, and
+  // finishes the tool. This one takes the value and puts the keypad away, so
+  // there it wears that picture rather than a second tick.
+  const underDone = overlayHost?.closest('.in-place-command') != null;
+  // On a phone it is the pad's own last key, where a thumb ends. With the
+  // keys folded, or the system's keyboard up over them, it stands by the
+  // value as it does on the stage.
+  const commitInPad = overlayHost !== null && gridOpen && !systemKeyboard;
+  // Named, not just ticked: a bare checkmark makes the user guess what it
+  // applies, and the name is the same one assistive tech reads.
+  const commitButton = (
+    <button
+      type="button"
+      className="keypad-commit"
+      aria-label={applyName}
+      disabled={state !== 'ready'}
+      title={
+        state === 'ready'
+          ? `${applyName} (Enter)`
+          : state === 'checking'
+            ? 'Checking the value…'
+            : applyName
+      }
+      aria-describedby={describedBy}
+      onClick={commit}
+    >
+      {underDone ? (
+        <ChevronDown size={20} aria-hidden="true" />
+      ) : (
+        <Check size={commitInPad ? 20 : 16} aria-hidden="true" />
+      )}
+    </button>
+  );
   const helpText =
     request.unitKind === 'length'
       ? 'Type units or expressions: 2cm, 1in'
@@ -1425,6 +1528,7 @@ function NumericKeypadControl({
       className="numeric-keypad"
       data-state={choosingRim ? 'choice-required' : state}
       data-grid={gridOpen ? 'open' : 'closed'}
+      data-under-done={underDone ? '' : undefined}
       // The tag at the pick steps aside while the control carries it.
       data-operation={operationShown === null ? undefined : ''}
       role="dialog"
@@ -1576,10 +1680,14 @@ function NumericKeypadControl({
             event.currentTarget.focus();
           }}
           value={value}
+          // A handle still at rest opens empty: what it holds shows through.
+          {...(request.initial === '' &&
+          (request.kind === 'edge' || request.kind === 'offset')
+            ? { placeholder: '0' }
+            : {})}
           aria-invalid={unreadable || (state === 'refused' && !choosingRim)}
           aria-describedby={describedBy}
-          spellCheck={false}
-          enterKeyHint="done"
+          {...EXPRESSION_FIELD_PROPS}
           onChange={(event) => previewIfValid(event.target.value)}
         />
         <span className="keypad-expr-preview" aria-live="polite">
@@ -1605,6 +1713,9 @@ function NumericKeypadControl({
             {unitText}
           </button>
         )}
+        {!unitText && request.unitNote ? (
+          <span className="keypad-unit-note">{request.unitNote}</span>
+        ) : null}
         <button
           type="button"
           className="keypad-grid-toggle"
@@ -1619,25 +1730,7 @@ function NumericKeypadControl({
         >
           <Ellipsis size={15} aria-hidden="true" />
         </button>
-        {/* Named, not just ticked: a bare checkmark makes the user guess what
-            it applies, and the name is the same one assistive tech reads. */}
-        <button
-          type="button"
-          className="keypad-commit"
-          aria-label={applyName}
-          disabled={state !== 'ready'}
-          title={
-            state === 'ready'
-              ? `${applyName} (Enter)`
-              : state === 'checking'
-                ? 'Checking the value…'
-                : applyName
-          }
-          aria-describedby={describedBy}
-          onClick={commit}
-        >
-          <Check size={16} aria-hidden="true" />
-        </button>
+        {commitInPad ? null : commitButton}
       </div>
       {placement === 'sheet' && state === 'ready' && onShowFullModel && (
         <div className="keypad-section-recovery">
@@ -1837,12 +1930,24 @@ function NumericKeypadControl({
             ))}
             <button
               type="button"
-              className="keypad-key"
+              className="keypad-key is-backspace"
               aria-label="Backspace"
               onClick={() => typePadKey('⌫')}
             >
               <Delete size={14} aria-hidden="true" />
             </button>
+            {/* What Tab does, for a phone that has none. */}
+            {overlayHost && onStep ? (
+              <button
+                type="button"
+                className="keypad-key is-next"
+                aria-label="Next value"
+                onClick={() => step(1)}
+              >
+                Next
+              </button>
+            ) : null}
+            {commitInPad ? commitButton : null}
           </div>
         </div>
       )}

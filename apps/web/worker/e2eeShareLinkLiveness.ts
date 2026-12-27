@@ -1,8 +1,9 @@
 import { projectSharingPreferenceEnabledSql } from '@openzcad/cloudflare-adapters';
 
-// Signed timestamps are integer milliseconds. Round the database clock's
-// fractional seconds back to milliseconds before the exclusive comparison.
-const NOW_MS = "ROUND(unixepoch('subsec') * 1000)";
+// Signed and lease timestamps are integer milliseconds. Round the database
+// clock's fractional seconds back to milliseconds before the exclusive
+// comparison.
+export const NOW_MS = "ROUND(unixepoch('subsec') * 1000)";
 
 /** A signed link (l) under the project owner's current delegation (d). */
 export const SHARE_LINK_UNEXPIRED = `l.authority_expires_at > ${NOW_MS}

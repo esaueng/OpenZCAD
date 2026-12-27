@@ -207,7 +207,7 @@ export function CloudDataDeletionDialog({
     >
       <div
         ref={dialogRef}
-        className="cloud-deletion-dialog"
+        className="cloud-deletion-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="cloud-deletion-title"
@@ -223,24 +223,28 @@ export function CloudDataDeletionDialog({
           }
         }}
       >
-        <header>
-          <TriangleAlert size={18} aria-hidden="true" />
-          <div>
-            <h2 id="cloud-deletion-title">{copy.title}</h2>
-            <p id="cloud-deletion-description">{copy.consequence}</p>
-          </div>
-        </header>
+        <h2 id="cloud-deletion-title">
+          <TriangleAlert size={16} aria-hidden="true" />
+          {copy.title}
+        </h2>
+        <p id="cloud-deletion-description">{copy.consequence}</p>
 
         {preview ? (
           <>
             <div className="cloud-deletion-impact">
               <strong>This cannot be undone in OpenZCAD.</strong>
               <p>{inventory(scope, preview)}</p>
-              {scope === 'profile' ? (
+              {scope !== 'projects' ? (
                 <p>
-                  Assistant usage linked to your account will be deleted. We
-                  keep only anonymous monthly assistant costs.
+                  Account-linked assistant usage will be deleted. This month's
+                  credit, refund-limit and cost counters remain under a
+                  secret-keyed monthly marker until the allowance resets, so
+                  signing in again does not reset it. The marker contains no
+                  email, account ID, project data or request IDs.
                 </p>
+              ) : null}
+              {scope === 'profile' ? (
+                <p>Anonymous monthly assistant cost totals are retained.</p>
               ) : null}
               {scope === 'profile' && plaintextProjectCount === undefined ? (
                 <p>
@@ -405,7 +409,7 @@ export function CloudDataDeletionDialog({
           </p>
         ) : null}
 
-        <div className="cloud-deletion-actions">
+        <div className="oz-dialog-footer">
           <button
             ref={cancelRef}
             type="button"

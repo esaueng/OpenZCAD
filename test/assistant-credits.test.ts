@@ -20,7 +20,7 @@ import {
   refundAssistantCredits,
   settleAssistantAttempt,
   ASSISTANT_ATTEMPT_EVENT_TYPE,
-  assistantMessageFingerprint,
+  assistantMessageFingerprint as fingerprintMessage,
   MAX_RETRY_FEEDBACK_LENGTH,
   retryBasePrompt,
   retryFeedbackFrom,
@@ -45,6 +45,11 @@ afterEach(() => {
 });
 
 const NOV_10 = Date.UTC(2026, 10, 10, 12);
+const METADATA_SECRET = 'assistant-credits-test-metadata-secret';
+const assistantMessageFingerprint = (
+  message: Parameters<typeof fingerprintMessage>[0],
+  options: { retry?: boolean } = {}
+) => fingerprintMessage(message, { secret: METADATA_SECRET, ...options });
 const user = toUserId('user_credits');
 const other = toUserId('user_other');
 const PREMIUM = 'premium@example.com';
@@ -55,6 +60,7 @@ function setup(overrides: Partial<CloudflareEnv> = {}) {
   const db = d1Database(sqlite);
   const env: CloudflareEnv = {
     ENVIRONMENT: 'beta',
+    AI_IDENTITY_PEPPER: METADATA_SECRET,
     DB: db,
     PREMIUM_USER_EMAILS: PREMIUM,
     // Generous burst guards so only credits decide, unless a test says so.
@@ -162,6 +168,16 @@ describe('request fingerprints', () => {
     history: [{ role: 'user', text: 'Hi' }],
     attachments: [{ id: 'att_1', mediaType: 'image/png', dataBase64: 'AA==' }]
   };
+
+  it('uses the configured metadata key and requires it', async () => {
+    const first = await assistantMessageFingerprint(message);
+    expect(
+      await fingerprintMessage(message, { secret: 'another-test-key' })
+    ).not.toBe(first);
+    await expect(fingerprintMessage(message, { secret: '' })).rejects.toThrow(
+      'unavailable'
+    );
+  });
 
   it('match a retry of the same request, whatever it appended', async () => {
     const fingerprint = await assistantMessageFingerprint(message);
@@ -1253,7 +1269,12 @@ describe('account deletion', () => {
     const { env, db } = setup();
     const first = await send(env, { email: PREMIUM });
     expect(first.permit.allowed).toBe(true);
-    await db.batch(await aiCreditErasureStatements(db, user, 'all'));
+    await db.batch(
+      await aiCreditErasureStatements(db, user, 'all', {
+        secret: METADATA_SECRET,
+        now: NOV_10
+      })
+    );
     await settle(db, first.id, false, 'completed', { costMicroUsd: 10_000 });
     await settle(db, first.id, true, 'provider_error', {
       costMicroUsd: 5_000

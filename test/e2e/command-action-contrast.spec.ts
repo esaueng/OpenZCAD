@@ -8,7 +8,7 @@ import {
 } from './openzcad-fixtures';
 
 /** Read the painted text, including opacity, against what is painted behind it. */
-async function expectReadableActions(bar: Locator) {
+async function expectReadableActions(bar: Locator, caps: boolean) {
   // Enabling the action animates its opacity; measure the settled paint.
   for (const button of await bar.locator('button[aria-keyshortcuts]').all()) {
     await expect(button).toHaveCSS('opacity', '1');
@@ -18,7 +18,9 @@ async function expectReadableActions(bar: Locator) {
     .evaluateAll((buttons) => {
       const rgba = (color: string) => {
         const [r, g, b, a = 1] = color.match(/[\d.]+/g)!.map(Number);
-        return { channels: [r!, g!, b!], alpha: a };
+        // A mixed colour computes to color(srgb …), whose channels run 0 to 1.
+        const scale = color.startsWith('color(') ? 255 : 1;
+        return { channels: [r! * scale, g! * scale, b! * scale], alpha: a };
       };
       const rgb = (color: string) => rgba(color).channels;
       // What is painted behind the label. Cancel rests bare (a transparent
@@ -58,8 +60,8 @@ async function expectReadableActions(bar: Locator) {
         return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
       };
       return buttons.flatMap((button) => {
-        const background = backdrop(button);
         return [button, button.querySelector('kbd')!].map((element) => {
+          const background = backdrop(element);
           const style = getComputedStyle(element);
           const alpha = Number(style.opacity);
           const painted = rgb(style.color).map(
@@ -81,10 +83,16 @@ async function expectReadableActions(bar: Locator) {
   const done = bar.getByRole('button', { name: 'Done', exact: true });
   await expect(done.locator('kbd')).toHaveText('Enter');
   await expect(done).toHaveAttribute('aria-keyshortcuts', 'Enter');
-  // The shortcut is a hint inside one action, without a second inset box.
+  // The key is drawn as a key, as the search field's is under it: bare,
+  // "Cancel Esc" and "Done Enter" read as two words each. A row with no room
+  // for the caps drops both and keeps the actions whole.
   for (const hint of await bar.locator('button[aria-keyshortcuts] kbd').all()) {
-    await expect(hint).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-    await expect(hint).toHaveCSS('border-top-width', '0px');
+    if (!caps) {
+      await expect(hint).toBeHidden();
+      continue;
+    }
+    await expect(hint).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(hint).toHaveCSS('border-top-width', '1px');
     const bounds = await hint.boundingBox();
     expect(bounds).not.toBeNull();
     expect(bounds!.width).toBeGreaterThan(0);
@@ -109,7 +117,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         const box = page.getByRole('group', { name: 'Box command' });
         const done = box.getByRole('button', { name: 'Done', exact: true });
         await expect(done).toBeEnabled();
-        await expectReadableActions(box);
+        await expectReadableActions(box, width > 390);
         await done.click();
         await expect(box).toHaveCount(0);
 
@@ -122,7 +130,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
           .locator('details.in-place-command-options > summary')
           .click();
         await expect(move.getByRole('button', { name: 'Done' })).toBeEnabled();
-        await expectReadableActions(move);
+        await expectReadableActions(move, width > 390);
         const cancelBounds = await move
           .getByRole('button', { name: 'Cancel' })
           .boundingBox();
@@ -167,9 +175,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         .click();
       await page.getByRole('button', { name: /^Hole/ }).click();
       const bar = page.getByRole('group', { name: 'Hole command' });
-      await expect(
-        bar.getByRole('button', { name: 'Precise values…' })
-      ).toBeVisible();
+      await expect(bar.getByLabel('Hole options')).toBeVisible();
       // Refuse a second dock column at a docking width, then resize with
       // that fresh feedback visible. Phone panels offer no Pin action.
       await page.setViewportSize({ width: 1000, height: 900 });

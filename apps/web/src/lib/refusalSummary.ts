@@ -130,6 +130,22 @@ export function refusalSummary(
   };
 }
 
+/**
+ * What stands on the stage under a refusal that keeps its last preview: the
+ * refused value is beside it, and the shape is neither that nor the model.
+ * `applies` is false for a size the preview built and the full check then
+ * refused, which no longer counts as one that builds. Null is a shape no one
+ * size tells apart (a refused choice).
+ */
+export function shownSizeLabel(size: string | null, applies = true): string {
+  if (size === null) return 'Showing the last shape that builds';
+  // A chip's own words ("Radius 2 mm"), inside a sentence.
+  const said = size.replace(/^[A-Z](?=[a-z])/, (letter) =>
+    letter.toLowerCase()
+  );
+  return `Showing ${said}, ${applies ? 'the last size that builds' : 'not applied'}`;
+}
+
 /** The status word as it is read. */
 export const REFUSAL_STATUS_LABELS: Record<RefusalSummary['status'], string> = {
   'not-built': 'Not built',

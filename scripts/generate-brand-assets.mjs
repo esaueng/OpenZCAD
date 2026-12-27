@@ -8,7 +8,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { removePngAlpha } from './opaque-png.mjs';
@@ -128,7 +128,7 @@ if (!check) {
         [
           tauri,
           'icon',
-          join(root, source),
+          resolve(root, source),
           '--output',
           output,
           ...sizes.flatMap((size) => ['--png', String(size)])
@@ -149,15 +149,37 @@ if (!check) {
         join(root, `apps/web/public/favicon-${size}.png`)
       );
     }
+    // Home Screen icons, from full-bleed art: the system cuts its own
+    // corners, and iOS fills transparency with black, so the rounded tile
+    // with its margin stood in a black frame there.
     render(
-      'apps/web/public/brand/app-icon.svg',
-      join(temporary, 'touch'),
-      [180]
+      'apps/ipad/Resources/AppIcon.svg',
+      join(temporary, 'home-screen'),
+      [180, 192, 512]
     );
-    copyFileSync(
-      join(temporary, 'touch', '180x180.png'),
-      join(root, 'apps/web/public/apple-touch-icon.png')
+    // Android crops a maskable icon to any shape that holds its middle 80%:
+    // the mark's far corner (48, 44 from its centre) has to be inside that.
+    const maskable = join(temporary, 'maskable.svg');
+    writeFileSync(
+      maskable,
+      svg(
+        '0 0 1024 1024',
+        `<rect width="1024" height="1024" fill="${mark.colors.tile}"/>\n<g transform="translate(212 212) scale(6)">\n${colorPaths}\n</g>`,
+        'OpenZCAD app icon'
+      )
     );
+    render(maskable, join(temporary, 'maskable'), [512]);
+    for (const [source, name] of [
+      ['home-screen/180x180.png', 'apple-touch-icon.png'],
+      ['home-screen/192x192.png', 'brand/app-icon-192.png'],
+      ['home-screen/512x512.png', 'brand/app-icon-512.png'],
+      ['maskable/512x512.png', 'brand/app-icon-maskable-512.png']
+    ]) {
+      writeFileSync(
+        join(root, 'apps/web/public', name),
+        removePngAlpha(readFileSync(join(temporary, source)))
+      );
+    }
     render('apps/ipad/Resources/AppIcon.svg', join(temporary, 'ipad'), [1024]);
     const ipadIconDirectory = join(
       root,

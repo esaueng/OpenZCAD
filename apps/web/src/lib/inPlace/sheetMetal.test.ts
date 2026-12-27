@@ -16,11 +16,13 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import {
-  inPlaceEditSeed,
   inPlaceEditSourceSketchIds,
-  inPlaceFeatureUpdate,
   inPlaceToolForFeature,
-  recheckedCurvePicks,
+  recheckedCurvePicks
+} from './editedFeature';
+import {
+  inPlaceEditSeed,
+  inPlaceFeatureUpdate,
   type InPlaceEditContext
 } from './edit';
 import { editAvailability, toolDisabledReason } from '../tools';

@@ -119,7 +119,7 @@ export interface LayoutEdge {
 
 /**
  * Why a carry was refused. Each is a `reason` of the `reference_missing`
- * refusal the build raises, so the card and analytics can branch on it.
+ * refusal the build raises, so the card can branch on it.
  *
  * - `carry_no_record`: no earlier build of this input structure (or of the
  *   features before it) was recorded, so there is nothing to carry from.

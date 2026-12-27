@@ -7,13 +7,16 @@ import { describe, expect, it } from 'vitest';
  * it computes no layout, so these read modals.css for the declarations that
  * fixed each defect (dialog review, 8 Oct 2026).
  */
-const css = readFileSync(
-  join(resolve(__dirname, 'components'), 'modals.css'),
-  'utf8'
-).replace(/\/\*[\s\S]*?\*\//g, '');
+const sheet = (name: string) =>
+  readFileSync(
+    join(resolve(__dirname, 'components'), `${name}.css`),
+    'utf8'
+  ).replace(/\/\*[\s\S]*?\*\//g, '');
+const modals = sheet('modals');
+const primitives = sheet('primitives');
 
 /** The declarations of the first top-level rule for exactly `selector`. */
-function rule(selector: string): string {
+function rule(selector: string, css: string = modals): string {
   const at = css.indexOf(`\n${selector} {`);
   if (at < 0) {
     throw new Error(`No rule for ${selector}`);
@@ -22,17 +25,124 @@ function rule(selector: string): string {
   return css.slice(open + 1, css.indexOf('}', open));
 }
 
-describe('dialog layout', () => {
-  it.each(['.conflict-dialog', '.cloud-deletion-dialog'])(
-    'bounds %s to the window and scrolls it, so its actions stay reachable',
-    (selector) => {
-      const declarations = rule(selector);
-      expect(declarations).toMatch(/max-height:\s*calc\(100dvh/);
-      expect(declarations).toMatch(/overflow-y:\s*auto/);
-    }
-  );
+/** Every modal card's component, relative to components/. */
+const DIALOGS = [
+  'ConfirmDialog',
+  'ImportStorageDialog',
+  'DeleteFeatureDialog',
+  'DeleteDependentsDialog',
+  'SuppressFeatureDialog',
+  'ResumeHistoryDialog',
+  'UnappliedCardDialog',
+  'SaveRevisionDialog',
+  'ResumeSessionDialog',
+  'SharedLinkCopyDialog',
+  'SaveStateCompareDialog',
+  'HistoryTextDialog',
+  'ExportDialog',
+  'ExportDialogBoundary',
+  'ImageExportDialog',
+  'ConvertUnitsDialog',
+  'ImportUnitsDialog',
+  'RowOverrideDialog',
+  'FlatPatternDialog',
+  'ShaprImportDialog',
+  'ProjectConflictDialog',
+  'CloudDataDeletionDialog',
+  'EncryptedPinReset',
+  'FolderCoverDialog',
+  'ProjectPropertiesDialog',
+  'AboutDialog',
+  'ShortcutsOverlay',
+  'encryption/EncryptionDialog',
+  'assistant/AssistantConsentDialog',
+  'agent/LiveAgentConsentDialog',
+  'agent/LiveAgentConnect',
+  'assembly/MotionStudyExport'
+];
+/** These answer with a choice in the body, or only show something. */
+const NO_FOOTER = [
+  'SaveStateCompareDialog',
+  'FolderCoverDialog',
+  'ProjectConflictDialog',
+  'ProjectPropertiesDialog',
+  'AboutDialog',
+  'ShortcutsOverlay',
+  'EncryptedPinReset'
+];
 
-  it.each(['.save-revision-dialog', '.export-dialog-group', '.palette-list'])(
+describe('dialog layout', () => {
+  it.each(DIALOGS)('%s is the shared dialog', (name) => {
+    const source = readFileSync(
+      resolve(__dirname, `../components/${name}.tsx`),
+      'utf8'
+    );
+    expect(source).toMatch(/\boz-dialog\b(?!-)/);
+    if (!NO_FOOTER.includes(name)) {
+      expect(source).toMatch(/\boz-dialog-footer\b/);
+    }
+  });
+
+  it('bounds a dialog to the window and scrolls it under a pinned footer, so its actions stay reachable', () => {
+    const dialog = rule('.oz-dialog', primitives);
+    expect(dialog).toMatch(
+      /max-height:\s*calc\(100dvh - var\(--modal-top\) - var\(--modal-bottom\)\)/
+    );
+    expect(dialog).toMatch(/overflow-y:\s*auto/);
+    const footer = rule('.oz-dialog-footer', primitives);
+    expect(footer).toMatch(/position:\s*sticky/);
+    expect(footer).toMatch(/background:\s*var\(--color-surface\)/);
+  });
+
+  it('fades a framed dialog’s body while more lies below, and at its end not', () => {
+    // It has no footer to fade into, so its last row looked like the whole
+    // card. Without scroll-driven animation the fade stays out of the way.
+    const fade = rule('.is-framed > .oz-dialog-scroll::after', primitives);
+    expect(fade).toMatch(/position:\s*sticky/);
+    expect(fade).toMatch(/opacity:\s*0/);
+    expect(fade).toMatch(/pointer-events:\s*none/);
+    expect(primitives).toMatch(
+      /@supports \(animation-timeline: scroll\(\)\) \{\s*\.is-framed > \.oz-dialog-scroll::after \{[^}]*animation:\s*dialog-more/
+    );
+    expect(
+      readFileSync(
+        resolve(__dirname, '../components/ProjectPropertiesDialog.tsx'),
+        'utf8'
+      )
+    ).toMatch(/project-properties-body oz-dialog-scroll/);
+  });
+
+  it('keeps a dialog clear of the status bar and the home indicator', () => {
+    const phone = primitives.slice(primitives.indexOf('(max-width: 480px)'));
+    expect(phone).toMatch(/--modal-top:[^;]*env\(safe-area-inset-top\)/);
+    expect(phone).toMatch(/--modal-bottom:[^;]*env\(safe-area-inset-bottom\)/);
+  });
+
+  it('leaves the surface, the title and the scroll to the shared dialog', () => {
+    // Ten dialogs each restated them, and drifted: 15 and 17px titles, three
+    // radii, and actions below the fold in the tallest one.
+    const cards =
+      /^\.(?:[\w-]+-dialog|shortcuts-card|live-agent-card)(?: h2)?$/;
+    const restated = [
+      'modals',
+      'about',
+      'assistant',
+      'encryption',
+      'agent-connect'
+    ]
+      .flatMap((name) => [...sheet(name).matchAll(/([^{}]+)\{([^{}]*)\}/g)])
+      .filter(
+        ([, selector, body]) =>
+          selector!.split(',').some((part) => cards.test(part.trim())) &&
+          /(^|;)\s*(background|border-radius|box-shadow|padding|overflow|font-size|font-weight):?/.test(
+            body!
+          )
+      )
+      .map(([, selector]) => selector!.trim());
+    expect(restated).toEqual([]);
+  });
+
+  it.each(['.export-dialog-group', '.palette-list'])(
     'clamps the %s track so unbroken text cannot widen it past its box',
     (selector) => {
       expect(rule(selector)).toMatch(
@@ -40,38 +150,37 @@ describe('dialog layout', () => {
       );
     }
   );
-});
 
-describe('project properties actions', () => {
-  /**
-   * The shared rule that rests a dialog's secondary actions bare left Close,
-   * the properties dialog's only action, as stray text in the corner.
-   */
-  it('keeps Close a whole button at rest', () => {
-    const bare = css.indexOf(
-      '\n.modal-backdrop .secondary:not(.danger, :hover:not(:disabled), :focus-visible) {'
-    );
-    const close = css.indexOf(
-      '\n.modal-backdrop\n  .project-properties-actions\n  > .secondary:not(:hover:not(:disabled), :focus-visible) {'
-    );
-    expect(bare).toBeGreaterThan(-1);
-    expect(close).toBeGreaterThan(-1);
-    const declarations = css.slice(
-      css.indexOf('{', close) + 1,
-      css.indexOf('}', close)
-    );
-    expect(declarations).toMatch(/background:\s*var\(--color-surface-2\)/);
-    expect(declarations).toMatch(
-      /border-color:\s*var\(--color-border-strong\)/
-    );
+  it('rests only a footer’s secondary bare', () => {
+    // A bare action in the body or the title row (Copy, Check watertightness)
+    // read as stray text: nothing beside it says it is a button.
+    const bare = [...modals.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+      .filter(
+        ([, selector, body]) =>
+          /\.secondary(?![\w-])/.test(selector!) &&
+          /background:\s*transparent/.test(body!)
+      )
+      .map(([, selector]) => selector!.trim().replace(/\s+/g, ' '));
+    expect(bare).toEqual([
+      '.oz-dialog-footer .secondary:not(.danger, :hover:not(:disabled), :focus-visible)'
+    ]);
   });
 });
 
 describe('dialog focus', () => {
   it('draws a focus indicator on the borderless sharing invite field', () => {
-    // `.sharing-invite input:focus` strips border, shadow and outline.
-    expect(rule('.sharing-invite input:focus-visible')).toMatch(
-      /box-shadow:\s*inset 0 -2px 0 var\(--color-accent\)/
+    // The input is bare; its box takes the shared field ring
+    // (primitives.css), and nothing here may take it away again.
+    const primitives = readFileSync(
+      resolve(__dirname, './components/primitives.css'),
+      'utf8'
     );
+    const box =
+      /:is\(([^)]*\.sharing-invite[^)]*)\):has\(:is\(input, select\):focus\)\s*\{([^}]*)\}/.exec(
+        primitives
+      );
+    expect(box?.[2]).toMatch(/border-color:\s*var\(--color-accent\)/);
+    expect(box?.[2]).toMatch(/box-shadow:\s*var\(--field-focus-ring\)/);
+    expect(modals).not.toMatch(/\.sharing-invite:focus/);
   });
 });

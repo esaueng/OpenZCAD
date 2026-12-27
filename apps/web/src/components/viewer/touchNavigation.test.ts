@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   createTouchNavigation,
+  strokeMayYield,
   type TouchNavigationHost
 } from './touchNavigation';
 
 /** A host that logs every call, with a manual clock and timer queue. */
-function setup({ claim = false, canOrbit = true } = {}) {
+function setup({ claim = false, canOrbit = true, stroke = false } = {}) {
   const calls: string[] = [];
   const tapCounts: (number | undefined)[] = [];
   let now = 0;
@@ -30,6 +31,11 @@ function setup({ claim = false, canOrbit = true } = {}) {
     },
     pressCancel: log('pressCancel'),
     abandonPress: log('abandonPress'),
+    // A drawing tool's stroke is given up; a handle's drag never is.
+    yieldPress: (pointerId) => {
+      if (stroke) calls.push(`yieldPress(${pointerId})`);
+      return stroke;
+    },
     canOrbit: () => canOrbit,
     beginOrbit: log('beginOrbit'),
     orbitBy: log('orbitBy'),
@@ -58,7 +64,14 @@ function setup({ claim = false, canOrbit = true } = {}) {
     pointerType = 'touch',
     isPrimary = false
   ) =>
-    ({ pointerId, clientX, clientY, pointerType, isPrimary }) as PointerEvent;
+    ({
+      pointerId,
+      clientX,
+      clientY,
+      pointerType,
+      isPrimary,
+      timeStamp: now
+    }) as PointerEvent;
   return {
     calls,
     tapCounts,
@@ -243,6 +256,75 @@ describe('touch navigation', () => {
     expect(t.calls).toEqual(['pressDown', 'pressMove', 'pressUp']);
   });
 
+  it.each([
+    ['together', 0, 100],
+    ['40 ms apart', 40, 100],
+    ['after the first one ran on', 60, 130],
+    ['after the first one held still', 900, 104]
+  ])(
+    'pans and pinches with a drawing tool armed, fingers %s',
+    (_, gap, reached) => {
+      const t = setup({ claim: true, canOrbit: false, stroke: true });
+      t.down(1, 100, 100);
+      t.advance(gap);
+      if (reached !== 100) t.move(1, reached, 100);
+      t.calls.length = 0;
+      t.down(2, reached + 100, 100);
+      expect(t.calls).toEqual(['yieldPress(1)']);
+      t.move(1, reached, 160);
+      t.move(2, reached + 200, 160);
+      expect(t.calls.slice(1, 3)).toEqual(['beginPinch', 'panBy(0,30)']);
+      expect(t.calls.some((call) => call.startsWith('zoomBy(1.'))).toBe(true);
+      t.up(1, reached, 160);
+      t.up(2, reached + 200, 160);
+      // The stroke never reached the viewport again: nothing was drawn.
+      expect(t.calls).not.toContain('pressUp');
+      expect(t.calls).not.toContain('pressMove');
+      expect(t.calls.at(-1)).toBe('endNavigation');
+    }
+  );
+
+  it('reads a two-finger tap as undo with a drawing tool armed', () => {
+    const t = setup({ claim: true, canOrbit: false, stroke: true });
+    t.down(1, 100, 100);
+    t.advance(30);
+    t.down(2, 200, 100);
+    t.advance(80);
+    t.up(1, 100, 100);
+    t.up(2, 200, 100);
+    expect(t.calls).toEqual(['pressDown', 'yieldPress(1)', 'history(undo)']);
+  });
+
+  it('draws nothing with the finger of a pair whose other one is on a control', () => {
+    const t = setup({ claim: true, canOrbit: false, stroke: true });
+    const elsewhere = { isPrimary: true, pointerType: 'touch' };
+    const land = (timeStamp: number) =>
+      t.touch.notePress({ ...elsewhere, timeStamp } as PointerEvent);
+    land(0);
+    t.advance(40);
+    t.down(2, 200, 100);
+    t.move(2, 260, 100);
+    t.up(2, 260, 100);
+    expect(t.calls).toEqual(['beginPinch', 'panBy(60,0)', 'endNavigation']);
+    // A palm that has long rested there leaves the drawing to the finger.
+    t.calls.length = 0;
+    t.advance(600);
+    t.down(3, 200, 100);
+    expect(t.calls).toEqual(['pressDown']);
+  });
+
+  it('keeps a stroke well under way past a stray second touch', () => {
+    const t = setup({ claim: true, canOrbit: false, stroke: true });
+    t.down(1, 100, 100);
+    t.advance(400);
+    t.move(1, 180, 100);
+    t.down(2, 300, 100);
+    t.move(2, 400, 100);
+    t.up(2, 400, 100);
+    t.up(1, 180, 100);
+    expect(t.calls).toEqual(['pressDown', 'pressMove', 'pressUp']);
+  });
+
   it('cancels a claimed press through the viewport', () => {
     const t = setup({ claim: true });
     t.down(1, 100, 100);
@@ -320,5 +402,15 @@ describe('touch navigation beside a Pencil', () => {
     // Their later samples are no longer this layer's.
     expect(t.move(2, 300, 100)).toBe(false);
     expect(t.up(1, 100, 100)).toBe(false);
+  });
+});
+
+describe('strokeMayYield', () => {
+  it('holds until a stroke is both old and long enough', () => {
+    const press = { clientX: 100, clientY: 100, timeStamp: 1000 };
+    const at = (travel: number) => ({ clientX: 100 + travel, clientY: 100 });
+    expect(strokeMayYield(press, at(90), 1200)).toBe(true);
+    expect(strokeMayYield(press, at(10), 2000)).toBe(true);
+    expect(strokeMayYield(press, at(90), 1400)).toBe(false);
   });
 });

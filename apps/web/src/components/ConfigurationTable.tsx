@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CircleCheck,
   CircleX,
+  Download,
   LoaderCircle,
   Minus,
   Plus,
@@ -22,6 +23,10 @@ import {
   type ParameterNode
 } from '@openzcad/shared';
 import type { ConfigurationCellValue } from '@openzcad/document-core';
+import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression
+} from '../lib/typedNumber';
 import type { ConfigurationRowHealth } from '../lib/configurationRowHealth';
 import {
   rowHealthViews,
@@ -177,40 +182,69 @@ function nextRowName(set: ConfigurationSet): string {
   }
 }
 
-/** A text cell that commits on Enter or blur and reverts on refusal. */
+/**
+ * A text cell that commits on Enter or blur. A refused name reverts; a refused
+ * value stays to be corrected, marked, as in every other field for one.
+ */
 function TextCell({
   value,
   label,
   readOnly,
-  onCommit
+  expression = false,
+  onCommit,
+  onGiveUp
 }: {
   value: string;
+  /** Takes a value, not a name. */
+  expression?: boolean;
   label: string;
   readOnly: boolean;
   onCommit(value: string): Promise<boolean>;
+  /** A refused value was taken back: its reason goes with it. */
+  onGiveUp?(): void;
 }) {
   const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  const [refused, setRefused] = useState<string | null>(null);
+  const invalid = refused !== null && draft.trim() === refused;
+  useEffect(() => {
+    setDraft(value);
+    setRefused(null);
+  }, [value]);
+  const giveUp = () => {
+    setDraft(value);
+    if (refused === null) return;
+    setRefused(null);
+    onGiveUp?.();
+  };
   const commit = async () => {
     const text = draft.trim();
-    if (text === value) return;
-    if (!(await onCommit(text))) setDraft(value);
+    if (text === value) {
+      giveUp();
+      return;
+    }
+    if (await onCommit(text)) setRefused(null);
+    else if (expression) setRefused(text);
+    else setDraft(value);
   };
   return (
     <input
       className="mono configuration-cell-input"
       value={draft}
       aria-label={label}
-      spellCheck={false}
+      {...(expression ? EXPRESSION_FIELD_PROPS : { spellCheck: false })}
       readOnly={readOnly}
       onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => void commit()}
+      aria-invalid={invalid || undefined}
+      // Leaving a refused value alone asks nothing again; Enter does.
+      onBlur={() => {
+        if (!invalid) void commit();
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           void commit();
         }
-        if (event.key === 'Escape') setDraft(value);
+        if (event.key === 'Escape') giveUp();
       }}
     />
   );
@@ -235,7 +269,12 @@ export function ConfigurationTable({
 }: ConfigurationTableProps) {
   // The phone keeps what configurations are one tap away (4 Dec 2026).
   const compactShell = useInCompactShell();
-  const [error, setError] = useState<string | null>(null);
+  // Why the last edit was refused, and the value cell it was typed in.
+  const [refused, setRefused] = useState<{
+    reason: string;
+    cell?: string;
+  } | null>(null);
+  const error = refused?.reason;
   // The export selectors open now, by row, each with what closes it.
   const shownExports = useRef(new Map<string, () => void>());
   useEffect(() => {
@@ -261,7 +300,8 @@ export function ConfigurationTable({
   );
 
   async function run(
-    action: () => string | null | Promise<string | null>
+    action: () => string | null | Promise<string | null>,
+    cell?: string
   ): Promise<boolean> {
     let refusal: string | null;
     try {
@@ -270,25 +310,39 @@ export function ConfigurationTable({
       refusal =
         caught instanceof Error ? caught.message : 'That was not changed.';
     }
-    setError(refusal);
+    setRefused(refusal === null ? null : { reason: refusal, cell });
     return refusal === null;
   }
 
+  // A row just added is there to be named: its name field takes the focus,
+  // which the button that added it would otherwise keep, or hand to whatever
+  // button React drew in its place.
+  const tableRef = useRef<HTMLDivElement | null>(null);
+  const focusRowRef = useRef<number | null>(null);
+  function runAdd(index: number, add: Parameters<typeof run>[0]) {
+    focusRowRef.current = index;
+    void run(add).then((added) => {
+      // Refused, no row comes for it: left standing, the next one to arrive
+      // (a redo, someone else's) would take the focus from the person.
+      if (!added) focusRowRef.current = null;
+    });
+  }
+  const rowCount = configurations?.rows.length ?? 0;
+  useEffect(() => {
+    const index = focusRowRef.current;
+    if (index === null || index >= rowCount) return;
+    focusRowRef.current = null;
+    const field = tableRef.current?.querySelectorAll<HTMLInputElement>(
+      'tbody th .configuration-cell-input'
+    )[index];
+    field?.focus();
+    field?.select();
+  }, [rowCount]);
+
   if (!configurations) {
     return (
-      <div className="configuration-table">
-        <div className="configuration-header">
-          <span className="param-value">Configurations</span>
-          {actions && (
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => void run(() => actions.create('Default'))}
-            >
-              <Plus size={13} aria-hidden="true" /> Add configurations
-            </button>
-          )}
-        </div>
+      <div className="configuration-table param-section">
+        <h3 className="param-section-title">Configurations</h3>
         {compactShell ? (
           <MoreText className="muted sidebar-hint">
             Named variants: parameters, suppressed features, bodies and
@@ -299,6 +353,15 @@ export function ConfigurationTable({
             Named variants: parameters, suppressed features, bodies and
             material.
           </p>
+        )}
+        {actions && (
+          <button
+            type="button"
+            className="param-add-open"
+            onClick={() => runAdd(0, () => actions.create('Default'))}
+          >
+            <Plus size={14} aria-hidden="true" /> Add configurations
+          </button>
         )}
         {error && (
           <p className="parameter-feedback error" role="alert">
@@ -370,17 +433,31 @@ export function ConfigurationTable({
     const title = columnTitle(column);
     const label = `${title}, ${row.name}`;
     switch (column.kind) {
-      case 'parameter':
+      case 'parameter': {
+        const key = `${row.id}/${configurationColumnKey(column)}`;
         return (
           <TextCell
             value={row.parameters[column.parameterId] ?? ''}
             label={label}
             readOnly={readOnly}
-            onCommit={(value) =>
-              run(() => actions!.setCell(row.id, column, value))
+            expression
+            // Another cell's reason stays with it.
+            onGiveUp={() =>
+              setRefused((now) => (now?.cell === key ? null : now))
             }
+            onCommit={async (value) => {
+              const reading = readTypedExpression(value);
+              return run(
+                () =>
+                  reading.ok
+                    ? actions!.setCell(row.id, column, reading.text)
+                    : reading.reason,
+                key
+              );
+            }}
           />
         );
+      }
       case 'suppression':
         return (
           <input
@@ -442,9 +519,9 @@ export function ConfigurationTable({
   };
 
   return (
-    <div className="configuration-table">
+    <div className="configuration-table param-section" ref={tableRef}>
       <div className="configuration-header">
-        <span className="param-value">Configurations</span>
+        <h3 className="param-section-title">Configurations</h3>
         {actions && (
           <button
             type="button"
@@ -453,7 +530,7 @@ export function ConfigurationTable({
             aria-label="Remove configurations"
             onClick={() => void run(() => actions.remove())}
           >
-            <X size={13} aria-hidden="true" />
+            <Trash2 size={13} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -493,23 +570,29 @@ export function ConfigurationTable({
                 <tr key={row.id} className={active ? 'active' : undefined}>
                   <th scope="row">
                     <span className="configuration-row-name">
-                      <input
-                        type="radio"
-                        name="active-configuration"
-                        aria-label={`Use ${row.name}`}
-                        checked={active}
-                        disabled={readOnly}
-                        onChange={() =>
-                          void run(() => actions!.activate(row.id))
-                        }
-                        // A click on the checked radio fires no change, yet
-                        // while another row is still switching it is a new
-                        // pick: it must overtake that switch, so the last
-                        // click wins. With nothing pending it does nothing.
-                        onClick={() => {
-                          if (active) void run(() => actions!.activate(row.id));
-                        }}
-                      />
+                      {/* A finger's reach on touch: beside a 44px name
+                          field, a tap meant for the 13px radio began a
+                          rename. */}
+                      <label className="configuration-pick">
+                        <input
+                          type="radio"
+                          name="active-configuration"
+                          aria-label={`Use ${row.name}`}
+                          checked={active}
+                          disabled={readOnly}
+                          onChange={() =>
+                            void run(() => actions!.activate(row.id))
+                          }
+                          // A click on the checked radio fires no change, yet
+                          // while another row is still switching it is a new
+                          // pick: it must overtake that switch, so the last
+                          // click wins. With nothing pending it does nothing.
+                          onClick={() => {
+                            if (active)
+                              void run(() => actions!.activate(row.id));
+                          }}
+                        />
+                      </label>
                       <TextCell
                         value={row.name}
                         label={`Name of ${row.name}`}
@@ -535,37 +618,44 @@ export function ConfigurationTable({
                         )
                       )}
                       {onExportRow && (
-                        <select
-                          className="configuration-export"
-                          aria-label={`Export ${row.name}`}
-                          value=""
-                          onFocus={() => {
-                            closeExport(row.id);
-                            if (onStepExportShown)
-                              shownExports.current.set(
-                                row.id,
-                                onStepExportShown(row.id)
-                              );
-                          }}
-                          onBlur={() => closeExport(row.id)}
-                          onChange={(event) => {
-                            const kind = event.target.value;
-                            if (kind === 'step' || kind === 'mesh')
-                              onExportRow(row.id, kind);
-                          }}
-                        >
-                          <option value="">Export…</option>
-                          <option
-                            value="step"
-                            disabled={Boolean(step?.unavailableReason)}
-                            title={
-                              step?.unavailableReason ?? step?.note ?? undefined
-                            }
+                        <span className="configuration-export">
+                          <Download size={13} aria-hidden="true" />
+                          <select
+                            // The download glyph is what shows; the select lies over
+                            // it, unseen, and lists the formats.
+                            title={`Export ${row.name}`}
+                            aria-label={`Export ${row.name}`}
+                            value=""
+                            onFocus={() => {
+                              closeExport(row.id);
+                              if (onStepExportShown)
+                                shownExports.current.set(
+                                  row.id,
+                                  onStepExportShown(row.id)
+                                );
+                            }}
+                            onBlur={() => closeExport(row.id)}
+                            onChange={(event) => {
+                              const kind = event.target.value;
+                              if (kind === 'step' || kind === 'mesh')
+                                onExportRow(row.id, kind);
+                            }}
                           >
-                            STEP
-                          </option>
-                          <option value="mesh">3MF, STL…</option>
-                        </select>
+                            <option value="">Export…</option>
+                            <option
+                              value="step"
+                              disabled={Boolean(step?.unavailableReason)}
+                              title={
+                                step?.unavailableReason ??
+                                step?.note ??
+                                undefined
+                              }
+                            >
+                              STEP
+                            </option>
+                            <option value="mesh">3MF, STL…</option>
+                          </select>
+                        </span>
                       )}
                       {actions && !active && (
                         <button
@@ -628,7 +718,9 @@ export function ConfigurationTable({
             type="button"
             className="secondary"
             onClick={() =>
-              void run(() => actions.addRow(nextRowName(configurations)))
+              runAdd(configurations.rows.length, () =>
+                actions.addRow(nextRowName(configurations))
+              )
             }
           >
             <Plus size={13} aria-hidden="true" /> Add configuration

@@ -35,6 +35,7 @@ function Bar({
   draft = null,
   context = null,
   askUnavailable = false,
+  assistantOpen = false,
   attachUnavailable = false,
   pick = null
 }: {
@@ -45,6 +46,7 @@ function Bar({
   draft?: { id: number; text: string } | null;
   context?: string | null;
   askUnavailable?: boolean;
+  assistantOpen?: boolean;
   attachUnavailable?: boolean;
   pick?: string | null;
 }) {
@@ -62,6 +64,7 @@ function Bar({
       draft={draft}
       context={context}
       askUnavailable={askUnavailable}
+      assistantOpen={assistantOpen}
       attachUnavailable={attachUnavailable}
       pick={pick}
     />
@@ -411,6 +414,14 @@ describe('CommandBar', () => {
     expect(run).not.toHaveBeenCalled();
     expect(search).toHaveAttribute('aria-expanded', 'true');
     expect(search).toHaveFocus();
+  });
+
+  it('invites a question first while the conversation stands over it', () => {
+    render(<Bar commands={[]} onAsk={vi.fn()} assistantOpen />);
+    expect(searchField()).toHaveAttribute(
+      'placeholder',
+      'Ask, or search commands'
+    );
   });
 
   it('sends plain words to the assistant on Enter', async () => {
@@ -924,6 +935,36 @@ describe('CommandBar pointer and empty states', () => {
     await userEvent.keyboard('{Enter}');
     expect(extrude.run).not.toHaveBeenCalled();
     expect(exportStep.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers a guess at a slip without choosing it: the first Enter takes it up, the next runs it', async () => {
+    const user = userEvent.setup();
+    const fillet = command('tool-fillet', 'Fillet', 'Tool');
+    render(<Bar commands={[fillet, command('tool-box', 'Box', 'Tool')]} />);
+    await user.click(searchField());
+    await user.type(searchField(), 'filet');
+    expect(visibleLabels()).toEqual(['Fillet']);
+    expect(
+      screen.getByText('No “filet”. Did you mean', { selector: 'p' })
+    ).toHaveAttribute('role', 'status');
+    const row = screen.getByRole('option', { name: /Fillet/ });
+    expect(row).toHaveAttribute('aria-selected', 'false');
+    expect(searchField()).not.toHaveAttribute('aria-activedescendant');
+
+    await user.keyboard('{Enter}');
+    expect(fillet.run).not.toHaveBeenCalled();
+    expect(row).toHaveAttribute('aria-selected', 'true');
+    expect(searchField()).toHaveAttribute('aria-activedescendant', row.id);
+
+    await user.keyboard('{Enter}');
+    expect(fillet.run).toHaveBeenCalledTimes(1);
+
+    // As typed, it is a match like any other: one Enter.
+    await user.click(searchField());
+    await user.type(searchField(), 'fillet');
+    expect(screen.queryByText(/Did you mean/)).toBeNull();
+    await user.keyboard('{Enter}');
+    expect(fillet.run).toHaveBeenCalledTimes(2);
   });
 
   it('says nothing matched outside the listbox, and drops the key row', async () => {

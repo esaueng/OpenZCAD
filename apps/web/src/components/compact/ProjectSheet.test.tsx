@@ -8,6 +8,8 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { COMPACT_ENTRIES } from '../../lib/actions/registry';
 import { AppShell } from '../AppShell';
+// The shell loads this lazily; loaded here, no test waits on the transform.
+import './CompactWorkspace';
 import type { PaletteCommand } from '../CommandBar';
 import type { CompactChromeProps, CompactProjectSheet } from './compactSlots';
 import { COMPACT_PANEL_ORDER } from './panelSheet';
@@ -25,7 +27,7 @@ const FILE_COMMANDS: PaletteCommand[] = [
   command('file-import', 'Import CAD files…'),
   command('file-import-project', 'Import project…'),
   command('project-duplicate', 'Duplicate project'),
-  command('file-display-units-cm', 'Show lengths in centimetres'),
+  command('file-display-units-cm', 'Show lengths in centimeters'),
   command('file-home', 'Back to projects'),
   // A File row the sheet has no place for still shows.
   command('file-export-something-new', 'Export something new')
@@ -142,10 +144,14 @@ describe('the compact project sheet', () => {
     );
     fireEvent.click(name);
     expect(name).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('heading', { name: 'Project' })).toBeVisible();
+    expect(
+      screen.getByRole('heading', { name: 'Project & file' })
+    ).toBeVisible();
     fireEvent.click(name);
     expect(name).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('heading', { name: 'Project' })).toBeNull();
+    expect(
+      screen.queryByRole('heading', { name: 'Project & file' })
+    ).toBeNull();
   });
 
   it('holds every File row, grouped, and the rows it adds', async () => {
@@ -188,7 +194,7 @@ describe('the compact project sheet', () => {
     // The header's own back button, and the units row, stand for these.
     expect(page.queryByRole('button', { name: 'Back to projects' })).toBeNull();
     expect(page.queryByRole('button', { name: 'All projects' })).toBeNull();
-    for (const label of ['Show lengths in centimetres', 'Use centimetres']) {
+    for (const label of ['Show lengths in centimeters', 'Use centimeters']) {
       expect(page.queryByRole('button', { name: label }), label).toBeNull();
     }
     for (const group of ['Revisions', 'Export', 'Import', 'Units', 'Other']) {
@@ -200,7 +206,9 @@ describe('the compact project sheet', () => {
       FILE_COMMANDS.find((row) => row.id === 'file-export-step')!.run
     ).toHaveBeenCalledTimes(1);
     // A row runs with the pages closed, as More's rows do.
-    expect(screen.queryByRole('heading', { name: 'Project' })).toBeNull();
+    expect(
+      screen.queryByRole('heading', { name: 'Project & file' })
+    ).toBeNull();
   });
 
   it('renames in place, and stores nothing unchanged or blank', async () => {
@@ -410,16 +418,25 @@ describe('the compact project sheet', () => {
       )
     );
     page = within(await openProjectSheet());
-    expect(page.getByText(/Shown in in, stored in mm/)).toBeVisible();
+    expect(
+      page.getByText(/Shown in inches, stored in millimeters/)
+    ).toBeVisible();
   });
 
-  it('reaches the project sheet from More, beside the File drill-in', async () => {
+  it('reaches the one project and file page from More', async () => {
     render(shell(chrome()));
     fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Project' }));
-    expect(screen.getByRole('heading', { name: 'Project' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Project & file' }));
+    expect(
+      screen.getByRole('heading', { name: 'Project & file' })
+    ).toBeVisible();
+    // Both of More's old rows: the project's own, and the file's exports.
+    expect(screen.getByRole('textbox', { name: 'Project name' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Export STEP' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-    expect(screen.getByRole('button', { name: 'File' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Guide' })).toBeVisible();
+    // A second page of the same exports is gone (the iPhone review).
+    expect(screen.queryByRole('button', { name: 'File' })).toBeNull();
   });
 
   it('reopens the modeling guide from More', async () => {
@@ -535,20 +552,24 @@ describe('slice 10 compact entries open by taps', () => {
   }
 });
 
-/** Opens More › File, the compact File page. */
+/** Opens More › Project & file, which holds the exports. */
 async function openFilePage() {
   fireEvent.click(await screen.findByRole('button', { name: 'More' }));
-  fireEvent.click(screen.getByRole('button', { name: 'File' }));
-  return screen.getByRole('list', { name: 'File' });
+  fireEvent.click(screen.getByRole('button', { name: 'Project & file' }));
+  return document.querySelector<HTMLElement>(
+    '.compact-sheet-body[data-page="project"]'
+  )!;
 }
 
-describe('the compact File page (#2460)', () => {
+describe('the compact project page’s file rows (#2460)', () => {
   it('says in the STEP row which mesh references it leaves out', async () => {
     render(
       shell(
         chrome({
           fileCommands: FILE_COMMANDS.map((entry) =>
-            entry.id === 'file-export-step' ? { ...entry, note: MESH_NOTE } : entry
+            entry.id === 'file-export-step'
+              ? { ...entry, note: MESH_NOTE }
+              : entry
           )
         })
       )

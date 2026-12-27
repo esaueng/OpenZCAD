@@ -402,6 +402,20 @@ export function ownedTopologyName(owner: string, entity: string): string {
   return `${owner}${OWNER_SEPARATOR}${entity}`;
 }
 
+/** A name `ownedTopologyName` spelled, back in its two parts. */
+export function splitOwnedTopologyName(name: string): {
+  owner: string | null;
+  entity: string;
+} {
+  const at = name.indexOf(OWNER_SEPARATOR);
+  return at < 0
+    ? { owner: null, entity: name }
+    : {
+        owner: name.slice(0, at),
+        entity: name.slice(at + OWNER_SEPARATOR.length)
+      };
+}
+
 /** The six box directions, in the order a face list shows them. */
 const DIRECTION_FACE_ORDER = [
   'Top face',

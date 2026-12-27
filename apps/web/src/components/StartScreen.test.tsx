@@ -11,6 +11,11 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import { describeProject } from '../lib/projectProperties';
 import { DEMO_DEFINITIONS } from '../lib/demoDefinitions';
+import { LIBRARY_EMPTY_STORAGE_KEY } from '../lib/libraryLayout';
+import {
+  ACCOUNT_SHAPE_HINT_STORAGE_KEY,
+  rememberAccountShape
+} from '../lib/accountShapeHint';
 import {
   CUTE_PART_ADJECTIVES,
   CUTE_PART_ANIMALS,
@@ -18,7 +23,15 @@ import {
 } from '../lib/cutePartName';
 import type { ComponentProps } from 'react';
 import { StrictMode } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished
+} from 'vitest';
 import {
   PROJECT_STORAGE_FORMAT_E2EE_V1,
   toProjectId,
@@ -101,6 +114,15 @@ afterEach(() => {
   sessionStorage.removeItem('openzcad.start.draft');
 });
 
+describe('the library page', () => {
+  it('marks the projects as its main landmark', () => {
+    renderStartScreen();
+    expect(screen.getByRole('main')).toContainElement(
+      screen.getByRole('tabpanel')
+    );
+  });
+});
+
 describe('StartScreen properties', () => {
   it('loads details only on demand and returns focus to the card action button', async () => {
     const onOpen = vi.fn();
@@ -166,6 +188,26 @@ describe('StartScreen properties', () => {
     expect(value()).toHaveTextContent('End-to-end encrypted');
     expect(value()).not.toHaveTextContent('Not');
   });
+
+  it.each([
+    [true, 'Sign in to check'],
+    [false, 'This device only']
+  ])(
+    'signed out with sign-in available %s, the account copy reads "%s"',
+    async (signInAvailable, expected) => {
+      renderStartScreen({ signedIn: false, signInAvailable });
+      fireEvent.click(
+        screen.getByRole('button', { name: `Actions for ${localProject.name}` })
+      );
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Properties' }));
+      const dialog = await screen.findByRole('dialog', {
+        name: 'Project properties'
+      });
+      expect(
+        within(dialog).getByText('Account copy').nextElementSibling
+      ).toHaveTextContent(expected);
+    }
+  );
 
   it('keeps summary details and a retry action available after a failed load', async () => {
     const loadProperties = vi
@@ -846,7 +888,83 @@ describe('StartScreen library discovery', () => {
       sessionStorage.clear();
     }
   );
+  it('counts a search in its field and says what the other shelves hold', () => {
+    renderStartScreen({
+      projects: [
+        { ...localProject, projectId: toProjectId('p_a'), name: 'Bracket' },
+        { ...localProject, projectId: toProjectId('p_b'), name: 'Lid' },
+        {
+          ...localProject,
+          projectId: toProjectId('p_c'),
+          name: 'Old bracket',
+          organization: { status: 'archived', pinned: false, sortOrder: 0 }
+        }
+      ]
+    });
+    const field = screen.getByLabelText('Search projects');
+    fireEvent.change(field, { target: { value: 'lid' } });
+    expect(screen.getByText('1 of 2')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Show' })).toBeNull();
+    // The tabs beside it keep their place while it is typed in.
+    expect(screen.getByRole('group', { name: 'Show projects' })).toBeVisible();
+
+    fireEvent.change(field, { target: { value: 'old' } });
+    expect(screen.getByText('1 match in Archive')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }));
+    expect(screen.getByRole('tab', { name: /^Archive/ })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(field).toHaveValue('old');
+    expect(screen.getByText('Old bracket')).toBeVisible();
+  });
+
+  it('goes to the search on / and Ctrl+K, but not while typing', () => {
+    renderStartScreen({
+      projects: [
+        { ...localProject, projectId: toProjectId('p_a'), name: 'Bracket' }
+      ]
+    });
+    const field = screen.getByLabelText('Search projects');
+    const name = screen.getByLabelText('Project name');
+    name.focus();
+    fireEvent.keyDown(name, { key: '/' });
+    expect(name).toHaveFocus();
+    fireEvent.keyDown(name, { key: 'k', ctrlKey: true });
+    expect(field).toHaveFocus();
+    field.blur();
+    fireEvent.keyDown(document.body, { key: '/' });
+    expect(field).toHaveFocus();
+  });
+
+  // The first visit flashed ten placeholder projects, then moved the page
+  // about as the empty library took their place.
+  it('draws a first visit as the empty library from its first frame', () => {
+    localStorage.setItem(LIBRARY_EMPTY_STORAGE_KEY, '1');
+    onTestFinished(() => localStorage.removeItem(LIBRARY_EMPTY_STORAGE_KEY));
+    const { container } = renderStartScreen({
+      projects: [],
+      signedIn: false,
+      accountProjectListReached: false,
+      loading: true,
+      busy: true
+    });
+    expect(container.querySelector('.start-screen')).toHaveClass('is-fresh');
+    expect(container.querySelector('.start-tile-placeholder')).toBeNull();
+    // The box, and nothing in it: that the library is empty is not known yet.
+    expect(
+      container.querySelector('.start-empty.is-pending')
+    ).toBeEmptyDOMElement();
+    expect(screen.queryByText('No projects yet')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Search projects')).toBeNull();
+  });
+
   it('keeps unknown parts and account state out of the first-run layout', () => {
+    // Signed in here before: the account's projects may be on their way.
+    rememberAccountShape({ signedIn: true });
+    onTestFinished(() =>
+      localStorage.removeItem(ACCOUNT_SHAPE_HINT_STORAGE_KEY)
+    );
     const { container } = renderStartScreen({
       projects: [],
       signedIn: false,
@@ -1315,47 +1433,73 @@ describe('StartScreen library shell', () => {
     expect(onSignIn).toHaveBeenCalledOnce();
   });
 
-  it('keeps mode texts off the status line but shows real news', () => {
-    const { rerender } = renderStartScreen({ status: 'Cloud profile ready' });
-    expect(document.querySelector('.start-status')).toBeNull();
-
+  // The status was a line in the column's foot, which a phone never showed
+  // and a desktop clipped; its news is a toast's now.
+  it('keeps mode texts out of the news but passes on what happened', async () => {
+    const onStatusNews = vi.fn();
+    const { rerender } = renderStartScreen({
+      status: 'Cloud profile ready',
+      onStatusNews
+    });
     rerender(
       <StartScreen
-        {...startScreenProps()}
+        {...startScreenProps({ onStatusNews })}
         status='"name" must be at most 200 characters.'
       />
     );
-    expect(document.querySelector('.start-status')).toHaveTextContent(
-      'at most 200 characters'
-    );
+    await waitFor(() => expect(onStatusNews).toHaveBeenCalled());
+    expect(onStatusNews.mock.calls).toEqual([
+      ['"name" must be at most 200 characters.']
+    ]);
+    // The page itself carries no copy of it.
+    expect(screen.queryByText(/at most 200 characters/)).toBeNull();
   });
 
-  it("leaves the closed project's status out and keeps news to one line", () => {
+  it("leaves the closed project's status out of the news", async () => {
     const carried =
       'Chamfer could not be created on 1 selected edge with distance 1. The modeling engine could not join this chamfer to the existing fillet or chamfer.';
+    const onStatusNews = vi.fn();
     const props = startScreenProps({
       status: carried,
-      previousWorkspaceStatus: carried
+      previousWorkspaceStatus: carried,
+      onStatusNews
     });
     const { rerender } = render(<StartScreen {...props} />);
-    expect(document.querySelector('.start-status')).toBeNull();
-    expect(screen.queryByText(/Chamfer could not/)).toBeNull();
-
     const news = 'Could not import part.openzcad: the file is not a backup.';
     rerender(<StartScreen {...props} status={news} />);
-    const line = document.querySelector('.start-status');
-    expect(line).toHaveTextContent(news);
-    expect(line).toHaveAttribute('title', news);
+    await waitFor(() => expect(onStatusNews).toHaveBeenCalled());
+    expect(onStatusNews.mock.calls).toEqual([[news]]);
   });
 
-  it('shows a creation refusal already present when the library remounts', () => {
+  it('passes on a creation refusal already present when the library remounts', async () => {
+    const onStatusNews = vi.fn();
     renderStartScreen({
       status: 'Creation refused for this test.',
-      previousWorkspaceStatus: 'Created Previous project.'
+      previousWorkspaceStatus: 'Created Previous project.',
+      onStatusNews
     });
-    expect(document.querySelector('.start-status')).toHaveTextContent(
-      'Creation refused for this test.'
+    await waitFor(() =>
+      expect(onStatusNews).toHaveBeenCalledWith(
+        'Creation refused for this test.'
+      )
     );
+  });
+
+  it('says a progress text only if it stands, and gives way to its outcome', () => {
+    vi.useFakeTimers();
+    try {
+      const onStatusNews = vi.fn();
+      const props = startScreenProps({ onStatusNews });
+      const { rerender } = render(
+        <StartScreen {...props} status="Importing plate.step…" />
+      );
+      vi.advanceTimersByTime(200);
+      rerender(<StartScreen {...props} status="Imported plate.step." />);
+      vi.advanceTimersByTime(1000);
+      expect(onStatusNews.mock.calls).toEqual([['Imported plate.step.']]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('turns the sentence over to a save run and its failures', () => {
@@ -1377,8 +1521,6 @@ describe('StartScreen library shell', () => {
     });
 
     expect(screen.getByText('1 not saved')).toBeInTheDocument();
-    // The run's own outcome is the sentence; the status echo is not repeated.
-    expect(document.querySelector('.start-status')).toBeNull();
     const retry = screen.getByRole('button', {
       name: `Retry ${localProject.name}`
     });
@@ -2554,7 +2696,7 @@ describe('StartScreen folders and selection', () => {
       screen.getByRole('checkbox', { name: 'Select Delta plate' })
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
     const field = screen.getByRole('textbox', { name: 'Folder name' });
     fireEvent.change(field, { target: { value: 'Holders' } });
     fireEvent.keyDown(field, { key: 'Enter' });
@@ -2567,12 +2709,13 @@ describe('StartScreen folders and selection', () => {
   // 13 November design review I17: Escape kept a folder called "New folder",
   // and the "Made a folder" notice stayed after the folder was named.
   it('unmakes a just-made folder on Escape, and keeps a named one', () => {
-    renderStartScreen({ projects: parts });
+    const onNotify = vi.fn();
+    renderStartScreen({ projects: parts, onNotify });
     fireEvent.click(
       screen.getByRole('checkbox', { name: 'Select Alpha plate' })
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
     const field = screen.getByRole('textbox', { name: 'Folder name' });
     fireEvent.keyDown(field, { key: 'Escape' });
     fireEvent.blur(field);
@@ -2582,9 +2725,53 @@ describe('StartScreen folders and selection', () => {
       'Charlie plate',
       'Delta plate'
     ]);
+    expect(onNotify).toHaveBeenLastCalledWith(
+      'No folder made; the projects are back on the shelf.'
+    );
+  });
+
+  // Folder changes had a notice of their own, with no way back.
+  it('answers a folder change with an Undo', () => {
+    const onNotify =
+      vi.fn<(message: string, action?: { run(): void }) => void>();
+    renderStartScreen({ projects: parts, onNotify });
+    const undo = () => act(() => onNotify.mock.lastCall![1]!.run());
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Alpha plate' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
+    const field = screen.getByRole('textbox', { name: 'Folder name' });
+    fireEvent.change(field, { target: { value: 'Holders' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(onNotify.mock.lastCall![0]).toBe('Made Holders.');
+    // Enter leaves the focus on the folder it named, not on the page.
+    const folder = screen.getByRole('button', {
+      name: 'Open folder Holders, 1 project'
+    });
+    expect(folder).toHaveFocus();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Actions for folder Holders' })
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Ungroup' }));
+    expect(onNotify.mock.lastCall![0]).toBe('Ungrouped Holders.');
+    expect(names()).not.toContain('Holders');
+    undo();
+    expect(names()).toContain('Holders');
+
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: 'Select Bravo plate' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Holders' }));
+    expect(onNotify.mock.lastCall![0]).toBe('Moved Bravo plate to Holders.');
+    // The moved project's control is gone: focus is on where it went.
     expect(
-      screen.getByText('No folder made; the projects are back on the shelf.')
-    ).toBeInTheDocument();
+      screen.getByRole('button', { name: 'Open folder Holders, 2 projects' })
+    ).toHaveFocus();
+    undo();
+    expect(names()).toContain('Bravo plate');
   });
 
   it('keeps an existing folder’s name on Escape', () => {
@@ -2611,6 +2798,17 @@ describe('StartScreen folders and selection', () => {
     expect(screen.getByRole('menuitem', { name: 'Ungroup' })).not.toHaveClass(
       'is-destructive'
     );
+  });
+
+  // A phone's list has no Edited column, and read "— · Empty": it hides the
+  // date by this class (start-screen.css).
+  it('marks an empty folder’s missing date', () => {
+    seedFolder([]);
+    renderStartScreen({ projects: parts });
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    const folder = document.querySelector('.start-tile-folder')!;
+    expect(folder.querySelector('.start-tile-when')).toHaveClass('is-none');
+    expect(folder.querySelector('.start-tile-rev')).toHaveTextContent('Empty');
   });
 
   // I15: a folder row put "2 projects · date" in Status and left Edited and
@@ -2801,7 +2999,7 @@ describe('StartScreen folders and selection', () => {
         screen.getByRole('checkbox', { name: 'Select Alpha plate' })
       );
       fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-      fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'New folder…' }));
       expect(
         screen.getByRole('textbox', { name: 'Folder name' })
       ).toHaveFocus();
@@ -2935,7 +3133,7 @@ describe('StartScreen selection edge cases', () => {
       screen.getByRole('checkbox', { name: 'Select Echo block' })
     );
     fireEvent.click(screen.getByRole('button', { name: 'Move to' }));
-    const item = screen.getByRole('menuitem', { name: 'New folder' });
+    const item = screen.getByRole('menuitem', { name: 'New folder…' });
     fireEvent.keyDown(item, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: 'Move to folder' })).toBeNull();
     expect(screen.getByRole('toolbar')).toBeInTheDocument();
@@ -3250,8 +3448,84 @@ describe('StartScreen selection order', () => {
   });
 });
 
-describe('StartScreen move menu from a card', () => {
-  it('puts focus in the Move menu opened from a card menu', () => {
+describe('StartScreen tile menu', () => {
+  const openMenu = (name = localProject.name) => {
+    fireEvent.click(
+      screen.getByRole('button', { name: `Actions for ${name}` })
+    );
+    return screen.getByRole('menu', { name: `Actions for ${name}` });
+  };
+
+  it('takes no choice from the second press of a double-click on ⋯', () => {
+    // The first-row menu opened under the pointer, "Move to trash" beneath
+    // it, and a double-click trashed the project.
+    const onMoveToShelf = vi.fn();
+    renderStartScreen({ onMoveToShelf });
+    const trash = within(openMenu()).getByRole('menuitem', {
+      name: 'Move to trash'
+    });
+    fireEvent.click(trash, { detail: 2 });
+    expect(onMoveToShelf).not.toHaveBeenCalled();
+    fireEvent.click(trash, { detail: 1 });
+    expect(onMoveToShelf).toHaveBeenCalledWith(localProject, 'deleted');
+  });
+
+  it('stays open through a double-click on ⋯, and closes on a second click', () => {
+    renderStartScreen();
+    openMenu();
+    const opener = screen.getByRole('button', {
+      name: `Actions for ${localProject.name}`
+    });
+    fireEvent.click(opener, { detail: 2 });
+    expect(screen.getByRole('menu')).toBeVisible();
+    fireEvent.click(opener, { detail: 1 });
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('opens on a right-click, but not on a finger held down', () => {
+    renderStartScreen();
+    const tile = document.querySelector<HTMLElement>('.start-tile-open')!;
+    const press = (pointerType: string, button: number) => {
+      const at = { pointerId: 3, isPrimary: true, pointerType, button };
+      fireEvent.pointerDown(tile, at);
+      fireEvent.pointerUp(tile, at);
+    };
+    press('touch', 0);
+    fireEvent.contextMenu(tile);
+    expect(screen.queryByRole('menu')).toBeNull();
+    press('mouse', 2);
+    // False: the browser's own menu was stopped.
+    expect(fireEvent.contextMenu(tile)).toBe(false);
+    const menu = screen.getByRole('menu', {
+      name: `Actions for ${localProject.name}`
+    });
+    expect(
+      within(menu)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent)
+    ).toEqual([
+      'Open',
+      'Pin',
+      'Properties',
+      'Save to my account',
+      'Duplicate',
+      'Move to folder…',
+      'Archive',
+      'Move to trash'
+    ]);
+  });
+
+  it('opens and pins from the menu', () => {
+    const onOpen = vi.fn();
+    const onTogglePin = vi.fn();
+    renderStartScreen({ onOpen, onTogglePin });
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: 'Open' }));
+    expect(onOpen).toHaveBeenCalledWith(localProject.projectId);
+    fireEvent.click(within(openMenu()).getByRole('menuitem', { name: 'Pin' }));
+    expect(onTogglePin).toHaveBeenCalledWith(localProject);
+  });
+
+  it('turns to its folders in place, picking nothing', () => {
     renderStartScreen();
     fireEvent.click(
       screen.getByRole('button', { name: `Actions for ${localProject.name}` })
@@ -3259,7 +3533,13 @@ describe('StartScreen move menu from a card', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Move to folder…' }));
     const menu = screen.getByRole('menu', { name: 'Move to folder' });
     expect(
-      within(menu).getByRole('menuitem', { name: 'New folder' })
+      within(menu).getByRole('menuitem', { name: 'New folder…' })
+    ).toHaveFocus();
+    expect(screen.queryByRole('toolbar')).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: `Actions for ${localProject.name}` })
     ).toHaveFocus();
   });
 });
@@ -3446,6 +3726,27 @@ describe('StartScreen rename and import (design review I13, I14)', () => {
     fireEvent.keyDown(field, { key: 'Escape' });
     expect(onRename).not.toHaveBeenCalled();
     expect(screen.getByText(localProject.name)).toBeInTheDocument();
+  });
+
+  it('returns to the tile on Enter, but leaves a click elsewhere its focus', () => {
+    const onRename = vi.fn().mockResolvedValue(true);
+    renderStartScreen({ onRename });
+    const open = () => document.querySelector<HTMLElement>('.start-tile-open')!;
+    const field = startRename(localProject.name);
+    fireEvent.change(field, { target: { value: 'Bracket v2' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(open()).toHaveFocus();
+
+    // A press on Search saved the name and put the focus on the tile, so
+    // what was typed next went nowhere.
+    const again = startRename(localProject.name);
+    fireEvent.change(again, { target: { value: 'Bracket v3' } });
+    const focus = vi.spyOn(open(), 'focus');
+    const search = screen.getByLabelText('Search projects');
+    search.focus();
+    expect(onRename).toHaveBeenLastCalledWith(localProject, 'Bracket v3');
+    expect(focus).not.toHaveBeenCalled();
+    expect(search).toHaveFocus();
   });
 
   it('says when another project already has the typed name', () => {

@@ -227,7 +227,7 @@ export function revolveRigPlacement(
 export function revolveHint(slots: RevolveSlots): string {
   if (!slots.sketchId) return 'Pick a profile';
   if (!slots.axis) return 'Pick an axis';
-  return 'Drag the angle, or tap it to type';
+  return 'Drag the angle, or click it to type';
 }
 
 /** The smallest sweep kept; the kernel accepts every angle in `(0, 360]`. */

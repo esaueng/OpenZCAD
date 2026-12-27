@@ -1,3 +1,5 @@
+import { useRef, type KeyboardEvent } from 'react';
+import { X } from 'lucide-react';
 import {
   displayLengthName,
   documentDisplayUnits,
@@ -8,7 +10,12 @@ import {
 import { earlierDatumPlanes } from '../lib/datumPlaneDisplay';
 import { PLANE_LABELS } from '../lib/model';
 import { isApplePhone } from '../lib/appleTouch';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { useCardFocus } from '../lib/useCardFocus';
+import { readTypedNumber } from '../lib/typedNumber';
 import { useInCompactShell } from './compact/compactSlots';
+import { NumberInput } from './forms/NumberInput';
+import { useTypedRefusal } from './typedRefusal';
 
 /** The view name each principal plane is known by; the id follows it. */
 const PLANE_NAMES: Record<PlaneId, string> = {
@@ -51,18 +58,47 @@ export function SketchPlanePrompt({
   onEnterSketch,
   onCancel
 }: SketchPlanePromptProps) {
-  // A phone is touch first (iPhone audit #5): it taps rather than clicks,
-  // has no Esc key to name, and takes a labelled Cancel rather than a ×.
-  const touchFirst = useInCompactShell() || isApplePhone();
+  // A phone or a tablet with no pointer is touch first (iPhone audit #5): it
+  // taps rather than clicks, has no Esc key to name, and takes a labelled
+  // Cancel rather than a ×.
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  const touchFirst = useInCompactShell() || isApplePhone() || touchOnly;
+  // The first plane has the keyboard, so S, Enter starts a sketch. Canceled,
+  // focus goes back to what opened this; a sketch that starts has its own.
+  const started = useRef(false);
+  const firstPlane = useCardFocus<HTMLButtonElement>({
+    onClose: (opener) => (started.current ? null : opener)
+  });
+  const onTileKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step =
+      event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (step === 0) return;
+    const tiles = [...event.currentTarget.querySelectorAll('button')];
+    const at = tiles.indexOf(event.target as HTMLButtonElement);
+    if (at < 0) return;
+    // The arrows orbit the view everywhere else.
+    event.preventDefault();
+    event.stopPropagation();
+    tiles[(at + step + tiles.length) % tiles.length]?.focus();
+  };
   // A datum reference holds no offset of its own, so a typed offset would be
   // dropped without a word: datum buttons wait until it is back to zero.
-  const offset = Number(offsetText);
-  const offsetBlocksDatums = offsetText.trim() !== '' && offset !== 0;
+  const typedOffset = readTypedNumber(offsetText);
+  const offsetBlocksDatums =
+    offsetText.trim() !== '' && !(typedOffset.ok && typedOffset.value === 0);
+  // One it cannot read starts no sketch: at zero, with nothing said, it was
+  // drawn on another plane than the one asked for.
+  const refusal = useTypedRefusal();
+  const offsetRefused = () => {
+    if (offsetText.trim() === '' || typedOffset.ok) return false;
+    refusal.refuse(typedOffset.reason);
+    return true;
+  };
   const datums = earlierDatumPlanes(document, null).filter(
     (datum) => document.derived.datumFrames?.[datum.featureId]
   );
   return (
-    <div className="sketch-plane-prompt" role="status">
+    <div className="sketch-plane-prompt" role="status" data-card-focus="">
       <div className="sketch-plane-head">
         <strong>Pick a sketch plane</strong>
         {touchFirst ? (
@@ -82,24 +118,34 @@ export function SketchPlanePrompt({
             title="Cancel sketch (Esc)"
             onClick={onCancel}
           >
-            <kbd>Esc</kbd>
-            <span aria-hidden="true">×</span>
+            <X size={14} aria-hidden="true" />
           </button>
         )}
       </div>
-      <small className="sketch-plane-hint">
-        {touchFirst
-          ? 'Tap a plane or flat face, or choose one here.'
-          : 'Click a plane or flat face, or choose one here.'}
-      </small>
-      <div className="sketch-plane-buttons">
-        {(['XY', 'XZ', 'YZ'] as const).map((plane) => (
+      {/* With a pointer the step's own words stand over the command bar. */}
+      {touchFirst ? (
+        <small className="sketch-plane-hint">
+          Tap a plane or flat face, or choose one here.
+        </small>
+      ) : null}
+      <div
+        className="sketch-plane-buttons"
+        role="group"
+        aria-label="Planes"
+        onKeyDown={onTileKeyDown}
+      >
+        {(['XY', 'XZ', 'YZ'] as const).map((plane, index) => (
           <button
             key={plane}
+            ref={index === 0 ? firstPlane : undefined}
             type="button"
             className={`sketch-plane-tile is-${plane.toLowerCase()}`}
             aria-label={PLANE_LABELS[plane]}
-            onClick={() => onPickPlane(plane)}
+            onClick={() => {
+              if (offsetRefused()) return;
+              started.current = true;
+              onPickPlane(plane);
+            }}
           >
             <span className="sketch-plane-swatch" aria-hidden="true" />
             <span className="sketch-plane-name">{PLANE_NAMES[plane]}</span>
@@ -123,12 +169,13 @@ export function SketchPlanePrompt({
                     ? `Offset is for principal planes only. Set it to 0 to use ${datum.name}.`
                     : `Sketch on the datum plane ${datum.name}`
               }
-              onClick={() =>
+              onClick={() => {
+                started.current = true;
                 onEnterSketch(
                   { type: 'datum', datumFeatureId: datum.featureId },
-                  `Sketching on ${datum.name} · Finish Sketch when done.`
-                )
-              }
+                  `Sketching on ${datum.name}.`
+                );
+              }}
             >
               {datum.name}
             </button>
@@ -137,17 +184,21 @@ export function SketchPlanePrompt({
       ) : null}
       <label className="sketch-plane-offset">
         <span>Offset</span>
-        <input
-          type="number"
-          step="any"
+        <NumberInput
+          {...refusal.inputProps}
           value={offsetText}
           aria-label="Sketch plane offset"
-          onChange={(event) => onOffsetTextChange(event.target.value)}
+          onText={(text) => {
+            refusal.refuse(null);
+            onOffsetTextChange(text);
+          }}
+          onBlur={offsetRefused}
         />
         <span className="sketch-plane-offset-units">
           {displayLengthName(documentDisplayUnits(document))}
         </span>
       </label>
+      {refusal.note}
     </div>
   );
 }

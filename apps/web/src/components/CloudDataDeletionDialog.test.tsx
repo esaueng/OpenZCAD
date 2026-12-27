@@ -111,7 +111,7 @@ describe('CloudDataDeletionDialog', () => {
     ).toBeVisible();
     expect(
       screen.getByText(
-        'Assistant usage linked to your account will be deleted. We keep only anonymous monthly assistant costs.'
+        /Account-linked assistant usage will be deleted.*secret-keyed monthly marker/
       )
     ).toBeVisible();
     expect(
@@ -123,6 +123,28 @@ describe('CloudDataDeletionDialog', () => {
       )
     ).toBeVisible();
   });
+
+  it.each(['profile', 'all'] as const)(
+    'discloses the monthly marker for %s deletion',
+    async (scope) => {
+      vi.spyOn(api, 'accountDeletionPreview').mockResolvedValue(preview);
+      render(
+        <CloudDataDeletionDialog
+          scope={scope}
+          onConfirm={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+      expect(
+        await screen.findByText(/credit, refund-limit and cost counters remain/)
+      ).toBeVisible();
+      expect(
+        screen.getByText(
+          /The marker contains no email, account ID, project data or request IDs/
+        )
+      ).toBeVisible();
+    }
+  );
 
   it('warns without an exact count when an older server omits the plaintext count', async () => {
     const { plaintextProjectCount: _omitted, ...olderPreview } = preview;

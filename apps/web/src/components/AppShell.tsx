@@ -14,9 +14,14 @@ import {
   type ParameterDefinition
 } from './forms/parameterDefinition';
 import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
-import { useLayoutPreference } from '../hooks/useWorkspaceShell';
+import {
+  TABLET_FRAME_QUERY,
+  useLayoutPreference
+} from '../hooks/useWorkspaceShell';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { markDocumentCompact } from '../lib/compactDocument';
+import { watchShellKeyboard } from '../lib/keyboardInset';
+import { WorkspacePending } from './WorkspaceLoading';
 import {
   CompactAnalysisSlotContext,
   CompactCommandRowContext,
@@ -75,7 +80,12 @@ function ExitingFloat({
     }
   }, [closing]);
   return (
-    <div ref={ref} className={className} inert={closing}>
+    <div
+      ref={ref}
+      className={className}
+      inert={closing}
+      aria-hidden={closing || undefined}
+    >
       {children}
     </div>
   );
@@ -181,7 +191,11 @@ interface AppShellProps {
    * dragged is in view rather than under the card; the card is a drag up.
    */
   compact?:
-    | (CompactChromeProps & { sheetKey: string; commandOnStage?: boolean })
+    | (CompactChromeProps & {
+        sheetKey: string;
+        commandOnStage?: boolean;
+        planePrompt?: boolean;
+      })
     | null;
   /**
    * The compact workspace's tray for the mode (U12 slice 7: View's and
@@ -315,11 +329,8 @@ function CompactAppShell({
   // until there is room to put the inspector alongside it.
   // Only the chrome changes when a Split View pane crosses this boundary.
   const [layout] = useLayoutPreference();
-  const roomy = useMediaQuery('(min-width: 600px) and (min-height: 600px)');
+  const roomy = useMediaQuery(TABLET_FRAME_QUERY);
   const tablet = layout === 'tablet' && roomy;
-  const tall = useMediaQuery('(min-height: 600px)');
-  const floatingHeader =
-    tall && !compact.sketch && compact.workspaceMode !== 'drawing';
   const [commandRowHost, setCommandRowHost] = useState<HTMLElement | null>(
     null
   );
@@ -347,6 +358,11 @@ function CompactAppShell({
   // marking the document too gives them the compact tokens while the compact
   // workspace is up, and nothing once it leaves.
   useLayoutEffect(() => markDocumentCompact(), []);
+  const shellRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(
+    () => (shellRef.current ? watchShellKeyboard(shellRef.current) : undefined),
+    []
+  );
   const commandRowSlot = useMemo(
     () => ({
       host: commandRowHost,
@@ -355,7 +371,12 @@ function CompactAppShell({
     }),
     [commandRowHost]
   );
-  const { sheetKey, commandOnStage = false, ...chrome } = compact;
+  const {
+    sheetKey,
+    commandOnStage = false,
+    planePrompt = false,
+    ...chrome
+  } = compact;
   const assistantDocked = Boolean(
     assistant && !assistantHidden && !assistantCollapsed
   );
@@ -376,11 +397,15 @@ function CompactAppShell({
             <CompactTrayHostContext.Provider value={trayHostSlot}>
               <CompactNoticeHostContext.Provider value={noticeHost}>
                 <div
+                  ref={shellRef}
                   className="app-shell column-layout"
                   data-shell="compact"
                   data-tablet-layout={layout === 'tablet' || undefined}
                   data-tablet={tablet || undefined}
-                  data-floating-header={floatingHeader || undefined}
+                  // Always, so changing mode, opening a sketch or turning
+                  // the phone never moves or repaints the header. The clear
+                  // stage (lib/fitFrame) reads it too.
+                  data-floating-header
                 >
                   {/* Kept mounted for what it owns (its menus' file inputs, the
               rename field), and hidden: the compact header stands in. */}
@@ -418,7 +443,10 @@ function CompactAppShell({
                     </div>
                     {assistant}
                   </main>
-                  <Suspense fallback={null}>
+                  {/* The opening screen waits for the bars: the first view is
+                      framed clear of them, and with a model ready before
+                      they had loaded it opened under the tray. */}
+                  <Suspense fallback={<WorkspacePending />}>
                     <LazyCompactWorkspace
                       tablet={tablet}
                       tabletLayout={layout === 'tablet'}
@@ -427,10 +455,17 @@ function CompactAppShell({
                       hasSheetContent={hasSheetContent}
                       commandRowPresent={commandRowPresent}
                       rowOnly={
-                        (commandOnStage || (commandRowPresent && !command)) &&
+                        (commandOnStage ||
+                          // One row beside the model it is picked on: an
+                          // iPad has the width for it.
+                          (planePrompt && tablet) ||
+                          (commandRowPresent && !command)) &&
                         !inspector &&
                         !panelLane
                       }
+                      cardShown={Boolean(
+                        (command && !commandOnStage) || inspector || panelLane
+                      )}
                       tray={compactTray}
                       onCommandRowHost={setCommandRowHost}
                       onOverlayHost={setOverlayHost}

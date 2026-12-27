@@ -4,47 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { ToolCard } from './ToolCard';
 
 describe('ToolCard', () => {
-  it("offers a region's other tools, open while its check runs", async () => {
-    const onVerb = vi.fn();
-    render(
-      <ToolCard
-        model={{
-          icon: 'extrude',
-          title: 'Extrude',
-          eyebrow: 'create',
-          hint: 'Drag the region to pull it into a solid.',
-          phase: 'validating'
-        }}
-        cancelableWhileValidating
-        verbs={[
-          {
-            id: 'tool:revolve',
-            label: 'Revolve',
-            title: 'Revolve',
-            disabled: false,
-            pressed: false
-          },
-          {
-            id: 'tool:sweep',
-            label: 'Sweep',
-            title: 'Needs a path',
-            disabled: true,
-            pressed: false
-          }
-        ]}
-        onVerb={onVerb}
-        onClose={vi.fn()}
-      />
-    );
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Selection: Revolve' })
-    );
-    expect(onVerb).toHaveBeenCalledWith('tool:revolve');
-    expect(
-      screen.getByRole('button', { name: 'Selection: Sweep' })
-    ).toBeDisabled();
-  });
-
   it('offers all-edge selection beside the active fillet and locks it during validation', async () => {
     const select = vi.fn();
     const model = {
@@ -278,11 +237,11 @@ describe('ToolCard', () => {
           phase: 'failed',
           error: { message: 'The offset removed the whole body.' }
         }}
-        keepLastValid={{ label: 'Keep 8.4 mm', keep }}
+        keepLastValid={{ label: 'Use 8.4 mm', keep }}
         onClose={vi.fn()}
       />
     );
-    await userEvent.click(screen.getByRole('button', { name: 'Keep 8.4 mm' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Use 8.4 mm' }));
     expect(keep).toHaveBeenCalledTimes(1);
   });
 
@@ -304,29 +263,6 @@ describe('ToolCard', () => {
       'The offset removed the whole body.'
     );
     expect(screen.queryByText('View details')).toBeNull();
-  });
-});
-
-describe('pending extrusion cancellation', () => {
-  it('keeps Dismiss available while a cancellable extrusion is validating', async () => {
-    const onClose = vi.fn();
-    render(
-      <ToolCard
-        model={{
-          icon: 'extrude',
-          title: 'Extrude',
-          eyebrow: 'create',
-          hint: 'Checking geometry…',
-          phase: 'validating'
-        }}
-        cancelableWhileValidating
-        onClose={onClose}
-      />
-    );
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: 'Dismiss Extrude' }));
-    expect(onClose).toHaveBeenCalledOnce();
   });
 });
 

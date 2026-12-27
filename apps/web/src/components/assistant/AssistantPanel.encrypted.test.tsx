@@ -111,6 +111,13 @@ describe('the assistant on an encrypted project', () => {
     );
     await act(async () => {});
     expect(onDraft).toHaveBeenCalledWith('Make the wall 3 mm');
+    // Said once: the hand-back stands in for the reason it starts with.
+    expect(
+      screen.getAllByText(ENCRYPTED_PROJECT_ASSISTANT_NOTICE, { exact: false })
+    ).toHaveLength(1);
+    expect(
+      screen.getByText(/Your question is back in the prompt line\./)
+    ).toBeVisible();
     expect(fetch).not.toHaveBeenCalledWith(
       '/api/assistant/proposals',
       expect.anything()

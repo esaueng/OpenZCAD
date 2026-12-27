@@ -1031,36 +1031,41 @@ export function TransformForm({
           ) : null}
         </>
       ) : null}
-      {/* The labels the Move gizmo's card uses (F19): a Move is created
-      there and edited here, and the two named the same fields
-      "dX" and "Move X". */}
-      <div className="field-triple">
-        {TRANSFORM_AXES.map((axis, index) => (
-          <ExprInput
-            key={`t${axis}`}
-            label={`d${axis.toUpperCase()}`}
-            ariaLabel={`Move ${axis.toUpperCase()}${units ? ` in ${units}` : ''}`}
-            value={values[`t${axis}`] ?? ''}
-            scope={scope}
-            quantity={length}
-            autoFocus={index === 0}
-            onChange={setValue(`t${axis}`)}
-          />
-        ))}
-      </div>
-      <div className="field-triple">
-        {TRANSFORM_AXES.map((axis) => (
-          <ExprInput
-            key={`r${axis}`}
-            label={`r${axis.toUpperCase()}`}
-            ariaLabel={`Rotate ${axis.toUpperCase()} in degrees`}
-            value={values[`r${axis}`] ?? ''}
-            scope={scope}
-            quantity={angle}
-            onChange={setValue(`r${axis}`)}
-          />
-        ))}
-      </div>
+      {/* Named as the Move gizmo's Options are (F19), a row to each: a Move
+      is created there and edited here. */}
+      <fieldset className="primitive-position">
+        <legend>Move</legend>
+        <div className="field-triple">
+          {TRANSFORM_AXES.map((axis, index) => (
+            <ExprInput
+              key={`t${axis}`}
+              label={axis.toUpperCase()}
+              ariaLabel={`Move ${axis.toUpperCase()}${units ? ` in ${units}` : ''}`}
+              value={values[`t${axis}`] ?? ''}
+              scope={scope}
+              quantity={length}
+              autoFocus={index === 0}
+              onChange={setValue(`t${axis}`)}
+            />
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="primitive-position">
+        <legend>Rotate</legend>
+        <div className="field-triple">
+          {TRANSFORM_AXES.map((axis) => (
+            <ExprInput
+              key={`r${axis}`}
+              label={axis.toUpperCase()}
+              ariaLabel={`Rotate ${axis.toUpperCase()} in degrees`}
+              value={values[`r${axis}`] ?? ''}
+              scope={scope}
+              quantity={angle}
+              onChange={setValue(`r${axis}`)}
+            />
+          ))}
+        </div>
+      </fieldset>
       <ExprInput
         label="Scale ×"
         value={values.scale ?? ''}
@@ -1071,19 +1076,22 @@ export function TransformForm({
       />
       {/* Rotation and scale turn about this point; the gizmo fills it with
       the body's centre, and 0, 0, 0 is the world origin. */}
-      <div className="field-triple">
-        {TRANSFORM_AXES.map((axis) => (
-          <ExprInput
-            key={`p${axis}`}
-            label={`p${axis.toUpperCase()}`}
-            ariaLabel={`Pivot ${axis.toUpperCase()}${units ? ` in ${units}` : ''}`}
-            value={values[`p${axis}`] ?? ''}
-            scope={scope}
-            quantity={length}
-            onChange={setValue(`p${axis}`)}
-          />
-        ))}
-      </div>
+      <fieldset className="primitive-position">
+        <legend>Pivot</legend>
+        <div className="field-triple">
+          {TRANSFORM_AXES.map((axis) => (
+            <ExprInput
+              key={`p${axis}`}
+              label={axis.toUpperCase()}
+              ariaLabel={`Pivot ${axis.toUpperCase()}${units ? ` in ${units}` : ''}`}
+              value={values[`p${axis}`] ?? ''}
+              scope={scope}
+              quantity={length}
+              onChange={setValue(`p${axis}`)}
+            />
+          ))}
+        </div>
+      </fieldset>
     </FormShell>
   );
 }

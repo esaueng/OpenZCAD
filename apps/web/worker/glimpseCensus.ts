@@ -2,6 +2,7 @@ import {
   cachedSchemaProbe,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
+import { AuthenticationError } from './auth';
 import type { GlimpseEnv } from './glimpse';
 import {
   ACCOUNT_STATISTICS_VERSION,
@@ -11,6 +12,11 @@ import {
   type Activity,
   type Census
 } from './glimpseContract';
+import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
 type CensusEnv = GlimpseEnv & Pick<CloudflareEnv, 'DB'>;
 /**
  * Whether migration 0047's `glimpse_account_consent.version` exists. Until it
@@ -182,8 +188,11 @@ export async function publishCensus(env: CensusEnv): Promise<boolean> {
 export async function accountConsent(
   request: Request,
   env: CensusEnv,
-  userId: string
+  userId: string,
+  /** The admitting session; a choice is stored only while it is live. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<Response> {
+  const session = liveSession ?? { sql: '1', binds: [] };
   const reply = (body: Record<string, unknown>, status = 200) =>
     Response.json(body, {
       status,
@@ -249,26 +258,29 @@ export async function accountConsent(
         503
       );
     const expiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
+    let stored;
     if (v.enabled && (await isConsentVersionReady(env.DB)))
-      await env.DB.prepare(
-        'INSERT INTO glimpse_account_consent(user_id,expires_at,version) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at,version=excluded.version'
+      stored = await env.DB.prepare(
+        `INSERT INTO glimpse_account_consent(user_id,expires_at,version) SELECT ?,?,? WHERE ${session.sql} ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at,version=excluded.version`
       )
-        .bind(userId, expiresAt, ACCOUNT_STATISTICS_VERSION)
+        .bind(userId, expiresAt, ACCOUNT_STATISTICS_VERSION, ...session.binds)
         .run();
     // Before migration 0047 the grant is stored without a version and is
     // read as version 2 (totals only) once the column exists.
     else if (v.enabled)
-      await env.DB.prepare(
-        'INSERT INTO glimpse_account_consent(user_id,expires_at) VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at'
+      stored = await env.DB.prepare(
+        `INSERT INTO glimpse_account_consent(user_id,expires_at) SELECT ?,? WHERE ${session.sql} ON CONFLICT(user_id) DO UPDATE SET expires_at=excluded.expires_at`
       )
-        .bind(userId, expiresAt)
+        .bind(userId, expiresAt, ...session.binds)
         .run();
     else
-      await env.DB.prepare(
-        'DELETE FROM glimpse_account_consent WHERE user_id=?'
+      stored = await env.DB.prepare(
+        `DELETE FROM glimpse_account_consent WHERE user_id=? AND ${session.sql}`
       )
-        .bind(userId)
+        .bind(userId, ...session.binds)
         .run();
+    if (!stored.meta?.changes && !(await sessionStillLive(env.DB, liveSession)))
+      throw sessionEnded();
     const published = await publishCensus(env);
     return reply({
       enabled: v.enabled,
@@ -281,7 +293,8 @@ export async function accountConsent(
       currentVersion: ACCOUNT_STATISTICS_VERSION,
       publication: published ? 'updated' : 'pending'
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof AuthenticationError) throw error;
     return reply(
       { error: 'Could not update account statistics permission.' },
       503

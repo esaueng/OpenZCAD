@@ -525,7 +525,7 @@ function SheetList({
   return (
     <div
       ref={ref}
-      className="context-menu drawing-sheet-list"
+      className="context-menu oz-popover oz-menu drawing-sheet-list"
       role="menu"
       aria-labelledby={`${id}-heading`}
       tabIndex={-1}

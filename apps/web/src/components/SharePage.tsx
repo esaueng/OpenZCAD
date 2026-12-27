@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Link2Off, LoaderCircle, RotateCw } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { FailureDetails } from './FailureDetails';
+import { useCompactDocument } from '../lib/compactDocument';
 import { useModalFocus } from '../lib/useModalFocus';
 
 export type SharePageState =
@@ -22,15 +23,23 @@ export function SharePage({
   state,
   onRetry,
   onBack,
+  hasProjects = true,
+  compact = false,
   onReturnToModel
 }: {
   state: SharePageState;
   onRetry?: () => void;
   onBack: () => void;
+  /** Someone following a link often has no projects to go back to. */
+  hasProjects?: boolean;
+  /** The Compact or Tablet layout. */
+  compact?: boolean;
   onReturnToModel?: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const page = useRef<HTMLElement>(null);
+  // Ahead of the library and the workspace, which mark it themselves.
+  useCompactDocument(compact);
   useModalFocus(page, { enabled: Boolean(onReturnToModel) });
   useEffect(() => {
     const previousTitle = document.title;
@@ -88,7 +97,7 @@ export function SharePage({
             type="button"
             onClick={onBack}
           >
-            Back to projects
+            {hasProjects ? 'Back to projects' : 'Go to OpenZCAD'}
           </button>
           {onReturnToModel && (
             <button

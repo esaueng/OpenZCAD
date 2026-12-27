@@ -216,7 +216,7 @@ describe('commitSolvedSketchEdit (#3193)', () => {
   });
 });
 
-describe('Finish Sketch wiring (#2471)', () => {
+describe('Finish sketch wiring (#2471)', () => {
   const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
   const between = (from: string, to: string) =>
     app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
@@ -517,8 +517,20 @@ describe('Finish Sketch wiring (#2471)', () => {
     ).toHaveLength(2);
     // Every sketch opening counts, even straight from another sketch,
     // and captures the history boundary before dispatching the event.
-    expect(app).toMatch(
-      /if \(event\.type === 'enter-sketch'\) \{\s*sketchEntryRef\.current \+= 1;\s*sketchHistoryBoundaryRef\.current = sketchHistoryBoundary\(\s*managerRef\.current\s*\);\s*\}\s*dispatchInteractionEvent\(event\);/
+    const dispatch = between(
+      'const dispatchInteraction = useCallback(',
+      'const interactionRef = useRef(interaction);'
     );
+    const opened = dispatch.search(
+      /^\s*if \(event\.type === 'enter-sketch'\) \{\s*sketchEntryRef\.current \+= 1;\s*sketchHistoryBoundaryRef\.current = sketchHistoryBoundary\(\s*managerRef\.current\s*\);\s*\}$/m
+    );
+    expect(opened).toBeGreaterThan(-1);
+    // The one dispatch, unconditional and after the capture.
+    expect(dispatch.match(/dispatchInteractionEvent\(event\);/g)).toHaveLength(
+      1
+    );
+    expect(
+      dispatch.search(/^ {6}dispatchInteractionEvent\(event\);/m)
+    ).toBeGreaterThan(opened);
   });
 });

@@ -3,13 +3,57 @@ import {
   countLabel,
   deleteFeatureToastMessage,
   deleteFeaturesToastMessage,
+  nextToast,
   statusRepeatedByToast,
   suppressFeatureToastMessage,
   toastOnDragStart,
   toastSwipeAxis,
   toastSwipeDismisses,
-  toastSwipeOffset
+  toastSwipeOffset,
+  type ToastModel
 } from './toasts';
+
+describe('nextToast', () => {
+  const undo = { label: 'Undo', run: () => undefined };
+  const trashed: ToastModel = {
+    id: 1,
+    message: 'Moved Hinge to the trash.',
+    action: undo,
+    library: true
+  };
+
+  it('carries a standing action over to a text-only notice', () => {
+    const next: ToastModel = { id: 2, message: 'Exported Hinge.step.' };
+    expect(nextToast(trashed, next)).toEqual({ ...next, action: undo });
+    expect(nextToast({ id: 1, message: 'Saved.' }, next)).toBe(next);
+    expect(nextToast(null, next)).toBe(next);
+  });
+
+  it('keeps an Undo up over plain library news about another project', () => {
+    const news: ToastModel = { id: 2, message: 'Pinned Lid.', library: true };
+    expect(nextToast(trashed, news)).toBe(trashed);
+    // Nothing to keep once it is gone, or when it held no action.
+    expect(nextToast(null, news)).toBe(news);
+    expect(nextToast({ ...trashed, action: undefined }, news)).toBe(news);
+  });
+
+  it('lets a library warning or a newer action take its place', () => {
+    const warning: ToastModel = {
+      id: 2,
+      message: 'Could not move Lid.',
+      library: true,
+      tone: 'warning'
+    };
+    expect(nextToast(trashed, warning)).toBe(warning);
+    const pinned: ToastModel = {
+      id: 3,
+      message: 'Pinned Lid.',
+      library: true,
+      action: { label: 'Undo', run: () => undefined }
+    };
+    expect(nextToast(trashed, pinned)).toBe(pinned);
+  });
+});
 
 describe('deleteFeaturesToastMessage', () => {
   it('counts the deleted steps and what rested on them', () => {

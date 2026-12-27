@@ -14,7 +14,7 @@
  * has already left the field.
  */
 const OPEN_COMMAND_OPTIONS =
-  '.in-place-command > details.in-place-command-parameters[open]';
+  '.in-place-command details.in-place-command-parameters[open]';
 
 /**
  * Marks a value field (with its define offer) holding an entry not yet
@@ -27,7 +27,9 @@ export const ENTRY_PENDING_ATTRIBUTE = 'data-entry-pending';
  * an entry in progress; true if any folded.
  */
 export function foldCommandOptions(
-  root: ParentNode | null | undefined
+  root: ParentNode | null | undefined,
+  /** Set on each folded disclosure first: why it closes, for its toggle. */
+  reason?: string
 ): boolean {
   if (!root) return false;
   const focused =
@@ -42,8 +44,23 @@ export function foldCommandOptions(
     ) {
       continue;
     }
+    if (reason) details.setAttribute(reason, '');
     details.open = false;
     folded = true;
   }
   return folded;
+}
+
+/**
+ * Where the open Options of a command bar over `canvas` stand: its value
+ * chips in the model come out from under them, as from any panel's.
+ */
+export function openCommandOptionsRects(canvas: Element): DOMRect[] {
+  return [
+    ...(canvas
+      .closest('.workspace')
+      ?.querySelectorAll(
+        '.command-bar-lane details[open] > .in-place-command-options-panel'
+      ) ?? [])
+  ].map((panel) => panel.getBoundingClientRect());
 }

@@ -295,7 +295,9 @@ for (const [title, entry] of [
       const button = page.getByRole('button', {
         name: new RegExp(`^${title} (?:\\(|—)`)
       });
-      if (await button.evaluate((element) => !!element.closest('.command-flyout')))
+      if (
+        await button.evaluate((element) => !!element.closest('.command-flyout'))
+      )
         after = { ...saved, fold: false };
       await button.click();
     }
@@ -342,6 +344,9 @@ test('Objects remain available for body reference picking and command updates', 
   page
 }) => {
   await openWorkspace(page);
+  // A pattern whose copies would open under the bar is framed clear of it;
+  // canceling gives back the view from before the command.
+  const camera = await framing(page);
   const bar = await launch(page, 'Linear pattern');
   await expectPanelsDuringCommand(page);
   await revealModelPanel(page, 'Objects');
@@ -354,7 +359,6 @@ test('Objects remain available for body reference picking and command updates', 
   await expect(modelPanel(page, 'Objects')).toBeVisible();
   await expect(bar).toBeVisible();
   const saved = await preferences(page);
-  const camera = await framing(page);
   await bar.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.locator('.model-panel')).toHaveCount(4);
   expect(await preferences(page)).toEqual(saved);

@@ -315,7 +315,7 @@ function MeshReadout({
 }) {
   const rows: [string, string][] = [
     [
-      mesh.pair === 'rack' ? 'Axis to pitch line' : 'Centre distance',
+      mesh.pair === 'rack' ? 'Axis to pitch line' : 'Center distance',
       `${round(mesh.centerDistance)} ${units}`
     ],
     ['Working pressure angle', `${round(mesh.workingPressureAngleDeg)}°`],

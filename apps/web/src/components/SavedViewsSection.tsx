@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import type { UnitSystem } from '@openzcad/shared';
+import { hostWords } from '../lib/hostWords';
 import {
   MAX_SAVED_VIEWS,
   SAVED_VIEW_NAME_MAX,
@@ -105,7 +106,7 @@ export function SavedViewsSection({
     const renamed = renameSavedView(projectId, view.id, name);
     if (!renamed) {
       onStatus(
-        `Could not rename ${view.name}: this browser is not saving views.`
+        `Could not rename ${view.name}: ${hostWords().name} is not saving views.`
       );
       return;
     }
@@ -198,7 +199,7 @@ export function SavedViewsSection({
               const remaining = deleteSavedView(projectId, view.id);
               if (!remaining) {
                 onStatus(
-                  `Could not delete ${view.name}: this browser is not saving views.`
+                  `Could not delete ${view.name}: ${hostWords().name} is not saving views.`
                 );
                 return;
               }

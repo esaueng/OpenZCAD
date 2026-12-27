@@ -1,5 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { FileCode2 } from 'lucide-react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent
+} from 'react';
+import { Copy, FileCode2 } from 'lucide-react';
 import type { CadPatchProposal } from '@openzcad/ai-contracts';
 import {
   compileHistoryEdit,
@@ -10,6 +17,7 @@ import {
 import type { ProjectDocument } from '@openzcad/shared';
 import { useModalFocus } from '../lib/useModalFocus';
 import { useKeyboardInset } from '../lib/keyboardInset';
+import { historyTextIds } from '../lib/historyTextIds';
 import type { PatchSource } from './modelPanels/modelPanelProps';
 import {
   historyTextDraftStale,
@@ -62,10 +70,6 @@ function print(document: ProjectDocument): {
 
 const CHECKING = 'Checking against exact geometry…';
 
-function where(diagnostic: HistoryTextDiagnostic): string {
-  return `Line ${diagnostic.span.start.line}, column ${diagnostic.span.start.column}`;
-}
-
 /**
  * L15: the model's feature history as text. A projection of the open
  * document: while the text is unedited it is printed again whenever the
@@ -102,6 +106,21 @@ export default function HistoryTextDialog({
   useKeyboardInset(dialogRef);
 
   const text = draft?.text ?? printed.text;
+  // `text` keeps whole ids; the field draws them short. The names come from
+  // what the edit started from, so they do not move while it is typed.
+  const baseText = draft?.baseText ?? printed.text;
+  const ids = useMemo(() => historyTextIds(baseText), [baseText]);
+  const shown = useMemo(() => ids.shorten(text), [ids, text]);
+  /** Where an offset in the whole text falls in the text on screen. */
+  const shownAt = (offset: number) => ids.shorten(text.slice(0, offset)).length;
+  // Pasting a whole id draws it short, and the field would drop the caret at
+  // the end of the text.
+  const caretRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const caret = caretRef.current;
+    caretRef.current = null;
+    if (caret !== null) textRef.current?.setSelectionRange(caret, caret);
+  }, [shown]);
   // Written against another document: compiling the whole old text against
   // this one would undo whatever changed since, so it is kept, not applied.
   const stale =
@@ -192,9 +211,50 @@ export default function HistoryTextDialog({
     if (!field) return;
     field.focus();
     field.setSelectionRange(
-      diagnostic.span.start.offset,
-      diagnostic.span.end.offset
+      shownAt(diagnostic.span.start.offset),
+      shownAt(diagnostic.span.end.offset)
     );
+  }
+
+  function where(diagnostic: HistoryTextDiagnostic): string {
+    const { line, offset } = diagnostic.span.start;
+    const at = shownAt(offset);
+    return `Line ${line}, column ${at - shown.lastIndexOf('\n', at - 1)}`;
+  }
+
+  /** A selection leaves with whole ids, as Copy's text does. */
+  function giveSelection(
+    field: HTMLTextAreaElement,
+    transfer: DataTransfer
+  ): boolean {
+    const { selectionStart, selectionEnd, value } = field;
+    if (selectionStart === selectionEnd) return false;
+    transfer.setData(
+      'text/plain',
+      ids.expandPart(value, selectionStart, selectionEnd)
+    );
+    return true;
+  }
+
+  function copySelection(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (giveSelection(event.currentTarget, event.clipboardData)) {
+      event.preventDefault();
+    }
+  }
+
+  /**
+   * Cut as Copy, then the selection goes. The browser's own cut would put
+   * the short ids drawn here on the clipboard, and a step pasted back after
+   * an Apply, or into another project, would have lost the ids it had.
+   */
+  function cutSelection(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const field = event.currentTarget;
+    if (field.readOnly || !giveSelection(field, event.clipboardData)) return;
+    event.preventDefault();
+    // The editing command, so the field's own undo brings the cut back.
+    if (field.ownerDocument.execCommand?.('delete')) return;
+    field.setRangeText('');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
   async function copy() {
@@ -227,7 +287,7 @@ export default function HistoryTextDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="history-text-dialog"
+        className="history-text-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="history-text-dialog-title"
@@ -240,14 +300,25 @@ export default function HistoryTextDialog({
           }
         }}
       >
-        <h2 id="history-text-dialog-title">
-          <FileCode2 size={16} aria-hidden="true" />
-          History as text
-        </h2>
+        <div className="oz-dialog-header">
+          <h2 id="history-text-dialog-title">
+            <FileCode2 size={16} aria-hidden="true" />
+            History as text
+          </h2>
+          <button
+            type="button"
+            className="secondary"
+            disabled={printed.error !== null}
+            onClick={() => void copy()}
+          >
+            <Copy size={14} aria-hidden="true" />
+            Copy
+          </button>
+        </div>
         <p id="history-text-dialog-summary">
           Every parameter and step of {document.name}, in order.{' '}
           {editable
-            ? 'Edits here and in the model stay in sync.'
+            ? 'Edit the text, then Check or Apply.'
             : 'Follows the model; read only.'}
         </p>
         {stale && (
@@ -276,7 +347,12 @@ export default function HistoryTextDialog({
           <textarea
             ref={textRef}
             className="history-text-body"
-            value={text}
+            value={shown}
+            onCopy={copySelection}
+            onCut={cutSelection}
+            onDragStart={(event) => {
+              giveSelection(event.currentTarget, event.dataTransfer);
+            }}
             readOnly={!editable || applying}
             spellCheck={false}
             autoCapitalize="off"
@@ -287,7 +363,12 @@ export default function HistoryTextDialog({
               (diagnostic) => diagnostic.severity === 'error'
             )}
             onChange={(event) => {
-              const next = event.target.value;
+              const next = ids.expand(event.target.value);
+              if (ids.shorten(next) !== event.target.value) {
+                caretRef.current = ids.shorten(
+                  event.target.value.slice(0, event.target.selectionStart)
+                ).length;
+              }
               setDraft((current) =>
                 next === printed.text &&
                 (!current ||
@@ -312,7 +393,9 @@ export default function HistoryTextDialog({
           <ul className="history-text-diagnostics" aria-label="Problems">
             {rebuildRefusal && (
               <li data-severity="error">
-                <span role="alert">Apply refused: {rebuildRefusal}</span>
+                <span role="alert">
+                  Apply refused: {ids.shorten(rebuildRefusal)}
+                </span>
               </li>
             )}
             {diagnostics.map((diagnostic, index) => (
@@ -325,7 +408,7 @@ export default function HistoryTextDialog({
                 </button>
                 <span>
                   {diagnostic.severity === 'warning' ? 'Note: ' : ''}
-                  {diagnostic.message}
+                  {ids.shorten(diagnostic.message)}
                 </span>
               </li>
             ))}
@@ -334,30 +417,36 @@ export default function HistoryTextDialog({
         {checked?.proposal && checked.summary.length > 0 && (
           <ul className="history-text-changes" aria-label="Changes">
             {checked.summary.map((line, index) => (
-              <li key={index}>{line}</li>
+              <li key={index}>{ids.shorten(line)}</li>
             ))}
           </ul>
         )}
-        <div className="history-text-actions">
+        <div className="oz-dialog-footer">
           <span className="history-text-status" role="status">
             {shownStatus}
           </span>
           {/* One group, so when it and the status do not fit one row the
-              status keeps a row of its own above every button. */}
+              status keeps a row of its own above every button. Apply is the
+              answer, so it ends the row. */}
           <div className="history-text-buttons">
             {editable && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={draft === null || applying}
+                onClick={() => {
+                  setDraft(null);
+                  setStatus('');
+                }}
+              >
+                Revert
+              </button>
+            )}
+            <button type="button" className="secondary" onClick={onClose}>
+              Close
+            </button>
+            {editable && (
               <>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={draft === null || applying}
-                  onClick={() => {
-                    setDraft(null);
-                    setStatus('');
-                  }}
-                >
-                  Revert
-                </button>
                 <button
                   type="button"
                   className="secondary"
@@ -383,17 +472,6 @@ export default function HistoryTextDialog({
                 </button>
               </>
             )}
-            <button
-              type="button"
-              className="secondary"
-              disabled={printed.error !== null}
-              onClick={() => void copy()}
-            >
-              Copy
-            </button>
-            <button type="button" className="secondary" onClick={onClose}>
-              Close
-            </button>
           </div>
         </div>
       </div>

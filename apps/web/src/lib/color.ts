@@ -105,3 +105,21 @@ export function hexToHsv(hex: string): HsvColor | null {
 export function hsvToHex(color: HsvColor): string {
   return rgbToHex(hsvToRgb(color));
 }
+
+/** Where each hue name ends, in degrees; past the last, red comes round. */
+const HUE_NAMES: ReadonlyArray<readonly [number, string]> = [
+  [15, 'Red'],
+  [45, 'Orange'],
+  [70, 'Yellow'],
+  [165, 'Green'],
+  [195, 'Cyan'],
+  [255, 'Blue'],
+  [290, 'Purple'],
+  [345, 'Pink']
+];
+
+/** A hue in words, for a slider whose number alone says nothing. */
+export function hueName(degrees: number): string {
+  const hue = ((degrees % 360) + 360) % 360;
+  return HUE_NAMES.find(([end]) => hue < end)?.[1] ?? 'Red';
+}

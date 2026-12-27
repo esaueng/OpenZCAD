@@ -1,9 +1,9 @@
 /**
  * The sketch work still running, kept per sketch opening (`sketchEntryRef`
- * in App), so Finish Sketch waits only for the opening it closes (#2998).
+ * in App), so Finish sketch waits only for the opening it closes (#2998).
  *
  * A sketch edit solves before it commits, and its commit rebuilds the
- * features built on the sketch. Finish Sketch waits for both before it
+ * features built on the sketch. Finish sketch waits for both before it
  * reports, because the edit may yet be refused (#2471). The user may leave
  * a sketch and open another while a solve runs: the later opening's Finish
  * must not wait for it, and its result must not be read as the later

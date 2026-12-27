@@ -4,8 +4,8 @@
 
 /* ── Motion & interaction feedback ─────────────────────────
    Every clickable surface answers the pointer: fast color ramps on hover,
-   a physical press on activation, and short rise/pop entrances for
-   overlays. Durations stay inside the token scale and collapse to zero
+   a deeper fill while it is held (pressed.css), and short rise/pop
+   entrances for overlays. Durations stay inside the token scale and collapse to zero
    under prefers-reduced-motion (tokens.css). */
 
 /* A theme switch repaints in one frame (useAppSettingsSync sets the flag
@@ -37,7 +37,6 @@
 .secondary,
 .icon-button,
 .topbar-action,
-.settings-back-action,
 .rail-views-panel button,
 .feature-row-main,
 .body-row-main,
@@ -65,24 +64,10 @@
     opacity var(--dur-fast) var(--ease-out);
 }
 
-.primary:active:not(:disabled),
-.secondary:active:not(:disabled),
-.icon-button:active:not(:disabled),
-.rail-views-panel button:active:not(:disabled),
-.context-menu-item:active:not(:disabled),
-.assistant-card-actions button:active:not(:disabled) {
-  transform: translateY(1px);
-}
-
 .primary:not(:disabled),
 .secondary:not(:disabled),
 .icon-button:not(:disabled) {
   cursor: pointer;
-}
-
-.primary:hover:not(:disabled) {
-  box-shadow: 0 2px 14px
-    color-mix(in srgb, var(--color-accent) 28%, transparent);
 }
 
 /* Fields acknowledge focus before the caret even moves. */
@@ -112,10 +97,6 @@ textarea {
 .feature-row-grip,
 .param-name-button svg {
   transition: opacity var(--dur-fast) var(--ease-out);
-}
-
-.param-toggle > span {
-  transition: background-color var(--dur-fast) var(--ease-out);
 }
 
 /* The tool card's phase pill changes tone as the operation moves from

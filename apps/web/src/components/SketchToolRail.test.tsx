@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState, type ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -222,6 +228,9 @@ describe('SketchToolRail', () => {
       screen.getByRole('button', { name: 'Circle: Center circle' })
     ).toHaveAttribute('aria-pressed', 'true');
     const strip = screen.getByRole('radiogroup', { name: 'Circle type' });
+    // Its help opens beside the column, as the rail's own does: above, it
+    // covered the type before.
+    expect(strip.closest('[data-tooltip-rail]')).not.toBeNull();
     expect(within(strip).getByRole('radio', { name: 'Center' })).toBeChecked();
     expect(
       within(strip).getByRole('radio', { name: '3 points' })
@@ -324,7 +333,7 @@ describe('SketchToolRail', () => {
     );
     expect(within(strip).getByRole('radio', { name: 'Polygon' })).toBeChecked();
     const sides = screen.getByRole('spinbutton', { name: 'Polygon sides' });
-    expect(sides).toHaveValue(6);
+    expect(sides).toHaveValue('6');
     await user.clear(sides);
     await user.type(sides, '2');
     // A count the document refuses is never committed, and says so: it
@@ -335,7 +344,7 @@ describe('SketchToolRail', () => {
       'A polygon takes 3 to 64 sides · drawing with 6'
     );
     sides.blur();
-    expect(sides).toHaveValue(2);
+    expect(sides).toHaveValue('2');
     expect(sides).toHaveAttribute('aria-invalid', 'true');
     await user.type(sides, '4');
     expect(onPolygonSides).toHaveBeenLastCalledWith(24);
@@ -418,7 +427,7 @@ describe('SketchToolRail', () => {
     render(<Controlled />);
     await user.click(screen.getByRole('button', { name: /Sketch palette/ }));
     const field = screen.getByLabelText('Sketch snap spacing');
-    expect(field).toHaveValue(1);
+    expect(field).toHaveValue('1');
 
     // Emptied while focused, the field stays empty and nothing is committed:
     // the old value used to be written straight back over the deletion.
@@ -430,17 +439,23 @@ describe('SketchToolRail', () => {
     // committed, and it is not replaced by the old 1 either (which made the
     // finished entry read 1.5).
     await user.type(field, '0.5');
-    expect(field).toHaveValue(0.5);
+    expect(field).toHaveValue('0.5');
     expect(commits.at(-1)).toBe(0.5);
     expect(commits).not.toContain(0);
 
-    // An out-of-range entry stays a draft; leaving the field shows the
-    // spacing still in force.
+    // An out-of-range entry stays a draft. Leaving the field says why it is
+    // not the spacing, which is the last one entered; Escape shows it again.
+    await user.keyboard('{Enter}');
     await user.clear(field);
     await user.type(field, '0');
     expect(commits.at(-1)).toBe(0.5);
     await user.tab();
-    expect(field).toHaveValue(0.5);
+    expect(field).toHaveValue('0');
+    expect(field).toHaveAccessibleDescription('Enter 0.001 to 10000.');
+    expect(commits.at(-1)).toBe(0.5);
+    await user.click(field);
+    await user.keyboard('{Escape}');
+    expect(field).toHaveValue('0.5');
   });
 
   it('lights only the armed modify tool, not Select under it', () => {
@@ -626,7 +641,7 @@ describe('SketchToolRail', () => {
     expect(rail.querySelectorAll('.sketch-rail-divider')).toHaveLength(3);
     // Finish belongs to the column's foot, not the rail.
     expect(
-      screen.queryByRole('button', { name: 'Finish Sketch' })
+      screen.queryByRole('button', { name: 'Finish sketch' })
     ).not.toBeInTheDocument();
     // The palette starts closed and opens beside the rail, headed by the
     // sketch's name, with the settings inside.
@@ -649,6 +664,71 @@ describe('SketchToolRail', () => {
     );
     await user.click(palette);
     expect(container.querySelector('.sketch-palette')).toBeNull();
+  });
+
+  it('ends its flyouts above the model panel a phone’s lane shows', async () => {
+    // The panel stands over their foot: a reference's Delete at the end of
+    // the palette could not be scrolled out from under it.
+    let resized = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized = callback;
+        }
+        observe() {}
+        disconnect() {}
+      }
+    );
+    const at = (left: number, top: number, right: number, bottom: number) =>
+      new DOMRect(left, top, right - left, bottom - top);
+    const stage = document.createElement('div');
+    stage.className = 'viewer-area';
+    stage.innerHTML =
+      '<div class="column"></div><div class="stage-right"></div>';
+    document.body.append(stage);
+    try {
+      const { container } = render(
+        <SketchToolRail
+          {...renderRail().props}
+          paletteOpen
+          onTogglePalette={vi.fn()}
+        />,
+        { container: stage.querySelector<HTMLElement>('.column')! }
+      );
+      const flyouts = container.querySelector<HTMLElement>('.sketch-flyouts')!;
+      vi.spyOn(flyouts, 'getBoundingClientRect').mockReturnValue(
+        at(60, 158, 330, 680)
+      );
+      const room = () => flyouts.style.getPropertyValue('--sketch-flyout-room');
+      expect(room()).toBe('');
+
+      const panel = document.createElement('div');
+      panel.className = 'panel-lane-float';
+      const drawn = vi
+        .spyOn(panel, 'getBoundingClientRect')
+        .mockReturnValue(at(60, 623, 330, 752));
+      stage.querySelector('.stage-right')!.append(panel);
+      resized();
+      expect(room()).toBe('465px');
+      // Beside them, as in a wider window, or gone: they keep their height.
+      drawn.mockReturnValue(at(400, 623, 700, 752));
+      resized();
+      expect(room()).toBe('');
+      drawn.mockReturnValue(at(60, 500, 330, 752));
+      resized();
+      expect(room()).toBe('342px');
+      // A status's second line moves the lane up at the size it had.
+      drawn.mockReturnValue(at(60, 484, 330, 736));
+      stage.style.setProperty('--workspace-status-live-h', '44px');
+      await waitFor(() => expect(room()).toBe('326px'));
+      panel.remove();
+      resized();
+      expect(room()).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+      stage.remove();
+    }
   });
 
   it('shows the solve status as the Solve button’s tone', () => {

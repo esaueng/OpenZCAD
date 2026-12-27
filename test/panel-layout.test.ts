@@ -2495,12 +2495,29 @@ describe('parked panels in the unpinned slot', () => {
     };
     const target: PanelTarget = { kind: 'newColumn', side: 'right' };
     const preview = previewLayout(layout, 'parameters', target, stage)!;
-    expect(preview.right).toEqual([[], ['revisions'], [PANEL_SLOT]]);
+    // Where the drop puts it: the emptied column gives way already.
+    expect(preview.right).toEqual([['revisions'], [PANEL_SLOT]]);
     const geometry = computePanelGeometry(preview, stage);
     expect(geometry.panels[PANEL_SLOT]).toBeDefined();
     expect(geometry.parkedPanels).toEqual([]);
     expect(commitPreview(preview, 'parameters').right).toEqual([
       ['revisions'],
+      ['parameters']
+    ]);
+  });
+
+  it('previews the only panel of a dock where it lands: its own column', () => {
+    const layout = essentials();
+    const before = computePanelGeometry(layout, STAGE);
+    const target: PanelTarget = { kind: 'newColumn', side: 'right' };
+    const preview = previewLayout(layout, 'parameters', target, STAGE)!;
+    expect(preview.right).toEqual([[PANEL_SLOT]]);
+    const geometry = computePanelGeometry(preview, STAGE);
+    expect(geometry.panels[PANEL_SLOT]!.x).toBe(before.panels.parameters!.x);
+    // Nothing beside the dock moves for it.
+    expect(geometry.dockWidth).toEqual(before.dockWidth);
+    expect(geometry.rails.right.x).toBe(before.rails.right.x);
+    expect(commitPreview(preview, 'parameters').right).toEqual([
       ['parameters']
     ]);
   });

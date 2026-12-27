@@ -166,7 +166,7 @@ export const TOOL_META: Record<ToolId, ToolMeta> = {
     label: 'Point',
     icon: icon(<Crosshair size={16} aria-hidden="true" />),
     group: 'create',
-    hint: 'A point at coordinates, an edge end, midpoint or arc centre'
+    hint: 'A point at coordinates, an edge end, midpoint or arc center'
   },
   'datum-csys': {
     label: 'Coordinate system',

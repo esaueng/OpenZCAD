@@ -146,7 +146,7 @@ test('a new tool supersedes Finish while a drawn line settles', async ({
   await page.keyboard.press('Enter');
   await expect(status).toContainText('Click to start a line');
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await page.keyboard.press('c');
   await expect(rail.getByRole('button', { name: /^Circle:/ })).toHaveAttribute(

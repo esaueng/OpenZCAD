@@ -124,8 +124,25 @@ describe('viewport overlay text tokens', () => {
       (rule) => rule.selector === '.topology-pick-list'
     );
     expect(block).toBeDefined();
-    expect(block!.body).toMatch(/background:\s*var\(--color-surface/);
-    expect(block!.body).toMatch(/(^|[^-])color:\s*var\(--color-text\)/m);
+    // Its ground is the shared popover's, and it paints none of its own.
+    expect(block!.body).not.toMatch(/(^|[^-])(color|background)\s*:/m);
+    expect(
+      readFileSync(
+        resolve(
+          __dirname,
+          '../../../../packages/viewport/src/scene/TopologyPickList.ts'
+        ),
+        'utf8'
+      )
+    ).toMatch(/'topology-pick-list oz-popover oz-menu'/);
+    const popover = ruleBlocks(
+      readFileSync(
+        resolve(__dirname, '../styles/components/primitives.css'),
+        'utf8'
+      ).replace(/\/\*[\s\S]*?\*\//g, '')
+    ).find((rule) => rule.selector === '.oz-popover');
+    expect(popover!.body).toMatch(/background:\s*var\(--color-surface\)/);
+    expect(popover!.body).toMatch(/(^|[^-])color:\s*var\(--color-text\)/m);
     // Its title, rows and hover keep to chrome too: a viewport hue on the
     // light surface would be pale on pale.
     const viewportHued = ruleBlocks(css)

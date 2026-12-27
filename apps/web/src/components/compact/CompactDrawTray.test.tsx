@@ -175,7 +175,9 @@ describe('CompactDrawTray (U12 slice 9)', () => {
       fireEvent.click(within(await tray()).getByRole('button', { name }));
       expect(await within(panel()).findByText(text)).toBeTruthy();
       expect(detent()).toBe('half');
-      fireEvent.click(within(panel()).getByRole('button', { name: 'Back' }));
+      fireEvent.click(
+        within(panel()).getByRole('button', { name: 'Close sheet' })
+      );
       await waitFor(() => expect(detent()).toBe('peek'));
     }
   });
@@ -229,6 +231,7 @@ describe('CompactDrawTray (U12 slice 9)', () => {
           step: 'Point 1',
           hint: 'Vertical dimension: pick a straight edge.',
           onCancel,
+          canFinish: true,
           onDone
         }
       })
@@ -674,5 +677,27 @@ describe('CompactDrawTray (U12 slice 9)', () => {
     // notice's Undo was swallowed).
     page.getByRole('button', { name: 'Sheet 2' }).click();
     expect(control.onSelect).toHaveBeenCalledWith('b');
+  });
+
+  it('holds Done back until the tool has placed something', async () => {
+    const onDone = vi.fn();
+    const run = {
+      label: 'Vertical',
+      icon: null,
+      step: 'Point 1',
+      hint: 'Vertical dimension: pick a straight edge.',
+      onCancel: vi.fn(),
+      onDone
+    };
+    const props = { sheets: sheets(), sheet: content() };
+    const { rerender } = render(
+      shell({ ...props, run: { ...run, canFinish: false } })
+    );
+    const done = await screen.findByRole('button', { name: 'Done' });
+    expect(done).toBeDisabled();
+    rerender(shell({ ...props, run: { ...run, canFinish: true } }));
+    expect(done).toBeEnabled();
+    fireEvent.click(done);
+    expect(onDone).toHaveBeenCalledTimes(1);
   });
 });

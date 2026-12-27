@@ -17,8 +17,37 @@ import {
  * is off), two fingers pan and pinch-zoom, a long press opens the context
  * menu, a double tap is a double click, and two- and three-finger taps step
  * history. Every finger after the first belongs to the recognizer, so a
- * second finger can never retarget the press the viewport is tracking.
+ * second finger can never retarget the press the viewport is tracking. When
+ * it lands as a drawing stroke is only beginning, the viewport gives that
+ * stroke up (`yieldPress`) and the two navigate, drawing tool or not.
  */
+
+/**
+ * How far a stroke may have come and still be the first finger of a pair.
+ * Two fingers rarely land together: either limit is enough, so a quick pinch
+ * whose first finger already moved and a slow one that held still both
+ * navigate, and a stroke well under way keeps drawing past a stray touch.
+ */
+const STROKE_YIELD_MS = 300;
+const STROKE_YIELD_PX = 16;
+
+/**
+ * Whether a stroke pressed at `press` and now at `at` could still be given up
+ * to a second finger landing at `time`. Until it could not, a stroke whose
+ * every move changes the model only shows where it is going.
+ */
+export function strokeMayYield(
+  press: { clientX: number; clientY: number; timeStamp: number },
+  at: { clientX: number; clientY: number },
+  time: number
+): boolean {
+  return (
+    // When they landed, not when a busy page got round to them.
+    time - press.timeStamp <= STROKE_YIELD_MS ||
+    Math.hypot(at.clientX - press.clientX, at.clientY - press.clientY) <=
+      STROKE_YIELD_PX
+  );
+}
 
 export interface TouchNavigationHost {
   /** The viewport's own pointerdown handling. */
@@ -38,6 +67,12 @@ export interface TouchNavigationHost {
   pressCancel(event: PointerEvent): void;
   /** Drops an unclaimed press without selecting anything. */
   abandonPress(pointerId: number): void;
+  /**
+   * A second finger landed as this claimed press began. True once the
+   * viewport has let go of it with nothing drawn; false to keep it, as a
+   * handle drag does.
+   */
+  yieldPress?(pointerId: number): boolean;
   /**
    * When true, a first finger only navigates: it never reaches the
    * viewport's press handling, so it cannot draw, pick or tap-select
@@ -64,6 +99,8 @@ export interface TouchNavigationHost {
 }
 
 export interface TouchNavigation {
+  /** Every press on the page, before any of the canvas's own reach `down`. */
+  notePress(event: PointerEvent): void;
   /** Each returns false for a pointer this layer does not own. */
   down(event: PointerEvent): boolean;
   move(event: PointerEvent): boolean;
@@ -94,6 +131,8 @@ export function createTouchNavigation(
   let pendingPress: number | null = null;
   /** The first finger's pointerdown: where an orbit pivots. */
   let pressEvent: PointerEvent | null = null;
+  /** When the page's first finger landed, on the canvas or not. */
+  let primaryAt = Number.NEGATIVE_INFINITY;
   let navigation: 'orbit' | 'pan' | 'pinch' | null = null;
   let timer: number | null = null;
 
@@ -101,13 +140,26 @@ export function createTouchNavigation(
     pointerId: event.pointerId,
     x: event.clientX,
     y: event.clientY,
-    time: host.now()
+    time: host.now(),
+    happened: event.timeStamp
   });
 
   const giveUpPress = () => {
     if (pendingPress === null) return;
     host.abandonPress(pendingPress);
     pendingPress = null;
+  };
+
+  /** Before a second finger is counted: a stroke just begun joins it. */
+  const yieldStroke = (second: PointerEvent) => {
+    if (routes.size !== 1 || !pressEvent) return;
+    const { pointerId } = pressEvent;
+    const at = latest.get(pointerId);
+    if (routes.get(pointerId) !== 'claimed' || !at) return;
+    if (!strokeMayYield(pressEvent, at, second.timeStamp)) return;
+    if (!host.yieldPress?.(pointerId)) return;
+    routes.set(pointerId, 'gesture');
+    recognizer.unclaim(pointerId);
   };
 
   const endNavigation = () => {
@@ -217,15 +269,28 @@ export function createTouchNavigation(
       return routes.size > 0;
     },
 
+    notePress(event) {
+      if (event.isPrimary && event.pointerType === 'touch') {
+        primaryAt = event.timeStamp;
+      }
+    },
+
     down(event) {
       if (event.pointerType !== 'touch') return false;
       // A new primary touch means the browser has no earlier active touches.
       // If we're still tracking any, their up/cancel never reached us.
       if (event.isPrimary && routes.size > 0) abandon();
       const first = routes.size === 0;
+      if (!first) yieldStroke(event);
+      // The other finger of a pair whose first landed on something else, a
+      // value chip standing on the model: alone on the canvas, but no stroke.
+      const paired =
+        first &&
+        !event.isPrimary &&
+        event.timeStamp - primaryAt <= STROKE_YIELD_MS;
       latest.set(event.pointerId, event);
       const gestures = recognizer.down(sample(event));
-      if (first && host.navigationOnly?.()) {
+      if (first && (paired || host.navigationOnly?.())) {
         pressEvent = event;
         routes.set(event.pointerId, 'gesture');
       } else if (first) {

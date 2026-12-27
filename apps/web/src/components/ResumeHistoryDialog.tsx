@@ -78,7 +78,7 @@ export function ResumeHistoryDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="delete-feature-dialog"
+        className="delete-feature-dialog oz-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="resume-history-dialog-title"
@@ -126,7 +126,7 @@ export function ResumeHistoryDialog({
             </p>
           )}
         </div>
-        <div className="delete-feature-actions">
+        <div className="oz-dialog-footer">
           <button
             ref={keepRef}
             type="button"

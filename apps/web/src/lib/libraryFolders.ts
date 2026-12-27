@@ -291,6 +291,58 @@ export function reorderFolders(
   return { folders: [...ordered, ...byId.values()] };
 }
 
+/**
+ * Takes one change (`before` to `after`) back out of the folders as they are
+ * now, which may have changed again since: its projects return to the folders
+ * they were in, a folder it made goes and one it removed comes back.
+ */
+export function undoFolderChange(
+  current: LibraryFolders,
+  before: LibraryFolders,
+  after: LibraryFolders
+): LibraryFolders {
+  if (current === after) return before;
+  const moved = new Set<string>();
+  for (const { projectIds } of [...before.folders, ...after.folders]) {
+    for (const id of projectIds) {
+      const put = folderOf(after, id)?.id;
+      // One filed again since stays where it was put.
+      if (folderOf(before, id)?.id !== put && folderOf(current, id)?.id === put)
+        moved.add(id);
+    }
+  }
+  const had = new Set(before.folders.map((folder) => folder.id));
+  const has = new Set(after.folders.map((folder) => folder.id));
+  // Out of wherever the change put them, and the folders it made with them.
+  const folders = withoutProjects(current.folders, moved).filter(
+    (folder) => had.has(folder.id) || !has.has(folder.id)
+  );
+  before.folders.forEach((was, index) => {
+    const returning = was.projectIds.filter((id) => moved.has(id));
+    const at = folders.findIndex((folder) => folder.id === was.id);
+    const now = folders[at];
+    if (!now) {
+      if (!has.has(was.id))
+        folders.splice(index, 0, { ...was, projectIds: returning });
+      return;
+    }
+    if (returning.length === 0) return;
+    const members = new Set([...now.projectIds, ...returning]);
+    const ordered = was.projectIds.filter((id) => members.has(id));
+    folders[at] = {
+      ...now,
+      projectIds: [
+        ...ordered,
+        ...now.projectIds.filter((id) => !ordered.includes(id))
+      ],
+      ...(was.coverProjectId && returning.includes(was.coverProjectId)
+        ? { coverProjectId: was.coverProjectId }
+        : {})
+    };
+  });
+  return { folders };
+}
+
 export function newFolderId(): string {
   return `folder-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 }
@@ -364,8 +416,10 @@ export function useLibraryFolders(accountId: string | null | undefined) {
   );
   const update = useCallback(
     (change: (current: LibraryFolders) => LibraryFolders) => {
-      const next = change(readLibraryFolders(key));
-      writeLibraryFolders(key, next);
+      const before = readLibraryFolders(key);
+      const after = change(before);
+      writeLibraryFolders(key, after);
+      return { before, after };
     },
     [key]
   );

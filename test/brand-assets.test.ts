@@ -41,6 +41,29 @@ describe('shipped brand assets', () => {
     expect(png.readUInt32BE(16)).toBe(1024);
     expect(png.readUInt32BE(20)).toBe(1024);
   });
+
+  // iOS fills a Home Screen icon's transparency with black: the rounded
+  // tile with its margin stood in a black frame.
+  it('ships opaque Home Screen icons at the sizes the manifest declares', () => {
+    const icons = (
+      JSON.parse(
+        readFileSync('apps/web/public/manifest.webmanifest', 'utf8')
+      ) as { icons: { src: string; sizes: string; purpose?: string }[] }
+    ).icons.filter((icon) => icon.src.endsWith('.png'));
+    expect(icons.map((icon) => [icon.sizes, icon.purpose])).toEqual([
+      ['192x192', undefined],
+      ['512x512', undefined],
+      ['512x512', 'maskable']
+    ]);
+    for (const { src, sizes } of [
+      { src: '/apple-touch-icon.png', sizes: '180x180' },
+      ...icons
+    ]) {
+      const png = readFileSync(`apps/web/public${src}`);
+      expect(pngColorType(png), src).toBe(2);
+      expect(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`).toBe(sizes);
+    }
+  });
 });
 
 function rgbaPng(width: number, pixels: number[][], filter = 1): Buffer {

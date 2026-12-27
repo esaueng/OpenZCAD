@@ -46,7 +46,7 @@ export const DEMO_DEFINITIONS: DemoDefinition[] = [
     projectId: toProjectId('proj_demo_pipe_flange'),
     name: 'Demo · Pipe Flange',
     tagline: 'Revolved flange with a patterned bolt circle',
-    summary: 'Revolve, chamfer, bolt circle',
+    summary: 'Revolve, bolt circle',
     revisions: ['A — Revolved blank', 'B — Rim chamfer', 'C — Bolt circle']
   },
   {
@@ -75,7 +75,7 @@ export const VISUAL_SELECTION_ACCEPTANCE_DEMO: DemoDefinition = {
   key: 'visual-selection-acceptance',
   projectId: toProjectId('proj_e2e_visual_selection_acceptance'),
   name: 'Demo · Visual Selection Reference',
-  tagline: 'Boss with through-bore and a finished rim',
+  tagline: 'Boss, bore, rim fillet',
   revisions: ['A — Boss blank', 'B — Through-bore', 'C — Lower rim fillet']
 };
 
@@ -83,6 +83,12 @@ const DEMO_NAME_PREFIX = 'Demo · ';
 const DEMO_PROJECT_IDS: ReadonlySet<string> = new Set(
   [...DEMO_DEFINITIONS, VISUAL_SELECTION_ACCEPTANCE_DEMO].map(
     (definition) => definition.projectId
+  )
+);
+
+const DEMO_NAMES: ReadonlySet<string> = new Set(
+  [...DEMO_DEFINITIONS, VISUAL_SELECTION_ACCEPTANCE_DEMO].map(
+    (definition) => definition.name
   )
 );
 
@@ -95,6 +101,14 @@ export function demoWorkingProjectId(
 
 export function demoBaseProjectId(projectId: string): string {
   return projectId.replace(/_working_\d+$/, '');
+}
+
+/**
+ * A sample's name as the app shows it. The prefix is how its document is
+ * stored; a user's own project may carry the same words, and keeps them.
+ */
+export function shownProjectName(name: string): string {
+  return DEMO_NAMES.has(name) ? name.slice(DEMO_NAME_PREFIX.length) : name;
 }
 
 /**

@@ -165,7 +165,7 @@ test('UI-07: the More tools list scrolls to its last tile in short windows', asy
   await expect(page.locator('.feature-row-main')).toHaveCount(1);
 });
 
-test('UI-02: Finish Sketch and every relation stay reachable in short windows', async ({
+test('UI-02: Finish sketch and every relation stay reachable in short windows', async ({
   page
 }) => {
   await page.setViewportSize({ width: 1366, height: 768 });
@@ -232,9 +232,13 @@ test('UI-10: the entity editor and palette clear the right rails on a phone', as
     // under the line's values, so the flyout column (a scroll container)
     // runs past a phone's height: each control counts once scrolled to, as
     // long as nothing covers it there.
-    const apply = editor.getByRole('button', { name: 'Apply' });
-    await apply.scrollIntoViewIfNeeded();
-    await expectReachable(apply);
+    for (const form of ['Edit line', 'Resize rectangle']) {
+      const apply = editor
+        .getByRole('form', { name: form })
+        .getByRole('button', { name: 'Apply' });
+      await apply.scrollIntoViewIfNeeded();
+      await expectReachable(apply);
+    }
     for (const field of await editor.getByRole('textbox').all()) {
       await field.scrollIntoViewIfNeeded();
       await expectReachable(field);

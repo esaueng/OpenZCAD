@@ -8,6 +8,7 @@
  *   invitee's email, so the pending list names an invitation by the email
  *   this browser sent it to. Another browser of the owner shows the
  *   invitee's email once they accepted (contacts), and a number before.
+ *   Removing the account's keys here, or erasing it, forgets them.
  * - **Claims** (the owner's browser). A claim hands each KeyPackage out
  *   once, so the claimed KeyPackages are kept until the Add that consumes
  *   them lands: a reload between the claim and the Add retries with them.
@@ -130,6 +131,14 @@ export interface InvitationIntent {
 export interface InvitationStore {
   rememberEmail(userId: string, entry: InvitationEmail): Promise<void>;
   emails(userId: string): Promise<InvitationEmail[]>;
+  /**
+   * Forgets the addresses this browser sent invitations to, when the user
+   * removes the account's keys here or erases the account. Everything else
+   * stays: the claims, and the cancelled, removed and removal-check marks
+   * that keep an ended invitation or a removed member from being added
+   * again.
+   */
+  forgetEmails(userId: string): Promise<void>;
   saveClaim(userId: string, claim: StoredClaim): Promise<void>;
   claim(userId: string, invitationId: string): Promise<StoredClaim | null>;
   dropClaim(userId: string, invitationId: string): Promise<void>;
@@ -306,6 +315,9 @@ export function memoryInvitationStore(): InvitationStore {
       emails.set(id(userId, entry.invitationId), { ...entry });
     },
     emails: async (userId) => ofUser(emails, userId).map(([, v]) => v),
+    forgetEmails: async (userId) => {
+      for (const [key] of ofUser(emails, userId)) emails.delete(key);
+    },
     saveClaim: async (userId, claim) => {
       claims.set(id(userId, claim.invitationId), claim);
     },
@@ -457,6 +469,13 @@ export function indexedDbInvitationStore(): InvitationStore {
     rememberEmail: (userId, entry) =>
       put(EMAILS, [userId, entry.invitationId], { ...entry }),
     emails: (userId) => all(EMAILS, userId, readEmail),
+    forgetEmails: (userId) =>
+      run(
+        EMAILS,
+        'readwrite',
+        (objects) => objects.delete(userRange(userId)),
+        () => undefined
+      ),
     saveClaim: (userId, claim) =>
       put(CLAIMS, [userId, claim.invitationId], claim),
     claim: (userId, invitationId) =>

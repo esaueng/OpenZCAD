@@ -33,6 +33,7 @@ function checkpoint(id: string, documentVersion: number): ProjectCheckpoint {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -58,6 +59,37 @@ describe('RevisionsPanel', () => {
     );
     expect(container.querySelector('.revision-row')).toBeNull();
     expect(container).toHaveTextContent('No save points yet.');
+  });
+
+  it('brings a row it opens into view', async () => {
+    const user = userEvent.setup();
+    const seen: Element[] = [];
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(
+      function (this: HTMLElement) {
+        seen.push(this);
+      }
+    );
+    const { container } = render(
+      <RevisionsPanel
+        documentVersion={2}
+        restorableCheckpointIds={new Set(['a', 'b'])}
+        onRestoreCheckpoint={vi.fn()}
+        onBranchCheckpoint={vi.fn()}
+        revisions={{
+          visible: [checkpoint('a', 1), checkpoint('b', 2)],
+          canonicalIds: new Set(['a', 'b']),
+          local: []
+        }}
+      />
+    );
+    expect(seen).toEqual([]);
+    await user.click(screen.getByText('Save a'));
+    const open = container.querySelector('.revision-row.is-open');
+    expect(open).toHaveTextContent('Save a');
+    expect(seen).toEqual([open]);
+    // Folding it moves nothing.
+    await user.click(screen.getByText('Save a'));
+    expect(seen).toHaveLength(1);
   });
 
   it('lists the newest first and offers only what is stored and not current', async () => {
@@ -485,7 +517,7 @@ describe('RevisionsPanel syncOnce (the compact sheet)', () => {
     ).toHaveValue('Half typed');
   });
 
-  it('repeats it on each row without syncOnce, as the dock does', () => {
+  it('says nothing in the dock while every save is only on this device', () => {
     const { container } = render(
       <RevisionsPanel
         {...props}
@@ -496,7 +528,84 @@ describe('RevisionsPanel syncOnce (the compact sheet)', () => {
         }}
       />
     );
-    expect(container.querySelectorAll('.revision-sync')).toHaveLength(3);
+    expect(container.querySelectorAll('.revision-sync')).toHaveLength(0);
     expect(container.querySelector('.revision-sync-note')).toBeNull();
+  });
+});
+
+describe('the actions of a row in its menu', () => {
+  const saves = [checkpoint('a', 1), checkpoint('b', 2)];
+  function renderRows() {
+    const actions = {
+      onRestoreCheckpoint: vi.fn(),
+      onBranchCheckpoint: vi.fn(),
+      onPreviewCheckpoint: vi.fn(),
+      onRenameCheckpoint: vi.fn()
+    };
+    render(
+      <RevisionsPanel
+        documentVersion={2}
+        restorableCheckpointIds={new Set(['a', 'b'])}
+        {...actions}
+        revisions={{
+          visible: saves,
+          canonicalIds: new Set(['a', 'b']),
+          local: []
+        }}
+      />
+    );
+    return actions;
+  }
+
+  it('opens on a right-click with what the row can do', async () => {
+    const user = userEvent.setup();
+    const actions = renderRows();
+    const row = screen.getByRole('button', { name: 'Save a' });
+    await user.pointer({ target: row, keys: '[MouseRight]' });
+    const labels = screen
+      .getAllByRole('menuitem')
+      .map((item) => item.textContent);
+    expect(labels).toEqual([
+      'Preview',
+      'Restore',
+      'Branch into a new project',
+      'Rename'
+    ]);
+    await user.click(screen.getByRole('menuitem', { name: 'Restore' }));
+    expect(actions.onRestoreCheckpoint).toHaveBeenCalledWith(saves[0]);
+
+    // The save point the document is on has nothing to go back to.
+    await user.pointer({
+      target: screen.getByRole('button', { name: 'Save b' }),
+      keys: '[MouseRight]'
+    });
+    expect(screen.queryByRole('menuitem', { name: 'Restore' })).toBeNull();
+    await user.click(screen.getByRole('menuitem', { name: 'Rename' }));
+    expect(screen.getByLabelText('Name for Save b')).toHaveFocus();
+  });
+
+  it('is one More button under a finger, without opening the row', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      (query: string) =>
+        ({
+          matches: query === '(pointer: coarse)',
+          media: query,
+          addEventListener: () => {},
+          removeEventListener: () => {}
+        }) as unknown as MediaQueryList
+    );
+    const user = userEvent.setup();
+    const actions = renderRows();
+    expect(screen.queryByRole('button', { name: 'Restore Save a' })).toBeNull();
+    await user.click(
+      screen.getByRole('button', { name: 'More actions for Save a' })
+    );
+    expect(screen.getByRole('button', { name: 'Save a' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
+    await user.click(screen.getByRole('menuitem', { name: 'Preview' }));
+    expect(actions.onPreviewCheckpoint).toHaveBeenCalledWith(saves[0]);
   });
 });

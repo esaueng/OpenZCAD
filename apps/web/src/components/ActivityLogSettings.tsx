@@ -12,6 +12,7 @@ import {
   type ActivityLogEntry,
   type ActivitySource
 } from '../lib/activityLog';
+import { hostWords } from '../lib/hostWords';
 import { downloadText } from '../lib/model';
 import { countLabel } from '../lib/toasts';
 import { Section } from './settingsControls';
@@ -30,16 +31,15 @@ const SOURCES: readonly ActivitySource[] = [
   'error'
 ];
 
+// One 24-hour clock to the millisecond: put on by hand, the fraction landed
+// after a 12-hour locale's AM.
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit',
   minute: '2-digit',
-  second: '2-digit'
+  second: '2-digit',
+  fractionalSecondDigits: 3,
+  hourCycle: 'h23'
 });
-
-function clockTime(timestamp: number): string {
-  const millis = String(new Date(timestamp).getMilliseconds()).padStart(3, '0');
-  return `${timeFormatter.format(timestamp)}.${millis}`;
-}
 
 /** Seconds since the log started, to a tenth: how far apart things were. */
 function elapsed(timestamp: number, startedAt: number): string {
@@ -69,16 +69,10 @@ function fileStamp(date: Date): string {
  * an export for bug reports. Live: entries arrive while it is open.
  */
 export function ActivityLogSettings({
-  confirmDestructive = true,
-  nativeApp = false
+  confirmDestructive = true
 }: {
   /** Settings › General › "Confirm destructive actions". */
   confirmDestructive?: boolean;
-  /**
-   * The Mac or iPhone/iPad app, whose log lives in the app on this device,
-   * not in a browser tab.
-   */
-  nativeApp?: boolean;
 } = {}) {
   const { entries, dropped, startedAt } = useActivityLog();
   const { confirm, dialog: confirmDialog } = useConfirm();
@@ -297,9 +291,8 @@ export function ActivityLogSettings({
             audit #8). The log is this session's; only the newest errors
             are kept for the next one (activityLogPersistence). */}
         <span>
-          {nativeApp
-            ? 'Kept on this device, never sent. Only recent errors outlast the session.'
-            : 'Kept in this browser, never sent. Only recent errors outlast the session.'}
+          Kept {hostWords().place}, never sent. Only recent errors outlast the
+          session.
         </span>
       </p>
       {confirmDialog}
@@ -325,7 +318,7 @@ function ActivityLogRow({
     >
       <i className={entry.level} aria-hidden="true" />
       <time dateTime={date.toISOString()} title={date.toString()}>
-        {clockTime(entry.timestamp)}
+        {timeFormatter.format(entry.timestamp)}
       </time>
       <span className="activity-log-copy">
         <span className="activity-log-message">{entry.message}</span>

@@ -41,6 +41,18 @@ const READABLE: readonly [string, string][] = [
 ];
 
 describe('readable text contrast', () => {
+  it('fades a refused command but not the reason it gives', () => {
+    expect(rule('modals.css', '.palette-row.disabled')).toMatch(
+      /opacity:\s*1;/
+    );
+    expect(
+      rule('modals.css', '.palette-row.disabled > :not(.palette-reason)')
+    ).toMatch(/opacity:\s*var\(--opacity-disabled\)/);
+    const reason = rule('modals.css', '.palette-reason');
+    expect(reason).toMatch(/color:\s*var\(--color-text-muted\)/);
+    expect(reason).toMatch(/font-family:\s*var\(--font-ui\)/);
+  });
+
   it.each(READABLE)(
     '%s %s reads in the subtle shade, not dim',
     (sheet, selector) => {

@@ -73,7 +73,7 @@ export const COMPACT_ANNOTATION_WORDS: Readonly<
   angle: 'Angle',
   'arc-angle': 'Arc',
   'three-point-angle': '3-point',
-  'center-mark': 'Centre',
+  'center-mark': 'Center',
   'intersection-mark': 'Cross',
   centerline: 'Axis',
   'circle-centerline': 'Circular',

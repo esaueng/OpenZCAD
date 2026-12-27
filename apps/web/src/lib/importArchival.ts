@@ -236,10 +236,6 @@ export function createInFlightImportChecksums(): InFlightImportChecksums {
  * `deleteSourceBlobIfUnreferenced`, which checks every persisted document and
  * every live device-wide claim in the same transaction as the delete.
  *
- * `pruneUnreferencedSourceBlobs` cannot serve here either: it sweeps every key
- * outside the set it is handed, which for one document is every other
- * project's sources.
- *
  * A cloud archive of the same bytes is deliberately NOT a reason to keep them.
  * The rationale it used to carry — that the local copy spares a future
  * re-upload — is not true of any code path: nothing reads an unreferenced blob,
@@ -288,7 +284,7 @@ export type ImportRunResult =
   /**
    * The user stopped it. Settled exactly like `refused`, and separate from it
    * only so the intent is legible here: nothing judged the file, but nobody is
-   * waiting on these bytes either, and nothing sweeps unreferenced blobs. The
+   * waiting on these bytes either, and the sweep takes a week to notice. The
    * alternative — treating a cancel as `no-verdict` — leaves up to 250 MB on
    * the device permanently every time someone changes their mind, and the
    * retry it protects costs a re-read and re-hash measured in tenths of a

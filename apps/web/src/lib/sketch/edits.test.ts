@@ -707,8 +707,7 @@ describe('the pick sequence and plan the rail drives', () => {
       label: 'Offset distance',
       unitKind: 'length',
       initial: 1,
-      message:
-        'Offset: enter the distance. Positive goes to the side you clicked.',
+      message: 'Positive is the side you clicked.',
       offset: { join: 'round', chain: false, side: -1 }
     });
     expect(
@@ -723,7 +722,7 @@ describe('the pick sequence and plan the rail drives', () => {
       label: 'Offset distance',
       unitKind: 'length',
       initial: 1,
-      message: 'Offset: enter the distance. Positive is outward.',
+      message: 'Positive is outward.',
       offset: { join: 'miter', chain: true, side: 1 }
     });
   });

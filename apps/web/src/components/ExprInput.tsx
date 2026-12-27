@@ -9,6 +9,10 @@ import {
   storedLengthText,
   useDisplayUnits
 } from '../lib/displayUnits';
+import {
+  EXPRESSION_FIELD_PROPS,
+  typedExpressionText
+} from '../lib/typedNumber';
 import { useFieldAutoFocus } from './forms/fieldAutoFocus';
 import { useParameterDefinition } from './forms/parameterDefinition';
 import { useDefineParameterPrompt } from './forms/defineParameterPrompt';
@@ -30,8 +34,8 @@ interface ExprInputProps {
   error?: string;
   /**
    * Accessible name when it should say more than the visible label — the
-   * Move card shows "dX" and names the field "Move X in mm", as the gizmo
-   * that creates a Move does.
+   * Move card's Move row shows "X" and names the field "Move X in mm", as
+   * the gizmo that creates a Move does.
    */
   ariaLabel?: string;
   /**
@@ -69,7 +73,9 @@ export function ExprInput({
   // I03: a length field in a document shown in other units shows and takes
   // plain numbers in the display unit. `value` and `onChange` stay in the
   // stored units; what is typed is kept as typed while the field has focus,
-  // so a converted value never rewrites the text under the caret.
+  // so a converted value never rewrites the text under the caret. The same
+  // goes for a decimal comma: `value` gets the point, the field keeps what
+  // was typed until it is left.
   const stored = quantity?.documentUnits;
   const shown = useDisplayUnits(stored ?? 'mm');
   const converting =
@@ -85,10 +91,20 @@ export function ExprInput({
     converting && storedSuffix && label.endsWith(storedSuffix)
       ? label.slice(0, -storedSuffix.length)
       : label;
+  // Drawn in the field's end where the touch layouts have the room and no
+  // desktop habit to say it (compact-shell.css), unless the label has it.
+  const unit =
+    converting || shownLabel.endsWith(')') || !quantity
+      ? undefined
+      : quantity.dimension === 'length'
+        ? stored && displayLengthName(stored)
+        : quantity.dimension === 'angle'
+          ? '°'
+          : undefined;
   const text =
     converting && stored !== undefined
       ? (typed ?? shownLengthText(value, stored, shown))
-      : value;
+      : (typed ?? value);
   const evaluated = previewExpression(value, scope, quantity);
   const preview =
     converting &&
@@ -135,7 +151,12 @@ export function ExprInput({
       id={`${id}-preview`}
       className={`expr-preview ${showError ? 'error' : ''}`}
     >
-      {error ?? preview.text}
+      {error ??
+        (preview.undefinedParameter &&
+        definition?.has(preview.undefinedParameter)
+          ? // In the table, but its own expression gives no value.
+            `${preview.undefinedParameter} has no value yet. Fix it in Parameters.`
+          : preview.text)}
     </small>
   );
 
@@ -149,15 +170,14 @@ export function ExprInput({
           <span className="expr-unit"> ({displayLengthName(shown)})</span>
         )}
       </label>
-      <div className="expr-input-row">
+      <div className="expr-input-row" data-unit={unit}>
         <input
           ref={inputRef}
           id={id}
           className="mono"
           value={text}
           placeholder={placeholder}
-          spellCheck={false}
-          autoComplete="off"
+          {...EXPRESSION_FIELD_PROPS}
           autoFocus={mayAutoFocus}
           // The preview sits under the field, so it was being read as part
           // of the field's name: "Width (X) = 30" one keystroke, "Width (X)
@@ -171,11 +191,13 @@ export function ExprInput({
           onFocus={(event) => event.currentTarget.select()}
           onBlur={() => setTyped(null)}
           onChange={(event) => {
-            const next = event.target.value;
+            const entry = event.target.value;
+            const next = typedExpressionText(entry);
             if (converting && stored !== undefined) {
-              setTyped(next);
+              setTyped(entry);
               onChange(storedLengthText(next, stored, shown));
             } else {
+              setTyped(next === entry ? null : entry);
               onChange(next);
             }
           }}

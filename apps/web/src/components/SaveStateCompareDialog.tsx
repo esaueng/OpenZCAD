@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { GitCompare } from 'lucide-react';
+import { GitCompare, X } from 'lucide-react';
 import {
   UNITS_CONVERT_SYMBOLS,
   type SaveStateDiff,
@@ -131,7 +131,7 @@ export function SaveStateCompareDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="save-compare-dialog"
+        className="save-compare-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="save-compare-dialog-title"
@@ -143,10 +143,20 @@ export function SaveStateCompareDialog({
           }
         }}
       >
-        <h2 id="save-compare-dialog-title">
-          <GitCompare size={16} aria-hidden="true" />
-          Compare “{label}”
-        </h2>
+        <div className="oz-dialog-header">
+          <h2 id="save-compare-dialog-title">
+            <GitCompare size={16} aria-hidden="true" />
+            Compare “{label}”
+          </h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Close"
+            onClick={onClose}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
         <label className="save-compare-against">
           <span>With</span>
           <select
@@ -183,11 +193,6 @@ export function SaveStateCompareDialog({
               </section>
             ))
           )}
-        </div>
-        <div className="save-compare-actions">
-          <button type="button" className="secondary" onClick={onClose}>
-            Close
-          </button>
         </div>
       </div>
     </div>

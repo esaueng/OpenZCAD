@@ -6,7 +6,7 @@ import type {
   FeatureId,
   FeatureNode
 } from '@openzcad/shared';
-import { featureValueSummary } from './featureSummary';
+import { featureRowValue, featureValueSummary } from './featureSummary';
 
 function feature(
   data: Partial<FeatureData> & Pick<FeatureData, 'featureKind'>
@@ -309,7 +309,7 @@ describe('featureValueSummary', () => {
     expect(summary([false])).toBe('R 1 → 2 → 4 → 3 mm · stations 40%, 70%');
     expect(summary([true])).toBe('R 1 → 4 → 2 → 3 mm · stations 30%, 60%');
     // Edges run both ways share no start: the range the stations span.
-    expect(summary([true, false])).toBe('2 edges · R 1–4 mm · 2 stations');
+    expect(summary([true, false])).toBe('R 1–4 mm · 2 stations · 2 edges');
   });
 
   // #2283 re-check: a radius that does not resolve never narrows a range,
@@ -402,18 +402,18 @@ describe('featureValueSummary', () => {
       );
     // Edge 1 ran end 0 → 1, so its unnamed end 1 keeps endRadius.
     expect(corner({ edgeRuns: [true, true] })).toBe(
-      '2 edges · R 0.5–2 mm by corner'
+      'R 0.5–2 mm by corner · 2 edges'
     );
     // Run backwards, the unnamed end is the edge's start: radius.
     expect(corner({ edgeRuns: [true, false] })).toBe(
-      '2 edges · R 0.5–1 mm by corner'
+      'R 0.5–1 mm by corner · 2 edges'
     );
     expect(
       corner({
         edgeRuns: [true, true],
         radiusStations: [{ at: 0.5, radius: 6 }]
       })
-    ).toBe('2 edges · R 0.5–6 mm by corner');
+    ).toBe('R 0.5–6 mm by corner · 2 edges');
   });
 
   it('writes holes, fillets, chamfers and patterns compactly', () => {
@@ -664,7 +664,7 @@ describe('featureValueSummary', () => {
         {},
         'mm'
       )
-    ).toBe('5 edges · R 2 mm');
+    ).toBe('R 2 mm · 5 edges');
     expect(
       featureValueSummary(
         feature({ featureKind: 'fillet', radius: 2, edgeHashes: [9] }),
@@ -678,7 +678,7 @@ describe('featureValueSummary', () => {
         {},
         'mm'
       )
-    ).toBe('2 edges · 1 mm');
+    ).toBe('1 mm · 2 edges');
   });
 
   describe('names a rim stored as arcs as the readout does', () => {
@@ -737,7 +737,7 @@ describe('featureValueSummary', () => {
 
     it('reads four quarter arcs of one rim as a closed edge', () => {
       expect(fillet([0, 1, 2, 3].map((q) => arc(10 + q, q)))).toBe(
-        'closed edge · R 3.8 mm'
+        'R 3.8 mm · closed edge'
       );
       // Chamfers share the naming.
       expect(
@@ -751,7 +751,7 @@ describe('featureValueSummary', () => {
           {},
           'mm'
         )
-      ).toBe('closed edge · 1 mm');
+      ).toBe('1 mm · closed edge');
     });
 
     it('counts two rims as two closed edges', () => {
@@ -759,12 +759,12 @@ describe('featureValueSummary', () => {
         arc(20 + q, q, 0),
         arc(30 + q, q, 28)
       ]);
-      expect(fillet(rims)).toBe('2 closed edges · R 3.8 mm');
+      expect(fillet(rims)).toBe('R 3.8 mm · 2 closed edges');
     });
 
     it('keeps the plain count for an open chain', () => {
       const chain = [0, 1, 2, 3, 4].map((i) => line(40 + i, i, i + 1));
-      expect(fillet(chain)).toBe('5 edges · R 3.8 mm');
+      expect(fillet(chain)).toBe('R 3.8 mm · 5 edges');
     });
 
     it('shows no count for a single edge', () => {
@@ -786,7 +786,7 @@ describe('featureValueSummary', () => {
       const rim = [0, 1, 2, 3].map((q) => arc(10 + q, q));
       // A hash-only pick, or an older document with no references.
       expect(fillet(rim.slice(0, 3), [10, 11, 12, 13])).toBe(
-        '4 edges · R 3.8 mm'
+        'R 3.8 mm · 4 edges'
       );
       expect(
         featureValueSummary(
@@ -798,13 +798,13 @@ describe('featureValueSummary', () => {
           {},
           'mm'
         )
-      ).toBe('4 edges · R 3.8 mm');
+      ).toBe('R 3.8 mm · 4 edges');
       // A malformed witness from untrusted JSON names nothing.
       const broken = {
         ...rim[3]!,
         witness: { curveType: 'CIRCLE', length: 1, closed: false }
       } as unknown as EdgeTopologyReferenceV5;
-      expect(fillet([...rim.slice(0, 3), broken])).toBe('4 edges · R 3.8 mm');
+      expect(fillet([...rim.slice(0, 3), broken])).toBe('R 3.8 mm · 4 edges');
     });
   });
 
@@ -936,5 +936,40 @@ describe('featureValueSummary', () => {
     expect(
       featureValueSummary(feature({ featureKind: 'sketch' }), {}, 'mm')
     ).toBeNull();
+  });
+});
+
+describe('featureRowValue', () => {
+  const names: Record<string, string> = {
+    plate: 'Mounting plate',
+    bore: 'Boss bore Body',
+    hole: 'Mount hole L',
+    pin: 'Pin'
+  };
+  const row = (
+    operation: 'union' | 'subtract' | 'intersect',
+    ...targetBodyIds: string[]
+  ) =>
+    featureRowValue(
+      feature({
+        featureKind: 'boolean',
+        operation,
+        targetBodyIds
+      } as unknown as Partial<FeatureData> & Pick<FeatureData, 'featureKind'>),
+      'the whole sentence',
+      (bodyId) => names[bodyId]
+    );
+
+  it('names only what a boolean added or cut', () => {
+    expect(row('subtract', 'plate', 'bore')).toBe('− Boss bore');
+    expect(row('union', 'plate', 'hole', 'pin')).toBe('+ Mount hole L, Pin');
+    expect(row('subtract', 'plate', 'bore', 'hole', 'pin')).toBe('− 3 bodies');
+  });
+
+  it('keeps the whole value when an operand has no name, or for other kinds', () => {
+    expect(row('subtract', 'plate', 'gone')).toBe('the whole sentence');
+    expect(
+      featureRowValue(feature({ featureKind: 'primitive' }), '40 × 20 × 10 mm')
+    ).toBe('40 × 20 × 10 mm');
   });
 });

@@ -236,9 +236,9 @@ test.describe('section pick on a phone', () => {
 
     // The plate's step is deleted from History's long press, in Build.
     await chooseCompactMode(page, 'Build', { tap: true });
-    await page.getByRole('button', { name: 'More', exact: true }).tap();
-    await sheet(page)
-      .getByRole('button', { name: 'Panels', exact: true })
+    await page
+      .getByRole('group', { name: 'Panels' })
+      .getByRole('button', { name: 'History', exact: true })
       .tap();
     await expect(
       sheet(page).getByRole('tabpanel', { name: 'History' })

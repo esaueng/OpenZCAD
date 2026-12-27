@@ -27,7 +27,7 @@ import {
   featureNeedsRepair,
   type BlockedFailure
 } from '../../lib/featureRepair';
-import { featureValueSummary } from '../../lib/featureSummary';
+import { featureRowValue, featureValueSummary } from '../../lib/featureSummary';
 import {
   featureIcon,
   findRollbackMarkerIndex,
@@ -355,12 +355,20 @@ export function CompactHistoryList({
                       )
                     ? 'failed'
                     : null;
-          const value = featureValueSummary(
+          const bodyName = (bodyId: string) => representations[bodyId]?.name;
+          // As the regular History's row: a Boolean says what it added or
+          // cut, the operand that tells it from the row above, not a whole
+          // sentence a phone cuts off before it.
+          const value = featureRowValue(
             feature,
-            parameterValues,
-            units,
-            (bodyId) => representations[bodyId]?.name,
-            shownUnits
+            featureValueSummary(
+              feature,
+              parameterValues,
+              units,
+              bodyName,
+              shownUnits
+            ),
+            bodyName
           );
           // Only a step still needing repair is blocked, as in the regular
           // History.

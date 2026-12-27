@@ -7,11 +7,9 @@ import {
   Magnet,
   Maximize2,
   Orbit,
-  Redo2,
   Ruler,
   Scan,
-  SquareSplitVertical,
-  Undo2
+  SquareSplitVertical
 } from 'lucide-react';
 import {
   SavedViewsSection,
@@ -26,6 +24,7 @@ import type {
   ViewerSettings
 } from '@openzcad/viewport';
 import { AxisTriadIcon } from './ViewerRailIcons';
+import { HistoryStepButtons } from './HistoryStepButtons';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
 import type { SectionOutlineState } from '../lib/sectionOutline';
 import {
@@ -619,54 +618,18 @@ export function ViewerToolbar({
           elsewhere the wrappers are `display: contents` and the hairline
           between them is all that shows. */}
       <div className="rail-group" role="group" aria-label="Edit">
-        {/* Greyed by aria, not `disabled`: a disabled button cannot take
-            the keyboard, so the arrow keys skipped it and its reason was
-            never read out, and Undo dropped the focus the moment the last
-            step was undone under it. The press is refused here instead. */}
-        <Tooltip
-          label="Undo"
-          shortcut={keymap.label('edit-undo')}
-          {...(!canUndo
-            ? {
-                description:
-                  undoElsewhere ??
-                  (undoFloorTrimmed
-                    ? UNDO_FLOOR_TRIMMED_REASON
-                    : 'Nothing to undo')
-              }
-            : {})}
-        >
-          <button
-            type="button"
-            className="rail-button"
-            onClick={() => {
-              if (canUndo) onUndo();
-            }}
-            aria-label="Undo"
-            aria-disabled={!canUndo}
-          >
-            <Undo2 size={16} aria-hidden="true" />
-          </button>
-        </Tooltip>
-        <Tooltip
-          label="Redo"
-          shortcut={keymap.label('edit-redo')}
-          {...(!canRedo
-            ? { description: redoElsewhere ?? 'Nothing to redo' }
-            : {})}
-        >
-          <button
-            type="button"
-            className="rail-button"
-            onClick={() => {
-              if (canRedo) onRedo();
-            }}
-            aria-label="Redo"
-            aria-disabled={!canRedo}
-          >
-            <Redo2 size={16} aria-hidden="true" />
-          </button>
-        </Tooltip>
+        <HistoryStepButtons
+          className="rail-button"
+          canUndo={canUndo}
+          canRedo={canRedo}
+          undoNote={
+            undoElsewhere ??
+            (undoFloorTrimmed ? UNDO_FLOOR_TRIMMED_REASON : null)
+          }
+          redoNote={redoElsewhere}
+          onUndo={onUndo}
+          onRedo={onRedo}
+        />
         {coarsePointer && touchModifiers && onTouchModifiersChange && (
           <>
             <span className="rail-divider" aria-hidden="true" />
@@ -906,7 +869,7 @@ export function ViewerToolbar({
           </Tooltip>
           {viewsOpen && (
             <div
-              className="rail-views-panel"
+              className="rail-views-panel oz-popover oz-menu"
               data-rail-flyout=""
               id={panelId}
               role="group"

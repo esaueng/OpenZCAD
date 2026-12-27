@@ -874,9 +874,7 @@ describe('ModelPanel', () => {
       screen.getByRole('searchbox', { name: 'Find an object by name' }),
       'plate'
     );
-    fireEvent.change(screen.getByLabelText('New parameter type'), {
-      target: { value: 'toggle' }
-    });
+    fireEvent.click(screen.getByRole('radio', { name: 'On/off' }));
     const editor = within(
       screen.getByRole('group', { name: 'Show these bodies when on' })
     );

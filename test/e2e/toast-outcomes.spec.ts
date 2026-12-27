@@ -23,11 +23,6 @@ test(
     const footer = page.getByRole('contentinfo');
     const status = page.locator('.workspace-toast-body');
     await expect(status).toContainText('Added box.');
-    // I9: named without a trailing period, the status after it.
-    await expect(status).toHaveAttribute(
-      'aria-label',
-      'Open activity log — current status: Added box.'
-    );
     const undo = footer.getByRole('button', { name: 'Undo: Added box.' });
     await expect(undo).toBeVisible();
     await undo.click();
@@ -39,6 +34,15 @@ test(
 
     await page.keyboard.press('Control+s');
     await expect(status).toContainText(/^Made a save point/);
+
+    // I22: the message is text. A press puts a success away; it no longer
+    // takes the workspace to Settings › Activity log.
+    await expect(
+      footer.getByRole('button', { name: /Open activity log/ })
+    ).toHaveCount(0);
+    await status.click();
+    await expect(page.locator('.workspace-toast')).toHaveClass(/hidden/);
+    await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveCount(0);
   }
 );
 

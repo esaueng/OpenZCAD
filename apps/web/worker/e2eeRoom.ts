@@ -33,14 +33,16 @@ import { RouteError, requireEncryptedProjectAccess } from './e2eeProjects';
 import { roomVersionStore } from './e2eeProjectDocuments';
 import {
   credentialIsLive,
+  liveCredentialSql,
   sessionHashWriteAuthorization
 } from './e2eeWriteAuthorization';
 import { assertPlaintextRoomAccess } from './projectFormatGate';
 import {
   iosAppAttestPolicy,
+  roomCredentialHeader,
   sessionWriteCredential
 } from './sessionCredentials';
-import type { ProjectAccess } from '@openzcad/persistence';
+import type { ProjectAccess, WriteSessionGuard } from '@openzcad/persistence';
 
 /** The Durable Object class the Worker exports (`PROJECT_ROOM`). */
 export class ProjectCollaborationRoom extends AdapterProjectCollaborationRoom {
@@ -63,6 +65,16 @@ export class ProjectCollaborationRoom extends AdapterProjectCollaborationRoom {
     return env.DB
       ? credentialIsLive(env.DB, credential, userId, iosAppAttestPolicy(env))
       : Promise.resolve(false);
+  }
+
+  /** {@link sessionLive}'s own predicate, for a statement to carry. */
+  protected override sessionWriteGuard(
+    env: CloudflareEnv,
+    credential: E2eeRoomCredential,
+    userId: string
+  ): WriteSessionGuard {
+    const live = liveCredentialSql(credential, userId, iosAppAttestPolicy(env));
+    return { sql: live.sql, bindings: live.binds };
   }
 }
 
@@ -367,7 +379,7 @@ export async function collaborationRoomHeaders(
     ...(encrypted ? { 'x-openzcad-project-format': '2' } : {}),
     ...(credential
       ? {
-          'x-openzcad-write-credential': `${credential.table}:${credential.tokenHash}`
+          'x-openzcad-write-credential': roomCredentialHeader(credential)
         }
       : {})
   };

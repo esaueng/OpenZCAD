@@ -3403,8 +3403,8 @@ describe('importing the same file twice at once', () => {
   it('writes no source bytes for an import the commit lock turns away', async () => {
     // The File menu stays enabled while an exact operation runs, so this is
     // reachable by ordinary clicking. Writing up to 250 MB and only then asking
-    // left those bytes on the device forever — nothing sweeps unreferenced
-    // blobs — and their presence disarmed the cleanup of the retry, which found
+    // left those bytes on the device — the orphan sweep takes a week to notice
+    // them — and their presence disarmed the cleanup of the retry, which found
     // a key it had not created.
     const manager = new CommandManager(
       createProjectDocument('Busy import', toUserId('user_busy_import'))

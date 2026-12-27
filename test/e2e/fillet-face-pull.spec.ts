@@ -130,7 +130,7 @@ async function filletedBox(page: Page) {
     )
     .toBe(true);
   const chip = page.getByTestId('direct-manipulation-value');
-  await expect(chip).toHaveText('R 0 mm');
+  await expect(chip).toHaveText('Radius 0 mm');
   if (SHOTS) {
     await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
     await capture(page, canvas, `edge-${page.viewportSize()!.width}`);
@@ -159,7 +159,7 @@ test('a picked fillet grows as its arrow is pulled away from the part', async ({
   await expect(
     page.getByRole('region', { name: 'Edit Fillet operation' })
   ).toBeVisible();
-  await expect(chip).toHaveText('R 3 mm');
+  await expect(chip).toHaveText('Radius 3 mm');
   await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
   const handle = await canvas.evaluate((element) => ({
     x: Number(element.dataset.e2eHandleX),
@@ -188,7 +188,7 @@ test('a picked fillet grows as its arrow is pulled away from the part', async ({
       { steps: 4 }
     );
   const chipRadius = async () =>
-    Number(/R ([\d.]+) mm/.exec((await chip.textContent()) ?? '')?.[1]);
+    Number(/Radius ([\d.]+) mm/.exec((await chip.textContent()) ?? '')?.[1]);
 
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
@@ -228,7 +228,7 @@ test('the phone layout pulls a picked fillet the same way', async ({
   await expect
     .poll(() => readBlendRadius(canvas, true), { timeout: 30_000 })
     .toBeCloseTo(3, 6);
-  await expect(chip).toHaveText('R 3 mm');
+  await expect(chip).toHaveText('Radius 3 mm');
   await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
   const handle = await canvas.evaluate((element) => ({
     x: Number(element.dataset.e2eHandleX),

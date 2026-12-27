@@ -164,12 +164,12 @@ for (const [copyStatus, sourceResult] of [
         })
       ).toBeVisible();
     } else {
-      await expect(
-        page.getByText(
-          'Import source for "remote.stl" is not in local storage and could not be fetched.',
-          { exact: true }
-        )
-      ).toBeVisible();
+      // Shown; the live region beside it reads the same words out.
+      const notice = page.locator('.toast-message');
+      await expect(notice).toBeVisible();
+      await expect(notice).toHaveText(
+        'Import source for "remote.stl" is not in local storage and could not be fetched.'
+      );
       await expect(
         page.locator('.start-tile-open', {
           hasText: 'Uncached cloud mesh (copy)'

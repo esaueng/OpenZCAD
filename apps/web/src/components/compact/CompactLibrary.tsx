@@ -1,5 +1,6 @@
 import {
   Check,
+  FolderPlus,
   LayoutGrid,
   List,
   MoreHorizontal,
@@ -22,7 +23,9 @@ import { createPortal } from 'react-dom';
 import { TOUCH_HOLD_MS } from '../../hooks/useTileReorder';
 import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import { BrandMark } from '../BrandMark';
+import type { LibraryMenuItem } from '../LibraryTileMenu';
 import { ProjectImportInput } from '../ProjectImportButton';
+import CompactActionSheet from './CompactActionSheet';
 import { SwipeActionTaps } from './swipeActionTap';
 
 /** The compact library's shelves: the three stores, and Shared beside them. */
@@ -38,6 +41,20 @@ export interface CompactSwipeAction {
   tone?: 'danger';
   disabled?: boolean;
   run(): void;
+}
+
+/** A tile's actions, or the folders to move to, as an action sheet. */
+export interface LibraryActionSheet {
+  /** A new key is a new sheet (a tile's actions turning to its folders). */
+  key: string;
+  /** The menu's accessible name. */
+  label: string;
+  heading: string;
+  detail?: string;
+  media?: ReactNode;
+  /** Each closes the sheet itself, or turns it to another. */
+  items: readonly LibraryMenuItem[];
+  onClose(): void;
 }
 
 /** The library's orders, as the regular toolbar's select offers them. */
@@ -74,11 +91,16 @@ export interface CompactLibraryProps {
   onShelf(shelf: CompactShelf): void;
   query: string;
   onQuery(query: string): void;
+  /** "2 of 7", at the end of the field while something is searched for. */
+  searchCount?: ReactNode;
+  /** New folder in the ⋯ sheet; absent where a folder cannot be made. */
+  onNewFolder?(): void;
   layout: 'grid' | 'list';
   onLayout(layout: 'grid' | 'list'): void;
   onOpenSettings(): void;
   /** What a project's row offers when swiped; empty offers nothing. */
   swipeActions(projectId: string): readonly CompactSwipeAction[];
+  actionSheet?: LibraryActionSheet | null;
   /** A press held on a row: picks it, as the hover checkbox does. */
   onHold(projectId: string): void;
   /**
@@ -108,8 +130,24 @@ const SLOP_PX = 10;
  * hold lifts the card to drag (useTileReorder), so the two come together.
  */
 const HOLD_MS = TOUCH_HOLD_MS;
-/** Each revealed action's width. */
+/** Each revealed action's width, where the card has the room. */
 const ACTION_PX = 84;
+/** The narrowest an action gets: a finger's target. */
+const ACTION_MIN_PX = 44;
+/**
+ * How much of a slid card stays in view beside its actions, inside its
+ * border: what two full ones leave of a grid card on a 390px phone.
+ */
+const CARD_PEEK_PX = 9;
+
+/**
+ * Each action's width on a card this wide. Two full ones are wider than a
+ * grid card on a 360px phone, and covered all of it.
+ */
+function actionWidth(cardPx: number, actions: number): number {
+  const fit = Math.floor((cardPx - CARD_PEEK_PX) / actions);
+  return Math.max(ACTION_MIN_PX, Math.min(ACTION_PX, fit));
+}
 
 /** What a row's own controls keep for themselves. */
 const NOT_A_SWIPE =
@@ -143,6 +181,7 @@ function SwipeLayer({
   const [open, setOpen] = useState<{
     tile: HTMLElement;
     projectId: string;
+    actionPx: number;
   } | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -160,6 +199,13 @@ function SwipeLayer({
     tile.style.setProperty('--swipe-x', `${Math.round(px)}px`);
   }, []);
 
+  /** The row's actions on its card as wide as it is now. */
+  const measure = useCallback((tile: HTMLElement, projectId: string) => {
+    const count = actionsRef.current(projectId).length;
+    const actionPx = actionWidth(tile.clientWidth, count);
+    return { actionPx, room: count * actionPx };
+  }, []);
+
   const close = useCallback(() => {
     const current = openRef.current;
     if (current) setOffset(current.tile, null);
@@ -173,9 +219,6 @@ function SwipeLayer({
     // A revealed action runs on its finger's lift, and the clicks a swipe,
     // a hold or such a run end with are not taps (see swipeActionTap).
     const taps = new SwipeActionTaps<{ projectId: string; key: string }>();
-
-    const width = (projectId: string) =>
-      actionsRef.current(projectId).length * ACTION_PX;
 
     const end = () => {
       if (press?.hold) window.clearTimeout(press.hold);
@@ -246,7 +289,7 @@ function SwipeLayer({
           window.clearTimeout(press.hold);
           press.hold = null;
         }
-        const room = width(press.projectId);
+        const { room } = measure(press.tile, press.projectId);
         if (Math.abs(dx) > Math.abs(dy) && dx < 0 && room > 0) {
           press.mode = 'swipe';
           press.tile.classList.add('is-swiping');
@@ -256,7 +299,7 @@ function SwipeLayer({
         }
       }
       if (press.mode !== 'swipe') return;
-      const room = width(press.projectId);
+      const { room } = measure(press.tile, press.projectId);
       setOffset(
         press.tile,
         Math.max(-room * 1.15, Math.min(0, press.base + dx))
@@ -283,10 +326,10 @@ function SwipeLayer({
       if (mode !== 'swipe') return;
       taps.swallowRowClick();
       tile.classList.remove('is-swiping');
-      const room = width(projectId);
+      const { actionPx, room } = measure(tile, projectId);
       if (event.clientX - startX < -room / 2) {
         setOffset(tile, -room);
-        setOpen({ tile, projectId });
+        setOpen({ tile, projectId, actionPx });
       } else {
         setOffset(tile, null);
       }
@@ -333,7 +376,22 @@ function SwipeLayer({
       root.removeEventListener('click', onClick, true);
       root.removeEventListener('contextmenu', onContextMenu);
     };
-  }, [close, rootRef, setOffset]);
+  }, [close, measure, rootRef, setOffset]);
+
+  // An open row whose card changes width (the phone turned on its side and
+  // back) fits its actions to it again, and slides as far as they now reach.
+  useEffect(() => {
+    if (!open || typeof ResizeObserver === 'undefined') return;
+    const { tile, projectId } = open;
+    const observer = new ResizeObserver(() => {
+      const { actionPx, room } = measure(tile, projectId);
+      if (actionPx === open.actionPx) return;
+      setOffset(tile, -room);
+      setOpen({ tile, projectId, actionPx });
+    });
+    observer.observe(tile);
+    return () => observer.disconnect();
+  }, [measure, open, setOffset]);
 
   // A row that left (archived, moved, filtered away) leaves nothing open;
   // the next press clears what is held.
@@ -354,6 +412,7 @@ function SwipeLayer({
           }`}
           aria-label={action.label}
           data-action={action.key}
+          style={{ width: open.actionPx }}
           disabled={action.disabled}
           // A mouse or the keyboard; a finger's lift has already run it.
           onClick={() => {
@@ -381,6 +440,7 @@ function LibraryOptionsSheet({
   sort,
   sortable,
   onSort,
+  onNewFolder,
   showImport,
   canImport,
   onImport,
@@ -391,6 +451,7 @@ function LibraryOptionsSheet({
   sort: CompactLibrarySort;
   sortable: boolean;
   onSort(sort: CompactLibrarySort): void;
+  onNewFolder?(): void;
   showImport: boolean;
   canImport: boolean;
   onImport(): void;
@@ -510,11 +571,31 @@ function LibraryOptionsSheet({
               )}
             </div>
           ) : null}
-          {showImport ? (
+          {onNewFolder ? (
             <button
               type="button"
               role="menuitem"
               className="compact-action-sheet-item is-section"
+              onClick={() => {
+                // Closed first: the new folder's name field takes the focus
+                // the sheet hands back.
+                onClose();
+                onNewFolder();
+              }}
+            >
+              <span className="compact-action-sheet-icon" aria-hidden="true">
+                <FolderPlus />
+              </span>
+              <span className="compact-action-sheet-label">
+                <span>New folder</span>
+              </span>
+            </button>
+          ) : null}
+          {showImport ? (
+            <button
+              type="button"
+              role="menuitem"
+              className={`compact-action-sheet-item${onNewFolder ? '' : ' is-section'}`}
               disabled={!canImport}
               onClick={() => {
                 onImport();
@@ -571,10 +652,13 @@ export default function CompactLibrary({
   onShelf,
   query,
   onQuery,
+  searchCount = null,
+  onNewFolder,
   layout,
   onLayout,
   onOpenSettings,
   swipeActions,
+  actionSheet = null,
   onHold,
   dropShelves = false,
   dropTarget = null
@@ -646,6 +730,11 @@ export default function CompactLibrary({
               }
             }}
           />
+          {searchCount ? (
+            <span className="compact-library-search-count" role="status">
+              {searchCount}
+            </span>
+          ) : null}
           {query ? (
             <button
               type="button"
@@ -671,12 +760,33 @@ export default function CompactLibrary({
             sort={sort}
             sortable={sortable}
             onSort={onSort}
+            {...(onNewFolder && { onNewFolder })}
             canImport={Boolean(onImport) && !importDisabled}
             showImport={Boolean(onImport)}
             // Opened in the row's own click, so the picker counts as the
             // user's gesture (WebKit drops a picker opened later).
             onImport={() => importInput.current?.click()}
             onClose={() => setOptionsOpen(false)}
+          />
+        ) : null}
+        {actionSheet ? (
+          <CompactActionSheet
+            key={actionSheet.key}
+            menu={{
+              x: 0,
+              y: 0,
+              heading: actionSheet.heading,
+              items: actionSheet.items.map(({ run: _run, ...item }) => item)
+            }}
+            label={actionSheet.label}
+            {...(actionSheet.detail && { detail: actionSheet.detail })}
+            media={actionSheet.media}
+            dismissOnClick
+            onSelect={(id) => {
+              actionSheet.items.find((item) => item.id === id)?.run();
+              return false;
+            }}
+            onClose={actionSheet.onClose}
           />
         ) : null}
         <SwipeLayer

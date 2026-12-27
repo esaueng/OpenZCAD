@@ -55,6 +55,11 @@ describe('the stage’s foot claim', () => {
     expect(block).toMatch(
       /\.viewer-area:has\(\.workspace-toast:is\(\.is-refusal, :not\(\.hidden\)\)\)\s+\.stage-right:has\(> \.panel-lane-float\) \{\s*--panel-lane-status:\s*max\(\s*40px,\s*calc\(var\(--workspace-status-live-h, 28px\) \+ 12px\)\s*\);\s*\}/
     );
+    // The import and export card is taller than a status; the lane stands
+    // over its published height, by a rule that comes after the status's.
+    expect(block).toMatch(
+      /--workspace-status-live-h, 28px\) \+ 12px\)\s*\);\s*\}[^}]*\.viewer-area:has\(\.activity-lane > \.activity-pill\)\s+\.stage-right:has\(> \.panel-lane-float\) \{\s*--panel-lane-status:\s*calc\(var\(--activity-pill-live-h, 58px\) \+ 12px\);\s*\}/
+    );
     expect(lane).toMatch(
       /max-height:\s*min\(\s*40dvh,\s*calc\(100% - var\(--stage-top\) - var\(--panel-lane-bottom\)\)\s*\)/
     );

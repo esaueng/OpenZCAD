@@ -167,7 +167,9 @@ test('Move: the edit card uses the gizmo card labels and closes after Apply', as
   await expect(gizmo).toBeVisible();
   await expect(row(page, /^Move/)).toHaveCount(0);
   await openMoveOptions(gizmo);
-  await expect(gizmo.getByText('dX', { exact: true })).toBeVisible();
+  await expect(
+    gizmo.getByRole('group', { name: 'Translation' }).getByText('X')
+  ).toBeVisible();
   await gizmo.getByLabel('Move X in mm').fill('10');
   await gizmo.getByRole('button', { name: 'Done' }).click();
   await expect(row(page, /^Move/)).toBeVisible();
@@ -176,12 +178,13 @@ test('Move: the edit card uses the gizmo card labels and closes after Apply', as
   const inspector = inspectorOf(page);
   // The same names the create card gave the same fields.
   for (const axis of ['X', 'Y', 'Z']) {
-    await expect(
-      inspector.getByText(`d${axis}`, { exact: true })
-    ).toBeVisible();
-    await expect(
-      inspector.getByText(`r${axis}`, { exact: true })
-    ).toBeVisible();
+    for (const row of ['Move', 'Rotate'] as const) {
+      await expect(
+        inspector
+          .getByRole('group', { name: row, exact: true })
+          .getByText(axis, { exact: true })
+      ).toBeVisible();
+    }
     await expect(
       inspector.getByRole('textbox', { name: `Rotate ${axis} in degrees` })
     ).toBeVisible();
@@ -214,7 +217,7 @@ test('Fillet: Done closes the edit, a refused size keeps it armed with the reaso
   const edit = page.getByRole('group', { name: 'Edit Fillet command' });
   const chip = page.getByTestId('command-handle-radius');
   await row(page, /^Fillet/).click();
-  await expect(chip).toHaveText('R 1 mm');
+  await expect(chip).toHaveText('Radius 1 mm');
   await enterCommandValue(page, 'radius', '2');
   await finishInPlaceCommand(page, 'Edit Fillet');
   await expect(page.getByRole('contentinfo')).toContainText('Edited Fillet', {
@@ -225,7 +228,7 @@ test('Fillet: Done closes the edit, a refused size keeps it armed with the reaso
   // A radius the cylinder cannot take is refused: the edit stays armed with
   // the reason, Done waits, and nothing is added to history.
   await row(page, /^Fillet/).click();
-  await expect(chip).toHaveText('R 2 mm');
+  await expect(chip).toHaveText('Radius 2 mm');
   await enterCommandValue(page, 'radius', '1000');
   await expect(page.locator('.in-place-command.refused')).toBeVisible({
     timeout: 30_000
@@ -234,7 +237,7 @@ test('Fillet: Done closes the edit, a refused size keeps it armed with the reaso
   await page.keyboard.press('Escape');
   await expect(edit).toHaveCount(0);
   await row(page, /^Fillet/).click();
-  await expect(chip).toHaveText('R 2 mm');
+  await expect(chip).toHaveText('Radius 2 mm');
   await revealModelPanel(page, 'History');
   await expect(page.locator('.feature-row')).toHaveCount(2);
 });
@@ -258,6 +261,6 @@ test('Fillet: a radius typed while the edges settle is the one created', async (
 
   await row(page, /^Fillet/).click();
   await expect(page.getByTestId('command-handle-radius')).toHaveText(
-    'R 1.5 mm'
+    'Radius 1.5 mm'
   );
 });

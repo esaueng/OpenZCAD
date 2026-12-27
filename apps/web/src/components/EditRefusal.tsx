@@ -29,7 +29,7 @@ export interface EditRefusalProps {
   /**
    * How the refusal's stored-unit sizes are shown: the document (stored and
    * display units), which writes them in the display unit, or a bare unit
-   * name ("mm"). The "Try …" size is kept apart from the refused one.
+   * name ("mm"). The "Use …" size is kept apart from the refused one.
    */
   unitLabel: RefusalSizeUnit;
   /** Puts a size the adapter proved buildable, in stored units, into the value. */
@@ -54,7 +54,8 @@ export interface EditRefusalProps {
  * A refused edit, on the control that made it.
  *
  * One line says what happened (the status in words, a short headline, and
- * that the solid is unchanged) with the remedies that are proved: a size the
+ * that the solid is unchanged, or which size the preview left on the stage
+ * is) with the remedies that are proved: a size the
  * adapter built, the last value that built. "Why?" opens the cause in place
  * with the rest of the ways out. Only the line is a live region, so opening
  * and closing the explanation announces nothing but itself.
@@ -77,7 +78,6 @@ export function EditRefusal({
   const error = operation.error;
   const ownLineId = useId();
   const cardId = useId();
-  const headingId = useId();
   const detailId = useId();
   const whyRef = useRef<HTMLButtonElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -168,14 +168,14 @@ export function EditRefusal({
     trySize === undefined
       ? ''
       : typeof unitLabel === 'string'
-        ? `Try ${formatNumber(trySize)} ${unitLabel}`.trim()
-        : `Try ${refusalSizeText(String(trySize), unitLabel, advice ? adviceSizes(advice) : [])}`;
+        ? `Use ${formatNumber(trySize)} ${unitLabel}`.trim()
+        : `Use ${refusalSizeText(String(trySize), unitLabel, advice ? adviceSizes(advice) : [])}`;
   return (
     <div
       ref={rootRef}
       className={`edit-refusal is-${variant}${open ? ' is-open' : ''}`}
       data-status={summary.status}
-      // Enter on Why?, Keep or Try is that button's. The workspace's key
+      // Enter on Why? or Use is that button's. The workspace's key
       // handler read it as the pick's value entry and cancelled the press:
       // in the compact sheet, Enter on Why? opened the keypad instead.
       {...{ [OWN_ENTER_ATTRIBUTE]: '' }}
@@ -193,18 +193,22 @@ export function EditRefusal({
           <StatusIcon size={13} aria-hidden="true" />
           <strong>{REFUSAL_STATUS_LABELS[summary.status]}</strong>
           <span
-            className={compact ? 'visually-hidden' : 'edit-refusal-headline'}
+            className="edit-refusal-headline"
+            // The guidance row clips a long one; the whole is its tooltip.
+            title={compact ? summary.headline : undefined}
           >
             {summary.headline}
           </span>
           {!compact && (
-            <span className="edit-refusal-unchanged">Solid unchanged</span>
+            <span className="edit-refusal-unchanged">
+              {operation.shownSizeLabel ?? 'Solid unchanged'}
+            </span>
           )}
         </span>
         {!compact && trySize !== undefined && (
           <button
             type="button"
-            className="edit-refusal-action is-primary"
+            className="edit-refusal-action"
             onClick={() => onTrySize!(trySize)}
           >
             {tryLabel}
@@ -237,16 +241,24 @@ export function EditRefusal({
           Why?
         </button>
       </div>
+      {/* The row keeps its one line: what the stage shows goes under it. */}
+      {compact && operation.shownSizeLabel && (
+        <p className="edit-refusal-shown" aria-live="polite">
+          {operation.shownSizeLabel}
+        </p>
+      )}
       {open && (
         <div
           ref={cardRef}
           id={cardId}
           className="edit-refusal-card"
           role="group"
-          aria-labelledby={headingId}
+          // The line it opens from says the headline; said again here it was
+          // the same sentence twice, one over the other.
+          aria-label={summary.headline}
         >
           <div className="edit-refusal-card-head">
-            <strong id={headingId}>{summary.headline}</strong>
+            <p>{cause}</p>
             <button
               type="button"
               className="edit-refusal-close"
@@ -259,8 +271,9 @@ export function EditRefusal({
               <X size={13} aria-hidden="true" />
             </button>
           </div>
-          <p>{cause}</p>
-          <p className="edit-refusal-unchanged">The solid is unchanged.</p>
+          {compact && (
+            <p className="edit-refusal-unchanged">The solid is unchanged.</p>
+          )}
           <div className="edit-refusal-card-actions">
             {compact && trySize !== undefined && (
               <button

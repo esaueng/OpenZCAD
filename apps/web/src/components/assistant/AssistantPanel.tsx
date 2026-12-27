@@ -100,7 +100,10 @@ import {
   type AssistantPromptFilesDetail,
   type AssistantPromptKeyDetail
 } from '../../lib/assistant/promptKeys';
-import { unconfiguredAssistantMessage } from '../../lib/assistant/unconfigured';
+import {
+  ASSISTANT_NOT_ON_SERVER,
+  unconfiguredAssistantMessage
+} from '../../lib/assistant/unconfigured';
 import {
   failureParts,
   isPreflightFailure,
@@ -203,12 +206,22 @@ export interface AssistantActivity {
   latest?: AssistantLatest | null;
 }
 
+const ASSISTANT_SIGN_IN_REQUIRED = 'Sign in to use the assistant.';
+
 interface AssistantPanelProps {
   document: ProjectDocument;
   /** Server-confirmed settings, refreshed after account saves and credential changes. */
   effectiveAssistant?: AssistantStatus;
   /** Decides what an unconfigured assistant tells the user to do about it. */
   signedIn?: boolean;
+  /** False where the server has said it has no sign-in (`signInOffered`). */
+  signInOffered?: boolean;
+  /**
+   * Opens the account's sign-in, for a device where nobody is signed in and
+   * the server answers only accounts. Null or absent where signing in would
+   * not help: a session is there, or the server did not answer about one.
+   */
+  onSignIn?: (() => void) | null;
   selection: CadSelectionContext;
   /**
    * D06 slice E: the Draw sheet the user is on, read when a request is sent;
@@ -452,6 +465,18 @@ function Turn({
   );
 }
 
+/** The opener last picked, and the model and selection it was offered for. */
+interface ChosenSuggestion extends AssistantSuggestion {
+  projectId: string;
+  version: number;
+  selectionKey: string;
+}
+
+const RECIPE_REFUSED =
+  'This verified recipe did not pass exact geometry preflight.';
+const LOST_RECIPE_NOTICE =
+  'That verified recipe no longer fits the model or selection. Nothing was sent. Pick a recipe again, or reword it to ask the AI.';
+
 /**
  * The assistant as a stream standing on the prompt line.
  *
@@ -470,6 +495,8 @@ export function AssistantPanel({
   document: sourceDoc,
   effectiveAssistant,
   signedIn = false,
+  signInOffered = true,
+  onSignIn = null,
   selection,
   drawingDigest,
   onApply,
@@ -509,9 +536,8 @@ export function AssistantPanel({
     assistantReducer,
     EMPTY_CONVERSATION
   );
-  const [chosenSuggestionId, setChosenSuggestionId] = useState<string | null>(
-    null
-  );
+  const [chosenSuggestion, setChosenSuggestion] =
+    useState<ChosenSuggestion | null>(null);
   const [pending, setPending] = useState<AssistantAttachmentPreview[]>([]);
   // Attachments arrive from async conversions that can overlap — a paste while
   // a dropped PDF is still rasterizing. The ref is what those readers count
@@ -635,6 +661,17 @@ export function AssistantPanel({
     Boolean(disabledReason) ||
     optInRequired ||
     (status ? !status.configured : statusError !== null);
+  // The Worker turns a signed-out status check away, which is not the
+  // network failing: say what gets an answer, and offer it. Where the server
+  // has no sign-in nothing does, so it says that instead.
+  const unanswered =
+    !disabledReason &&
+    !optInRequired &&
+    (status ? !status.configured : statusError !== null);
+  const signInRequired = unanswered && signInOffered && onSignIn !== null;
+  const notOnServer = unanswered && !signInOffered && !signedIn;
+  /** Only the openers that need no model are offered then; none is dead. */
+  const recipesOnly = signInRequired || notOnServer;
   // Worded at render: signing in changes what the user can do about it.
   const statusNotice = disabledReason
     ? disabledReason
@@ -642,13 +679,18 @@ export function AssistantPanel({
       ? optIn?.loading
         ? ASSISTANT_OPT_IN_CHECKING
         : ASSISTANT_OPT_IN_PENDING
-      : status && !status.configured
-        ? unconfiguredAssistantMessage({
-            provider: status.provider,
-            signedIn,
-            dev: import.meta.env.DEV
-          })
-        : statusError;
+      : signInRequired
+        ? ASSISTANT_SIGN_IN_REQUIRED
+        : status && !status.configured
+          ? unconfiguredAssistantMessage({
+              provider: status.provider,
+              signedIn,
+              signInOffered,
+              dev: import.meta.env.DEV
+            })
+          : notOnServer
+            ? ASSISTANT_NOT_ON_SERVER
+            : statusError;
   const entries = conversation.entries;
   const autoParameterizeProposal =
     autoParameterizeResult?.document === doc &&
@@ -718,12 +760,39 @@ export function AssistantPanel({
       const matching = requestSuggestions.filter(
         (suggestion) => suggestion.proposal && suggestion.label === text
       );
-      return (
-        matching.find((suggestion) => suggestion.id === chosenSuggestionId) ??
-        (matching.length === 1 ? matching[0] : undefined)
-      );
+      const offered =
+        matching.find((suggestion) => suggestion.id === chosenSuggestion?.id) ??
+        (matching.length === 1 ? matching[0] : undefined);
+      if (offered) return offered;
+      // Offers come and go while the app re-measures a part it has already
+      // measured. The recipe picked for this very model and selection still
+      // holds then, and its exact preflight still decides.
+      return chosenSuggestion?.proposal &&
+        chosenSuggestion.label === text &&
+        chosenSuggestion.projectId === doc.projectId &&
+        chosenSuggestion.version === doc.version &&
+        chosenSuggestion.selectionKey === JSON.stringify(selection)
+        ? chosenSuggestion
+        : undefined;
     },
-    [requestSuggestions, chosenSuggestionId]
+    [
+      requestSuggestions,
+      chosenSuggestion,
+      doc.projectId,
+      doc.version,
+      selection
+    ]
+  );
+  /**
+   * `text` is a verified recipe the user picked that no longer fits. It was
+   * offered as the app's own work, so it is never sent to the AI instead.
+   */
+  const isLostRecipe = useCallback(
+    (text: string) =>
+      Boolean(chosenSuggestion?.proposal) &&
+      chosenSuggestion?.label === text &&
+      !findDirectSuggestion(text),
+    [chosenSuggestion, findDirectSuggestion]
   );
   /** The last thing the user asked, which is what "try again" repeats. */
   const lastAsk = useMemo(() => {
@@ -1109,8 +1178,15 @@ export function AssistantPanel({
       text: string,
       attachments: AssistantAttachmentPreview[],
       answers?: ReturnType<typeof collectedAnswers>,
-      answeredEntryId?: string
+      answeredEntryId?: string,
+      askedAsRecipe = false
     ) => {
+      const recipe =
+        attachments.length === 0 &&
+        !answers &&
+        (askedAsRecipe ||
+          findDirectSuggestion(text) !== undefined ||
+          isLostRecipe(text));
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -1134,7 +1210,8 @@ export function AssistantPanel({
         at: Date.now(),
         attachments,
         ...(answers ? { answers } : {}),
-        ...(answeredEntryId ? { answeredEntryId } : {})
+        ...(answeredEntryId ? { answeredEntryId } : {}),
+        ...(recipe ? { recipe } : {})
       });
       setAnnouncement('The assistant is thinking.');
 
@@ -1165,7 +1242,7 @@ export function AssistantPanel({
           const preview = await onPreview(proposal);
           if (!preview.ok) {
             throw new Error(
-              `This verified recipe did not pass exact geometry preflight. Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
+              `${RECIPE_REFUSED} Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
             );
           }
           const entryId = nextEntryId('reply');
@@ -1183,6 +1260,7 @@ export function AssistantPanel({
           setAnnouncement('Proposal ready to review.');
           return;
         }
+        if (recipe) throw new Error(LOST_RECIPE_NOTICE);
         // An encrypted project sends only with this account's verified
         // consent for it (ADR-024 Phase 6); a plaintext one has no gate.
         const consented = await ensureConsent(controller.signal);
@@ -1333,6 +1411,7 @@ export function AssistantPanel({
       selection,
       drawingDigest,
       findDirectSuggestion,
+      isLostRecipe,
       ensureConsent,
       effectiveAssistant,
       refreshCredits,
@@ -1350,6 +1429,11 @@ export function AssistantPanel({
     handledRequestId.current = request.id;
     const text = request.text.trim();
     if (!text) {
+      return;
+    }
+    if (!thinking && pendingRef.current.length === 0 && isLostRecipe(text)) {
+      onDraft?.(text);
+      setNotice(LOST_RECIPE_NOTICE);
       return;
     }
     const verified = Boolean(
@@ -1396,7 +1480,12 @@ export function AssistantPanel({
   function applySuggestion(suggestion: AssistantSuggestion) {
     // Offered, not sent: the opener is a starting point to edit, and a click
     // that fires a request the user has not read yet is a trap.
-    setChosenSuggestionId(suggestion.id);
+    setChosenSuggestion({
+      ...suggestion,
+      projectId: doc.projectId,
+      version: doc.version,
+      selectionKey: JSON.stringify(selection)
+    });
     onDraft?.(suggestion.label);
   }
 
@@ -1532,7 +1621,22 @@ export function AssistantPanel({
       );
       return;
     }
-    void send(ask.text, attachments);
+    // A thread stored before asks carried `recipe` still says so in the
+    // refusal that followed. A typed fillet or hole reads the same there, and
+    // is an ordinary ask once it cannot run here.
+    const next = entries[entries.indexOf(ask) + 1];
+    const refusedRecipe =
+      next?.kind === 'message' &&
+      next.text.startsWith(RECIPE_REFUSED) &&
+      !parseAllEdgesFilletRequest(ask.text) &&
+      !parseSelectedFaceHoleRequest(ask.text);
+    void send(
+      ask.text,
+      attachments,
+      undefined,
+      undefined,
+      ask.recipe || refusedRecipe
+    );
   }
 
   async function clearThread() {
@@ -1920,7 +2024,9 @@ export function AssistantPanel({
 
   const modelLabel = status?.configured
     ? `${status.model.slice(status.model.lastIndexOf('/') + 1)} · ${status.reasoningEffort}`
-    : 'Unavailable';
+    : signInRequired
+      ? 'Signed out'
+      : 'Unavailable';
   const modelDescription = status?.configured
     ? `${status.model} · ${status.reasoningEffort} reasoning`
     : 'Assistant unavailable';
@@ -2010,35 +2116,45 @@ export function AssistantPanel({
           setAtBottom(distance < 48);
         }}
       >
-        {entries.length === 0 && (
-          <div className="assistant-empty">
-            <p className="assistant-empty-lead">
-              Ask for a part, or drop in a drawing. You approve every change.
-            </p>
-            <ul className="assistant-suggestions">
-              {suggestions.map((suggestion) => (
-                <li key={suggestion.id}>
-                  <button
-                    type="button"
-                    className="assistant-suggestion"
-                    disabled={!configured && !suggestion.proposal}
-                    onClick={() => applySuggestion(suggestion)}
-                  >
-                    <span className="assistant-turn-mark" aria-hidden="true">
-                      ›
-                    </span>
-                    <span>{suggestion.label}</span>
-                    {suggestion.proposal && (
-                      <span className="assistant-suggestion-badge">
-                        {suggestion.previewOnly ? 'Preview' : 'Verified'}
-                      </span>
-                    )}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {entries.length === 0 &&
+          (!recipesOnly || verifiedSuggestions.length > 0) && (
+            <div className="assistant-empty">
+              <p className="assistant-empty-lead">
+                {signInRequired
+                  ? 'Works without signing in'
+                  : notOnServer
+                    ? 'Works without the assistant'
+                    : 'Ask for a part, or drop in a drawing. You approve every change.'}
+              </p>
+              <ul className="assistant-suggestions">
+                {(recipesOnly ? verifiedSuggestions : suggestions).map(
+                  (suggestion) => (
+                    <li key={suggestion.id}>
+                      <button
+                        type="button"
+                        className="assistant-suggestion"
+                        disabled={!configured && !suggestion.proposal}
+                        onClick={() => applySuggestion(suggestion)}
+                      >
+                        <span
+                          className="assistant-turn-mark"
+                          aria-hidden="true"
+                        >
+                          ›
+                        </span>
+                        <span>{suggestion.label}</span>
+                        {suggestion.proposal && (
+                          <span className="assistant-suggestion-badge">
+                            {suggestion.previewOnly ? 'Preview' : 'Verified'}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  )
+                )}
+              </ul>
+            </div>
+          )}
 
         {groups.map((group) => (
           <div className="assistant-day" key={group.key}>
@@ -2080,7 +2196,7 @@ export function AssistantPanel({
                 aria-label="Stop the assistant"
                 title="Stop"
               >
-                stop
+                Stop
               </button>
             </div>
           </div>
@@ -2124,9 +2240,22 @@ export function AssistantPanel({
             onRetry={optIn?.onRetry}
             onReload={optIn?.onReload}
           />
+        ) : signInRequired ? (
+          <div className="assistant-optin assistant-sign-in">
+            <p role="status">{ASSISTANT_SIGN_IN_REQUIRED}</p>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => onSignIn?.()}
+            >
+              Sign in
+            </button>
+          </div>
         ) : (
           !configured &&
-          statusNotice && (
+          statusNotice &&
+          // The notice above says this too when it hands a question back.
+          !notice?.startsWith(statusNotice) && (
             <p className="assistant-notice" role="status">
               {statusNotice}
             </p>

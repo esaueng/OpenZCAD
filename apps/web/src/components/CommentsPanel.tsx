@@ -14,6 +14,9 @@ import {
   type ProjectComment
 } from '@openzcad/shared';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { isTypingTarget } from '../lib/exactEntryShortcut';
+import { useCardFocus } from '../lib/useCardFocus';
+import { useInCompactShell } from './compact/compactSlots';
 
 /** A thread and its replies, numbered as its pin is. */
 export interface CommentThread {
@@ -208,6 +211,16 @@ export function CommentsPanel(props: CommentsPanelProps) {
   const author = (comment: ProjectComment) =>
     own(comment) ? 'You' : comment.authorName;
   const touch = useMediaQuery('(pointer: coarse)');
+  // The compact sheet that holds these has its own title, focus and close.
+  const inSheet = useInCompactShell();
+  const heading = useCardFocus<HTMLHeadingElement>({
+    enabled: !inSheet,
+    // File › Comments closed its menu on the way here, and took the focus
+    // of the item with it.
+    onClose: (opener) =>
+      opener ??
+      document.querySelector<HTMLElement>('.topbar-menu.file-menu > summary')
+  });
 
   const renderThread = ({ number, comment, replies }: CommentThread) => {
     const active = activeId === comment.commentId;
@@ -316,9 +329,30 @@ export function CommentsPanel(props: CommentsPanelProps) {
   };
 
   return (
-    <aside className="comments-panel" aria-label="Comments">
+    <aside
+      className="comments-panel"
+      aria-label="Comments"
+      data-card-focus=""
+      onKeyDown={(event) => {
+        // A draft or a pin being placed has Escape first, and so does any
+        // field: closing the panel would drop the reply typed in it, and
+        // Escape there may only be putting away an input method's list.
+        if (
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          inSheet ||
+          placing ||
+          hasDraft ||
+          isTypingTarget(event.target as HTMLElement)
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        props.onClose();
+      }}
+    >
       <header className="comments-panel-head">
-        <h2>
+        <h2 ref={heading} tabIndex={-1}>
           <MessageSquare size={14} aria-hidden="true" />
           Comments
           {comments ? (

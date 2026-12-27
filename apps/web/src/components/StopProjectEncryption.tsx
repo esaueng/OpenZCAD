@@ -130,8 +130,7 @@ function StopPanel({
       <Notice tone="warning">
         Makes a project readable by the OpenZCAD server again. Beta; will be
         removed.
-        <details className="setting-details">
-          <summary>Requirements</summary>
+        <MoreText summary="Requirements">
           <ul className="encryption-requirements">
             <li>
               Only a project nobody else can open qualifies: remove its members,
@@ -143,7 +142,7 @@ function StopPanel({
               it closes, starting again picks up where it left off.
             </li>
           </ul>
-        </details>
+        </MoreText>
       </Notice>
       {encryptsNew ? (
         <Notice tone="warning" role="status">

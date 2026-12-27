@@ -5,6 +5,10 @@ import {
   type ParamValue,
   type UnitSystem
 } from '@openzcad/shared';
+import {
+  EXPRESSION_FIELD_PROPS,
+  readTypedExpression
+} from '../lib/typedNumber';
 import { displayedValue } from '../lib/inPlace/tools';
 import { evaluateEntryWithStored } from '../lib/keypad';
 import { formatNumber } from '../lib/model';
@@ -158,7 +162,15 @@ function ExprField({
       restore();
       return;
     }
-    const stored = trimmed === '' ? (optional ? '' : null) : read(trimmed);
+    const reading = readTypedExpression(trimmed);
+    const stored =
+      trimmed === ''
+        ? optional
+          ? ''
+          : null
+        : reading.ok
+          ? read(reading.text)
+          : null;
     if (stored === null) {
       setRefused(true);
       // Through the command, so Done waits rather than saving the value
@@ -166,7 +178,11 @@ function ExprField({
       onRefuse?.(
         trimmed === ''
           ? `${label} needs a value.`
-          : `${label}: ${trimmed} is not a number or a known expression.`
+          : `${label}: ${
+              reading.ok
+                ? `${trimmed} is not a number or a known expression.`
+                : reading.reason
+            }`
       );
       return;
     }
@@ -186,7 +202,7 @@ function ExprField({
       value={draft}
       placeholder={placeholder}
       disabled={locked}
-      spellCheck={false}
+      {...EXPRESSION_FIELD_PROPS}
       onInput={(event) => {
         // Every keystroke, paste or cut, as an Options field takes it: React
         // holds onChange back when the text ends up as it was (0.118 pasted

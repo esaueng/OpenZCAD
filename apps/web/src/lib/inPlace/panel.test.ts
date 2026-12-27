@@ -275,6 +275,20 @@ describe('in-place Options panel', () => {
     ).toEqual(['law', 'radius']);
   });
 
+  it('lists a hole’s diameter before its face, unless a standard sets it', () => {
+    const spec = IN_PLACE_TOOL_SPECS.hole;
+    const rows = (choices: Record<string, string>) =>
+      rowIds(
+        inPlacePanelSections(
+          spec,
+          inPlacePanelState(spec, choices, {}),
+          new Set()
+        )
+      ).flat();
+    expect(rows({})).toContain('diameter');
+    expect(rows({ standard: 'iso' })).not.toContain('diameter');
+  });
+
   it('leaves out the options an edit has locked', () => {
     const spec = IN_PLACE_TOOL_SPECS.gear;
     const state = inPlacePanelState(spec, {}, {});

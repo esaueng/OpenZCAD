@@ -1,7 +1,7 @@
 import { MAX_PROJECT_NAME_LENGTH, type AuthSession } from '@openzcad/shared';
 import type { ImportStorage } from '../components/ImportStorageDialog';
 import { countLabel } from './toasts';
-import { unsupportedImportMessage } from './plainFailure';
+import { unsupportedImportMessage } from './importFailureText';
 
 /** The formats Import CAD files takes, by extension. */
 const CAD_FILE = /\.(?:step|stp|igs|iges|stl|3mf|obj|glb|ply|dxf|shapr)$/i;
@@ -36,8 +36,13 @@ export function planStartScreenImport(files: File[]): StartScreenImportPlan {
   if (unsupported) {
     return {
       kind: 'refuse',
-      message: unsupportedImportMessage(unsupported.name)
+      message: unsupportedImportMessage(unsupported.name, true)
     };
+  }
+  // Nothing in it to read: said here, before a project is made for it.
+  const empty = files.find((file) => file.size === 0);
+  if (empty) {
+    return { kind: 'refuse', message: `${empty.name} is empty.` };
   }
   // A .shapr pair is named for the Shapr3D project, not its STEP companion.
   const named = files.find((file) => /\.shapr$/i.test(file.name)) ?? files[0]!;

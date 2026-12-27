@@ -28,7 +28,7 @@ mls-rs = { version = "=0.58.0", default-features = false, features = [
 ] }
 mls-rs-core = { version = "=0.27.0", default-features = false, features = ["std"] }
 mls-rs-codec = "=0.7.1"
-mls-rs-crypto-rustcrypto = { version = "=0.22.1", features = ["browser"] }
+mls-rs-crypto-rustcrypto = { version = "=0.24.0", features = ["browser"] }
 # Must equal the wasm-bindgen CLI version build.sh checks.
 wasm-bindgen = "=0.2.126"
 js-sys = "0.3"

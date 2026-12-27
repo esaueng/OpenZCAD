@@ -495,3 +495,53 @@ test('switching workspace ends an in-place Revolve', async ({ page }) => {
   await modes.getByRole('button', { name: 'Build', exact: true }).click();
   await expect(bar).toHaveCount(0);
 });
+
+test('a Revolve switched to from a sketch’s Extrude speaks for itself', async ({
+  page
+}) => {
+  test.setTimeout(90_000);
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Extrude to Revolve');
+  await page.getByRole('button', { name: 'New project' }).click();
+  const canvas = page.locator('.viewer-host canvas');
+  await expect(canvas).toBeVisible();
+  await page.keyboard.press('s');
+  await page.getByRole('button', { name: 'Top (XY)' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Finish sketch' })
+  ).toBeVisible();
+  await waitForStillViewport(page);
+  await page.keyboard.press('r');
+  const area = (await canvas.boundingBox())!;
+  for (const [x, y] of [
+    [0.55, 0.35],
+    [0.65, 0.45]
+  ] as const) {
+    await page.mouse.move(
+      area.x + area.width * x - 3,
+      area.y + area.height * y
+    );
+    await page.mouse.click(area.x + area.width * x, area.y + area.height * y);
+  }
+  await expect(
+    page.getByRole('button', { name: /^Sketch state: 4 DOF/ })
+  ).toBeVisible();
+  await page
+    .getByRole('toolbar', { name: 'Sketch tools' })
+    .getByRole('button', { name: 'Extrude' })
+    .click();
+  const extrude = page.getByRole('group', { name: 'Extrude command' });
+  await extrude.locator('details.in-place-command-options summary').click();
+  await extrude.getByRole('button', { name: 'Switch to Revolve' }).click();
+  await expect(extrude).toHaveCount(0);
+  await expect(
+    page.getByRole('group', { name: 'Revolve command' })
+  ).toContainText('Pick an axis');
+  // "Extrude canceled · back in the sketch." stood over the Revolve, and over
+  // its refusals, for as long as the toast lasted.
+  await expect(page.getByRole('contentinfo')).not.toContainText(
+    'Extrude canceled'
+  );
+  await expect(page.locator('.workspace-toast:not(.hidden)')).toHaveCount(0);
+});

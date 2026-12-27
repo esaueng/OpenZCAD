@@ -211,7 +211,7 @@ test('manual All-edges fillet finishes the STEP-imported hook (49 physical edges
   const edit = page.getByRole('group', { name: 'Edit Fillet command' });
   const chip = page.getByTestId('command-handle-radius');
   await expect(edit).toContainText('49 edges');
-  await expect(chip).toHaveText('R 1 mm');
+  await expect(chip).toHaveText('Radius 1 mm');
   await enterCommandValue(page, 'radius', '0.5');
   await finishInPlaceCommand(page, 'Edit Fillet');
   await expect
@@ -234,7 +234,7 @@ test('manual All-edges fillet finishes the STEP-imported hook (49 physical edges
   // Cancel an edit: re-arm, change, then Escape; the committed 0.5 mm
   // geometry and history survive.
   await filletRow.locator('.feature-row-main').click();
-  await expect(chip).toHaveText('R 0.5 mm', { timeout: 30_000 });
+  await expect(chip).toHaveText('Radius 0.5 mm', { timeout: 30_000 });
   await enterCommandValue(page, 'radius', '0.7');
   await page.keyboard.press('Escape');
   await expect(edit).toHaveCount(0);
@@ -248,7 +248,7 @@ test('manual All-edges fillet finishes the STEP-imported hook (49 physical edges
   // Oversized radius: refused in the bar, Done waits, and geometry and
   // history are unchanged.
   await filletRow.locator('.feature-row-main').click();
-  await expect(chip).toHaveText('R 0.5 mm', { timeout: 30_000 });
+  await expect(chip).toHaveText('Radius 0.5 mm', { timeout: 30_000 });
   await enterCommandValue(page, 'radius', '10');
   await expect(page.locator('.in-place-command.refused')).toBeVisible({
     timeout: 120_000

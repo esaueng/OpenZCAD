@@ -124,6 +124,8 @@ test(
       timeout: SYNC_BUDGET_MS
     });
     await expectBodyCount(page, 1);
+    // On screen only: the browser keeps a page's title in its history.
+    await expect(page).toHaveTitle('OpenZCAD');
     await expect(
       page
         .getByRole('status')

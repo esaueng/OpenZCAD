@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { BodyId, FeatureWarning, ProjectDocument } from '@openzcad/shared';
 import { listFeaturesInOrder } from '@openzcad/document-core';
 import type { GeometryWorkerApi } from './useGeometryWorker';
-import type { KernelRefusalObservation } from '../lib/analytics';
 import type { RefusalCapture, RefusalHarvester } from '../lib/refusalHarvest';
 import { splitRefusal } from '../lib/featureValidation';
 import { withFeatureRefusalSource } from '../lib/refusalSource';
@@ -35,7 +34,6 @@ export function useRefusalHarvest(options: {
   currentDocument(): ProjectDocument | null | undefined;
   warnings: readonly FeatureWarning[];
   rebuild: GeometryWorkerApi['syncOnce'];
-  track(observation: KernelRefusalObservation): void;
 }) {
   const live = useRef(options);
   live.current = options;
@@ -57,9 +55,7 @@ export function useRefusalHarvest(options: {
   function loadHarvester() {
     return (loading.current ??= import('../lib/refusalHarvest').then(
       ({ createRefusalHarvester }) =>
-        (harvesterRef.current ??= createRefusalHarvester({
-          track: (value) => live.current.track(value)
-        })),
+        (harvesterRef.current ??= createRefusalHarvester()),
       () => {
         loading.current = null;
         return null;
@@ -120,10 +116,7 @@ export function useRefusalHarvest(options: {
     const base = live.current.currentDocument();
     if (!base || args[0].projectId !== base.projectId)
       return live.current.rebuild(...args);
-    const baseline = {
-      featureWarnings: live.current.warnings,
-      derived: base.derived
-    };
+    const baseline = { featureWarnings: live.current.warnings };
     request.current.owner = owner;
     const attempt: { token: number; publish?: () => void } = {
       token: ++request.current.generation

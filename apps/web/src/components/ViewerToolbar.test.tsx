@@ -682,7 +682,7 @@ describe('the section button and its panel', () => {
       { plane: 'YZ', offset: 4.25, flipped: true },
       { onToggleSection }
     );
-    expect(screen.getByLabelText('Cut position')).toHaveValue(4.25);
+    expect(screen.getByLabelText('Cut position')).toHaveValue('4.25');
     expect(screen.getByLabelText('Flip cut direction')).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -691,7 +691,7 @@ describe('the section button and its panel', () => {
     expect(panel()).toBeNull();
     expect(sectionButton()).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(sectionButton());
-    expect(screen.getByLabelText('Cut position')).toHaveValue(4.25);
+    expect(screen.getByLabelText('Cut position')).toHaveValue('4.25');
     expect(screen.getByLabelText('Flip cut direction')).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -773,16 +773,16 @@ describe('the section button and its panel', () => {
         />
       );
     off('mm');
-    expect(screen.getByLabelText('Cut position')).toHaveValue(12.7);
+    expect(screen.getByLabelText('Cut position')).toHaveValue('12.7');
     // Converted to inches with the cut off and its panel up.
     off('inch');
-    expect(screen.getByLabelText('Cut position')).toHaveValue(0.5);
+    expect(screen.getByLabelText('Cut position')).toHaveValue('0.5');
     const slider = screen.getByLabelText('Section plane offset');
     expect(Number(slider.getAttribute('max'))).toBeCloseTo(40 / 25.4, 12);
     expect(slider.getAttribute('aria-valuetext')).toBe('0.5 inch');
     // Undo.
     off('mm');
-    expect(screen.getByLabelText('Cut position')).toHaveValue(12.7);
+    expect(screen.getByLabelText('Cut position')).toHaveValue('12.7');
     expect(Number(slider.getAttribute('max'))).toBeCloseTo(40, 9);
   });
 

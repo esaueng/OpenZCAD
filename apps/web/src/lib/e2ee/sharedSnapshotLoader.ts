@@ -157,6 +157,8 @@ export interface EncryptedSharedProject {
    * signed; null otherwise. The server's word alone never opens it.
    */
   readonly comments: SharedLinkComments | null;
+  /** Ends the hold on its source files; called on leaving the project. */
+  readonly releaseSources?: () => void;
 }
 
 /** What a commenter link's visitor seals comments with. */
@@ -358,6 +360,7 @@ export async function loadEncryptedSharedProject(
   const api = deps.api ?? createE2eeShareLinksApi(fetcher);
   // The decode worker, started on first use and stopped when done.
   const held: { decoder: E2eeDecoder | null } = { decoder: null };
+  let releaseSources: (() => void) | undefined;
   const worker = (): E2eeDecoder => (held.decoder ??= createE2eeDecoder());
   try {
     const served = await api.shared(parts.token);
@@ -393,6 +396,12 @@ export async function loadEncryptedSharedProject(
       deps.loadSourceBlob && deps.putSourceBlob
         ? null
         : await import('../localProjectStore');
+    // Claimed before any is looked for, so none goes while the page shows it.
+    if (store)
+      releaseSources = await import('../sharedSourceHold').then(
+        ({ holdSharedSources }) => holdSharedSources(opened.document),
+        () => undefined
+      );
     await preloadSharedBlobs(
       parts.token,
       opened.document,
@@ -435,8 +444,12 @@ export async function loadEncryptedSharedProject(
             epochBindingHash: opened.verified.header.epochBindingHash,
             schemaVersion: opened.verified.header.schemaVersion
           }
-        : null
+        : null,
+      ...(releaseSources ? { releaseSources } : {})
     };
+  } catch (error) {
+    releaseSources?.();
+    throw error;
   } finally {
     held.decoder?.dispose();
   }

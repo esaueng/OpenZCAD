@@ -111,7 +111,7 @@ const KINDS = {
     staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
     group: 'Local agent access',
     title: 'Encrypted projects a local agent may read',
-    hint: 'Each connection asks first, one project at a time.',
+    hint: 'You approve every connection. Permission is asked once per project and kept until you revoke it.',
     transit: LIVE_AGENT_CONSENT_TRANSIT,
     finality: LIVE_AGENT_CONSENT_FINALITY,
     allowedHint: () => 'Allowed for a local agent you connect.',

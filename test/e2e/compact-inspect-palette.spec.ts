@@ -8,7 +8,8 @@ import {
   compactModePill,
   expectCompactWorkspace,
   LAYOUT_KEY,
-  newCompactProject
+  newCompactProject,
+  waitForSheetToSettle
 } from './compactHelpers';
 import { expect, MODEL_ONLY, stubApi, test } from './openzcad-fixtures';
 
@@ -423,5 +424,50 @@ test.describe('the inspection palette on an iPad', () => {
         })
         .toEqual([]);
     }
+  });
+
+  test('stands an analysis and a pick clear of a face’s verbs on a 13-inch iPad held upright', async ({
+    page
+  }) => {
+    // The tray grew over the chip beside Undo, and hid the Off in it.
+    test.setTimeout(120_000);
+    await openBox(page, { width: 1032, height: 1376 }, 'tablet');
+    await tool(page, 'Display').tap();
+    await page.getByRole('switch', { name: 'Curvature analysis' }).tap();
+    await page.getByRole('button', { name: 'Close sheet' }).tap();
+    await page.locator('.viewer-host canvas').evaluate((element) => {
+      element.dispatchEvent(
+        new CustomEvent('openzcad:e2e-select-planar-face', {
+          detail: {
+            normal: { x: 0, y: 0, z: 1 },
+            select: true,
+            resolve: () => undefined
+          }
+        })
+      );
+    });
+    const tray = page.locator('.compact-sheet');
+    await expect(
+      tray.getByRole('button', { name: 'Selection: Shell', exact: true })
+    ).toBeVisible();
+    const off = page.getByRole('button', {
+      name: 'Turn off curvature analysis'
+    });
+    const pick = page.locator('.compact-selection-chip');
+    for (const width of [1032, 920]) {
+      await page.setViewportSize({ width, height: 1376 });
+      await waitForSheetToSettle(page);
+      const row = (await tray.boundingBox())!;
+      for (const chip of [off, pick]) {
+        const box = (await chip.boundingBox())!;
+        expect(
+          box.x + box.width <= row.x ||
+            box.x >= row.x + row.width ||
+            box.y + box.height <= row.y
+        ).toBe(true);
+      }
+    }
+    await off.tap();
+    await expect(off).toHaveCount(0);
   });
 });

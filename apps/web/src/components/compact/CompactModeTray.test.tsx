@@ -10,11 +10,15 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   toEntityId,
   toParameterId,
+  type AssemblySet,
   type ParameterNode
 } from '@openzcad/shared';
 import { act } from 'react';
 import { analysisRuntime } from '../../lib/analysis/analysisRuntime';
+import type { RequestClearStage } from '../../lib/autoCamera';
 import { AppShell } from '../AppShell';
+// The shell loads this lazily; loaded here, no test waits on the transform.
+import './CompactWorkspace';
 import CompactModeTray, {
   type CompactTweakTrayProps,
   type CompactViewTrayProps
@@ -23,7 +27,10 @@ import { parameterStep, steppedParameter } from './CompactTweakTray';
 import type { CompactChromeProps } from './compactSlots';
 import { COMPACT_PANEL_ORDER } from './panelSheet';
 
-function chrome(mode: 'view' | 'tweak'): CompactChromeProps & {
+function chrome(
+  mode: 'view' | 'tweak',
+  onStageCovered?: RequestClearStage
+): CompactChromeProps & {
   sheetKey: string;
 } {
   return {
@@ -50,7 +57,8 @@ function chrome(mode: 'view' | 'tweak'): CompactChromeProps & {
       disabledReason: null,
       content: null,
       onOpen: vi.fn(),
-      warningCount: 0
+      warningCount: 0,
+      onStageCovered
     },
     selection: null,
     editRefusal: null,
@@ -58,7 +66,11 @@ function chrome(mode: 'view' | 'tweak'): CompactChromeProps & {
   };
 }
 
-function shell(mode: 'view' | 'tweak', tray: ReactNode) {
+function shell(
+  mode: 'view' | 'tweak',
+  tray: ReactNode,
+  onStageCovered?: RequestClearStage
+) {
   return (
     <AppShell
       topBar={<header className="topbar">top</header>}
@@ -69,7 +81,7 @@ function shell(mode: 'view' | 'tweak', tray: ReactNode) {
       assistant={null}
       sidebarWidth={252}
       assistantWidth={360}
-      compact={chrome(mode)}
+      compact={chrome(mode, onStageCovered)}
       compactTray={tray}
     />
   );
@@ -118,7 +130,6 @@ function viewProps(
       onIsolate: vi.fn(),
       onShowAll: vi.fn()
     },
-    onStageCovered: vi.fn(),
     ...overrides
   };
 }
@@ -169,7 +180,6 @@ function tweakProps(
     onExportStep: vi.fn(),
     onOpenMeshExport: vi.fn(),
     onViewActivityLog: vi.fn(),
-    onStageCovered: vi.fn(),
     ...overrides
   };
 }
@@ -210,7 +220,7 @@ describe('the compact tray', () => {
     ]);
   });
 
-  it('rests at peek and opens each page over it, Back returning', async () => {
+  it('rests at peek and opens each page over it, Close returning', async () => {
     render(shell('view', <CompactModeTray mode="view" {...viewProps()} />));
     const views = await trayButton('View tools', 'Standard views');
     await waitFor(() => expect(detent()).toBe('peek'));
@@ -220,9 +230,37 @@ describe('the compact tray', () => {
     expect(
       await screen.findByRole('button', { name: 'Top view' })
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(screen.queryByRole('heading', { name: 'Views' })).toBeNull();
+  });
+
+  it("stands View's motion player on the stage's own row, over the undo pair", async () => {
+    // At the desktop's foot it lay under the iPad's tray and across the
+    // iPhone's scale bar and Loop could not be tapped.
+    const player = {
+      projectId: 'scissors',
+      assembly: {
+        components: [],
+        joints: [],
+        positions: [],
+        studies: [
+          {
+            id: 'study',
+            name: 'Snip',
+            durationS: 2,
+            playback: 'loop',
+            tracks: []
+          }
+        ]
+      } as unknown as AssemblySet
+    };
+    render(
+      shell('view', <CompactModeTray mode="view" {...viewProps({ player })} />)
+    );
+    const bar = await screen.findByRole('group', { name: 'Motion player' });
+    expect(bar.closest('.compact-stage-tray')).not.toBeNull();
+    expect(bar.closest('.compact-stage-controls')).not.toBeNull();
   });
 
   it('takes a raised tray back to peek when its page goes', async () => {
@@ -243,7 +281,7 @@ describe('the compact tray', () => {
       key: 'End'
     });
     await waitFor(() => expect(detent()).toBe('full'));
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
   });
 
@@ -302,7 +340,7 @@ describe('the compact tray', () => {
       })
     ).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Measure' })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(toggle).toHaveBeenLastCalledWith(false));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(await trayButton('View tools', 'Measure')).toHaveAttribute(
@@ -324,13 +362,10 @@ describe('the compact tray', () => {
     expect(props.display.onDisplayMode).toHaveBeenCalledWith('wireframe');
     fireEvent.click(screen.getByRole('button', { name: 'Fit view' }));
     expect(props.display.onFit).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Grid' }));
+    fireEvent.click(screen.getByRole('switch', { name: 'Grid' }));
     expect(props.display.onToggleGrid).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('button', { name: 'Grid' })).toHaveAttribute(
-      'aria-pressed',
-      'true'
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(screen.getByRole('switch', { name: 'Grid' })).toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
 
     // A standard view, and the sheet steps back to the tray.
     fireEvent.click(await trayButton('View tools', 'Standard views'));
@@ -348,7 +383,7 @@ describe('the compact tray', () => {
     );
     expect(props.section.onOffset).toHaveBeenCalledWith(55);
     expect(props.section.onCommit).toHaveBeenCalledWith(55);
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
 
     fireEvent.click(await trayButton('View tools', 'Parts'));
     fireEvent.click(await screen.findByRole('button', { name: 'Hide Lug' }));
@@ -556,7 +591,7 @@ describe('the compact tray', () => {
       );
       fireEvent.click(await trayButton('View tools', 'Display mode'));
       fireEvent.click(
-        await screen.findByRole('button', { name: 'Thickness analysis' })
+        await screen.findByRole('switch', { name: 'Thickness analysis' })
       );
       expect(analysisRuntime.get().request?.kind).toBe('thickness');
       // Display holds the panel and its Off: no chip on the stage.
@@ -564,7 +599,7 @@ describe('the compact tray', () => {
         screen.queryByRole('button', { name: 'Turn off thickness analysis' });
       expect(chip()).toBeNull();
       // Leaving Display, the model stays coloured; the chip says so.
-      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
       await waitFor(() => expect(chip()).not.toBeNull());
       // And in another mode, where no page draws the panel.
       rerender(
@@ -581,12 +616,26 @@ describe('the compact tray', () => {
   });
 
   it('asks for the model above the sheet once a page has risen', async () => {
-    const props = viewProps();
-    render(shell('view', <CompactModeTray mode="view" {...props} />));
+    const onStageCovered = vi.fn<RequestClearStage>(() => () => {});
+    const giveBacks = () =>
+      onStageCovered.mock.calls.filter(([options]) => options?.giveBack);
+    render(
+      shell(
+        'view',
+        <CompactModeTray mode="view" {...viewProps()} />,
+        onStageCovered
+      )
+    );
     fireEvent.click(await trayButton('View tools', 'Parts'));
     // Not at once: the sheet is still rising.
-    expect(props.onStageCovered).not.toHaveBeenCalled();
-    await waitFor(() => expect(props.onStageCovered).toHaveBeenCalledTimes(1));
+    expect(onStageCovered).not.toHaveBeenCalled();
+    await waitFor(() => expect(onStageCovered).toHaveBeenCalledTimes(1));
+    expect(giveBacks()).toHaveLength(0);
+    // The UI review: closed, the page left the model small in the top half
+    // of the stage.
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    await waitFor(() => expect(giveBacks()).toHaveLength(1));
+    expect(onStageCovered).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -667,8 +716,15 @@ describe('the compact Tweak tray', () => {
     fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Width' }));
     const keypad = await screen.findByRole('dialog', { name: /value$/ });
-    // Drawn over the sheet, in the compact frame's overlay host.
-    expect(keypad.closest('.compact-overlay-host')).not.toBeNull();
+    // Docked at the sheet's foot, so the list over it shortens and the row
+    // being edited stays in sight, marked (the iPhone and iPad reviews).
+    expect(
+      keypad.closest('.compact-sheet > .compact-sheet-foot')
+    ).not.toBeNull();
+    const row = document.querySelector('[data-edited-row]');
+    expect(row).toContainElement(
+      screen.getByRole('button', { name: 'Edit Width' })
+    );
     const field = within(keypad).getByRole('textbox');
     fireEvent.change(field, { target: { value: '32' } });
     expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', '32');
@@ -681,31 +737,91 @@ describe('the compact Tweak tray', () => {
     );
   });
 
-  it.each(['Back', 'Close sheet'] as const)(
-    'cancels a keypad draft left by the sheet’s %s',
-    async (control) => {
-      const props = tweakProps();
-      render(shell('tweak', <CompactModeTray mode="tweak" {...props} />));
+  it('asks for the model above the sheet again once the keypad raises it', async () => {
+    // The value previews on the model as it is typed; the keypad's sheet
+    // rose over it and nothing asked for it back.
+    const onStageCovered = vi.fn<RequestClearStage>(() => () => {});
+    let height = 300;
+    const watching = new Set<() => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly run: () => void) {}
+        observe() {
+          watching.add(this.run);
+        }
+        unobserve() {}
+        disconnect() {
+          watching.delete(this.run);
+        }
+      }
+    );
+    const box = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, 0, 390, height));
+    try {
+      render(
+        shell(
+          'tweak',
+          <CompactModeTray mode="tweak" {...tweakProps()} />,
+          onStageCovered
+        )
+      );
       fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
+      await waitFor(() => expect(onStageCovered).toHaveBeenCalledTimes(1));
       fireEvent.click(
         await screen.findByRole('button', { name: 'Edit Width' })
       );
-      const keypad = await screen.findByRole('dialog', { name: /value$/ });
-      fireEvent.change(within(keypad).getByRole('textbox'), {
-        target: { value: '32' }
+      await screen.findByRole('dialog', { name: /value$/ });
+      height = 420;
+      act(() => {
+        for (const run of [...watching]) run();
       });
-      expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', '32');
-      fireEvent.click(screen.getByRole('button', { name: control }));
-      await waitFor(() =>
-        expect(screen.queryByRole('dialog', { name: /value$/ })).toBeNull()
-      );
-      // The model drops the uncommitted value, and nothing was applied.
-      expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', null);
-      expect(props.onSetParameter).not.toHaveBeenCalled();
-      // Back to the tray's row either way.
-      await waitFor(() => expect(detent()).toBe('peek'));
+      await waitFor(() => expect(onStageCovered).toHaveBeenCalledTimes(2));
+      expect(onStageCovered.mock.lastCall![0]?.giveBack).toBeFalsy();
+    } finally {
+      box.mockRestore();
+      vi.unstubAllGlobals();
     }
-  );
+  });
+
+  it('says what stands under a refused keypad value', async () => {
+    const props = tweakProps({
+      onSetParameter: vi.fn(
+        async () =>
+          'Feature "Mount hole cut": Subtract refused: "Hole" could not be subtracted from "Plate" exactly.\nkernel: failed'
+      )
+    });
+    render(shell('tweak', <CompactModeTray mode="tweak" {...props} />));
+    fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Increase Width' })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '“Mount hole cut” cannot be cut at this value. Still 20 mm.'
+    );
+  });
+
+  it('cancels a keypad draft left by the sheet’s Close', async () => {
+    const props = tweakProps();
+    render(shell('tweak', <CompactModeTray mode="tweak" {...props} />));
+    fireEvent.click(await trayButton('Tweak tools', 'Parameters'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Width' }));
+    const keypad = await screen.findByRole('dialog', { name: /value$/ });
+    fireEvent.change(within(keypad).getByRole('textbox'), {
+      target: { value: '32' }
+    });
+    expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', '32');
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: /value$/ })).toBeNull()
+    );
+    // The model drops the uncommitted value, and nothing was applied.
+    expect(props.onPreviewParameter).toHaveBeenLastCalledWith('width', null);
+    expect(props.onSetParameter).not.toHaveBeenCalled();
+    // Back to the tray's row.
+    await waitFor(() => expect(detent()).toBe('peek'));
+  });
 
   it('cancels a keypad draft when another mode takes the sheet', async () => {
     const props = tweakProps();
@@ -738,7 +854,7 @@ describe('the compact Tweak tray', () => {
       expect(props.onSetParameter).toHaveBeenCalledWith('width', '32')
     );
     // Leaving after applying must not reach for the draft the edit took.
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     expect(props.onPreviewParameter).not.toHaveBeenCalledWith('width', null);
   });
@@ -795,9 +911,9 @@ describe('the compact Tweak tray', () => {
     await waitFor(() =>
       expect(props.onSetParameter).toHaveBeenCalledWith('depth', '22')
     );
-    // Back at once, while Depth is still being checked: Width's keypad
+    // Closed at once, while Depth is still being checked: Width's keypad
     // leaves, and its replaced draft must not cancel Depth's edit.
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     await act(async () => release());
     expect(applied).toEqual({ depth: '22' });
@@ -830,7 +946,7 @@ describe('the compact Tweak tray', () => {
       ).getByRole('textbox'),
       { target: { value: '22' } }
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
     await waitFor(() => expect(detent()).toBe('peek'));
     // Depth's draft replaced Width's in the model: one cancel, Depth's.
     const cancels = vi
@@ -848,7 +964,7 @@ describe('the compact Tweak tray', () => {
     expect(large).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(large);
     expect(props.configuration!.onActivate).toHaveBeenCalledWith('large');
-    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close sheet' }));
 
     fireEvent.click(await trayButton('Tweak tools', 'Export'));
     fireEvent.click(
@@ -857,7 +973,18 @@ describe('the compact Tweak tray', () => {
     expect(props.onExportStep).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: /^Export mesh…/ }));
     expect(props.onOpenMeshExport).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Activity log' }));
+    // Each format says what it is for, as its description.
+    expect(
+      screen.getByRole('button', { name: 'Export STEP — all bodies' })
+    ).toHaveAccessibleDescription('Exact solid, for other CAD');
+    expect(
+      screen.getByRole('button', { name: /^Export mesh…/ })
+    ).toHaveAccessibleDescription('STL or 3MF, for printing');
+    // What a refusal said is one tap away, apart from the exports: the log
+    // itself is a page in Settings.
+    const log = screen.getByRole('button', { name: 'Activity log' });
+    expect(log.closest('ul')).toHaveAccessibleName('Activity');
+    fireEvent.click(log);
     expect(props.onViewActivityLog).toHaveBeenCalledTimes(1);
     // Make a copy is the header's More page's, for every mode (CompactAppShell).
     expect(screen.queryByRole('button', { name: 'Make a copy' })).toBeNull();

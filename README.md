@@ -239,7 +239,7 @@ OpenZCAD runs on Cloudflare Workers, D1, R2 and Durable Objects. The browser app
 
 ## Roadmap
 
-The [master roadmap](ROADMAP.md) is the single ledger of delivered capabilities, the ordered work queue, completion criteria and links to detailed specifications. Current priorities are kernel correctness and edit latency, then end-to-end encryption, part-modeling and sketch completeness, assembly couplings, and iPad touch and Pencil. Alongside them, the unified design reaches the remaining desktop surfaces and an opt-in iPad tablet layout. Native-CAD exchange and simulation hand-off wait next.
+The [master roadmap](ROADMAP.md) is the single ledger of delivered capabilities, the ordered work queue, completion criteria and links to detailed specifications. Current priorities are kernel correctness and edit latency, then end-to-end encryption, part-modeling and sketch completeness, assembly couplings, and iPad touch and Pencil. Alongside them, the unified design reaches the remaining desktop surfaces and an opt-in iPad tablet layout. Native-CAD exchange waits next. In-app simulation is planned but deferred until its start gate is met.
 
 ## License
 

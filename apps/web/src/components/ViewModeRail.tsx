@@ -1,5 +1,13 @@
-import { Copy, Eye, EyeOff, Layers3, Scan } from 'lucide-react';
-import { createContext, useContext, useId, type ReactNode } from 'react';
+import { Copy, Eye, EyeOff, Layers3, Scan, X } from 'lucide-react';
+import {
+  createContext,
+  useContext,
+  useId,
+  useMemo,
+  useRef,
+  type ReactNode,
+  type RefObject
+} from 'react';
 import type { DerivedBodyRepresentation } from '@openzcad/shared';
 import { Tooltip } from './Tooltip';
 
@@ -38,18 +46,27 @@ type PartsListMode = 'view' | 'tweak';
  * but not its promise: View locks everything, while Tweak still changes
  * parameter values, so "geometry is locked" was wrong there.
  */
-const PartsListModeContext = createContext<PartsListMode>('view');
+const PartsListModeContext = createContext<{
+  mode: PartsListMode;
+  onClose?: () => void;
+}>({ mode: 'view' });
 
-/** Tells a parts list below it which mode it serves (View by default). */
+/**
+ * Tells a parts list below it which mode it serves (View by default), and
+ * how its header closes it: beside a rail. In a tray's page, the page does.
+ */
 export function PartsListModeProvider({
   mode,
+  onClose,
   children
 }: {
   mode: PartsListMode;
+  onClose?: () => void;
   children: ReactNode;
 }) {
+  const value = useMemo(() => ({ mode, onClose }), [mode, onClose]);
   return (
-    <PartsListModeContext.Provider value={mode}>
+    <PartsListModeContext.Provider value={value}>
       {children}
     </PartsListModeContext.Provider>
   );
@@ -58,15 +75,21 @@ export function PartsListModeProvider({
 /**
  * The id the parts list takes beside a rail, so the rail's Parts button can
  * name it in `aria-controls`: its tooltip stays hidden while that list is
- * open rather than covering its rows (Tooltip's ownFlyoutBoxes).
+ * open rather than covering its rows (Tooltip's ownFlyoutBoxes). With it,
+ * that button, which takes focus back when the list's own Close closes it.
  */
-const PartsListIdContext = createContext<string | undefined>(undefined);
+const PartsListIdContext = createContext<{
+  id: string;
+  button: RefObject<HTMLButtonElement | null>;
+} | null>(null);
 
 /** Pairs a rail's Parts button with the parts list it opens. */
 export function PartsListIdProvider({ children }: { children: ReactNode }) {
   const id = useId();
+  const button = useRef<HTMLButtonElement | null>(null);
+  const pair = useMemo(() => ({ id, button }), [id]);
   return (
-    <PartsListIdContext.Provider value={id}>
+    <PartsListIdContext.Provider value={pair}>
       {children}
     </PartsListIdContext.Provider>
   );
@@ -97,7 +120,7 @@ export function PartsRailButtons({
   const hiddenCount = bodies.filter((body) =>
     hiddenBodyIds.has(body.bodyId)
   ).length;
-  const listId = useContext(PartsListIdContext);
+  const list = useContext(PartsListIdContext);
   return (
     <>
       <Tooltip
@@ -109,11 +132,12 @@ export function PartsRailButtons({
         }
       >
         <button
+          ref={list?.button}
           type="button"
           className={open ? 'active' : undefined}
           aria-label={open ? 'Hide the parts list' : 'Show the parts list'}
           aria-expanded={open}
-          aria-controls={open ? listId : undefined}
+          aria-controls={open ? list?.id : undefined}
           onClick={() => onOpenChange(!open)}
         >
           <Layers3 size={16} aria-hidden="true" />
@@ -159,21 +183,39 @@ export function PartsList({
   onShowAll,
   configuration = null
 }: Omit<PartsProps, 'open' | 'onOpenChange'>) {
-  const mode = useContext(PartsListModeContext);
-  const listId = useContext(PartsListIdContext);
+  const { mode, onClose } = useContext(PartsListModeContext);
+  const pair = useContext(PartsListIdContext);
   const hiddenCount = bodies.filter((body) =>
     hiddenBodyIds.has(body.bodyId)
   ).length;
   return (
     <aside
-      id={listId}
+      id={pair?.id}
       className="view-mode-rail"
       aria-label="Parts"
       data-viewport-wheel-ignore=""
     >
-      <header className="view-mode-rail-head">
-        <h2>Parts</h2>
-        <span className="view-mode-rail-count">{bodies.length}</span>
+      <header className="model-panel-header view-mode-rail-head">
+        <Layers3 className="model-panel-icon" size={13} aria-hidden="true" />
+        <h2 className="model-panel-title">
+          <span className="model-panel-name">Parts</span>{' '}
+          <span className="model-panel-count">{bodies.length}</span>
+        </h2>
+        {onClose && (
+          <button
+            type="button"
+            className="model-panel-action"
+            aria-label="Close parts"
+            onClick={() => {
+              onClose();
+              requestAnimationFrame(() =>
+                pair?.button.current?.focus({ preventScroll: true })
+              );
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
       </header>
       {configuration && configuration.rows.length > 0 && (
         <label className="view-mode-rail-configuration">
@@ -240,29 +282,33 @@ export function PartsList({
                 />
                 <span className="view-mode-rail-label">{body.name}</span>
               </button>
-              <button
-                type="button"
-                className="view-mode-rail-action"
-                title={`Show only ${body.name}`}
-                aria-label={`Show only ${body.name}`}
-                onClick={() => onIsolate(body.bodyId)}
-              >
-                <Scan size={12} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={`view-mode-rail-action${hidden ? ' is-hidden' : ''}`}
-                title={hidden ? `Show ${body.name}` : `Hide ${body.name}`}
-                aria-label={hidden ? `Show ${body.name}` : `Hide ${body.name}`}
-                aria-pressed={hidden}
-                onClick={() => onToggleVisibility(body.bodyId)}
-              >
-                {hidden ? (
-                  <EyeOff size={12} aria-hidden="true" />
-                ) : (
-                  <Eye size={12} aria-hidden="true" />
-                )}
-              </button>
+              <span className="view-mode-rail-actions">
+                <button
+                  type="button"
+                  className="view-mode-rail-action"
+                  title={`Show only ${body.name}`}
+                  aria-label={`Show only ${body.name}`}
+                  onClick={() => onIsolate(body.bodyId)}
+                >
+                  <Scan size={12} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className={`view-mode-rail-action${hidden ? ' is-hidden' : ''}`}
+                  title={hidden ? `Show ${body.name}` : `Hide ${body.name}`}
+                  aria-label={
+                    hidden ? `Show ${body.name}` : `Hide ${body.name}`
+                  }
+                  aria-pressed={hidden}
+                  onClick={() => onToggleVisibility(body.bodyId)}
+                >
+                  {hidden ? (
+                    <EyeOff size={12} aria-hidden="true" />
+                  ) : (
+                    <Eye size={12} aria-hidden="true" />
+                  )}
+                </button>
+              </span>
             </div>
           );
         })}
@@ -298,7 +344,7 @@ export function ViewModeRail({
    */
   onMakeCopy?: () => void;
 }) {
-  const flyout: ReactNode = props.open ? <PartsList {...props} /> : null;
+  const { open, onOpenChange } = props;
   return (
     <PartsListIdProvider>
       <div className="view-rail" role="toolbar" aria-label="Parts tools">
@@ -321,7 +367,14 @@ export function ViewModeRail({
           </>
         )}
         <div className="view-flyouts" data-rail-flyouts="">
-          {flyout}
+          {open && (
+            <PartsListModeProvider
+              mode="view"
+              onClose={() => onOpenChange(false)}
+            >
+              <PartsList {...props} />
+            </PartsListModeProvider>
+          )}
         </div>
       </div>
     </PartsListIdProvider>

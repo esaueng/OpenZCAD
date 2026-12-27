@@ -211,7 +211,7 @@ test('Hole in place: a countersink takes its angle from a chip', async ({
   await bar.locator('summary').click();
   await expect(
     page.getByTestId('command-handle-countersinkAngleDeg')
-  ).toHaveText('90°');
+  ).toHaveText('Countersink angle 90°');
   await enterCommandValue(page, 'countersinkAngleDeg', '82');
   await enterCommandValue(page, 'countersinkDiameter', '11');
   await finishInPlaceCommand(page, 'Hole');
@@ -390,7 +390,7 @@ test('Draft in place: a side face, the angle from its chip', async ({
   await openBox(page, 'In-place draft');
   await startTool(page, /^Draft/, 'Draft');
   await expect.poll(() => pickPlanarFace(page, FRONT)).not.toBeNull();
-  await expect(page.getByTestId('command-handle-angle')).toHaveText('3°');
+  await expect(page.getByTestId('command-handle-angle')).toHaveText('Draft 3°');
   await enterCommandValue(page, 'angle', '5');
   await finishInPlaceCommand(page, 'Draft');
   const [draft] = await featureData(page, 'draft');
@@ -453,7 +453,7 @@ test('Draft in place: the angle turns the face on its hinge at the base', async 
     timeout: 30_000
   });
   const chip = page.getByTestId('command-handle-angle');
-  await expect(chip).toHaveText('3°');
+  await expect(chip).toHaveText('Draft 3°');
   await expect.poll(() => commandHandle(canvas, 'angle')).not.toBeNull();
 
   // The arm runs up the wall from the hinge to its middle, 10 mm: drag its
@@ -473,11 +473,11 @@ test('Draft in place: the angle turns the face on its hinge at the base', async 
     .poll(async () => (await commandHandle(canvas, 'angle'))?.value ?? 0)
     .toBeGreaterThan(10);
   expect((await commandHandle(canvas, 'angle'))!.value).toBeLessThan(30);
-  await expect(chip).not.toHaveText('3°');
+  await expect(chip).not.toHaveText('Draft 3°');
 
   // The chip still takes an exact angle from the keypad.
   await enterCommandValue(page, 'angle', '7');
-  await expect(chip).toHaveText('7°');
+  await expect(chip).toHaveText('Draft 7°');
   await finishInPlaceCommand(page, 'Draft');
   const [draft] = await featureData(page, 'draft');
   expect(draft).toMatchObject({

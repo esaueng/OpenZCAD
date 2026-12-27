@@ -23,7 +23,10 @@ import {
   studyKeysPose,
   type AssemblyRuntimeState
 } from '../../lib/assembly/assemblyRuntime';
-import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
+import {
+  pickedAssemblyBody,
+  type AssemblyViewModel
+} from '../../lib/assembly/assemblyView';
 import {
   beginAssemblyDrag,
   formatAssemblyDragValue,
@@ -170,7 +173,10 @@ export class AssemblyViewport {
   private readonly deps: AssemblyViewportDeps;
   private readonly glyphs: AssemblyGlyphLayer;
   private readonly chip: HTMLDivElement;
+  /** The live view, which also owns the pointer; null at rest. */
   private view: AssemblyViewModel | null = null;
+  /** What the parts are drawn at: the live view, or the saved pose at rest. */
+  private pose: AssemblyViewModel | null = null;
   private posed = new Set<string>();
   private press: Press | null = null;
   private drag: Drag | null = null;
@@ -211,9 +217,13 @@ export class AssemblyViewport {
    * that are no longer posed, and redraws the glyphs. Call it whenever the
    * view model or the drawn body objects change.
    */
-  setView(view: AssemblyViewModel | null): void {
+  setView(next: AssemblyViewModel | null): void {
     const wasActive = this.view !== null;
+    // At rest (View, Tweak) the parts stand at their saved pose, and
+    // everything else is as with no view at all.
+    const view = next?.atRest ? null : next;
     this.view = view;
+    this.pose = next;
     if (view && !wasActive) this.deps.clearHover();
     // Leaving Assemble already dropped every transient value.
     if (!view) this.endGesture(false);
@@ -249,11 +259,29 @@ export class AssemblyViewport {
    */
   visibleComponentBodies(): Map<string, BodyId> {
     const bodies = new Map<string, BodyId>();
-    for (const [id, body] of this.view?.renderBodyByComponent ?? []) {
+    for (const [id, body] of this.pose?.renderBodyByComponent ?? []) {
       if (body && this.deps.objectsByBodyId.get(body)?.visible)
         bodies.set(id, body);
     }
     return bodies;
+  }
+
+  /**
+   * The column-major pose a body is drawn at, for what reads the model where
+   * it was modelled (a comment's pin, a box select over the meshes).
+   */
+  poseOf(bodyId: string): readonly number[] | undefined {
+    return this.pose?.matrices.get(bodyId as BodyId);
+  }
+
+  /** The model's body a drawn one shows: its own, or a copy's source. */
+  modelBodyOf(bodyId: string): BodyId {
+    return pickedAssemblyBody(this.pose, bodyId as BodyId);
+  }
+
+  /** Whether a body at rest is a further occurrence, unknown to the model. */
+  drawsCopy(bodyId: string): boolean {
+    return this.modelBodyOf(bodyId) !== bodyId;
   }
 
   /** Per drawn frame, before rendering: keeps the glyphs screen-sized. */
@@ -272,6 +300,7 @@ export class AssemblyViewport {
     window.removeEventListener('keydown', this.onKeyDown, true);
     if (this.hoverFrame !== null) cancelAnimationFrame(this.hoverFrame);
     this.view = null;
+    this.pose = null;
     this.applyPoses();
     this.deps.scene.remove(this.glyphs.group);
     this.glyphs.dispose();
@@ -281,7 +310,7 @@ export class AssemblyViewport {
 
   /** True when any body's drawn pose changed. */
   private applyPoses(): boolean {
-    const matrices = this.view?.matrices;
+    const matrices = this.pose?.matrices;
     let changed = false;
     const next = new Set<string>();
     for (const [bodyId, object] of this.deps.objectsByBodyId) {

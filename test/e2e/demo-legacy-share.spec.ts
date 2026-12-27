@@ -41,9 +41,9 @@ async function localDocuments(page: Page): Promise<ProjectDocument[]> {
   });
 }
 
-for (const [name, value] of [
-  ['wall_h', '26'],
-  ['boss_r', '14']
+for (const [name, value, label] of [
+  ['wall_h', '26', 'Wall height'],
+  ['boss_r', '14', 'Boss radius']
 ] as const) {
   test(`a legacy shared bracket repairs ${name}=${value} ephemerally and makes a durable editable copy`, async ({
     page
@@ -90,7 +90,7 @@ for (const [name, value] of [
     await input.fill(value);
     await input.press('Enter');
     await expect(page.getByRole('contentinfo')).toContainText(
-      `Parameter ${name} updated.`,
+      `Parameter ${label} updated.`,
       { timeout: 30_000 }
     );
     await expect(page.getByRole('contentinfo')).toContainText('warnings0');
@@ -143,9 +143,9 @@ for (const [name, value] of [
   });
 }
 
-for (const [name, value] of [
-  ['wall_h', '26'],
-  ['boss_r', '14']
+for (const [name, value, label] of [
+  ['wall_h', '26', 'Wall height'],
+  ['boss_r', '14', 'Boss radius']
 ] as const) {
   test(`a collaboration editor can tweak the foreign legacy bracket with ${name}=${value}`, async ({
     page
@@ -238,7 +238,7 @@ for (const [name, value] of [
     await input.fill(value);
     await input.press('Enter');
     await expect(page.getByRole('contentinfo')).toContainText(
-      `Parameter ${name} updated.`,
+      `Parameter ${label} updated.`,
       { timeout: 30_000 }
     );
     await expect(page.getByRole('contentinfo')).toContainText('warnings0');

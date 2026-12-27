@@ -209,7 +209,7 @@ test(
       await boreSketch.click();
       await page.keyboard.press('e');
       await setBarValues(page, bar, { Distance: '-6' });
-      await expect(bar).toContainText('Preview: Cut · Plate', ready);
+      await expect(bar).toContainText('Auto: Cut · Plate', ready);
       await expect(done).toBeEnabled();
     }
 
@@ -266,7 +266,7 @@ test(
     await expect.poll(renderedTriangles).toBe(previewTriangles);
     await expect(hint).toHaveCount(0);
     await expect(reveal).toHaveCount(0);
-    await expect(bar).toContainText('Preview: Cut · Plate');
+    await expect(bar).toContainText('Auto: Cut · Plate');
     await expect(bar).toBeFocused();
     const options = bar.locator('details.in-place-command-options summary');
     await options.click();

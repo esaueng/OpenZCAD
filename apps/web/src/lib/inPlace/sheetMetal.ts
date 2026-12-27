@@ -592,7 +592,7 @@ export const BEND_POSITIONS: readonly {
   value: SheetMetalBendPosition;
   label: string;
 }[] = [
-  { value: 'centerline', label: 'Centre line' },
+  { value: 'centerline', label: 'Center line' },
   { value: 'fixed-side', label: 'Bend on fixed side' },
   { value: 'moving-side', label: 'Bend on moving side' },
   { value: 'outside-mold-line', label: 'Outside corner on line' }

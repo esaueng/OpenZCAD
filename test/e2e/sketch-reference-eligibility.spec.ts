@@ -339,7 +339,7 @@ test('an earlier sketch refuses a later face, survives a view round trip, and ke
     timeout: 30_000
   });
   await page
-    .getByRole('button', { name: 'Finish Sketch', exact: true })
+    .getByRole('button', { name: 'Finish sketch', exact: true })
     .click();
   await expect(rail).toHaveCount(0);
 

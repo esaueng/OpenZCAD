@@ -201,7 +201,7 @@ test(
     await bar.locator('summary').click();
     await expect(bar).toContainText('Click a hole, boss or cut to repeat');
     await expect.poll(() => pickBore(canvas), { timeout: 30_000 }).toBe(true);
-    await expect(bar).toContainText('tap a copy to skip it');
+    await expect(bar).toContainText('click a copy to skip it');
     const done = bar.getByRole('button', { name: /Done/ });
     await expect(done).toBeEnabled({ timeout: 60_000 });
     await expect(page.getByTestId('command-handle-instance:1')).toBeVisible();
@@ -211,6 +211,13 @@ test(
     await waitForStillViewport(page);
     const grip = (await commandHandle(canvas, 'spacing'))!;
     expect(grip.value).toBe(20);
+    // A copy's number, stepping off the spacing's chip, keeps off its arrow.
+    expect(
+      await page.evaluate(
+        ({ x, y }) => document.elementFromPoint(x, y)?.tagName,
+        grip
+      )
+    ).toBe('CANVAS');
     const centre = PLATE.x / 2;
     const target = await projected(canvas, [centre + 15, PLATE.y / 2, 5]);
     await page.mouse.move(grip.x, grip.y);

@@ -14,7 +14,11 @@ import {
   E2EE_MIGRATION_LEASE_HEADER,
   type E2eeMigrationDirection
 } from '@openzcad/shared';
-import { isE2eeProjectMigrationStorageReady } from '@openzcad/cloudflare-adapters';
+import {
+  isE2eeProjectMigrationStorageReady,
+  type DecryptStagingFence
+} from '@openzcad/cloudflare-adapters';
+import { NOW_MS } from './e2eeShareLinkLiveness';
 
 /** A lease token: 32 random bytes, unpadded base64url. */
 export const MIGRATION_LEASE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -78,13 +82,7 @@ export async function checkStagingLease(
          AND m.direction = ? AND m.state = 'staging'
          AND p.storage_format = ? AND p.status <> 'deleted'`
     )
-    .bind(
-      projectId,
-      userId,
-      userId,
-      direction,
-      direction === 'encrypt' ? 1 : 2
-    )
+    .bind(projectId, userId, userId, direction, direction === 'encrypt' ? 1 : 2)
     .first<{
       lease_id: string | null;
       lease_expires_at: number | null;
@@ -147,29 +145,32 @@ export async function stagedHead(
  * that was checked says (`decryptLeaseDeviceFence`). It is what a staged
  * encrypted version's signer device-list fence is to the encrypting
  * direction: a device removed meanwhile stages nothing more.
+ *
+ * The fence itself judges the lease at that one time, so the statements of
+ * a batch all agree. `live` judges it by the database's clock as the
+ * statement runs, for a check or write that stands alone: the lease may
+ * lapse, keeping its id, during the reads and storage calls before it.
  */
 export function decryptStagingFence(
   projectId: string,
   userId: string,
   lease: StagingLease,
   device: { readonly sql: string; readonly binds: readonly unknown[] }
-): { sql: string; binds: unknown[] } {
-  return {
-    sql: `(EXISTS (SELECT 1 FROM e2ee_project_migrations dm
+): DecryptStagingFence {
+  const fence = (
+    now: string
+  ) => `(EXISTS (SELECT 1 FROM e2ee_project_migrations dm
       JOIN projects dp ON dp.id = dm.project_id
       WHERE dm.project_id = ? AND dm.owner_user_id = ? AND dp.user_id = ?
         AND dm.direction = 'decrypt' AND dm.state = 'staging'
-        AND dm.lease_id = ? AND dm.lease_expires_at > ?
+        AND dm.lease_id = ? AND dm.lease_expires_at > ${now}
         AND dp.storage_format = 2 AND dp.status <> 'deleted')
-      AND ${device.sql})`,
-    binds: [
-      projectId,
-      userId,
-      userId,
-      lease.leaseId,
-      lease.now,
-      ...device.binds
-    ]
+      AND ${device.sql})`;
+  const held = [projectId, userId, userId, lease.leaseId];
+  return {
+    sql: fence('?'),
+    binds: [...held, lease.now, ...device.binds],
+    live: { sql: fence(NOW_MS), binds: [...held, ...device.binds] }
   };
 }
 

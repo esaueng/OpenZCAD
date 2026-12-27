@@ -18,6 +18,31 @@ final class WorkspaceIdiomTests: XCTestCase {
         XCTAssertEqual(WorkspaceIdiom.tablet.documentStartScripts, [])
     }
 
+    func testStatusBarInkReadsOnThePage() {
+        // theme-color of the light and dark themes (lib/themeColor.ts).
+        let light = UIColor(red: 0xF3 / 255, green: 0xF2 / 255, blue: 0xEF / 255, alpha: 1)
+        let dark = UIColor(red: 0x18 / 255, green: 0x19 / 255, blue: 0x1C / 255, alpha: 1)
+        XCTAssertEqual(WorkspaceIdiom.statusBarStyle(over: light), .darkContent)
+        XCTAssertEqual(WorkspaceIdiom.statusBarStyle(over: dark), .lightContent)
+        XCTAssertEqual(WorkspaceIdiom.statusBarStyle(over: nil), .default)
+    }
+
+    func testLaunchColorFollowsTheAppearance() throws {
+        // The colour set the launch screen names has to be in the bundle.
+        let color = try XCTUnwrap(UIColor(named: "LaunchBackground"))
+        let light = color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        let dark = color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+        XCTAssertEqual(WorkspaceIdiom.statusBarStyle(over: light), .darkContent)
+        XCTAssertEqual(WorkspaceIdiom.statusBarStyle(over: dark), .lightContent)
+    }
+
+    func testOnlyRealLoadFailuresShowTheFailureScreen() {
+        func error(_ domain: String, _ code: Int) -> NSError { NSError(domain: domain, code: code) }
+        XCTAssertTrue(WorkspaceIdiom.isInterruptedLoad(error(NSURLErrorDomain, NSURLErrorCancelled)))
+        XCTAssertTrue(WorkspaceIdiom.isInterruptedLoad(error("WebKitErrorDomain", 102)))
+        XCTAssertFalse(WorkspaceIdiom.isInterruptedLoad(error(NSURLErrorDomain, NSURLErrorTimedOut)))
+    }
+
     func testPageZoomFollowsTheTextSize() {
         // The default size is the page as built; smaller sizes keep it.
         XCTAssertEqual(WorkspaceIdiom.pageZoom(for: .large, shortSide: 420), 1)

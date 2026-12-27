@@ -609,6 +609,8 @@ export interface InPlaceContext {
   linearSnap?: number | null;
   /** A body's bounding box, for references measured on it (a draft's base). */
   bodyBounds?(bodyId: BodyId): { min: Vector3; max: Vector3 } | null;
+  /** A body's name, for a line that says which body does what. */
+  bodyName?(bodyId: BodyId): string | undefined;
   /** The bodies already in the model (live, not hidden). */
   liveBodyIds?(): readonly BodyId[];
   /**
@@ -1630,7 +1632,7 @@ const revolve: InPlaceToolSpec = {
     if (!slots.axis) {
       return 'Pick an axis: datum axis, sketch line, edge or cylinder';
     }
-    return 'Drag the angle, or tap it to type';
+    return 'Drag the angle, or click it to type';
   },
   ready: (slots) => slots.profiles.length > 0 && slots.axis !== null,
   refuseAxis(slots, axis, ctx) {
@@ -2724,7 +2726,7 @@ const helicalSweep: InPlaceToolSpec = {
   },
   hint(slots, options, ctx) {
     if (slots.profiles.length === 0) return 'Pick the profile to coil';
-    if (options?.axisMode === 'typed') return 'Tap the axis chips to type it';
+    if (options?.axisMode === 'typed') return 'Click the axis chips to type it';
     if (!slots.axis) {
       return 'Pick the axis to coil around: a dashed line, an edge or a cylinder';
     }
@@ -3805,8 +3807,8 @@ const gear: InPlaceToolSpec = {
       return 'Pick a ghost plane or flat face instead';
     }
     return gearTeethOnPitchCircle(options ?? {})
-      ? 'Drag the teeth arrow to add teeth, or the face width · tap a chip to type'
-      : 'Drag the face width · tap a chip to type';
+      ? 'Drag the teeth arrow to add teeth, or the face width · click a chip to type'
+      : 'Drag the face width · click a chip to type';
   },
   ready: (slots) => gearFrame(slots.plane) !== null,
   request(slots, values, options, ctx, numbers) {
@@ -4102,8 +4104,8 @@ const gearTeeth: InPlaceToolSpec = {
   hint(slots, options) {
     if (slots.faces.length === 0) return 'Pick a boss or bore';
     return options?.fit === 'module'
-      ? 'Tap the teeth or pitch to type'
-      : 'Tap the teeth to type';
+      ? 'Click the teeth or pitch to type'
+      : 'Click the teeth to type';
   },
   ready: (slots) => slots.faces.length > 0,
   request(slots, values, options, ctx, numbers) {
@@ -4188,7 +4190,11 @@ const hole: InPlaceToolSpec = {
       unit: 'length',
       initial: 6,
       min: 0,
-      exclusive: true
+      exclusive: true,
+      // Its handle stands on the picked face; typed before there is one, the
+      // first preview is already the size meant.
+      inOptions: true,
+      when: (state) => !holeStandardOn(state.options)
     },
     {
       id: 'depth',
@@ -4482,7 +4488,7 @@ const hole: InPlaceToolSpec = {
         : `Click more points · ${picked} picked${drag}`;
     }
     if (options?.place === 'typed') {
-      return `Tap U and V to place it${drag}`;
+      return `Click U and V to place it${drag}`;
     }
     return `Click to move it${drag}`;
   },
@@ -5126,7 +5132,7 @@ const rib: InPlaceToolSpec = {
       id: 'side',
       label: 'Thickness',
       choices: [
-        { value: 'symmetric', label: 'Centred' },
+        { value: 'symmetric', label: 'Centered' },
         { value: 'first', label: 'One side' },
         { value: 'second', label: 'Other side' }
       ],
@@ -5731,7 +5737,7 @@ const draft: InPlaceToolSpec = {
       return 'Click where the hinge goes';
     }
     const count = slots.faces.length;
-    return `${count} ${count === 1 ? 'face' : 'faces'} · tap the angle to type`;
+    return `${count} ${count === 1 ? 'face' : 'faces'} · click the angle to type`;
   },
   ready: (slots, options) =>
     slots.faces.length > 0 &&
@@ -6135,7 +6141,7 @@ function planeHint(
 ): string | null {
   if (slots.bodies.length === 0) return `Click the body to ${what}`;
   if (options?.planeMode === 'typed') {
-    return 'Slide the plane, or tap its chips to type';
+    return 'Slide the plane, or click its chips to type';
   }
   if (!slots.plane) {
     if (!fromEdges) return 'Pick a plane or flat face';
@@ -6306,7 +6312,7 @@ const split: InPlaceToolSpec = {
     const held = slots.splitTools?.length ?? 0;
     if (held > 0 && slots.bodies.length > 0 && !slots.plane) {
       return options?.planeMode === 'typed'
-        ? 'Slide the plane, or tap its chips to type'
+        ? 'Slide the plane, or click its chips to type'
         : `${held} ${held === 1 ? 'tool' : 'tools'} · Pick another plane or flat face, or Done`;
     }
     return (
@@ -6448,8 +6454,8 @@ const scale: InPlaceToolSpec = {
     slots.bodies.length === 0
       ? 'Click the body to scale'
       : options?.pivot === 'typed'
-        ? 'Tap the pivot chips · drag the corner'
-        : 'Drag the corner, or tap × to type',
+        ? 'Click the pivot chips · drag the corner'
+        : 'Drag the corner, or click the value to type',
   ready: (slots) => slots.bodies.length > 0,
   request(slots, values, options) {
     const body = slots.bodies[0];
@@ -6557,7 +6563,7 @@ const axisRotate: InPlaceToolSpec = {
   hint(slots) {
     if (slots.bodies.length === 0) return 'Click the body to rotate';
     if (!slots.axis) return 'Pick an axis: edge, cylinder, X/Y/Z or datum';
-    return 'Drag the angle, or tap it to type';
+    return 'Drag the angle, or click it to type';
   },
   ready: (slots) => slots.bodies.length > 0 && slots.axis !== null,
   request(slots, values, options) {
@@ -6650,6 +6656,27 @@ export function booleanOperandRoles(
   return roles;
 }
 
+/**
+ * What the picks come to, by name: which body is cut and which cuts it was
+ * nowhere in "2 bodies". Three bodies or more, or one with no name, count.
+ */
+function booleanSentence(
+  id: BooleanOperation,
+  names: readonly (string | undefined)[]
+): string {
+  const [base, tool] = names;
+  const count = `${names.length} bodies`;
+  if (id === 'subtract' && base) {
+    const tools = names.length === 2 ? tool : `${names.length - 1} bodies`;
+    if (tools) return `Cut ${tools} from ${base}`;
+  }
+  const pair =
+    names.length === 2 && base && tool ? `${base} and ${tool}` : null;
+  if (id === 'union') return `Join ${pair ?? count}`;
+  if (id === 'intersect') return `Keep what ${pair ?? count} share`;
+  return count;
+}
+
 const BOOLEAN_ORIGINAL_CHOICES = [
   { value: 'none', label: 'None' },
   { value: 'target', label: 'Base body' },
@@ -6690,7 +6717,7 @@ function booleanSpec(
         initial: 'none'
       }
     ],
-    hint(slots, options) {
+    hint(slots, options, ctx) {
       if (slots.bodies.length === 0) {
         return id === 'subtract'
           ? 'Click the body to cut from'
@@ -6704,7 +6731,12 @@ function booleanSpec(
       const keep = BOOLEAN_ORIGINAL_CHOICES.find(
         (choice) => choice.value === options?.keepOriginals
       );
-      return `${slots.bodies.length} bodies · Keep originals: ${keep?.label ?? 'None'} · pick more`;
+      const names = slots.bodies.map((body) => ctx?.bodyName?.(body.bodyId));
+      return `${booleanSentence(id, names)} · ${
+        keep && keep.value !== 'none'
+          ? `Keep originals: ${keep.label}`
+          : 'pick more'
+      }`;
     },
     ready: (slots) => slots.bodies.length >= 2,
     request(slots, _values, options) {
@@ -6848,6 +6880,30 @@ export function inPlaceBodyMode(
   if (!spec || takesFeatureFaces(spec, options)) return undefined;
   if (editing && spec.bodyMode && spec.editBodyMode) return spec.editBodyMode;
   return spec.bodyMode;
+}
+
+/**
+ * Whether every click the command takes names a whole body (a boolean, a
+ * scale), so the viewport preselects bodies rather than the face or edge
+ * under the pointer. A command that also reads a face or an edge, as a
+ * plane, an axis or a direction, keeps those.
+ */
+export function inPlaceTakesWholeBodies(
+  spec: InPlaceToolSpec | null | undefined,
+  options: Readonly<Record<string, string>> | undefined,
+  editing = false
+): boolean {
+  return Boolean(
+    spec &&
+    inPlaceBodyMode(spec, options, editing) &&
+    !spec.wantsPlane &&
+    !spec.wantsAxis &&
+    !spec.axisPicks &&
+    !spec.takeDirection &&
+    !spec.edgeMode &&
+    !inPlaceFaceMode(spec, options) &&
+    !inPlaceRefKinds(spec, options)?.length
+  );
 }
 
 /** Whether a face click names the feature that made it (M02). */
@@ -7271,8 +7327,8 @@ const linearPattern: InPlaceToolSpec = {
   hint: (slots, options) =>
     patternHint(slots, options) ??
     (options?.extent === 'total'
-      ? 'Drag the last copy · tap a copy to skip it'
-      : 'Drag the spacing · tap a copy to skip it'),
+      ? 'Drag the last copy · click a copy to skip it'
+      : 'Drag the spacing · click a copy to skip it'),
   ready: (slots, options, ctx) => patternSource(slots, options, ctx) !== null,
   request(slots, values, options, ctx, numbers) {
     const source = patternSource(slots, options, ctx);
@@ -7527,8 +7583,8 @@ const circularPattern: InPlaceToolSpec = {
     if (pick) return pick;
     if (!slots.axis) return 'Pick an axis: edge, cylinder, X/Y/Z or datum';
     return options?.spacing === 'step'
-      ? 'Drag the step · tap the count'
-      : 'Drag the angle · tap the count';
+      ? 'Drag the step · click the count'
+      : 'Drag the angle · click the count';
   },
   ready: (slots, options, ctx) =>
     patternSource(slots, options, ctx) !== null && slots.axis !== null,
@@ -7692,7 +7748,7 @@ const pointPattern: InPlaceToolSpec = {
     if (pick) return pick;
     if (slots.path.length === 0) return 'Click the sketch points to repeat at';
     return pointPatternPlan(slots, options ?? {}, ctx)
-      ? 'Click more points · tap a copy to skip it'
+      ? 'Click more points · click a copy to skip it'
       : 'Click a point besides the one the original stands on';
   },
   ready: (slots, options, ctx) =>
@@ -7961,7 +8017,7 @@ const pathPattern: InPlaceToolSpec = {
     const plan = pathPatternPlan(slots, counted, options ?? {}, ctx);
     if (typeof plan === 'string') return plan;
     if (plan?.problem) return plan.problem;
-    return 'Drag the spacing · tap a copy to skip it';
+    return 'Drag the spacing · click a copy to skip it';
   },
   // The fit, said in the tool's words over the exact preview's plain
   // refusal of the same values (#2140), and Done held while it stands.
@@ -8078,7 +8134,7 @@ const mirrorPattern: InPlaceToolSpec = {
     const pick = patternHint(slots, options ?? {});
     if (pick) return pick;
     if (options?.planeMode === 'typed') {
-      return 'Slide the plane, or tap its chips to type';
+      return 'Slide the plane, or click its chips to type';
     }
     if (!slots.plane) return 'Pick a plane or flat face to mirror in';
     return pickedPlaneHint(slots.plane);
@@ -8208,7 +8264,7 @@ const gridPattern: InPlaceToolSpec = {
     patternHint(slots, options) ??
     (options && gridThirdAxisClashes(options, ctx?.saved)
       ? 'Choose a third direction off the other two'
-      : 'Drag the spacings · tap a copy to skip it'),
+      : 'Drag the spacings · click a copy to skip it'),
   // An edited grid whose second spacing or count is absent took the first's:
   // until the user sets it, it still follows the first.
   defaults(_slots, ctx, numbers) {
@@ -9074,7 +9130,7 @@ function primitiveSpec(kind: PrimitiveKind): InPlaceToolSpec {
       { label: 'Position', boxed: true, compact: true, items: ['x', 'y', 'z'] }
     ],
     hint(slots, _options, ctx) {
-      if (slots.placement) return 'Drag the arrows, or tap a size to type';
+      if (slots.placement) return 'Drag the arrows, or click a size to type';
       // It previews at the origin, inside whatever stands there already:
       // nothing said Done would make a separate body where it shows.
       return (ctx?.liveBodyIds?.().length ?? 0) > 0

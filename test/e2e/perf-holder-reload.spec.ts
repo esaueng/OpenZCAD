@@ -12,6 +12,7 @@ import {
   RemusKernel,
   loadRemusTranslators
 } from '../../packages/kernel-adapter/src/remus-runtime';
+import { parameterDisplayName } from '../../apps/web/src/lib/parameterDisplayName';
 import { letteredHolder } from '../support/lettered-holder';
 import type { RebuildCacheEvent } from '../../packages/kernel-adapter/src/exact';
 import { benchmarkStepInput } from '../support/benchmarkStepInput';
@@ -312,7 +313,7 @@ async function measureEdit(
   // The readout can append live rebuild progress before exact readiness.
   // Require the successful commit message even while that suffix is present.
   await expect(page.getByRole('contentinfo').getByRole('status')).toContainText(
-    `Parameter ${name} updated.`,
+    `Parameter ${parameterDisplayName(name)} updated.`,
     { timeout: 180_000 }
   );
   const statusText =

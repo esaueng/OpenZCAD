@@ -15,6 +15,7 @@ import {
   reorderFolders,
   setFolderCover,
   setFolderPinned,
+  undoFolderChange,
   writeLibraryFolders,
   type LibraryFolders
 } from './libraryFolders';
@@ -204,6 +205,53 @@ describe('library folders', () => {
     expect(localStorage.getItem(key)).toContain('"b"');
     expect(readLibraryFolders(key).folders.map((folder) => folder.id)).toEqual([
       'b'
+    ]);
+  });
+
+  it('takes one change back out, whatever has changed since', () => {
+    const before = withTwo();
+    // Moved from Brackets to Holders; then Holders was renamed.
+    const moved = moveProjectsToFolder(before, ['p1', 'p9'], 'b');
+    const later = renameFolder(moved, 'b', 'Stands');
+    const undone = undoFolderChange(later, before, moved);
+    expect(undone.folders).toMatchObject([
+      { id: 'a', projectIds: ['p1', 'p2'] },
+      { id: 'b', name: 'Stands', projectIds: ['p3'] }
+    ]);
+    // With nothing since, it is exactly what was there.
+    expect(undoFolderChange(moved, before, moved)).toBe(before);
+  });
+
+  it('undoes making and ungrouping a folder', () => {
+    const before = withTwo();
+    const made = createFolder(before, {
+      id: 'c',
+      name: 'New folder',
+      projectIds: ['p2', 'p3'],
+      now: NOW
+    });
+    const named = renameFolder(made, 'c', 'Jigs');
+    expect(
+      undoFolderChange(named, before, made).folders.map((folder) => [
+        folder.id,
+        folder.projectIds
+      ])
+    ).toEqual([
+      ['a', ['p1', 'p2']],
+      ['b', ['p3']]
+    ]);
+
+    const ungrouped = deleteFolder(before, 'a');
+    const since = moveProjectsToFolder(ungrouped, ['p2'], 'b');
+    // p2 was filed elsewhere after: it stays where it was put.
+    expect(
+      undoFolderChange(since, before, ungrouped).folders.map((folder) => [
+        folder.id,
+        folder.projectIds
+      ])
+    ).toEqual([
+      ['a', ['p1']],
+      ['b', ['p3', 'p2']]
     ]);
   });
 

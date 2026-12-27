@@ -130,6 +130,8 @@ export interface ProjectView {
    * (a millimetre pose stamped as inches leaves the model out of frame).
    */
   suspend(): void;
+  /** Whether the view is held for something else on screen; see `suspend`. */
+  suspended(): boolean;
   /**
    * Ends a suspension: the held view is put back, and its pose answered so
    * the mounted viewer can land on it (it reads `initialView` only when it
@@ -571,6 +573,9 @@ export function useProjectView(
         hiddenDatumIds,
         hiddenReferenceImageIds
       };
+    },
+    suspended() {
+      return heldRef.current !== null;
     },
     resume() {
       const held = heldRef.current;

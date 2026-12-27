@@ -363,7 +363,7 @@ function edgeFrame(
         circle.center,
         z,
         'circle',
-        closed ? 'Circular edge · centre' : 'Arc · centre'
+        closed ? 'Circular edge · center' : 'Arc · center'
       );
     }
   }
@@ -381,7 +381,7 @@ function edgeFrame(
         fitted.center,
         z,
         'circle',
-        'Circular edge · centre (fitted)'
+        'Circular edge · center (fitted)'
       );
     }
   }
@@ -433,7 +433,7 @@ function faceFrame(
   // Torus: its centre and axis.
   if (g && finite(g.torusCenter) && finite(g.axis)) {
     const axis = unit(g.axis);
-    if (axis) return result(g.torusCenter, axis, 'circle', 'Torus · centre');
+    if (axis) return result(g.torusCenter, axis, 'circle', 'Torus · center');
   }
   // Exact plane: the hit dropped onto it, or the area centroid within reach.
   if (g && finite(g.normal)) {
@@ -444,7 +444,7 @@ function faceFrame(
         finite(g.centroid) &&
         distance(g.centroid, hit.point) <= snapTolerance
       )
-        return result(g.centroid, normal, 'plane', 'Face · centre');
+        return result(g.centroid, normal, 'plane', 'Face · center');
       const offset =
         typeof g.planeOffset === 'number' && Number.isFinite(g.planeOffset)
           ? g.planeOffset

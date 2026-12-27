@@ -78,20 +78,19 @@ test('status messages are retired by the next selection and expire on their own'
   await page.getByRole('button', { name: 'New project' }).click();
   await createPrimitiveInPlace(page, 'box');
 
-  const statusButton = page.locator('.workspace-toast-body');
-  await expect(statusButton).toContainText('Added box.');
+  const statusLine = page.locator('.workspace-toast-body');
+  await expect(statusLine).toContainText('Added box.');
 
   // Selecting the body retires the command message; the pick's own message
   // takes its place rather than sitting beside a stale one.
   await page.locator('.body-row-main').first().click();
-  await expect(statusButton).not.toContainText('Added box.');
+  await expect(statusLine).not.toContainText('Added box.');
 
   // Left alone, an informational message goes quiet after its lifetime and
   // the bar reads as nothing happening, but the log still has it.
-  await expect(statusButton).toHaveClass(/quiet/, {
+  await expect(statusLine).toHaveClass(/quiet/, {
     timeout: STATUS_LIFETIME_MS + 5_000
   });
-  await expect(statusButton).toHaveAttribute('aria-label', 'Open activity log');
   const log = await openActivityLogFromSettings(page);
   await expect(log).toContainText('Added box.');
   await page.keyboard.press('Escape');
@@ -99,7 +98,7 @@ test('status messages are retired by the next selection and expire on their own'
   // Mode text describes where the user still is, so it never expires.
   await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
   await page.getByRole('button', { name: 'Top (XY)' }).click();
-  await expect(statusButton).toContainText('Sketching on the XY plane');
+  await expect(statusLine).toContainText('Sketching on the XY plane');
   await page.waitForTimeout(STATUS_LIFETIME_MS + 500);
-  await expect(statusButton).toContainText('Sketching on the XY plane');
+  await expect(statusLine).toContainText('Sketching on the XY plane');
 });

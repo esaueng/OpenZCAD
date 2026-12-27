@@ -10,9 +10,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SectionViewSettings } from '@openzcad/viewport';
 import { commandContextFor } from '../../lib/commandContext';
 import {
+  DEFAULT_INSPECT_PALETTE,
   INSPECT_PALETTE_STORAGE_KEY,
   readInspectPalette,
-  resetInspectPaletteForTests
+  resetInspectPaletteForTests,
+  writeInspectPalette
 } from '../../lib/inspectPalette';
 import CompactWorkspace from './CompactWorkspace';
 import { InspectPalette } from './InspectPalette';
@@ -218,6 +220,10 @@ describe('the inspection palette', () => {
 
     const slider = within(bar).getByRole('slider', { name: 'Cut position' });
     expect(slider).toHaveAttribute('aria-valuetext', '5 mm');
+    // The Section page's drawn track and thumb, not the browser's, whose
+    // thumb stood off its track in the bar (v-system-1).
+    expect(slider).toHaveClass('rail-section-slider');
+    expect(slider.style.getPropertyValue('--section-fill')).toMatch(/^\d.*%$/);
     fireEvent.change(slider, { target: { value: '7' } });
     // Released (`change`): the exact cut, at the slider's value.
     expect(inspect.section.onCommit).toHaveBeenCalledWith(7);
@@ -340,6 +346,199 @@ describe('the inspection palette', () => {
     fireEvent.pointerUp(grip, { ...tap, clientX: 16 });
     fireEvent.click(grip);
     expect(readInspectPalette('phone').collapsed).toBe(true);
+  });
+
+  /** The stage a phone draws: its row, the button of a chip in it or not. */
+  function phoneStage(
+    chip: () => boolean,
+    {
+      landscape = false,
+      props = inspectProps()
+    }: { landscape?: boolean; props?: CompactInspectProps } = {}
+  ) {
+    const box = (left: number, top: number, right: number, bottom: number) => ({
+      left,
+      top,
+      right,
+      bottom
+    });
+    vi.spyOn(Element.prototype, 'getClientRects').mockReturnValue([
+      {}
+    ] as unknown as DOMRectList);
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: Element) {
+        const is = (name: string) => this.classList.contains(name);
+        const rects: [
+          string,
+          ReturnType<typeof box>,
+          ReturnType<typeof box>
+        ][] = [
+          ['inspect-palette-room', box(8, 119, 385, 752), box(8, 60, 560, 320)],
+          ['compact-stage-layer', box(0, 0, 393, 760), box(0, 52, 568, 328)],
+          [
+            'compact-stage-controls',
+            box(8, 636, 385, 680),
+            box(8, 212, 560, 256)
+          ],
+          ['compact-history', box(8, 636, 96, 680), box(8, 212, 96, 256)],
+          ['compact-fit', box(341, 636, 385, 680), box(516, 212, 560, 256)],
+          ['viewer-rail-stack', box(297, 119, 385, 207), box(472, 60, 560, 148)]
+        ];
+        if (chip()) {
+          rects.push([
+            'compact-selection-chip',
+            box(200, 636, 333, 680),
+            box(240, 212, 508, 256)
+          ]);
+        }
+        const drawn = rects.find(([name]) => is(name));
+        const rect = drawn?.[landscape ? 2 : 1] ?? box(0, 0, 0, 0);
+        return {
+          ...rect,
+          x: rect.left,
+          y: rect.top,
+          width: rect.right - rect.left,
+          height: rect.bottom - rect.top,
+          toJSON: () => rect
+        };
+      }
+    );
+    return (row: string) => (
+      <div className="compact-chrome">
+        <div className="viewer-rail-stack" />
+        <div className="compact-stage-layer">
+          <div className="compact-stage-controls">
+            <div className="compact-history" />
+            <div className="compact-selection-chip" />
+            <div className="compact-fit" />
+          </div>
+          <InspectPalette
+            inspect={props}
+            frame="phone"
+            hidden={false}
+            sketchOpen={false}
+            displayOpen={false}
+            onDisplay={vi.fn()}
+            onSectionPage={vi.fn()}
+            promptHost={null}
+            row={row}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // The UI review: a selection's chip and Fit both keep the row, and the
+  // palette folds between them until the chip has gone.
+  it('stands in a phone’s row, folded only while a chip needs the space', () => {
+    let chip = false;
+    const stage = phoneStage(() => chip);
+    const { rerender } = render(stage(''));
+    expect(palette()).toHaveAttribute('data-in-row');
+    expect(palette()).toHaveAttribute('data-orientation', 'horizontal');
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+
+    chip = true;
+    rerender(stage('1 face'));
+    const show = screen.getByRole('button', { name: 'Show inspection tools' });
+    // Tapped, it opens above the row, and folds back into it.
+    fireEvent.click(show);
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+    expect(palette()).not.toHaveAttribute('data-in-row');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Move or fold inspection tools' })
+    );
+    expect(
+      screen.getByRole('button', { name: 'Show inspection tools' })
+    ).toBeVisible();
+
+    chip = false;
+    rerender(stage(''));
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+    // None of it was a choice to keep.
+    expect(readInspectPalette('phone')).toEqual(DEFAULT_INSPECT_PALETTE.phone);
+  });
+
+  // Held landscape there is no room above the row under the cube, and the
+  // button folded the palette again as it opened it.
+  it('opens at a tap where the stage has no room to spare, chosen fold or not', () => {
+    const chosen = phoneStage(() => true, { landscape: true });
+    const { unmount } = render(chosen('1 face'));
+    const tap = (name: string) =>
+      fireEvent.click(screen.getByRole('button', { name }));
+    tap('Show inspection tools');
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+    expect(palette()).not.toHaveAttribute('data-in-row');
+    tap('Move or fold inspection tools');
+    expect(screen.queryByRole('button', { name: 'Measure' })).toBeNull();
+    tap('Show inspection tools');
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+    expect(readInspectPalette('phone')).toEqual(DEFAULT_INSPECT_PALETTE.phone);
+    unmount();
+
+    // Folded by choice before the chip came: the first tap opens it too.
+    writeInspectPalette('phone', {
+      ...DEFAULT_INSPECT_PALETTE.phone,
+      collapsed: true
+    });
+    render(chosen('1 face'));
+    tap('Show inspection tools');
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+    expect(readInspectPalette('phone').collapsed).toBe(false);
+  });
+
+  it('takes turns with the section bar where there is room for one', () => {
+    const props = inspectProps({
+      section: { ...inspectProps().section, current: CUT }
+    });
+    const size = (width: number, height: number) => {
+      const drawn = (own: number) =>
+        function (this: HTMLElement) {
+          return this.classList.contains('inspect-section-bar') ? own : 0;
+        };
+      vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(
+        drawn(width)
+      );
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+        drawn(height)
+      );
+    };
+    size(440, 96);
+    render(phoneStage(() => true, { landscape: true, props })('1 face'));
+    const bar = () => screen.queryByRole('group', { name: 'Section cut' });
+    const folded = 'Show inspection tools (section on)';
+    fireEvent.click(screen.getByRole('button', { name: folded }));
+    expect(bar()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Section, on: Front' }));
+    // The bar asked for: the palette gives way.
+    expect(bar()).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: folded }));
+    // Then the palette: the bar does, with its cut kept.
+    expect(screen.getByRole('button', { name: 'Measure' })).toBeVisible();
+    expect(bar()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Section, on: Front' }));
+    expect(bar()).toBeVisible();
+    expect(props.section.onToggle).not.toHaveBeenCalled();
+  });
+
+  it('is dragged out of the row onto the stage, and back into it', () => {
+    render(phoneStage(() => false)(''));
+    const drag = (to: { clientX: number; clientY: number }) => {
+      const grip = screen.getByRole('button', {
+        name: 'Move or fold inspection tools'
+      });
+      fireEvent.pointerDown(grip, { pointerId: 1, clientX: 170, clientY: 658 });
+      fireEvent.pointerMove(grip, { pointerId: 1, ...to });
+      fireEvent.pointerUp(grip, { pointerId: 1, ...to });
+      fireEvent.click(grip);
+    };
+    drag({ clientX: 100, clientY: 300 });
+    expect(palette()).not.toHaveAttribute('data-in-row');
+    expect(palette()).toHaveAttribute('data-orientation', 'vertical');
+    expect(readInspectPalette('phone').docked).toBeUndefined();
+    drag({ clientX: 200, clientY: 660 });
+    expect(palette()).toHaveAttribute('data-in-row');
+    expect(readInspectPalette('phone')).toEqual(DEFAULT_INSPECT_PALETTE.phone);
   });
 
   it('moves by the arrow keys on its grip', () => {

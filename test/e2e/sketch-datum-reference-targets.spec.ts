@@ -192,7 +192,7 @@ test(
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
     await expect(angle).toBeVisible();
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(page.locator('.save-state')).toHaveClass(SAVED, READY);
     await page.reload();

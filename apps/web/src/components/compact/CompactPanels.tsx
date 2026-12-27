@@ -36,7 +36,15 @@ export default function CompactPanelBody(props: CompactPanelBodyProps) {
     case 'bodies':
       return (
         <div className="compact-panel-list is-objects">
-          <ObjectsPanel {...props} view={props.views.objects} />
+          <ObjectsPanel
+            {...props}
+            view={props.views.objects}
+            // A picture opens its card in the sheet, as a step's edit does.
+            onSelectReferenceImage={(imageId) => {
+              props.onSelectReferenceImage?.(imageId);
+              props.onLeave();
+            }}
+          />
         </div>
       );
     case 'parameters':

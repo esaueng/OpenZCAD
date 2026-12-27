@@ -56,6 +56,59 @@ describe('separateChips', () => {
     expect(offsets.get('countersinkDiameter')!.dx).toBe(0);
   });
 
+  it('keeps a chip that moves off the handles a hand drags', () => {
+    // A linear pattern's Spacing chip under its arrow, and the number of the
+    // copy it covered: the nearest clear place was the arrow itself.
+    const chips: ChipBox[] = [
+      { id: 'spacing', x: 954, y: 592, width: 103, height: 28 },
+      { id: 'instance:1', x: 923, y: 585, width: 22, height: 22 }
+    ];
+    const grip = { x: 923, y: 564 };
+    const away = separateChips(chips, STAGE, [grip]);
+    const [, tag] = boxes(chips, away);
+    expect(anyOverlap(boxes(chips, away))).toBe(false);
+    expect(
+      tag!.left < grip.x + 12 &&
+        tag!.right > grip.x - 12 &&
+        tag!.top < grip.y + 12 &&
+        tag!.bottom > grip.y - 12
+    ).toBe(false);
+  });
+
+  it('moves a chip off what stands on the stage, even from its own place', () => {
+    // A circle extruded -6 mm at 1280 px: the arrow is short, and the Draft
+    // chip's own place, the middle of the wall, lay over its upper half.
+    const arrow = { left: 666, top: 315, right: 686, bottom: 385 };
+    const chips: ChipBox[] = [
+      { id: 'draft', x: 650, y: 336, width: 64, height: 28 }
+    ];
+    const [draft] = boxes(chips, separateChips(chips, STAGE, [], [arrow]));
+    expect(draft!.right).toBeLessThanOrEqual(
+      arrow.left - COMMAND_CHIP_GAP_PX + 0.01
+    );
+    // It stays level with its wall, one step to the side.
+    expect(draft!.top).toBe(322);
+  });
+
+  it('lands a chip that moves off the arrow clear of the span behind it', () => {
+    // The same cut at 1440 px: the nearest place was a step up, across the
+    // white line that measures it.
+    const arrow = { left: 745, top: 308, right: 765, bottom: 370 };
+    const chips: ChipBox[] = [
+      { id: 'draft', x: 722, y: 331, width: 64, height: 28 }
+    ];
+    const grip = { x: 722, y: 318 };
+    const place = (span: { x: number; y: number }[]) =>
+      boxes(chips, separateChips(chips, STAGE, [grip, ...span], [arrow]))[0]!;
+    expect(place([]).bottom).toBeLessThan(arrow.top);
+    const clear = place([
+      { x: 755, y: 268 },
+      { x: 755, y: 303 }
+    ]);
+    expect(clear.right).toBeLessThanOrEqual(grip.x - 14);
+    expect(clear.top).toBe(317);
+  });
+
   it('leaves chips that already stand apart where they are', () => {
     const chips: ChipBox[] = [
       { id: 'a', x: 100, y: 100, width: 60, height: 20 },

@@ -81,6 +81,9 @@ vi.mock('@openzcad/crypto/post-quantum', async (importOriginal) => {
     }
   };
 });
+import * as mlsStores from '../apps/web/src/lib/e2ee/mls/sessionStore';
+import { LOCKED_CANCELLATION_TIMEOUT_MS } from '../apps/web/src/lib/e2ee/approvalCancellation';
+import { invitationStore } from '../apps/web/src/lib/e2ee/invitationStore';
 import { handleE2eeRequest } from '../apps/web/worker/e2ee';
 import {
   addPasskey,
@@ -1525,6 +1528,189 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     expect(markers.load(USER)).toBeNull();
     expect(await f.laptop.store.loadDevice(USER)).toBeNull();
   });
+
+  // A refused reset says nothing was forgotten, so nothing may be: this
+  // device's sealed project state and invited addresses included.
+  it.each([
+    ['the pin moved before it held the locks', 'another tab'],
+    ['its approval request could not be cancelled', 'Failed to fetch']
+  ])('keeps the project state when %s', async (_, refusal) => {
+    const f = await preFloorFork();
+    const device = (await f.laptop.store.loadDevice(USER))!;
+    await f.laptop.store.saveDevice({
+      ...device,
+      approval: { id: 'apr_pending', nonce: null }
+    });
+    const mls = mlsStores.memoryMlsSessionStore();
+    const stateKey = await mls.getOrCreateStateKey(
+      USER,
+      await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+        'encrypt'
+      ])
+    );
+    const opened = vi
+      .spyOn(mlsStores, 'indexedDbMlsSessionStore')
+      .mockReturnValue(mls);
+    const invited = {
+      projectId: 'proj_a',
+      invitationId: 'inv_reset',
+      email: 'guest@example.com'
+    };
+    await invitationStore().rememberEmail(USER, invited);
+    try {
+      const { offer } = await offerNow(f.laptop);
+      const cancelApproval = vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      });
+      const refused: E2eeContext = {
+        ...f.laptop,
+        api: { ...f.laptop.api, cancelApproval },
+        store: {
+          ...f.laptop.store,
+          withTrustLock: async (userId, run) => {
+            // Another tab's refresh lands just ahead of the reset.
+            if (refusal === 'another tab')
+              await f.laptop.store.forgetPinIfCurrent(USER, offer!.pin);
+            return f.laptop.store.withTrustLock(userId, run);
+          }
+        }
+      };
+      await expect(forgetEarlierAccountTrust(refused, offer!)).rejects.toThrow(
+        refusal
+      );
+      expect(cancelApproval).toHaveBeenCalledTimes(
+        refusal === 'another tab' ? 0 : 1
+      );
+      expect((await f.laptop.store.loadDevice(USER))?.deviceId).toBe(
+        device.deviceId
+      );
+      expect(await mls.loadStateKey(USER)).toBe(stateKey);
+      expect(await invitationStore().emails(USER)).toEqual([invited]);
+      expect(markers.load(USER)).toEqual(offer!.marker);
+    } finally {
+      opened.mockRestore();
+      await invitationStore().forgetEmails(USER);
+    }
+  });
+
+  // The reset holds the lock every project operation of the account takes,
+  // in every tab, while it waits for the server.
+  it.each(['cancellation', 'confirming read'] as const)(
+    'gives up a stalled %s, freeing the projects with everything kept',
+    async (stalled) => {
+      const f = await preFloorFork();
+      await f.laptop.store.saveDevice({
+        ...(await f.laptop.store.loadDevice(USER))!,
+        approval: { id: 'apr_pending', nonce: null }
+      });
+      const device = await f.laptop.store.loadDevice(USER);
+      const mls = mlsStores.memoryMlsSessionStore();
+      const stateKey = await mls.getOrCreateStateKey(
+        USER,
+        await crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt']
+        )
+      );
+      const opened = vi
+        .spyOn(mlsStores, 'indexedDbMlsSessionStore')
+        .mockReturnValue(mls);
+      const invited = {
+        projectId: 'proj_a',
+        invitationId: 'inv_stalled',
+        email: 'guest@example.com'
+      };
+      await invitationStore().rememberEmail(USER, invited);
+      const gone = new E2eeApiError(404, 'Approval unavailable');
+      const signal = () => {
+        let open!: () => void;
+        const wait = new Promise<void>((resolve) => (open = resolve));
+        return { wait, open };
+      };
+      const sent = signal();
+      const late = signal();
+      const cancelApproval = vi.fn(async () => {
+        if (stalled === 'cancellation') {
+          sent.open();
+          await late.wait;
+        }
+        return { ok: true as const };
+      });
+      const getApproval = vi.fn(async (): Promise<never> => {
+        if (stalled === 'confirming read') {
+          sent.open();
+          await late.wait;
+        }
+        throw gone;
+      });
+      try {
+        const { offer } = await offerNow(f.laptop);
+        const everythingKept = async () => {
+          expect(await f.laptop.store.loadDevice(USER)).toEqual(device);
+          expect(await mls.loadStateKey(USER)).toBe(stateKey);
+          expect(await invitationStore().emails(USER)).toEqual([invited]);
+          expect(markers.load(USER)).toEqual(offer!.marker);
+          expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
+        };
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const reset = forgetEarlierAccountTrust(
+          {
+            ...f.laptop,
+            api: { ...f.laptop.api, cancelApproval, getApproval }
+          },
+          offer!
+        );
+        const refused = expect(reset).rejects.toThrow('took too long');
+        await sent.wait;
+        let ran = false;
+        const project = mls.withAccountLock(USER, 'shared', async () => {
+          ran = true;
+        });
+        await vi.advanceTimersByTimeAsync(LOCKED_CANCELLATION_TIMEOUT_MS - 1);
+        expect(ran).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        await refused;
+        await project;
+        expect(ran).toBe(true);
+        await everythingKept();
+
+        // The stalled request answers after all: nothing goes on from it.
+        vi.useRealTimers();
+        late.open();
+        await turns();
+        await everythingKept();
+        expect(getApproval).toHaveBeenCalledTimes(
+          stalled === 'cancellation' ? 0 : 1
+        );
+
+        // A retry the server answers completes the reset.
+        const again = await offerNow(f.laptop);
+        await forgetEarlierAccountTrust(
+          {
+            ...f.laptop,
+            api: {
+              ...f.laptop.api,
+              cancelApproval: async () => ({ ok: true }),
+              getApproval: async () => {
+                throw gone;
+              }
+            }
+          },
+          again.offer!
+        );
+        expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+        expect(await mls.loadStateKey(USER)).toBeNull();
+        expect(await invitationStore().emails(USER)).toEqual([]);
+        expect(markers.load(USER)).toBeNull();
+      } finally {
+        vi.useRealTimers();
+        late.open();
+        opened.mockRestore();
+        await invitationStore().forgetEmails(USER);
+      }
+    }
+  );
 
   // Re-check finding 5: the open request's id survives a failed cancel.
   it('keeps the approval request and everything else when its cancellation fails', async () => {

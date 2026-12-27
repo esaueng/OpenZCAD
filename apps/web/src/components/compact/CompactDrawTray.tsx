@@ -4,18 +4,21 @@ import {
   ChevronUp,
   Copy,
   FileDown,
+  FileImage,
+  FilePen,
+  FileText,
   Files,
   LayoutGrid,
   PencilLine,
   PencilRuler,
   Plus,
   RefreshCw,
-  Scissors,
+  ScanSearch,
   SlidersHorizontal,
   SquareArrowOutUpRight,
+  SquareSplitVertical,
   Trash2,
-  X,
-  ZoomIn
+  X
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
@@ -34,6 +37,7 @@ import {
 import { DRAWING_NO_SHEET_REASON } from '../../lib/drawing/toolActions';
 import { ANNOTATION_TOOL_ICONS } from '../drawingToolIcons';
 import { useCompactTray } from './compactSlots';
+import { ExportRow } from './ExportRow';
 import { useLiftTaps } from './liftTaps';
 import { TrayPage, TrayRow, TrayTrailing, type TrayItem } from './CompactTray';
 
@@ -55,6 +59,8 @@ export interface CompactDrawRun {
   /** The same, as the sentence the regular workspace shows. */
   hint: string;
   onCancel(): void;
+  /** Whether the run has placed anything for Done to keep. */
+  canFinish: boolean;
   onDone(): void;
 }
 
@@ -260,13 +266,13 @@ const VIEW_TOOLS = [
     key: 'section',
     label: 'Section view',
     word: 'Section',
-    icon: <Scissors size={22} />
+    icon: <SquareSplitVertical size={22} />
   },
   {
     key: 'detail',
     label: 'Detail view',
     word: 'Detail',
-    icon: <ZoomIn size={22} />
+    icon: <ScanSearch size={22} />
   },
   {
     key: 'auxiliary',
@@ -537,10 +543,27 @@ function SheetsPage({ control }: { control: CompactDrawSheets }) {
 const EXPORTS: readonly {
   format: CompactDrawExportFormat;
   word: string;
+  use: string;
+  icon: ReactNode;
 }[] = [
-  { format: 'pdf', word: 'PDF' },
-  { format: 'svg', word: 'SVG' },
-  { format: 'dxf', word: 'DXF' }
+  {
+    format: 'pdf',
+    word: 'PDF',
+    use: 'For sharing and print',
+    icon: <FileText size={18} />
+  },
+  {
+    format: 'svg',
+    word: 'SVG',
+    use: 'For documents and the web',
+    icon: <FileImage size={18} />
+  },
+  {
+    format: 'dxf',
+    word: 'DXF',
+    use: 'For laser and CAM',
+    icon: <FilePen size={18} />
+  }
 ];
 
 function ExportPage({ sheet }: { sheet: CompactDrawSheet }) {
@@ -575,24 +598,17 @@ function ExportPage({ sheet }: { sheet: CompactDrawSheet }) {
             </button>
           </li>
         ) : null}
-        {EXPORTS.map(({ format, word }) => (
-          <li key={format}>
-            <button
-              type="button"
-              className="compact-menu-row"
-              aria-label={`Export ${word}`}
-              disabled={exports.reason !== null}
-              title={exports.title(format)}
-              onClick={() => exports.onExport(format)}
-            >
-              <span className="compact-menu-icon" aria-hidden="true">
-                <FileDown size={18} />
-              </span>
-              <span className="compact-menu-label" aria-hidden="true">
-                {word}
-              </span>
-            </button>
-          </li>
+        {EXPORTS.map(({ format, word, use, icon }) => (
+          <ExportRow
+            key={format}
+            name={`Export ${word}`}
+            word={word}
+            use={use}
+            icon={icon}
+            disabled={exports.reason !== null}
+            title={exports.title(format)}
+            onExport={() => exports.onExport(format)}
+          />
         ))}
         {exports.onExportAllPdf && (
           <li>
@@ -718,6 +734,7 @@ function RunRow({ run }: { run: CompactDrawRun }) {
         type="button"
         className="compact-draw-run-button is-done"
         aria-label="Done"
+        disabled={!run.canFinish}
         {...tapAction('done', run.onDone)}
       >
         <Check size={22} aria-hidden="true" />

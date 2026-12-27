@@ -78,9 +78,16 @@ async function dragRow(page: Page, source: Locator, target: () => Locator) {
     steps: 4
   });
   // The drop target can be one that appears only once the drag starts.
-  await target().scrollIntoViewIfNeeded();
-  const to = await target().boundingBox();
-  await page.mouse.move(to!.x + 20, to!.y + to!.height / 2, { steps: 8 });
+  // The browser scrolls the list by itself while a drag is near its edge, so
+  // a row can leave the spot it was measured at: follow it until it says it
+  // would take the drop.
+  await expect(async () => {
+    await target().scrollIntoViewIfNeeded();
+    const to = await target().boundingBox();
+    await page.mouse.move(to!.x + 20, to!.y + to!.height / 2, { steps: 8 });
+    await expect(target()).toHaveClass(/drop-target/, { timeout: 500 });
+    expect(await target().boundingBox()).toEqual(to);
+  }).toPass({ timeout: 30_000 });
   await page.mouse.up();
 }
 
@@ -245,7 +252,7 @@ for (const operation of ['Union', 'Subtract', 'Intersect'] as const) {
     });
     await openDocument(page, threeBoxes(`Seeded ${operation}`));
     await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/$/);
-    await expect(page).toHaveTitle('OpenZCAD');
+    await expect(page).toHaveTitle(`Seeded ${operation} · OpenZCAD`);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     await objectsList(page)
       .getByRole('button', { name: 'Base', exact: true })
@@ -283,7 +290,12 @@ for (const operation of ['Union', 'Subtract', 'Intersect'] as const) {
       await expect(bar).toHaveClass(/\brefused\b/, { timeout: 30_000 });
       await expect(bar.getByRole('button', { name: /Done/ })).toBeDisabled();
     } else {
-      await expect(bar).toContainText('2 bodies');
+      // The row names both operands where it would only have counted them.
+      await expect(bar).toContainText(
+        operation === 'Union'
+          ? 'Join Base and Lug'
+          : 'Keep what Base and Lug share'
+      );
       await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
         timeout: 30_000
       });

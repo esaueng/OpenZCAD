@@ -8,7 +8,13 @@ import type {
   ProfileOperationData,
   ProjectDocument
 } from '@openzcad/shared';
-import { Check, MoreHorizontal, SlidersHorizontal, X } from 'lucide-react';
+import {
+  ArrowUpDown,
+  Check,
+  MoreHorizontal,
+  SlidersHorizontal,
+  X
+} from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -21,6 +27,7 @@ import {
   type PointerEvent,
   type ReactNode
 } from 'react';
+import { createPortal } from 'react-dom';
 import { ownedTopologyName } from '../lib/topologyLabels';
 import { modelingRefusalSummary } from '../lib/modelingRefusal';
 import {
@@ -35,6 +42,7 @@ import {
 } from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
 import { ENTRY_PENDING_ATTRIBUTE } from '../lib/inPlace/optionsFold';
+import { useOptionsEscape } from '../lib/inPlace/optionsEscape';
 import {
   blendSizesWithUnit,
   quotedBlendSizes,
@@ -48,6 +56,11 @@ import { previewExpression } from '../lib/model';
 import type { EntryRefusal } from '../hooks/useInPlaceCommand';
 import { trayState, trayStep } from '../lib/compactTray';
 import { tapWording } from '../lib/touchWording';
+import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import {
+  EXPRESSION_FIELD_PROPS,
+  typedExpressionText
+} from '../lib/typedNumber';
 import {
   KEYPAD_HANDOFF_ATTRIBUTE,
   lowerCompactSheet,
@@ -67,6 +80,8 @@ import {
  * The only chrome an in-place command has: its name, the one-line step it
  * is waiting on, and Cancel / Done. It takes the guidance row above the
  * command bar, so the next step is read in the same place every hint is.
+ * The line stands over the buttons and the bar grows upward, so however much
+ * the line has to say, Done stays where it is.
  *
  * The bar itself has no field. Inputs are picked in the model and numbers
  * live on handle chips; behind `options` sits the command's parameter
@@ -84,6 +99,8 @@ export interface InPlaceOption {
     /** Shown only as the choice's tooltip. */
     tip?: string;
   }[];
+  /** Said in the row's place when there are no choices ("No other body"). */
+  empty?: string;
 }
 
 /** An exact number too rare for a handle (a primitive's position). */
@@ -200,6 +217,8 @@ function profileOperationRows(input: ProfileOperationOptions) {
 
 export interface InPlaceCommandBarProps {
   title: string;
+  /** The command's own name, where `title` names the feature it edits. */
+  operation?: string;
   /** The effective operation shown on the shared Options disclosure. */
   operationLabel?: string;
   /** The solid profile tools share the operation disclosure and override controls. */
@@ -210,6 +229,8 @@ export interface InPlaceCommandBarProps {
    */
   icon?: ReactNode;
   hint: string;
+  /** What the preview is missing on screen only, under Technical details. */
+  previewDetail?: string | null;
   /** False until every required slot is filled and the preview is valid. */
   canFinish: boolean;
   /**
@@ -245,6 +266,11 @@ export interface InPlaceCommandBarProps {
    * of the refusal so it says what to change, not only that it failed.
    */
   refusalInput?: string | null;
+  /**
+   * What the preview kept on the stage under {@link refusal} shows
+   * (`shownSizeLabel`), when one is kept.
+   */
+  refusalShows?: string | null;
   /**
    * M11: the pick the refusal is about ("Back block", a body a Mirror of
    * several could not mirror), named ahead of the refusal, and what to do
@@ -299,6 +325,14 @@ export interface InPlaceCommandBarProps {
    */
   actions?: readonly { id: string; label: string }[];
   onAction?(actionId: string): void;
+  /** The pick's other tools, which leave this command for theirs with it. */
+  switches?: readonly {
+    id: string;
+    label: string;
+    /** Why it cannot take the pick now; the button is greyed and says so. */
+    disabledReason?: string | undefined;
+  }[];
+  onSwitch?(id: string): void;
   /**
    * The picks a command holds, by name, in pick order (a fillet's edges),
    * each with a remove button, as the card's list had them. The list keeps
@@ -314,6 +348,8 @@ export interface InPlaceCommandBarProps {
     bodies: readonly BodyPick[];
     name(id: BodyPick['bodyId']): string | undefined;
     remove(body: BodyPick): void;
+    /** Puts the first Tool in the Base's place, and the Base in its. */
+    swap?(): void;
     /**
      * M11: whether the viewport labels each operand Base or Tool, and the
      * switch that hides or shows those labels for this command.
@@ -365,15 +401,65 @@ const PREVIEW_ELAPSED_AFTER_S = 2;
  * nothing to apply, applied (the request changed), or refused.
  */
 type EntryFlush = 'none' | 'applied' | 'refused';
+
+/**
+ * What the line leaves out, one press away beside it: a refusal's Why?,
+ * asked for in one word wherever it is said (EditRefusal, the keypad), or
+ * the note on a preview that built. Why? opens the explanation in plain
+ * words, whole where the line is cut short; the kernel's own text under it is
+ * named as what it is. Escape closes it before it cancels the command.
+ */
+function BarDetails({
+  explanation,
+  technical,
+  name
+}: {
+  /** The refusal in plain words, or null for a preview's note. */
+  explanation: string | null;
+  technical: string;
+  /** Shared with the bar's Options: one of the two is open at a time. */
+  name: string | undefined;
+}) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  useOptionsEscape(ref, open);
+  return (
+    <details
+      ref={ref}
+      name={name}
+      className="in-place-command-options"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>{explanation === null ? 'Details' : 'Why?'}</summary>
+      <div className="in-place-command-options-panel oz-popover in-place-command-why">
+        {explanation === null ? (
+          <p>{technical}</p>
+        ) : (
+          <>
+            <p>{explanation}</p>
+            <p>The model is unchanged.</p>
+            <div className="in-place-command-technical">
+              <span>Technical details</span>
+              <p>{technical}</p>
+            </div>
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
 /** The fields' entries in progress, which Done applies before finishing. */
 type PendingEntries = Set<() => EntryFlush>;
 
 export function InPlaceCommandBar({
   title,
+  operation,
   operationLabel: providedOperationLabel,
   profileOperation,
   icon = null,
   hint,
+  previewDetail = null,
   canFinish,
   previewPending = false,
   locked = false,
@@ -383,6 +469,7 @@ export function InPlaceCommandBar({
   slots,
   refusalClassification = null,
   refusalInput = null,
+  refusalShows = null,
   refusalPick = null,
   unitLabel = null,
   refusalFeatureName = null,
@@ -396,6 +483,8 @@ export function InPlaceCommandBar({
   ignoreRepeatedEnter = false,
   actions = [],
   onAction,
+  switches = [],
+  onSwitch,
   picks: listedPicks = null,
   onRemovePick,
   booleanOperands,
@@ -489,7 +578,7 @@ export function InPlaceCommandBar({
     return () => window.clearInterval(timer);
   }, [building]);
   const refusalSummary = refusal
-    ? modelingRefusalSummary(refusal, title)
+    ? modelingRefusalSummary(refusal, operation ?? title)
     : null;
   // The rebuild's warning arrives as written: an adapter sentence, or the
   // kernel's own words ("Remus draft refused: … corner 139 …"). Only a plain
@@ -521,19 +610,32 @@ export function InPlaceCommandBar({
         .filter(Boolean)
         .join(' ')
     : sentence;
-  const technical = refusalSummary || plain?.detail ? refusal : null;
+  const technical = refusal
+    ? refusalSummary || plain?.detail
+      ? refusal
+      : null
+    : previewDetail;
   const smaller = refusal && onTrySize ? smallerSizeIn(refusal) : null;
   // In the compact sheet the bar is its tray (U12 slice 4): one pinned row
   // of the tool's icon, its step, Options, Cancel and Done; the rest lies
   // in one column under it.
   const tray = useCompactCommandTray();
   // The tray is the touch frame's (U12): its sentences are read, and its
-  // refusals shown, to a finger, which taps ("Tap the edges to fillet").
-  const pointerWords = (text: string) => (tray ? tapWording(text) : text);
+  // refusals shown, to a finger, which taps ("Tap the edges to fillet"). So
+  // are the regular bar's on a tablet with no mouse. Hints are written for a
+  // mouse ("click the value to type") and reworded here.
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  const pointerWords = (text: string) =>
+    tray || touchOnly ? tapWording(text) : text;
   const keypadSlot = useCompactKeypadSlot();
   const optionsRef = useRef<HTMLDetailsElement>(null);
   const optionsId = useId();
+  // Options and Why? open into the same space over the bar, so opening one
+  // closes the other. In the tray each has its own place in the sheet.
+  const foldName = useId();
+  const barFold = tray ? undefined : foldName;
   const [optionsOpen, setOptionsOpen] = useState(false);
+  useOptionsEscape(optionsRef, optionsOpen);
   // A refusal needs the room to be read: it raises the sheet from peek.
   useEffect(() => {
     if (tray && refusal) raiseCompactSheet(commandRef.current, 'half');
@@ -689,84 +791,16 @@ export function InPlaceCommandBar({
     event.stopPropagation();
   }
 
-  return (
-    <div
-      ref={commandRef}
-      className={`in-place-command${refusal ? ' refused' : ''}${
-        tray ? ' is-tray' : ''
-      }`}
-      role="group"
-      tabIndex={-1}
-      aria-label={`${title} command`}
-      aria-describedby={hintId}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' || event.target !== event.currentTarget)
-          return;
-        event.preventDefault();
-        event.stopPropagation();
-        // An Enter that revealed the model can still be held after the
-        // button disappears and focus returns here.
-        if (event.repeat && (ignoreRepeatedEnter || recoveryEnterHeld.current))
-          return;
-        recoveryEnterHeld.current = false;
-        if (canFinish && !locked) onDone();
-        else if (previewPending && !locked && !refusal) setQueued(true);
-      }}
-      onKeyUp={(event) => {
-        if (event.key !== 'Enter' || !recoveryEnterHeld.current) return;
-        recoveryEnterHeld.current = false;
-        event.stopPropagation();
-      }}
-    >
-      {tray ? (
-        <div className="compact-tray-row">
-          {icon ? (
-            <span className="compact-tray-tool" aria-hidden="true">
-              {icon}
-            </span>
-          ) : null}
-          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
-            {step}
-          </span>
-          {hasOptions ? (
-            <button
-              type="button"
-              className="compact-tray-button compact-tray-options"
-              aria-label={optionsName}
-              aria-expanded={optionsOpen}
-              aria-controls={optionsId}
-              title={operationLabel ?? 'Options'}
-              onClick={() => {
-                const details = optionsRef.current;
-                if (details) details.open = !details.open;
-              }}
-            >
-              {operationLabel ?? (
-                <SlidersHorizontal size={20} aria-hidden="true" />
-              )}
-            </button>
-          ) : null}
-          {cancelButton}
-          {doneButton}
-        </div>
-      ) : null}
-      {tray ? (
-        // The keypad, when a value's chip opens it: under the pinned row.
-        <div
-          ref={keypadSlot}
-          className="compact-keypad-host"
-          {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
-        />
-      ) : null}
+  const line = (
+    <>
       <span className="in-place-command-title">{title}</span>
       <span className="in-place-command-state">
         {/* Empty, and unseen, until there is something to preview: the
-            pill said "Preview" over a card with nothing picked yet. It keeps
-            its place, so the buttons after it do not move when it fills. */}
+            pill said "Preview" over a card with nothing picked yet. */}
         {locked || queued
           ? 'Applying…'
           : refusal
-            ? 'Needs attention'
+            ? 'Not built'
             : building
               ? buildingFor >= PREVIEW_ELAPSED_AFTER_S
                 ? `Checking… ${buildingFor} s`
@@ -787,6 +821,17 @@ export function InPlaceCommandBar({
           ? pointerWords(shown)
           : (shownRecovery?.hint ?? pointerWords(hint))}
       </span>
+      {refusal && refusalShows ? (
+        <span className="in-place-command-shows" aria-live="polite">
+          {refusalShows}
+        </span>
+      ) : null}
+    </>
+  );
+  // What the line can be answered with, beside it: the rest of a long
+  // refusal, a size that builds, and why.
+  const ways = (
+    <>
       {shown && (clamped || expanded) ? (
         <button
           type="button"
@@ -801,7 +846,7 @@ export function InPlaceCommandBar({
       {smaller && onTrySize ? (
         <button
           type="button"
-          className="in-place-command-cancel"
+          className="in-place-command-cancel in-place-command-try"
           disabled={locked}
           onClick={() => onTrySize(smaller.dimension, smaller.size)}
         >
@@ -817,26 +862,11 @@ export function InPlaceCommandBar({
         </button>
       ) : null}
       {technical && (
-        <details className="in-place-command-options">
-          <summary>Technical details</summary>
-          <div className="in-place-command-options-panel">
-            <p>{technical}</p>
-          </div>
-        </details>
-      )}
-      {onPreciseValues && (
-        <button
-          type="button"
-          className="in-place-command-cancel in-place-command-precise"
-          data-testid={
-            preciseValue ? `command-handle-${preciseValue.id}` : undefined
-          }
-          aria-label={preciseValue?.label}
-          onClick={onPreciseValues}
-          disabled={locked}
-        >
-          {preciseValue?.text ?? 'Precise values…'}
-        </button>
+        <BarDetails
+          explanation={refusal && shown !== null ? pointerWords(shown) : null}
+          technical={technical}
+          name={barFold}
+        />
       )}
       {shownRecovery && (
         <button
@@ -860,10 +890,37 @@ export function InPlaceCommandBar({
           {shownRecovery.label}
         </button>
       )}
+    </>
+  );
+  const hasWays =
+    Boolean(shown && (clamped || expanded)) ||
+    Boolean(smaller && onTrySize) ||
+    Boolean(technical) ||
+    shownRecovery !== undefined;
+  const tools = (
+    <>
+      {/* A measurement of the command's own (a sketch fillet's radius) is
+          typed from the bar. The bare way into the keypad is the tray's:
+          here Options, where a command has them, hold the same numbers. */}
+      {onPreciseValues && (tray || preciseValue || !hasOptions) && (
+        <button
+          type="button"
+          className="in-place-command-cancel in-place-command-precise"
+          data-testid={
+            preciseValue ? `command-handle-${preciseValue.id}` : undefined
+          }
+          aria-label={preciseValue?.label}
+          onClick={onPreciseValues}
+          disabled={locked}
+        >
+          {preciseValue?.text ?? 'Precise values…'}
+        </button>
+      )}
       {hasOptions ? (
         <details
           ref={optionsRef}
           id={optionsId}
+          name={barFold}
           className="in-place-command-options in-place-command-parameters"
           {...{ [TRAY_OPTIONS_ATTRIBUTE]: '' }}
           onToggle={(event) => {
@@ -894,9 +951,11 @@ export function InPlaceCommandBar({
             ) : (
               <MoreHorizontal size={14} aria-hidden="true" />
             )}
-            <span>{operationLabel ?? 'Options'}</span>
+            {/* Always the same word: named for the operation chosen, the
+                button read as three different ones. The line says which. */}
+            <span>Options</span>
           </summary>
-          <div className="in-place-command-options-panel in-place-params">
+          <div className="in-place-command-options-panel oz-popover in-place-params">
             {profileOptions && (
               <PanelSection label={undefined} compact boxed collapsed={false}>
                 {profileOptions.rows.map((option) => (
@@ -935,6 +994,20 @@ export function InPlaceCommandBar({
                         ) : null}
                         <span className="edge-pick-entity">{item.name}</span>
                       </span>
+                      {index === 0 &&
+                      booleanOperands?.swap &&
+                      picks.items.length > 1 ? (
+                        <button
+                          type="button"
+                          className="edge-pick-remove edge-pick-swap"
+                          aria-label="Swap base and tool"
+                          title="Swap base and tool"
+                          disabled={locked}
+                          onClick={booleanOperands.swap}
+                        >
+                          <ArrowUpDown size={12} aria-hidden="true" />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="edge-pick-remove"
@@ -1055,7 +1128,7 @@ export function InPlaceCommandBar({
                   <button
                     key={action.id}
                     type="button"
-                    className="in-place-option-choice"
+                    className="secondary"
                     disabled={locked}
                     onClick={() => onAction?.(action.id)}
                   >
@@ -1064,11 +1137,134 @@ export function InPlaceCommandBar({
                 ))}
               </div>
             ) : null}
+            {switches.length > 0 ? (
+              <div
+                className="in-place-option in-place-params-actions in-place-params-switch"
+                role="group"
+                aria-label="Switch to"
+              >
+                <span aria-hidden="true">Switch to</span>
+                {switches.map((other) => (
+                  <button
+                    key={other.id}
+                    type="button"
+                    className="secondary"
+                    aria-label={`Switch to ${other.label}`}
+                    title={other.disabledReason}
+                    // Open while Done's check runs, as Cancel is: leaving
+                    // for another tool ends it.
+                    disabled={other.disabledReason !== undefined}
+                    onClick={() => onSwitch?.(other.id)}
+                  >
+                    {other.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
         </details>
       ) : null}
-      {tray ? null : cancelButton}
-      {tray ? null : doneButton}
+    </>
+  );
+
+  return (
+    <div
+      ref={commandRef}
+      className={`in-place-command${refusal ? ' refused' : ''}${
+        tray ? ' is-tray' : ''
+      }`}
+      role="group"
+      tabIndex={-1}
+      aria-label={`${title} command`}
+      aria-describedby={hintId}
+      aria-busy={locked || undefined}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || event.target !== event.currentTarget)
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        // An Enter that revealed the model can still be held after the
+        // button disappears and focus returns here.
+        if (event.repeat && (ignoreRepeatedEnter || recoveryEnterHeld.current))
+          return;
+        recoveryEnterHeld.current = false;
+        if (canFinish && !locked) onDone();
+        else if (previewPending && !locked && !refusal) setQueued(true);
+      }}
+      onKeyUp={(event) => {
+        if (event.key !== 'Enter' || !recoveryEnterHeld.current) return;
+        recoveryEnterHeld.current = false;
+        event.stopPropagation();
+      }}
+    >
+      {tray ? (
+        <div className="compact-tray-row">
+          {icon ? (
+            <span className="compact-tray-tool" aria-hidden="true">
+              {icon}
+            </span>
+          ) : null}
+          <span className="oz-step-chip compact-step-chip" aria-hidden="true">
+            {step}
+          </span>
+          {hasOptions ? (
+            <button
+              type="button"
+              className="compact-tray-button compact-tray-options"
+              aria-label={optionsName}
+              aria-expanded={optionsOpen}
+              aria-controls={optionsId}
+              title={operationLabel ?? 'Options'}
+              onClick={() => {
+                const details = optionsRef.current;
+                if (details) details.open = !details.open;
+              }}
+            >
+              {/* One picture for Options in every command; what the
+                  operation came to stands under it, where there is room. */}
+              <SlidersHorizontal size={20} aria-hidden="true" />
+              {operationLabel ? (
+                <span className="compact-tray-options-word">
+                  {operationLabel}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+          {cancelButton}
+          {doneButton}
+        </div>
+      ) : null}
+      {tray ? (
+        // The keypad, when a value's chip opens it: under the pinned row.
+        <div
+          ref={keypadSlot}
+          className="compact-keypad-host"
+          {...{ [SHEET_OVERLAY_ATTRIBUTE]: '' }}
+        />
+      ) : null}
+      {tray ? (
+        <>
+          {line}
+          {ways}
+          {tools}
+        </>
+      ) : (
+        <>
+          <div className="in-place-command-line">
+            {line}
+            {hasWays ? (
+              <span className="in-place-command-ways">{ways}</span>
+            ) : null}
+          </div>
+          <div className="in-place-command-actions">
+            {tools}
+            <span className="in-place-command-finish">
+              {cancelButton}
+              {doneButton}
+            </span>
+          </div>
+        </>
+      )}
       {notice ? <div className="in-place-command-notice">{notice}</div> : null}
       {aside}
     </div>
@@ -1182,7 +1378,12 @@ function OptionRow({
       <span className="in-place-option-label" id={labelId}>
         {option.label}
       </span>
-      {menu ? (
+      {option.choices.length === 0 ? (
+        // A row with nothing in it drew an empty track: say why it is empty.
+        <span className="in-place-option-empty" role="note">
+          {option.empty ?? 'Nothing to choose'}
+        </span>
+      ) : menu ? (
         <select
           className="in-place-param-select"
           aria-labelledby={labelId}
@@ -1190,6 +1391,13 @@ function OptionRow({
           disabled={locked}
           onChange={(event) => onOption?.(option.id, event.target.value)}
         >
+          {/* Nothing chosen yet: a menu on its first entry would say it was,
+              and choosing that entry would change nothing. */}
+          {!option.choices.some((choice) => choice.value === option.value) && (
+            <option value={option.value} disabled hidden>
+              Choose…
+            </option>
+          )}
           {option.choices.map((choice) => (
             <option key={choice.value} value={choice.value} title={choice.tip}>
               {choice.label}
@@ -1292,6 +1500,11 @@ function bounded(field: InPlaceOptionValue, value: number): number {
   return Math.round(next * 1e6) / 1e6;
 }
 
+/** A reason under the last field of a scrolled sheet starts off screen. */
+function bringIntoView(node: HTMLElement | null) {
+  node?.scrollIntoView?.({ block: 'nearest' });
+}
+
 /**
  * One named number, or a point's coordinates side by side, typed in place.
  * Its name scrubs: dragged sideways it steps the value (Shift ten at a
@@ -1334,6 +1547,9 @@ function ValueRow({
     moved: boolean;
   } | null>(null);
   const scrubbedLast = useRef(false);
+  // A coordinate is a third of the row: why it is refused goes under all
+  // three, where it takes a line or two rather than a column of nine.
+  const [noteHost, setNoteHost] = useState<HTMLElement | null>(null);
   // A point's row scrubs nothing: its name is not one value's.
   const scrubbed = axes ? null : fields[0]!;
   const note = fields.length === 1 ? fields[0]!.note : undefined;
@@ -1411,6 +1627,7 @@ function ValueRow({
             scope={scope}
             pendingEntries={pendingEntries}
             invalidId={invalidId}
+            noteHost={axes ? noteHost : null}
             refusal={
               entryRefusals.find((entry) => entry.valueId === field.id)
                 ?.message ?? null
@@ -1419,6 +1636,7 @@ function ValueRow({
           />
         ))}
       </div>
+      {axes ? <div ref={setNoteHost} className="in-place-param-notes" /> : null}
       {invalid ? (
         <span id={invalidId} className="in-place-param-error">
           {invalid}
@@ -1439,6 +1657,7 @@ function ValueField({
   scope,
   pendingEntries,
   invalidId,
+  noteHost,
   refusal,
   target
 }: {
@@ -1453,6 +1672,8 @@ function ValueField({
   pendingEntries?: PendingEntries;
   /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
   invalidId?: string;
+  /** Where its refusal is drawn, when not inside the field. */
+  noteHost: HTMLElement | null;
   /**
    * Why this field's entry was refused, while it stands. The field's own
    * range does not know every limit (a thread's length, at most what its
@@ -1465,10 +1686,16 @@ function ValueField({
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
+  const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
   const errorId = useId();
   const noteId = useId();
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  /** Whether focus is in the field or in the note it draws elsewhere. */
+  const holds = (node: Element | null) =>
+    node !== null &&
+    (wrapperRef.current?.contains(node) === true ||
+      (refused && noteHost?.contains(node) === true));
   // Escape's blur drops the draft rather than committing it.
   const dropOnBlur = useRef(false);
   // Focus coming back from the define offer: the entry is as it stands.
@@ -1489,10 +1716,8 @@ function ValueField({
     text.trim() === field.text.trim() && !(field.rounded && typed.current);
   const shown = draft ?? field.text;
   const suffix = field.suffix ? ` ${field.suffix}` : '';
-  /** The field's own limit a typed number breaks, said; else null. */
-  const rangeRule = (text: string): string | null => {
-    const typed = Number(text);
-    if (!Number.isFinite(typed)) return null;
+  /** The field's own limit `typed` breaks, said; else null. */
+  const limitRule = (typed: number): string | null => {
     const { min, max } = field;
     const below = min !== undefined && typed < min;
     const above = max !== undefined && typed > max;
@@ -1512,14 +1737,22 @@ function ValueField({
     if (above) return `${label} must be at most ${max}${suffix}.`;
     return null;
   };
-  /** An entry no limit of the field's own refuses: what does not read. */
+  /** A typed number, a decimal comma read as one, against those limits. */
+  const rangeRule = (text: string): string | null => {
+    const typed = Number(typedExpressionText(text));
+    return Number.isFinite(typed) ? limitRule(typed) : null;
+  };
+  /** Why any other entry is refused: a sum's value, or what does not read. */
   const unreadRule = (text: string): string => {
-    const unread = Number.isFinite(Number(text))
-      ? null
-      : previewExpression(text, scope);
-    return unread && !unread.ok
-      ? `${label} was not applied: ${unread.text.replace(/\.$/, '')}.`
-      : `${label} was not applied.`;
+    const read = typedExpressionText(text);
+    if (Number.isFinite(Number(read))) return `${label} was not applied.`;
+    const unread = previewExpression(read, scope);
+    if (!unread.ok)
+      return `${label} was not applied: ${unread.text.replace(/\.$/, '')}.`;
+    return (
+      (unread.value === undefined ? null : limitRule(unread.value)) ??
+      `${label} was not applied.`
+    );
   };
   // #2211: a refused entry given up on leaving the field (Tab, a click
   // elsewhere) is said, with why and what the field holds again; it was
@@ -1540,7 +1773,7 @@ function ValueField({
     const left = leftRefused;
     const reason =
       rangeRule(left) ?? refusal?.replace(ENTRY_LEAD, '') ?? unreadRule(left);
-    const entry = Number.isFinite(Number(left))
+    const entry = Number.isFinite(Number(typedExpressionText(left)))
       ? `${left.trim()}${suffix}`
       : left.trim();
     restoreLeft.current = null;
@@ -1563,7 +1796,7 @@ function ValueField({
   // evaluate says why, rather than only that it was not applied.
   const definition = useParameterDefinition();
   const undefinedName = refused
-    ? undefinedParameterName(shown, scope, definition)
+    ? undefinedParameterName(typedExpressionText(shown), scope, definition)
     : null;
   const DefinePrompt = useDefineParameterPrompt(
     definition !== null,
@@ -1587,7 +1820,7 @@ function ValueField({
   const missingName = useRef<string | null>(null);
   useEffect(() => {
     if (missingName.current === null || draft === null) return;
-    if (!previewExpression(draft, scope).ok) return;
+    if (!previewExpression(typedExpressionText(draft), scope).ok) return;
     if (commit(draft) && inputRef.current !== document.activeElement) {
       setDraft(null);
     }
@@ -1627,6 +1860,59 @@ function ValueField({
       setRefused(false);
     }
   };
+  const note =
+    refused && undefinedName && definition && DefinePrompt ? (
+      <span
+        className="in-place-param-error in-place-param-define"
+        onKeyDown={(event) => {
+          // Escape in the offer gives the entry up, as in the field; the
+          // next one cancels the command.
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          giveUp();
+          inputRef.current?.focus();
+        }}
+      >
+        <DefinePrompt
+          key={undefinedName}
+          name={undefinedName}
+          initialValue={field.value === undefined ? '' : String(field.value)}
+          noteId={noteId}
+          definition={definition}
+          onDefined={() => {
+            const input = inputRef.current;
+            if (!input) return;
+            returning.current = true;
+            input.focus();
+            returning.current = false;
+            const end = input.value.length;
+            input.setSelectionRange(end, end);
+          }}
+        />
+        <span id={errorId}>
+          {touchOnly
+            ? 'Until then Done waits.'
+            : `Until then Done waits; Esc restores ${field.text}${suffix}.`}
+        </span>
+      </span>
+    ) : refused ? (
+      <span
+        ref={bringIntoView}
+        id={errorId}
+        className="in-place-param-error"
+        role="alert"
+      >
+        {rangeRule(shown) ?? unreadRule(shown)}{' '}
+        {touchOnly
+          ? `Correct it, or leave the field to keep ${field.text}${suffix}.`
+          : `Correct it or press Esc to restore ${field.text}${suffix}.`}
+      </span>
+    ) : restoredNote ? (
+      <span id={errorId} className="in-place-param-error" role="alert">
+        {restoredNote}
+      </span>
+    ) : null;
   return (
     <span
       ref={wrapperRef}
@@ -1655,14 +1941,10 @@ function ValueField({
         // entry up, as leaving the field itself does. Not the offer going
         // away under the focus once its name is defined: the field takes
         // the focus back right after, and the entry is applied.
-        if (
-          event.target === inputRef.current ||
-          wrapperRef.current?.contains(event.relatedTarget)
-        )
+        if (event.target === inputRef.current || holds(event.relatedTarget))
           return;
         window.setTimeout(() => {
-          const wrapper = wrapperRef.current;
-          if (wrapper && !wrapper.contains(document.activeElement)) giveUp();
+          if (wrapperRef.current && !holds(document.activeElement)) giveUp();
         });
       }}
     >
@@ -1675,9 +1957,9 @@ function ValueField({
         ref={inputRef}
         id={id}
         type="text"
-        inputMode="decimal"
-        spellCheck={false}
-        autoComplete="off"
+        // Takes parameter names and sums, which no digits-only pad can type.
+        inputMode="text"
+        {...EXPRESSION_FIELD_PROPS}
         aria-label={spokenValueName(label)}
         aria-invalid={refused || field.invalid !== undefined || undefined}
         aria-describedby={
@@ -1722,7 +2004,7 @@ function ValueField({
         }}
         onBlur={(event) => {
           // Into the define offer under it, the entry waits for the name.
-          if (refused && wrapperRef.current?.contains(event.relatedTarget)) {
+          if (refused && holds(event.relatedTarget)) {
             dropOnBlur.current = false;
             return;
           }
@@ -1768,51 +2050,7 @@ function ValueField({
           {field.suffix}
         </span>
       ) : null}
-      {refused && undefinedName && definition && DefinePrompt ? (
-        <span
-          className="in-place-param-error in-place-param-define"
-          onKeyDown={(event) => {
-            // Escape in the offer gives the entry up, as in the field; the
-            // next one cancels the command.
-            if (event.key !== 'Escape') return;
-            event.preventDefault();
-            event.stopPropagation();
-            giveUp();
-            inputRef.current?.focus();
-          }}
-        >
-          <DefinePrompt
-            key={undefinedName}
-            name={undefinedName}
-            initialValue={field.value === undefined ? '' : String(field.value)}
-            noteId={noteId}
-            definition={definition}
-            onDefined={() => {
-              const input = inputRef.current;
-              if (!input) return;
-              returning.current = true;
-              input.focus();
-              returning.current = false;
-              const end = input.value.length;
-              input.setSelectionRange(end, end);
-            }}
-          />
-          <span id={errorId}>
-            Until then Done waits; Esc restores {field.text}
-            {suffix}.
-          </span>
-        </span>
-      ) : refused ? (
-        <span id={errorId} className="in-place-param-error" role="alert">
-          {rangeRule(shown) ?? unreadRule(shown)} Correct it or press Esc to
-          restore {field.text}
-          {suffix}.
-        </span>
-      ) : restoredNote ? (
-        <span id={errorId} className="in-place-param-error" role="alert">
-          {restoredNote}
-        </span>
-      ) : null}
+      {noteHost && note ? createPortal(note, noteHost) : note}
     </span>
   );
 }

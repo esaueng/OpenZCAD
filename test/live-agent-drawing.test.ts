@@ -110,6 +110,7 @@ async function drawingTab() {
   const host: LiveAgentHost = {
     document: () => tab.manager.document,
     projectEpoch: () => 1,
+    consentRequired: () => false,
     userBusy: () => null,
     // In Draw the model is locked and sheets are not.
     editRefusal: (drawing) =>

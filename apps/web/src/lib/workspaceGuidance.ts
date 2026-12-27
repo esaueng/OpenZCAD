@@ -31,6 +31,12 @@ export const DRAW_PLACE_VIEW_GUIDANCE: Guidance = {
   chip: 'Drag to place a view'
 };
 
+/** Draw at rest, no view in hand: the bar rests, the line stays for AT. */
+export const DRAW_AT_REST_GUIDANCE: Guidance = {
+  text: DRAW_PLACE_VIEW_GUIDANCE.text,
+  chip: null
+};
+
 export const SKETCH_PICK_PLANE_GUIDANCE: Guidance = {
   text: 'Pick a plane or a flat face to sketch on · Esc cancels',
   chip: 'Pick a plane'
@@ -149,6 +155,8 @@ export interface WorkspaceGuidanceState {
   drawingMode: boolean;
   /** Draw's sheet on screen has views to place or drag. */
   drawingHasViews: boolean;
+  /** One of them is picked: the step chip is about it. */
+  drawingViewPicked: boolean;
   /** View mode, or Measure running: the reading line leads. */
   readingHints: boolean;
   /** View's (or Measure's) line, used while `readingHints`. */
@@ -183,9 +191,10 @@ export function composeWorkspaceGuidance(
     return PREPARING_MODEL_GUIDANCE;
   }
   if (state.drawingMode) {
-    return state.drawingHasViews
+    if (!state.drawingHasViews) return state.idleGuidance;
+    return state.drawingViewPicked
       ? DRAW_PLACE_VIEW_GUIDANCE
-      : state.idleGuidance;
+      : DRAW_AT_REST_GUIDANCE;
   }
   if (state.readingHints) return state.viewModeHint;
   if (state.panelModeHint) return state.panelModeHint;

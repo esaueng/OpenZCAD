@@ -64,91 +64,93 @@ async function startTopSketch(
   return { canvas, bounds };
 }
 
-test('T opens the text card, the outline follows the typing, and a click places it', { tag: '@ci-smoke' }, async ({
-  page
-}) => {
-  test.setTimeout(60_000);
-  const pageErrors: string[] = [];
-  page.on('pageerror', (error) => pageErrors.push(error.message));
-  const { canvas, bounds } = await startTopSketch(page);
+test(
+  'T opens the text card, the outline follows the typing, and a click places it',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(60_000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    const { canvas, bounds } = await startTopSketch(page);
 
-  await page.keyboard.press('t');
-  const card = page.getByRole('form', { name: 'Place text' });
-  await expect(card).toBeVisible();
-  const field = card.getByLabel('Text', { exact: true });
-  await expect(field).toBeFocused();
-  await expect(card.getByRole('button', { name: 'Place' })).toBeDisabled();
-  await expect(card.getByLabel('Em size')).toHaveValue('10');
-  expect((await readLiveSketch(canvas)).textPreview).toBeNull();
+    await page.keyboard.press('t');
+    const card = page.getByRole('form', { name: 'Place text' });
+    await expect(card).toBeVisible();
+    const field = card.getByLabel('Text', { exact: true });
+    await expect(field).toBeFocused();
+    await expect(card.getByRole('button', { name: 'Place' })).toBeDisabled();
+    await expect(card.getByLabel('Em size')).toHaveValue('10');
+    expect((await readLiveSketch(canvas)).textPreview).toBeNull();
 
-  // Every keystroke lays the outline out again; nothing is written yet.
-  await page.keyboard.type('B');
-  await expect
-    .poll(async () => (await readLiveSketch(canvas)).textPreview?.loops ?? 0)
-    .toBeGreaterThan(0);
-  const oneLetter = (await readLiveSketch(canvas)).textPreview!.loops;
-  await page.keyboard.type('oa');
-  await expect(field).toHaveValue('Boa');
-  await expect
-    .poll(async () => (await readLiveSketch(canvas)).textPreview?.loops ?? 0)
-    .toBeGreaterThan(oneLetter);
-  // Enter is not placement.
-  await page.keyboard.press('Enter');
-  await expect(card).toBeVisible();
-  expect(textObjects(await readLiveSketch(canvas))).toEqual([]);
-  await expect(card.getByRole('button', { name: 'Place' })).toBeEnabled();
+    // Every keystroke lays the outline out again; nothing is written yet.
+    await page.keyboard.type('B');
+    await expect
+      .poll(async () => (await readLiveSketch(canvas)).textPreview?.loops ?? 0)
+      .toBeGreaterThan(0);
+    const oneLetter = (await readLiveSketch(canvas)).textPreview!.loops;
+    await page.keyboard.type('oa');
+    await expect(field).toHaveValue('Boa');
+    await expect
+      .poll(async () => (await readLiveSketch(canvas)).textPreview?.loops ?? 0)
+      .toBeGreaterThan(oneLetter);
+    // Enter is not placement.
+    await page.keyboard.press('Enter');
+    await expect(card).toBeVisible();
+    expect(textObjects(await readLiveSketch(canvas))).toEqual([]);
+    await expect(card.getByRole('button', { name: 'Place' })).toBeEnabled();
 
-  // The outline rides the pointer over the plane.
-  const target = {
-    x: bounds.x + bounds.width * 0.55,
-    y: bounds.y + bounds.height * 0.6
-  };
-  await page.mouse.move(target.x - 60, target.y + 40);
-  await page.mouse.move(target.x, target.y, { steps: 6 });
-  await expect
-    .poll(async () => (await readLiveSketch(canvas)).textPreview?.origin)
-    .not.toEqual({ x: 0, y: 0 });
-  const preview = (await readLiveSketch(canvas)).textPreview!;
-  await page.screenshot({
-    path: test.info().outputPath('text-card-live-outline.png')
-  });
+    // The outline rides the pointer over the plane.
+    const target = {
+      x: bounds.x + bounds.width * 0.55,
+      y: bounds.y + bounds.height * 0.6
+    };
+    await page.mouse.move(target.x - 60, target.y + 40);
+    await page.mouse.move(target.x, target.y, { steps: 6 });
+    await expect
+      .poll(async () => (await readLiveSketch(canvas)).textPreview?.origin)
+      .not.toEqual({ x: 0, y: 0 });
+    const preview = (await readLiveSketch(canvas)).textPreview!;
+    await page.screenshot({
+      path: test.info().outputPath('text-card-live-outline.png')
+    });
 
-  await page.mouse.click(target.x, target.y);
-  await expect(card).toHaveCount(0);
-  await expect
-    .poll(async () => textObjects(await readLiveSketch(canvas)).length)
-    .toBe(1);
-  const [placed] = textObjects(await readLiveSketch(canvas));
-  expect(placed).toMatchObject({
-    text: 'Boa',
-    fontFamily: 'open-sans',
-    fontStyle: 'regular',
-    size: 10
-  });
-  // Placed exactly where the outline was showing.
-  expect(Number(placed!.x)).toBeCloseTo(preview.origin.x, 6);
-  expect(Number(placed!.y)).toBeCloseTo(preview.origin.y, 6);
-  expect((await readLiveSketch(canvas)).textPreview).toBeNull();
+    await page.mouse.click(target.x, target.y);
+    await expect(card).toHaveCount(0);
+    await expect
+      .poll(async () => textObjects(await readLiveSketch(canvas)).length)
+      .toBe(1);
+    const [placed] = textObjects(await readLiveSketch(canvas));
+    expect(placed).toMatchObject({
+      text: 'Boa',
+      fontFamily: 'open-sans',
+      fontStyle: 'regular',
+      size: 10
+    });
+    // Placed exactly where the outline was showing.
+    expect(Number(placed!.x)).toBeCloseTo(preview.origin.x, 6);
+    expect(Number(placed!.y)).toBeCloseTo(preview.origin.y, 6);
+    expect((await readLiveSketch(canvas)).textPreview).toBeNull();
 
-  // Back on Select with the object selected: the entity editor owns it now.
-  const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
-  await expect(rail.getByRole('button', { name: 'Select' })).toHaveAttribute(
-    'aria-pressed',
-    'true'
-  );
-  const editor = page.getByRole('form', { name: 'Edit text' });
-  await expect(editor.getByLabel('Text', { exact: true })).toHaveValue('Boa');
-  await expect(editor.getByLabel('Em size')).toHaveValue('10');
-  await editor.getByLabel('Text', { exact: true }).fill('Bob');
-  await editor.getByRole('button', { name: 'Apply', exact: true }).click();
-  await expect
-    .poll(async () => textObjects(await readLiveSketch(canvas))[0]?.text)
-    .toBe('Bob');
-  expect(
-    textObjects(await readLiveSketch(canvas)).map(({ text }) => text)
-  ).not.toContain('Text');
-  expect(pageErrors).toEqual([]);
-});
+    // Back on Select with the object selected: the entity editor owns it now.
+    const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
+    await expect(rail.getByRole('button', { name: 'Select' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    const editor = page.getByRole('form', { name: 'Edit text' });
+    await expect(editor.getByLabel('Text', { exact: true })).toHaveValue('Boa');
+    await expect(editor.getByLabel('Em size')).toHaveValue('10');
+    await editor.getByLabel('Text', { exact: true }).fill('Bob');
+    await editor.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect
+      .poll(async () => textObjects(await readLiveSketch(canvas))[0]?.text)
+      .toBe('Bob');
+    expect(
+      textObjects(await readLiveSketch(canvas)).map(({ text }) => text)
+    ).not.toContain('Text');
+    expect(pageErrors).toEqual([]);
+  }
+);
 
 test('E while composing does not extrude or drop the draft', async ({
   page
@@ -263,7 +265,7 @@ for (const [units, mmPerUnit] of [
       name: `QA typed text units ${units}`,
       units
     });
-    await expect(page).toHaveTitle('OpenZCAD');
+    await expect(page).toHaveTitle(`QA typed text units ${units} · OpenZCAD`);
     await expect(page.locator('vite-error-overlay')).toHaveCount(0);
     await page.keyboard.press('t');
     const card = page.getByRole('form', { name: 'Place text' });
@@ -326,7 +328,7 @@ for (const [units, mmPerUnit] of [
       `= ${25.4 / mmPerUnit}`
     );
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
 
     // Wait for a completed device write, then reopen the authored sketch.
@@ -370,7 +372,7 @@ for (const [units, mmPerUnit] of [
       contentType: 'image/png'
     });
     await page
-      .getByRole('button', { name: 'Finish Sketch', exact: true })
+      .getByRole('button', { name: 'Finish sketch', exact: true })
       .click();
     await expect(page.getByRole('contentinfo')).toContainText('warnings0');
     expect(errors).toEqual([]);

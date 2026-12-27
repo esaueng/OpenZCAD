@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import { useEffect, useRef, useState, type ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { controlOwnsEnter } from '../lib/exactEntryShortcut';
+import { installTouchLongPress } from '../lib/touchLongPress';
 import {
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY
@@ -331,7 +332,12 @@ describe('HistoryTimeline', () => {
         body_cylinder: { name: 'Cylinder 1' }
       } as unknown as ComponentProps<typeof HistoryTimeline>['representations']
     });
-    expect(screen.getByText('Box 1 + Cylinder 1')).toBeInTheDocument();
+    // The row says what was added; its tooltip has the whole sentence.
+    expect(screen.getByText('+ Cylinder 1')).toBeInTheDocument();
+    expect(row('Feature 1').querySelector('.feature-row-main')).toHaveAttribute(
+      'title',
+      expect.stringContaining('Box 1 + Cylinder 1')
+    );
   });
 
   it('puts the value beside the name in the row tooltip, whole', () => {
@@ -965,6 +971,7 @@ describe('HistoryTimeline', () => {
     const value = (name: string) =>
       row(name).querySelector('.history-row-value');
     expect(value('Feature 1')).toHaveTextContent('1 mm');
+    expect(value('Feature 1')).toHaveClass('mono');
     expect(value('Feature 2')).toHaveTextContent('2 mm');
     expect(value('Feature 3')).toHaveTextContent('3 mm');
     // The state is said after the name, never in the value's place.
@@ -1051,6 +1058,39 @@ describe('HistoryTimeline', () => {
     expect(icon('Feature 4')).toHaveClass('lucide-squares-subtract');
   });
 
+  it('leaves a finger’s hold on the grip to the drag, and opens the menu from the rest of the row', () => {
+    const timers: (() => void)[] = [];
+    const uninstall = installTouchLongPress(document, {
+      now: () => 0,
+      setTimeout: (callback) => timers.push(callback),
+      clearTimeout: () => undefined
+    });
+    try {
+      const props = timelineProps();
+      const { container, rerender } = render(<HistoryTimeline {...props} />);
+      const inRow = (selector: string) =>
+        container.querySelectorAll('.feature-row')[1]!.querySelector(selector)!;
+      const hold = (target: Element) => {
+        fireEvent.pointerDown(target, {
+          pointerId: 7,
+          pointerType: 'touch',
+          isPrimary: true
+        });
+        act(() => timers.shift()?.());
+      };
+      hold(inRow('.feature-row-grip .feature-icon'));
+      expect(props.onFeatureContextMenu).not.toHaveBeenCalled();
+      hold(inRow('.feature-row-main'));
+      expect(props.onFeatureContextMenu).toHaveBeenCalledTimes(1);
+      // Nothing to drag while a rebuild runs: the hold is the menu's again.
+      rerender(<HistoryTimeline {...props} reorderBusy />);
+      hold(inRow('.feature-row-grip .feature-icon'));
+      expect(props.onFeatureContextMenu).toHaveBeenCalledTimes(2);
+    } finally {
+      uninstall();
+    }
+  });
+
   it('selects the row from a click on its icon, and reorders only on a drag', () => {
     const { props } = renderTimeline();
     const grip = within(row('Feature 2')).getByRole('button', {
@@ -1089,7 +1129,7 @@ describe('HistoryTimeline', () => {
       'Feature 3'
     );
     expect(container.querySelectorAll('.feature-row')).toHaveLength(1);
-    // Repaired: the toggle turns off and disables rather than emptying the list.
+    // Repaired: the filter goes rather than emptying the list.
     rerender(
       <HistoryTimeline
         {...props}
@@ -1097,11 +1137,7 @@ describe('HistoryTimeline', () => {
         failureLineage={new Map()}
       />
     );
-    expect(screen.getByRole('button', { name: 'Problems' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Problems' })).toHaveAttribute(
-      'aria-pressed',
-      'false'
-    );
+    expect(screen.queryByRole('button', { name: 'Problems' })).toBeNull();
     await user.clear(screen.getByRole('searchbox', { name: 'Find a step' }));
     expect(container.querySelectorAll('.feature-row')).toHaveLength(4);
   });
@@ -1384,6 +1420,33 @@ describe('HistoryTimeline', () => {
     expect(setProperty).toHaveBeenCalledWith('--highlight-y', '40px');
   });
 
+  it('stands the end of history in the foot under the last row', () => {
+    const list = document.createElement('div');
+    list.style.paddingBottom = '22px';
+    list.dataset.last = '1';
+    for (const index of [0, 1]) {
+      const row = document.createElement('div');
+      row.className = 'feature-row';
+      row.dataset.historyIndex = String(index);
+      Object.defineProperty(row, 'offsetTop', { value: index * 40 });
+      Object.defineProperty(row, 'offsetHeight', { value: 40 });
+      list.append(row);
+    }
+    document.body.append(list);
+    try {
+      list.dataset.end = '1';
+      placeTimeline(list);
+      expect(list.style.getPropertyValue('--handle-y')).toBe('91px');
+      expect(list.style.getPropertyValue('--fill-height')).toBe('71px');
+      // Rolled back, it stands on the boundary under its row.
+      list.dataset.end = '0';
+      placeTimeline(list);
+      expect(list.style.getPropertyValue('--handle-y')).toBe('40px');
+    } finally {
+      list.remove();
+    }
+  });
+
   it('resumes when the handle is moved back to the end', () => {
     vi.useFakeTimers();
     const { props } = renderTimeline({
@@ -1597,10 +1660,10 @@ describe('HistoryTimeline', () => {
       'Feature 4'
     );
     expect(container.querySelectorAll('.feature-row')).toHaveLength(1);
-    // Clearing the selection disables the toggle and restores every row
+    // Clearing the selection takes the toggle away and restores every row
     // the text filter allows, rather than emptying the list.
     rerender(<HistoryTimeline {...props} findOpen relatedFeatureIds={null} />);
-    expect(screen.getByRole('button', { name: 'Related' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Related' })).toBeNull();
     await user.clear(screen.getByRole('searchbox', { name: 'Find a step' }));
     expect(container.querySelectorAll('.feature-row')).toHaveLength(4);
     // A new selection does not re-filter on its own: Related stays off

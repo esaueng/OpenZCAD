@@ -239,7 +239,7 @@ test(
     }
 
     await setBarValues(page, editor, { Distance: '-3' });
-    await expect(editor).toContainText('Preview: Cut');
+    await expect(editor).toContainText('Auto: Cut');
     await editor.getByRole('button', { name: 'Done' }).click();
     await expect(page.getByRole('contentinfo')).toContainText(
       'cut into the body'

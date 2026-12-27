@@ -156,7 +156,7 @@ export function PinResetConfirm({
         />
         {copy.understood}
       </label>
-      <span className="encryption-actions">
+      <span className={titleId ? 'oz-dialog-footer' : 'encryption-actions'}>
         <button
           className="danger-ghost"
           type="button"
@@ -261,7 +261,7 @@ export function PinResetDialog({
     >
       <div
         ref={dialogRef}
-        className="pin-reset-dialog"
+        className="pin-reset-dialog oz-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="pin-reset-title"
@@ -274,10 +274,10 @@ export function PinResetDialog({
           }
         }}
       >
-        <header>
-          <TriangleAlert size={18} aria-hidden="true" />
-          <h2 id="pin-reset-title">{copy.title}</h2>
-        </header>
+        <h2 id="pin-reset-title">
+          <TriangleAlert size={16} aria-hidden="true" />
+          {copy.title}
+        </h2>
         <PinResetConfirm
           target={target}
           titleId="pin-reset-title"

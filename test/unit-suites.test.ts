@@ -102,6 +102,22 @@ describe('unit suite selection', () => {
     );
   });
 
+  it('runs the macOS bridge test outside the CI smoke selection', () => {
+    const workflow = readFileSync(
+      '.github/workflows/macos-desktop.yml',
+      'utf8'
+    );
+    const web = JSON.parse(readFileSync('apps/web/package.json', 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    expect(web.scripts['test:full']).toBe(
+      'vitest run --config vitest.full.config.ts'
+    );
+    expect(workflow).toContain(
+      '- run: pnpm --filter @openzcad/web test:full src/lib/desktopBridge.test.ts'
+    );
+  });
+
   it('keeps the full root and web entrypoints independent of the CI environment', () => {
     const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as {
       scripts: Record<string, string>;

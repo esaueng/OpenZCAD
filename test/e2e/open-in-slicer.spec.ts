@@ -85,3 +85,55 @@ test(
     expect(errors).toEqual([]);
   }
 );
+
+test.describe('on an iPad', () => {
+  test.use({
+    viewport: { width: 1194, height: 834 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15'
+  });
+
+  test('the hand-off is the share sheet, with no browser downloads to look in', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    // Headless Chromium has no share sheet: stand one in, and keep its file.
+    await page.addInitScript(() => {
+      const shared: string[] = [];
+      Object.assign(window, { __shared: shared });
+      Object.defineProperties(navigator, {
+        // What tells an iPad from the Mac its user agent claims.
+        maxTouchPoints: { value: 5 },
+        canShare: { value: () => true },
+        share: {
+          value: async (data: ShareData) => {
+            shared.push(data.files![0]!.name);
+          }
+        }
+      });
+    });
+    await stubApi(page);
+    await createProject(page, 'Slicer on iPad');
+    await page.getByRole('button', { name: /^Box \(B\)/ }).click();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(page.locator('.body-row')).toBeVisible();
+    const fileMenu = page.locator('details.file-menu');
+    await fileMenu.locator('summary').click();
+    await fileMenu.getByRole('button', { name: /Export mesh/ }).click();
+    const handOff = page
+      .getByRole('dialog', { name: 'Export mesh' })
+      .getByRole('region', { name: 'Open in slicer' });
+    await handOff.getByRole('button', { name: 'Send to slicer' }).click();
+    await expect(
+      page.getByText(/Exported 1 body as .+\.3mf for your slicer\./)
+    ).toBeVisible();
+    await expect(page.getByText(/browser’s downloads/)).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __shared: string[] }).__shared
+      )
+    ).toEqual([expect.stringMatching(/\.3mf$/)]);
+  });
+});

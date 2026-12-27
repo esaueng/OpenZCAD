@@ -49,7 +49,7 @@ function textOnFaceVerb(
   sketch: SelectionCalloutVerb,
   note: string | undefined
 ): SelectionCalloutVerb {
-  const title = 'Sketch text on this face, centred where you picked it';
+  const title = 'Sketch text on this face, centered where you picked it';
   return {
     id: 'text-on-face',
     label: 'Text',
@@ -166,8 +166,10 @@ export interface SelectionCalloutOperation {
   /** Context behind a named marker, such as a hash-anchored offset. */
   badge?: { label: string; detail: string } | undefined;
   error?: CommandDiagnostic | undefined;
-  /** "Keep 4 mm": commits the value the last passing preview showed. */
+  /** "Use 4 mm": commits the value the last passing preview showed. */
   keepLastValidLabel?: string | undefined;
+  /** What the preview a refusal keeps on the stage shows (`shownSizeLabel`). */
+  shownSizeLabel?: string | undefined;
   /** Edges on the body, when not all of them are picked yet. */
   selectAllEdgesCount?: number | undefined;
   onEditCulprit(featureId: string): void;

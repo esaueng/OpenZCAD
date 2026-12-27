@@ -14,7 +14,7 @@ export interface UnappliedCardDialogProps {
 
 /**
  * Asked once when a tool is opened over a command card that still holds a
- * change nobody applied. Opening Union over a Move with dX 60 used to leave
+ * change nobody applied. Opening Union over a Move with X 60 used to leave
  * both cards open and the move uncommitted; one card owns the lane, so the
  * pending one is applied or discarded first, or the switch is called off.
  *
@@ -36,7 +36,7 @@ export function UnappliedCardDialog({
     <div className="modal-backdrop">
       <div
         ref={dialogRef}
-        className="unapplied-card-dialog"
+        className="unapplied-card-dialog oz-dialog"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="unapplied-card-dialog-title"
@@ -57,7 +57,7 @@ export function UnappliedCardDialog({
           The {card} card has changes that are not applied yet. Apply them or
           discard them before {outcome}.
         </p>
-        <div className="unapplied-card-actions">
+        <div className="oz-dialog-footer">
           <button type="button" className="secondary" onClick={onCancel}>
             Cancel
           </button>

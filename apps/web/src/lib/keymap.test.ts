@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   activeKeymap,
-  bindingConflict,
+  bindingHolders,
   bindingRefusal,
   chordFromEvent,
   chordLeavesTypingAlone,
@@ -122,9 +122,9 @@ describe('keymap registry', () => {
     for (const command of KEYMAP_COMMANDS) {
       for (const chord of command.defaults) {
         expect(
-          bindingConflict(DEFAULTS, command.id, chord)?.id,
+          bindingHolders(DEFAULTS, command.id, chord).map(({ id }) => id),
           `${command.id} ${chord}`
-        ).toBeUndefined();
+        ).toEqual([]);
       }
     }
   });
@@ -273,14 +273,19 @@ describe('remapping', () => {
 
   it('refuses a taken key and names the command that has it', () => {
     expect(bindingRefusal(DEFAULTS, 'view-grid', 'F')).toBe(
-      'F is already Fit view. Remove it there first.'
+      'F is used by Fit view.'
     );
     // A global chord clashes with every context, sketches included.
     expect(bindingRefusal(DEFAULTS, 'sketch-line', 'Ctrl+S')).toBe(
-      'Ctrl/Cmd+S is already Save a revision. Remove it there first.'
+      'Ctrl+S is used by Save a revision.'
     );
     expect(bindingRefusal(DEFAULTS, 'app-settings', 'L')).toBe(
-      'L is already Line. Remove it there first.'
+      'L is used by Line.'
+    );
+    // Two commands share a key where only one is ever live; a command that
+    // answers in both places takes it from both, so both are named.
+    expect(bindingRefusal(DEFAULTS, 'view-front', 'M')).toBe(
+      'M is used by Measure and Move.'
     );
     // Contexts that never hold at once do not clash.
     expect(bindingRefusal(DEFAULTS, 'view-measure', 'B')).toBeNull();
@@ -311,7 +316,7 @@ describe('remapping', () => {
       'Alt+↓ is kept for moving through lists.'
     );
     expect(bindingRefusal(DEFAULTS, 'view-fit', 'Ctrl+W')).toBe(
-      'Ctrl/Cmd+W belongs to the browser and never reaches the workspace.'
+      'Ctrl+W belongs to the browser and never reaches the workspace.'
     );
   });
 

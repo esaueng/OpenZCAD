@@ -510,7 +510,7 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
           return (
             <SettingRow
               key={invitation.record.invitationId}
-              title={`${who} accepted your invitation to project ${statement.projectId} as ${ROLE[statement.role]}. Add them?`}
+              title={`${acceptor.email ?? 'Someone'} accepted your invitation to project ${statement.projectId} as ${ROLE[statement.role]}. Add them?`}
               hint={
                 <>
                   {OUTGOING_HINTS[invitation.state]} Their contact code:{' '}

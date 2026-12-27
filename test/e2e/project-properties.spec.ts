@@ -62,10 +62,17 @@ for (const viewport of [
       .poll(() =>
         menu.evaluate((element) => {
           const rect = element.getBoundingClientRect();
-          const body = element.closest('.start-body')!.getBoundingClientRect();
+          // What the library shows: its shelf, or in one column, where the
+          // page scrolls and the shelf clips nothing, the page.
+          const body = element.closest('.start-body')!;
+          const shown = (
+            getComputedStyle(body).overflowY === 'visible'
+              ? element.closest('.start-screen')!
+              : body
+          ).getBoundingClientRect();
           return (
-            rect.top >= Math.max(0, body.top) &&
-            rect.bottom <= Math.min(innerHeight, body.bottom)
+            rect.top >= Math.max(0, shown.top) &&
+            rect.bottom <= Math.min(innerHeight, shown.bottom)
           );
         })
       )

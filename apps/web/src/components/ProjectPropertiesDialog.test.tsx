@@ -150,15 +150,19 @@ describe('ProjectPropertiesDialog', () => {
     );
   });
 
-  it('draws Retry and Close as buttons, not bare text', async () => {
+  it('draws Retry as a button, and closes from its title row alone', async () => {
     renderDialog();
     await screen.findByRole('alert');
     expect(screen.getByRole('button', { name: 'Retry' })).toHaveClass(
       'secondary'
     );
-    expect(screen.getByRole('button', { name: 'Close' })).toHaveClass(
-      'secondary'
-    );
+    // Nothing here is an answer: the close button is the one way out, and
+    // no footer repeats it.
+    expect(
+      screen
+        .getAllByRole('button', { name: /close/i })
+        .map((button) => button.getAttribute('aria-label'))
+    ).toEqual(['Close project properties']);
   });
 
   /**

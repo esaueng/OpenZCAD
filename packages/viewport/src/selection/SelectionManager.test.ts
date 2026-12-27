@@ -1147,6 +1147,20 @@ describe('face hover hop', () => {
     expect(disposals).toBe(1);
   });
 
+  it('films every face for a whole-body pick, and only once per body', () => {
+    const { manager, bodyId } = threeFaceBody();
+    manager.setHoverFace({ bodyId, kind: 'body' });
+    const film = manager.hoverFaceMesh;
+    expect(hoverFaceKey(film)).toBe(`${bodyId}:body`);
+    expect(film.geometry.getIndex()?.count).toBe(9);
+    // Crossing to another face of the same body keeps the film it has.
+    const geometry = film.geometry;
+    manager.setHoverFace({ bodyId, kind: 'body' });
+    expect(manager.hoverFaceMesh.geometry).toBe(geometry);
+    manager.setHoverFace({ bodyId, kind: 'face', topologyId: 'face-a' });
+    expect(manager.hoverFaceMesh.geometry.getIndex()?.count).toBe(3);
+  });
+
   it('cuts between neighbours in one frame, then releases the old slot', () => {
     const { manager, bodyId, object } = threeFaceBody();
 

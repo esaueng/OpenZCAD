@@ -41,6 +41,13 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import {
+  EXPRESSION_FIELD_PROPS,
+  numberKeyboard,
+  readTypedNumber
+} from '../../lib/typedNumber';
+import { NumberInput } from '../forms/NumberInput';
+import { useTypedRefusal } from '../typedRefusal';
+import {
   removeAssemblyComponent,
   toggleComponentGrounded,
   toggleJointPlayback,
@@ -129,27 +136,34 @@ function NumberField({
   // Whether that draft was typed while frames were replacing the value,
   // so a frame (or the sweep ending) does not replace it (#2957).
   const held = useRef(false);
+  const refusal = useTypedRefusal();
+  const { refuse } = refusal;
   useEffect(() => {
     if (edited.current && held.current) return;
     // A value from outside replaces whatever was typed over the old one.
     edited.current = false;
     held.current = false;
     setDraft(String(shown));
-  }, [shown]);
-  const commit = () => {
+    refuse(null);
+  }, [shown, refuse]);
+  const commit = (leaving = false) => {
     if (!edited.current) return;
+    // A refused draft is still the user's: it stays in the field until it is
+    // corrected or given up. Left during a sweep, it is given up: the field
+    // goes back to showing the frames.
+    const typed = draft.trim() === '' ? null : readTypedNumber(draft);
+    if (typed && !typed.ok && !(leaving && held.current)) {
+      refuse(typed.reason);
+      return;
+    }
+    refuse(null);
     edited.current = false;
     const duringSweep = held.current;
     held.current = false;
-    const parsed = Number(draft.trim());
     // Typed over a sweep, the shown value is only the frame it reached, so
     // a draft that happens to match it is still the value to save.
-    if (
-      draft.trim() !== '' &&
-      Number.isFinite(parsed) &&
-      (duringSweep || parsed !== shown)
-    )
-      onCommit(parsed, duringSweep);
+    if (typed?.ok && (duringSweep || typed.value !== shown))
+      onCommit(typed.value, duringSweep);
     // A refused value (AS09: a loop that cannot reach it) leaves the shown
     // value unchanged, so put it back; an accepted one re-renders over it.
     setDraft(String(shown));
@@ -164,7 +178,9 @@ function NumberField({
     >
       <input
         type="text"
-        inputMode="decimal"
+        inputMode={numberKeyboard({})}
+        {...EXPRESSION_FIELD_PROPS}
+        {...refusal.inputProps}
         aria-label={label}
         value={draft}
         disabled={disabled}
@@ -173,21 +189,110 @@ function NumberField({
           // is replaced, however many keystrokes come after the sweep ends.
           held.current = (edited.current && held.current) || holdDraft;
           edited.current = true;
+          refuse(null);
           setDraft(event.target.value);
           onEdit?.();
         }}
-        onBlur={commit}
+        onBlur={() => commit(true)}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
             event.preventDefault();
             commit();
+          } else if (event.key === 'Escape' && refusal.reason !== null) {
+            event.preventDefault();
+            event.stopPropagation();
+            edited.current = false;
+            held.current = false;
+            refuse(null);
+            setDraft(String(shown));
           }
         }}
       />
       {unit ? (
         <span className="assembly-unit">{unitSymbol(unit, lengthUnit)}</span>
       ) : null}
+      {refusal.note}
     </span>
+  );
+}
+
+const AXES = ['x', 'y', 'z'] as const;
+
+/** Where a free part stands, typed as X, Y and Z and set together. */
+function PlacementForm({
+  name,
+  unit,
+  translation: { x, y, z },
+  onPlace
+}: {
+  name: string;
+  unit: string;
+  translation: Record<(typeof AXES)[number], number>;
+  onPlace(translation: Record<(typeof AXES)[number], number>): void;
+}) {
+  const [draft, setDraft] = useState({
+    x: String(x),
+    y: String(y),
+    z: String(z)
+  });
+  const refusal = useTypedRefusal();
+  const [refusedAxis, setRefusedAxis] = useState<string | null>(null);
+  const { refuse } = refusal;
+  // Undo or an outside placement edit puts the fields back to where the
+  // part is, without removing the focused field or the submit button.
+  useEffect(() => {
+    setDraft({ x: String(x), y: String(y), z: String(z) });
+    refuse(null);
+  }, [x, y, z, refuse]);
+  return (
+    <form
+      className="assembly-placement"
+      aria-label={`Placement of ${name}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        const next = { x, y, z };
+        for (const axis of AXES) {
+          const typed = readTypedNumber(draft[axis]);
+          if (typed.ok && Math.abs(typed.value) <= MAX_ASSEMBLY_MAGNITUDE) {
+            next[axis] = typed.value;
+            continue;
+          }
+          setRefusedAxis(axis);
+          refuse(
+            `${axis.toUpperCase()}: ${
+              typed.ok
+                ? `at most ${MAX_ASSEMBLY_MAGNITUDE} ${unit} either way.`
+                : typed.reason
+            }`
+          );
+          return;
+        }
+        refuse(null);
+        onPlace(next);
+      }}
+    >
+      <p className="assembly-muted">Placement ({unit})</p>
+      <div className="assembly-placement-fields">
+        {AXES.map((axis) => (
+          <label key={axis} className="assembly-number">
+            <span>{axis.toUpperCase()}</span>
+            <NumberInput
+              {...(refusedAxis === axis ? refusal.inputProps : {})}
+              name={axis}
+              value={draft[axis]}
+              onText={(text) => {
+                refuse(null);
+                setDraft((current) => ({ ...current, [axis]: text }));
+              }}
+            />
+          </label>
+        ))}
+      </div>
+      {refusal.note}
+      <button type="submit" className="assembly-link-button">
+        Set placement
+      </button>
+    </form>
   );
 }
 
@@ -863,11 +968,6 @@ export function ComponentDetails({
     }
   };
   const { placement } = component;
-  const placementForm = useRef<HTMLFormElement>(null);
-  const { x, y, z } = placement.translation;
-  // Restore defaults on undo or an outside placement edit without removing
-  // the focused field or submit button.
-  useEffect(() => placementForm.current?.reset(), [x, y, z]);
   const roleText =
     role === 'grounded'
       ? 'Fixed at its saved placement.'
@@ -922,18 +1022,11 @@ export function ComponentDetails({
         </button>
       ) : null}
       {bodyName !== null && !unavailable && role === 'free' ? (
-        <form
-          ref={placementForm}
-          className="assembly-placement"
-          aria-label={`Placement of ${component.name}`}
-          onSubmit={(event) => {
-            event.preventDefault();
-            const values = new FormData(event.currentTarget);
-            const translation = {
-              x: Number(values.get('x')),
-              y: Number(values.get('y')),
-              z: Number(values.get('z'))
-            };
+        <PlacementForm
+          name={component.name}
+          unit={unitSymbol('mm', document.units)}
+          translation={placement.translation}
+          onPlace={(translation) =>
             execute(
               commandFactories.updateAssemblyComponent(
                 {
@@ -942,32 +1035,9 @@ export function ComponentDetails({
                 },
                 'Move assembly instance'
               )
-            );
-          }}
-        >
-          <p className="assembly-muted">
-            Placement ({unitSymbol('mm', document.units)})
-          </p>
-          <div className="assembly-placement-fields">
-            {(['x', 'y', 'z'] as const).map((axis) => (
-              <label key={axis} className="assembly-number">
-                <span>{axis.toUpperCase()}</span>
-                <input
-                  type="number"
-                  name={axis}
-                  step="any"
-                  min={-MAX_ASSEMBLY_MAGNITUDE}
-                  max={MAX_ASSEMBLY_MAGNITUDE}
-                  required
-                  defaultValue={placement.translation[axis]}
-                />
-              </label>
-            ))}
-          </div>
-          <button type="submit" className="assembly-link-button">
-            Set placement
-          </button>
-        </form>
+            )
+          }
+        />
       ) : null}
       {document.configurations && sameSource.length === 1 ? (
         <label className="assembly-configuration">

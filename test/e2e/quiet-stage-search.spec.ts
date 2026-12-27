@@ -1,5 +1,10 @@
 import { expect, test } from '@playwright/test';
 import {
+  newCompactProject,
+  openCompactSearch,
+  preferCompact
+} from './compactHelpers';
+import {
   askAssistant,
   createPrimitiveInPlace,
   createProject,
@@ -335,4 +340,75 @@ test('without an assistant, plain words search the commands and Enter runs one',
     page.getByRole('group', { name: 'Cylinder command' })
   ).toBeVisible();
   await expect(search).toHaveValue('');
+});
+
+test('the conversation stands over the open tools drawer', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await stubApi(page, { assistantEnabled: true });
+  await stubAssistant(page);
+  await createProject(page, 'Ask Part');
+  await expect(page.locator('.command-flyout.is-advanced')).toBeVisible();
+
+  const search = promptField(page);
+  await search.fill('Add a 10 mm cube');
+  await search.press('Enter');
+  await expect(page.locator('.assistant-card.proposal')).toBeVisible();
+
+  // The drawer reaches into the conversation's column at this width, and lay
+  // across the start of every line.
+  const covered = await page.locator('.assistant-panel').evaluate((panel) => {
+    const box = panel.getBoundingClientRect();
+    const top = document.elementFromPoint(box.left + 24, box.top + 16);
+    const middle = document.elementFromPoint(
+      box.left + 24,
+      box.top + box.height / 2
+    );
+    return [top, middle].some((element) => !panel.contains(element));
+  });
+  expect(covered).toBe(false);
+});
+
+test.describe('on a phone', () => {
+  test.use({
+    viewport: { width: 393, height: 852 },
+    hasTouch: true,
+    isMobile: true
+  });
+
+  test('the prompt line stays under the conversation after asking', async ({
+    page
+  }) => {
+    await stubApi(page, { assistantEnabled: true, panelLayout: null });
+    await stubAssistant(page);
+    await preferCompact(page);
+    await page.goto('/');
+    await newCompactProject(page);
+
+    await openCompactSearch(page, { tap: true });
+    const search = promptField(page);
+    await search.fill('Add a 10 mm cube');
+    await search.press('Enter');
+    await expect(page.locator('.assistant-card.proposal')).toContainText(
+      'Add a 10 mm cube.'
+    );
+
+    // Still focused, the field used to go to the top of the screen, where
+    // the conversation covered it: there was nowhere to type a reply.
+    await expect(search).toBeFocused();
+    const panel = (await page.locator('.assistant-panel').boundingBox())!;
+    const field = (await search.boundingBox())!;
+    expect(field.y).toBeGreaterThanOrEqual(panel.y + panel.height - 1);
+    expect(field.y + field.height).toBeLessThanOrEqual(852);
+    // A tap reaches it, so nothing lies over it, and a word that names
+    // commands lists them in the conversation's place, not the field's.
+    await search.tap();
+    await search.fill('box');
+    const list = page.getByRole('listbox', { name: 'Commands' });
+    await expect(list).toBeVisible();
+    await expect(page.locator('.assistant-panel')).toBeHidden();
+    const listing = (await search.boundingBox())!;
+    expect(Math.abs(listing.y - field.y)).toBeLessThan(1);
+    const rows = (await page.locator('.command-bar-float').boundingBox())!;
+    expect(rows.y + rows.height).toBeLessThanOrEqual(listing.y + 1);
+  });
 });

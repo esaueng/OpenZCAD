@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BlendRefusalAdvice } from '@openzcad/shared';
-import { refusalSummary } from './refusalSummary';
+import { refusalSummary, shownSizeLabel } from './refusalSummary';
 
 const structural = (
   operation: 'fillet' | 'chamfer',
@@ -193,5 +193,20 @@ describe('refusalSummary', () => {
         '“Chamfer” is applied to edges or faces this change reshapes, and it can no longer tell which ones they are on the new shape. Try a smaller change, or edit “Chamfer” and pick its edges or faces again.',
       pickAnother: false
     });
+  });
+});
+
+describe('shownSizeLabel', () => {
+  it('says which size stands on the stage, and whether it builds', () => {
+    expect(shownSizeLabel('4 mm')).toBe(
+      'Showing 4 mm, the last size that builds'
+    );
+    // A chip's name, inside the sentence.
+    expect(shownSizeLabel('Radius 1 mm')).toBe(
+      'Showing radius 1 mm, the last size that builds'
+    );
+    // The preview built it and the full check refused it: it does not build.
+    expect(shownSizeLabel('13 mm', false)).toBe('Showing 13 mm, not applied');
+    expect(shownSizeLabel(null)).toBe('Showing the last shape that builds');
   });
 });

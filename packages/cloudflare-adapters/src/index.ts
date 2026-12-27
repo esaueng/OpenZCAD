@@ -80,6 +80,9 @@ import {
   type ProjectMemberRole,
   type PersistenceService,
   type ProjectWriteOptions,
+  type GuardedWriteOptions,
+  type WriteSessionGuard,
+  WriteSessionEndedError,
   type CopiedImportArchive,
   type SharedProjectAssetDownload,
   type SharedProjectImportDownload,
@@ -624,7 +627,7 @@ export function projectLiveAccessSql(
  */
 function withWriteSessionGuard(
   access: ProjectLiveAccessPredicate,
-  session: { sql: string; bindings: readonly unknown[] } | undefined
+  session: WriteSessionGuard | undefined
 ): ProjectLiveAccessPredicate {
   return session
     ? {
@@ -632,6 +635,46 @@ function withWriteSessionGuard(
         bindings: [...access.bindings, ...session.bindings]
       }
     : access;
+}
+
+/**
+ * ` AND (<session is live>)` for the statement that commits a write, with
+ * its bindings; empty without a session (development authentication, and
+ * the adapters' own follow-up work).
+ */
+function writeSessionFence(
+  session: WriteSessionGuard | undefined
+): ProjectLiveAccessPredicate {
+  return session
+    ? { sql: ` AND (${session.sql})`, bindings: [...session.bindings] }
+    : { sql: '', bindings: [] };
+}
+
+/** Names the admitting session to a project's room (`trustedAdmittedIdentity`). */
+function roomCredentialHeaders(
+  session: WriteSessionGuard | undefined
+): Record<string, string> {
+  return session?.roomCredential
+    ? { 'x-openzcad-write-credential': session.roomCredential }
+    : {};
+}
+
+/**
+ * A NOT NULL value that is missing once the session ended, so the insert
+ * holding it aborts together with its whole batch. For an insert whose
+ * batch carries other rows: a WHERE would skip the insert and leave those
+ * behind, and a check repeated per statement could straddle the expiry.
+ * One bind follows the guard's: the value.
+ */
+function sessionBoundValue(
+  session: WriteSessionGuard | undefined
+): ProjectLiveAccessPredicate {
+  return session
+    ? {
+        sql: `CASE WHEN (${session.sql}) THEN ? ELSE NULL END`,
+        bindings: [...session.bindings]
+      }
+    : { sql: '?', bindings: [] };
 }
 
 /**
@@ -2094,9 +2137,11 @@ function uploadGrantFence(session: DurableUploadSession): string {
 function uploadSessionEditSql(
   env: CloudflareEnv,
   userId: UserId,
-  liveAt?: string
+  liveAt?: string,
+  sessionGuard?: WriteSessionGuard
 ): ProjectLiveAccessPredicate {
   const editor = projectLiveAccessSql(env, 'projects', userId, 'edit');
+  const session = writeSessionFence(sessionGuard);
   return {
     sql: `${liveAt ? ' AND upload_sessions.expires_at >= ?' : ''}
       AND EXISTS (
@@ -2106,8 +2151,12 @@ function uploadSessionEditSql(
       )
       AND NOT EXISTS (
         SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
-      )`,
-    bindings: [...(liveAt ? [liveAt] : []), ...editor.bindings]
+      )${session.sql}`,
+    bindings: [
+      ...(liveAt ? [liveAt] : []),
+      ...editor.bindings,
+      ...session.bindings
+    ]
   };
 }
 
@@ -2150,11 +2199,14 @@ export function uploadDecryptLeaseSql(alias: string, now: number): string {
 
 /**
  * A fence a decrypted (plaintext) staging write carries in its own SQL
- * (ADR-024 Phase 7, slice 7-3): the owner's live decrypt lease.
+ * (ADR-024 Phase 7, slice 7-3): the owner's live decrypt lease, judged at
+ * one time for every statement of a batch.
  */
 export interface DecryptStagingFence {
   readonly sql: string;
   readonly binds: readonly unknown[];
+  /** The same, judged as the statement runs: for one that stands alone. */
+  readonly live: { readonly sql: string; readonly binds: readonly unknown[] };
 }
 
 /**
@@ -2370,6 +2422,12 @@ interface DestroyTarget {
   instance?: string;
 }
 
+/** A condition on `projects p` that a claim to destroy it carries. */
+interface DestroyCondition {
+  sql: string;
+  bindings: readonly unknown[];
+}
+
 // The copy journal names already-verified logical bytes. Quota queries still
 // use artifacts.bytes, the size of the stored object.
 export const archiveLogicalBytesSql = `CASE
@@ -2477,6 +2535,22 @@ export class D1R2PersistenceService implements PersistenceService {
     if (access.role === 'viewer') {
       throw new ProjectNotFoundError(projectId);
     }
+  }
+
+  /**
+   * After a guarded write that changed nothing, or a request that finds its
+   * work already done: refuses once the admitting session has ended, so
+   * neither answers as if the caller were still signed in.
+   */
+  private async refuseIfSessionEnded(
+    session: WriteSessionGuard | undefined
+  ): Promise<void> {
+    if (!session) return;
+    const row = await this.env
+      .DB!.prepare(`SELECT 1 AS live WHERE ${session.sql}`)
+      .bind(...session.bindings)
+      .first<{ live: number }>();
+    if (row?.live !== 1) throw new WriteSessionEndedError();
   }
 
   private async requireRestProjectWrite(
@@ -2692,7 +2766,8 @@ export class D1R2PersistenceService implements PersistenceService {
     ownerUserId: UserId,
     projectId: string,
     invitationId: string,
-    revokedAt: number
+    revokedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void> {
     if (!this.env.DB) {
       return getInMemoryPersistence().revokeProjectInvitation(
@@ -2703,12 +2778,13 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     await this.requireProjectOwner(ownerUserId, projectId);
+    const session = writeSessionFence(options?.sessionGuard);
     const result = await this.env.DB.prepare(
       `UPDATE project_invitations SET revoked_at = ?
        WHERE id = ? AND project_id = ?
-         AND accepted_at IS NULL AND revoked_at IS NULL`
+         AND accepted_at IS NULL AND revoked_at IS NULL${session.sql}`
     )
-      .bind(revokedAt, invitationId, projectId)
+      .bind(revokedAt, invitationId, projectId, ...session.bindings)
       .run();
     if (result.meta?.changes !== 1) {
       throw new ProjectSharingError(
@@ -2730,7 +2806,8 @@ export class D1R2PersistenceService implements PersistenceService {
     projectId: string,
     memberUserId: UserId,
     role: ProjectMemberRole,
-    updatedAt: number
+    updatedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void> {
     assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -2759,16 +2836,17 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!existing) {
       throw new ProjectSharingError('MEMBER_NOT_FOUND', 'Member not found.');
     }
-    await this.env.DB.batch([
+    const session = writeSessionFence(options?.sessionGuard);
+    const results = await this.env.DB.batch([
       this.env.DB.prepare(
         `UPDATE project_members SET role = ?, updated_at = ?
-         WHERE project_id = ? AND user_id = ?`
-      ).bind(role, updatedAt, projectId, memberUserId),
+         WHERE project_id = ? AND user_id = ?${session.sql}`
+      ).bind(role, updatedAt, projectId, memberUserId, ...session.bindings),
       this.env.DB.prepare(
         `INSERT INTO project_access_events
            (project_id, actor_user_id, subject_user_id, event_type,
             previous_role, next_role, created_at)
-         VALUES (?, ?, ?, 'member-role-changed', ?, ?, ?)`
+         SELECT ?, ?, ?, 'member-role-changed', ?, ?, ? WHERE changes() > 0`
       ).bind(
         projectId,
         ownerUserId,
@@ -2778,13 +2856,17 @@ export class D1R2PersistenceService implements PersistenceService {
         updatedAt
       )
     ]);
+    if (results[0]?.meta?.changes === 0) {
+      throw new ProjectSharingError('MEMBER_NOT_FOUND', 'Member not found.');
+    }
   }
 
   async removeProjectMember(
     ownerUserId: UserId,
     projectId: string,
     memberUserId: UserId,
-    removedAt: number
+    removedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void> {
     if (!this.env.DB) {
       return getInMemoryPersistence().removeProjectMember(
@@ -2809,24 +2891,29 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!existing) {
       throw new ProjectSharingError('MEMBER_NOT_FOUND', 'Member not found.');
     }
-    await this.env.DB.batch([
+    const session = writeSessionFence(options?.sessionGuard);
+    const results = await this.env.DB.batch([
       this.env.DB.prepare(
-        `DELETE FROM project_members WHERE project_id = ? AND user_id = ?`
-      ).bind(projectId, memberUserId),
+        `DELETE FROM project_members WHERE project_id = ? AND user_id = ?${session.sql}`
+      ).bind(projectId, memberUserId, ...session.bindings),
       this.env.DB.prepare(
         `INSERT INTO project_access_events
            (project_id, actor_user_id, subject_user_id, event_type,
             previous_role, created_at)
-         VALUES (?, ?, ?, 'member-removed', ?, ?)`
+         SELECT ?, ?, ?, 'member-removed', ?, ? WHERE changes() > 0`
       ).bind(projectId, ownerUserId, memberUserId, existing.role, removedAt)
     ]);
+    if (results[0]?.meta?.changes === 0) {
+      throw new ProjectSharingError('MEMBER_NOT_FOUND', 'Member not found.');
+    }
   }
 
   async acceptProjectInvitation(
     userId: UserId,
     email: string,
     tokenHash: string,
-    acceptedAt: number
+    acceptedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<{ projectId: string; role: ProjectMemberRole }> {
     assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -2881,6 +2968,7 @@ export class D1R2PersistenceService implements PersistenceService {
         'The project owner cannot accept a membership invitation.'
       );
     }
+    const session = writeSessionFence(options?.sessionGuard);
     const results = await this.env.DB.batch([
       this.env.DB.prepare(
         `UPDATE project_invitations
@@ -2911,7 +2999,7 @@ export class D1R2PersistenceService implements PersistenceService {
              ) OR (
                SELECT COUNT(*) FROM project_members WHERE project_id = ?
              ) < ?
-           )`
+           )${session.sql}`
       ).bind(
         acceptedAt,
         userId,
@@ -2922,7 +3010,8 @@ export class D1R2PersistenceService implements PersistenceService {
         invitation.project_id,
         userId,
         invitation.project_id,
-        PROJECT_MEMBER_CAP
+        PROJECT_MEMBER_CAP,
+        ...session.bindings
       ),
       this.env.DB.prepare(
         `INSERT INTO project_members
@@ -3129,7 +3218,8 @@ export class D1R2PersistenceService implements PersistenceService {
     projectId: string,
     shareLinkId: string,
     document: ProjectDocument,
-    updatedAt: number
+    updatedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<ProjectShareLinkSummary> {
     assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -3155,10 +3245,11 @@ export class D1R2PersistenceService implements PersistenceService {
     // keeps a link to the live project from being turned into one, or back,
     // and a view-only link from being given parameters (or a tweakable one
     // from losing them).
+    const session = writeSessionFence(options?.sessionGuard);
     const row = await this.env.DB.prepare(
       `UPDATE project_share_links SET frozen_document = ?, frozen_at = ?
        WHERE id = ? AND project_id = ? AND revoked_at IS NULL AND history = 0
-         AND mode = ? AND ${await this.shareableProjectFence()}
+         AND mode = ? AND ${await this.shareableProjectFence()}${session.sql}
        RETURNING ${await this.shareLinkColumns()}`
     )
       .bind(
@@ -3167,7 +3258,8 @@ export class D1R2PersistenceService implements PersistenceService {
         shareLinkId,
         projectId,
         frozenShareLinkMode(snapshot),
-        projectId
+        projectId,
+        ...session.bindings
       )
       .first<ProjectShareLinkRow>();
     if (!row) {
@@ -3210,7 +3302,8 @@ export class D1R2PersistenceService implements PersistenceService {
     ownerUserId: UserId,
     projectId: string,
     shareLinkId: string,
-    label: string | null
+    label: string | null,
+    options?: GuardedWriteOptions
   ): Promise<ProjectShareLinkSummary> {
     assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -3228,12 +3321,13 @@ export class D1R2PersistenceService implements PersistenceService {
         'Link names are not available yet. Try again in a few minutes.'
       );
     }
+    const session = writeSessionFence(options?.sessionGuard);
     const row = await this.env.DB.prepare(
       `UPDATE project_share_links SET label = ?
-       WHERE id = ? AND project_id = ? AND revoked_at IS NULL
+       WHERE id = ? AND project_id = ? AND revoked_at IS NULL${session.sql}
        RETURNING ${await this.shareLinkColumns()}`
     )
-      .bind(label, shareLinkId, projectId)
+      .bind(label, shareLinkId, projectId, ...session.bindings)
       .first<ProjectShareLinkRow>();
     if (!row) {
       throw new ProjectSharingError(
@@ -3248,7 +3342,8 @@ export class D1R2PersistenceService implements PersistenceService {
     ownerUserId: UserId,
     projectId: string,
     shareLinkId: string,
-    revokedAt: number
+    revokedAt: number,
+    options?: GuardedWriteOptions
   ): Promise<void> {
     if (!this.env.DB) {
       return getInMemoryPersistence().revokeProjectShareLink(
@@ -3259,6 +3354,7 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     await this.requireProjectOwner(ownerUserId, projectId);
+    const session = writeSessionFence(options?.sessionGuard);
     const result = await this.env.DB.prepare(
       `UPDATE project_share_links SET revoked_at = ?${
         (await isShareLinkLabelReady(this.env.DB)) ? ', label = NULL' : ''
@@ -3268,9 +3364,9 @@ export class D1R2PersistenceService implements PersistenceService {
           ? ', frozen_document = NULL'
           : ''
       }
-       WHERE id = ? AND project_id = ? AND revoked_at IS NULL`
+       WHERE id = ? AND project_id = ? AND revoked_at IS NULL${session.sql}`
     )
-      .bind(revokedAt, shareLinkId, projectId)
+      .bind(revokedAt, shareLinkId, projectId, ...session.bindings)
       .run();
     // Revocation can also prune earlier links through the retention trigger.
     if ((result.meta?.changes ?? 0) < 1) {
@@ -3674,7 +3770,8 @@ export class D1R2PersistenceService implements PersistenceService {
           request.document,
           request.sourceArtifactIds,
           options?.storage,
-          options?.plaintextInsertGuard
+          options?.plaintextInsertGuard,
+          options?.sessionGuard
         ),
         document
       };
@@ -3858,7 +3955,8 @@ export class D1R2PersistenceService implements PersistenceService {
       undefined,
       undefined,
       request.document ? options?.storage : undefined,
-      options?.plaintextInsertGuard
+      options?.plaintextInsertGuard,
+      options?.sessionGuard
     );
     if (!initialHead.value)
       throw new ArtifactStorageError('The project copy could not be created.');
@@ -3885,23 +3983,41 @@ export class D1R2PersistenceService implements PersistenceService {
             digest: () => hash.digest('hex')
           };
         },
-        (archive) => this.recordVerifiedCopiedImportArchive(userId, archive),
-        prepared.sourceProjectId
+        (archive) =>
+          this.recordVerifiedCopiedImportArchive(
+            userId,
+            archive,
+            options?.sessionGuard
+          ),
+        prepared.sourceProjectId,
+        { sessionGuard: options?.sessionGuard }
       );
       sourcesCopiedSuccessfully = true;
       if (archives.length) {
-        return await this.finalizeImportedSourceCopy(userId, {
-          projectId: document.projectId,
-          expectedVersion: document.version,
-          initialIdentity,
-          archives
-        });
+        return await this.finalizeImportedSourceCopy(
+          userId,
+          {
+            projectId: document.projectId,
+            expectedVersion: document.version,
+            initialIdentity,
+            archives
+          },
+          undefined,
+          { sessionGuard: options?.sessionGuard }
+        );
       }
       return { project, document };
     } catch (error) {
       // Publication may already have journaled archives in the room, even
       // when D1 still has its initial head. Keep those owned bytes for recovery.
-      if (sourcesCopiedSuccessfully) throw error;
+      // An ended session published nothing, so its copy is removed like any
+      // other incomplete one; once journaled, the removal is refused and the
+      // copy is kept.
+      if (
+        sourcesCopiedSuccessfully &&
+        !(error instanceof WriteSessionEndedError)
+      )
+        throw error;
       try {
         await this.discardUnmodifiedProjectCopy(
           userId,
@@ -4144,8 +4260,10 @@ export class D1R2PersistenceService implements PersistenceService {
 
   private async recordVerifiedCopiedImportArchive(
     userId: UserId,
-    archive: CopiedImportArchive
+    archive: CopiedImportArchive,
+    sessionGuard?: WriteSessionGuard
   ): Promise<void> {
+    const session = writeSessionFence(sessionGuard);
     const recorded = await this.env
       .DB!.prepare(
         `INSERT INTO project_copy_source_archives
@@ -4154,7 +4272,7 @@ export class D1R2PersistenceService implements PersistenceService {
        WHERE artifacts.id = ? AND artifacts.project_id = ? AND projects.user_id = ?
          AND artifacts.kind = ? AND (${archiveLogicalBytesSql}) = ?
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = artifacts.id)
-         AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
+         AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${session.sql}
        ON CONFLICT(project_id, kind, checksum_sha256, logical_bytes) DO NOTHING`
       )
       .bind(
@@ -4166,11 +4284,13 @@ export class D1R2PersistenceService implements PersistenceService {
         archive.projectId,
         userId,
         archive.kind,
-        archive.logicalBytes
+        archive.logicalBytes,
+        ...session.bindings
       )
       .run();
+    if (recorded.meta?.changes === 1) return;
+    await this.refuseIfSessionEnded(sessionGuard);
     if (
-      recorded.meta?.changes !== 1 &&
       !(await this.loadCopiedImportArchives(userId, archive.projectId)).some(
         (entry) =>
           entry.kind === archive.kind &&
@@ -4274,7 +4394,8 @@ export class D1R2PersistenceService implements PersistenceService {
     selected?: {
       document: ProjectDocument;
       expectedHeadIdentity: ProjectCopyCleanupIdentity;
-    }
+    },
+    options?: GuardedWriteOptions
   ): Promise<CreateProjectResponse> {
     assertPlaintextWritesAllowed(this.env);
     if (this.env.PROJECT_ROOM) {
@@ -4287,7 +4408,8 @@ export class D1R2PersistenceService implements PersistenceService {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-openzcad-internal-source-cleanup': 'v1'
+              'x-openzcad-internal-source-cleanup': 'v1',
+              ...roomCredentialHeaders(options?.sessionGuard)
             },
             body: JSON.stringify({
               action: 'complete-copy',
@@ -4312,6 +4434,7 @@ export class D1R2PersistenceService implements PersistenceService {
           body?.currentVersion ?? request.expectedVersion
         );
       }
+      if (response.status === 401) throw new WriteSessionEndedError();
       if (!response.ok)
         throw new ArtifactStorageError(
           'Copied sources could not be published. The project and its source bytes were kept.'
@@ -4346,15 +4469,25 @@ export class D1R2PersistenceService implements PersistenceService {
       ...reconciled,
       version: Math.max(reconciled.version, state.document.version) + 1
     };
-    const saved = await this.saveDocument(
-      userId,
-      {
-        projectId: request.projectId,
-        expectedVersion: state.document.version,
-        document
-      },
-      { expectedHead: state.storedHead }
-    );
+    let saved: SaveProjectDocumentResponse;
+    try {
+      saved = await this.saveDocument(
+        userId,
+        {
+          projectId: request.projectId,
+          expectedVersion: state.document.version,
+          document
+        },
+        {
+          expectedHead: state.storedHead,
+          sessionGuard: options?.sessionGuard
+        }
+      );
+    } catch (error) {
+      // A save its ended session refused reads as a version conflict.
+      await this.refuseIfSessionEnded(options?.sessionGuard);
+      throw error;
+    }
     return {
       project: {
         ...state.project,
@@ -4415,7 +4548,8 @@ export class D1R2PersistenceService implements PersistenceService {
 
   async updateProject(
     userId: UserId,
-    request: UpdateProjectRequest
+    request: UpdateProjectRequest,
+    options?: GuardedWriteOptions
   ): Promise<ProjectSummary> {
     if (!this.env.DB) {
       return getInMemoryPersistence().updateProject(userId, request);
@@ -4433,9 +4567,10 @@ export class D1R2PersistenceService implements PersistenceService {
       projectOrganization(current),
       request
     );
+    const session = writeSessionFence(options?.sessionGuard);
     const updated = await this.env.DB.prepare(
       `UPDATE projects SET status = ?, pinned = ?, sort_order = ?, deleted_at = ?, archived_at = ? WHERE id = ? AND user_id = ?
-       AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
+       AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${session.sql}`
     )
       .bind(
         organization.status,
@@ -4444,7 +4579,8 @@ export class D1R2PersistenceService implements PersistenceService {
         organization.deletedAt ?? null,
         organization.archivedAt ?? null,
         request.projectId,
-        userId
+        userId,
+        ...session.bindings
       )
       .run();
     if (updated.meta?.changes === 0)
@@ -4454,7 +4590,8 @@ export class D1R2PersistenceService implements PersistenceService {
 
   async resetProjectShelfState(
     userId: UserId,
-    projectId: string
+    projectId: string,
+    options?: GuardedWriteOptions
   ): Promise<ProjectSummary> {
     if (!this.env.DB) {
       return getInMemoryPersistence().resetProjectShelfState(userId, projectId);
@@ -4462,14 +4599,15 @@ export class D1R2PersistenceService implements PersistenceService {
     // One statement against the row as it stands, not a read-then-write: a
     // project trashed on another device since the browser listed it keeps
     // its status and deleted_at, and only a row still archived is restored.
+    const session = writeSessionFence(options?.sessionGuard);
     const updated = await this.env.DB.prepare(
       `UPDATE projects SET pinned = 0, sort_order = 0,
          status = CASE WHEN status = 'archived' THEN 'active' ELSE status END,
          archived_at = CASE WHEN status = 'deleted' THEN archived_at ELSE NULL END
        WHERE id = ? AND user_id = ?
-       AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
+       AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${session.sql}`
     )
-      .bind(projectId, userId)
+      .bind(projectId, userId, ...session.bindings)
       .run();
     if (updated.meta?.changes === 0) throw new ProjectNotFoundError(projectId);
     const row = await this.env.DB.prepare(
@@ -4484,26 +4622,34 @@ export class D1R2PersistenceService implements PersistenceService {
 
   async reorderProjects(
     userId: UserId,
-    request: ReorderProjectsRequest
+    request: ReorderProjectsRequest,
+    options?: GuardedWriteOptions
   ): Promise<ListProjectsResponse> {
     if (!this.env.DB) {
       return getInMemoryPersistence().reorderProjects(userId, request);
     }
     if (request.projectIds.length > 0) {
-      await this.env.DB.batch(
-        request.projectIds.map((projectId, index) =>
-          this.env
-            .DB!.prepare(
-              `UPDATE projects SET sort_order = ? WHERE id = ? AND user_id = ?`
-            )
-            .bind(index, projectId, userId)
-        )
-      );
+      // One statement, so the whole order lands or none of it: a session
+      // judged per row could expire between two of them.
+      const session = writeSessionFence(options?.sessionGuard);
+      await this.env.DB.prepare(
+        `UPDATE projects SET sort_order = listed.key
+         FROM json_each(?) AS listed
+         WHERE projects.id = listed.value AND projects.user_id = ?${session.sql}`
+      )
+        .bind(JSON.stringify(request.projectIds), userId, ...session.bindings)
+        .run();
     }
+    // The list is the answer whether or not a row moved.
+    await this.refuseIfSessionEnded(options?.sessionGuard);
     return this.listProjects(userId);
   }
 
-  async deleteProject(userId: UserId, projectId: string): Promise<void> {
+  async deleteProject(
+    userId: UserId,
+    projectId: string,
+    options?: GuardedWriteOptions
+  ): Promise<void> {
     if (!this.env.DB) {
       return getInMemoryPersistence().deleteProject(userId, projectId);
     }
@@ -4516,7 +4662,7 @@ export class D1R2PersistenceService implements PersistenceService {
       [projectId, userId]
     );
     if (!target) return;
-    await this.destroyProjects([target]);
+    await this.destroyProjects([target], options?.sessionGuard);
   }
 
   /** `instance_id` of `projects p`, or NULL before migration 0056. */
@@ -4574,22 +4720,37 @@ export class D1R2PersistenceService implements PersistenceService {
     return targets.map((target) => toProjectId(target.id));
   }
 
-  async purgeExpiredProjects(userId: UserId): Promise<ProjectId[]> {
+  async purgeExpiredProjects(
+    userId: UserId,
+    options?: GuardedWriteOptions
+  ): Promise<ProjectId[]> {
     if (!this.env.DB) {
       return getInMemoryPersistence().purgeExpiredProjects(userId);
     }
     const cutoff = new Date(Date.now() - TRASH_RETENTION_MS).toISOString();
+    // Judged by the listing and again by the claim itself: a project
+    // restored in between, or restored and trashed anew, is kept.
+    const due: DestroyCondition = {
+      sql: `p.user_id = ? AND p.status = 'deleted'
+         AND p.deleted_at IS NOT NULL AND p.deleted_at <= ?`,
+      bindings: [userId, cutoff]
+    };
     const targets = await this.ownedDestroyTargets(
       `SELECT p.id, ${await this.instanceColumn()} AS instance_id
-       FROM projects p WHERE p.user_id = ? AND p.status = 'deleted'
-         AND p.deleted_at IS NOT NULL AND p.deleted_at <= ? LIMIT 100`,
-      [userId, cutoff]
+       FROM projects p WHERE ${due.sql} LIMIT 100`,
+      due.bindings
     );
     // Up to 100 ids, so batched like account deletion: in one call, 51 expired
     // projects bound 102 parameters, D1 refused the statement, and because the
     // same rows were selected again next time the purge could never succeed.
-    await this.destroyProjectsInBatches(targets);
-    return targets.map((target) => toProjectId(target.id));
+    // Each batch's claim is its own commit: a session that ends between two
+    // keeps what is already destroyed, and the next purge takes the rest.
+    const purged = await this.destroyProjectsInBatches(
+      targets,
+      options?.sessionGuard,
+      due
+    );
+    return purged.map(toProjectId);
   }
 
   async loadProject(
@@ -5000,7 +5161,8 @@ export class D1R2PersistenceService implements PersistenceService {
     userId: UserId,
     document: ProjectDocument,
     beforeCommit: () => Promise<void>,
-    publish: () => Promise<boolean>
+    publish: () => Promise<boolean>,
+    options?: GuardedWriteOptions
   ): Promise<boolean> {
     assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -5040,6 +5202,7 @@ export class D1R2PersistenceService implements PersistenceService {
       : documentJson;
     try {
       await beforeCommit();
+      const session = writeSessionFence(options?.sessionGuard);
       const insert = this.env.DB.prepare(
         `INSERT INTO revisions
            (id, project_id, reason, document_json, document_object_id,
@@ -5059,7 +5222,7 @@ export class D1R2PersistenceService implements PersistenceService {
            AND NOT EXISTS (
              SELECT 1 FROM project_copy_cleanup_claims
              WHERE project_id = p.id
-           )`
+           )${session.sql}`
       ).bind(
         revision.revisionId,
         saved.projectId,
@@ -5073,7 +5236,8 @@ export class D1R2PersistenceService implements PersistenceService {
         saved.projectId,
         access.ownerUserId,
         userId,
-        ...discardGuard.bindings
+        ...discardGuard.bindings,
+        ...session.bindings
       );
       const results = write
         ? await this.env.DB.batch([
@@ -5635,6 +5799,16 @@ export class D1R2PersistenceService implements PersistenceService {
     ) {
       throw new ProjectNotFoundError(input.projectId);
     }
+    const fence = input.fence;
+    // R2 cannot carry the fence, so it is asked again right before each
+    // object a repair stores, and last before anything answers as staged.
+    const assertFenced = async () => {
+      const current = await this.env
+        .DB!.prepare(`SELECT 1 AS current WHERE ${fence.live.sql}`)
+        .bind(...fence.live.binds)
+        .first<{ current: number }>();
+      if (!current) throw new DecryptStagingLeaseError();
+    };
     const revision = input.revision;
     if (revision) {
       // A save state as it was saved, possibly long ago and at another
@@ -5680,8 +5854,10 @@ export class D1R2PersistenceService implements PersistenceService {
           (input.storage
             ? await prepareClientProjectStorageSnapshot(document, input.storage)
             : await prepareProjectStorageSnapshot(document)
-          ).assets
+          ).assets,
+          assertFenced
         );
+        await assertFenced();
         return {
           objectId: existing.object_id,
           checksumSha256: existing.checksum_sha256,
@@ -5707,7 +5883,12 @@ export class D1R2PersistenceService implements PersistenceService {
           .bind(input.projectId, journaled.checksumSha256)
           .first<{ id: string }>();
         if (existing) {
-          await this.repairStoredAssets(input.projectId, prepared.assets);
+          await this.repairStoredAssets(
+            input.projectId,
+            prepared.assets,
+            assertFenced
+          );
+          await assertFenced();
           return {
             objectId: existing.id,
             checksumSha256: journaled.checksumSha256,
@@ -5717,7 +5898,6 @@ export class D1R2PersistenceService implements PersistenceService {
         }
       }
     }
-    const fence = input.fence;
     const objectFence = `EXISTS (SELECT 1 FROM project_document_objects
       WHERE id = ? AND project_id = ?)`;
     const latest = document.revisions.at(-1);
@@ -5772,7 +5952,7 @@ export class D1R2PersistenceService implements PersistenceService {
                               WHERE saved.project_id = ?
                                 AND saved.revision_id = ?
                                 AND author.id = ?), ?)
-             WHERE ${objectFence} AND ${fence.sql}`
+             WHERE ${objectFence} AND ${fence.live.sql}`
           )
           .bind(
             revision.revisionId,
@@ -5789,7 +5969,7 @@ export class D1R2PersistenceService implements PersistenceService {
             userId,
             objectId,
             input.projectId,
-            ...fence.binds
+            ...fence.live.binds
           )
       ]);
       if ((inserted?.meta?.changes ?? 0) !== 1) {
@@ -5813,17 +5993,15 @@ export class D1R2PersistenceService implements PersistenceService {
         reusable.prepared.assets
       );
       if (assetRows.length) await db.batch(assetRows);
-      await this.repairStoredAssets(input.projectId, reusable.prepared.assets);
+      await this.repairStoredAssets(
+        input.projectId,
+        reusable.prepared.assets,
+        assertFenced
+      );
       await journalRevision(reusable.objectId);
-      if (!revision) {
-        // The head's journal entry is recorded by the caller under its
-        // lease; still only while this lease holds.
-        const current = await db
-          .prepare(`SELECT 1 AS current WHERE ${fence.sql}`)
-          .bind(...fence.binds)
-          .first<{ current: number }>();
-        if (!current) throw new DecryptStagingLeaseError();
-      }
+      // The head's journal entry is recorded by the caller under its
+      // lease; still only while this lease holds.
+      if (!revision) await assertFenced();
       return {
         objectId: reusable.objectId,
         checksumSha256: reusable.prepared.checksumSha256,
@@ -5870,7 +6048,7 @@ export class D1R2PersistenceService implements PersistenceService {
     // A failure here leaves an unjournaled staged object, which the next
     // attempt at this document reuses (and the purge of superseded staged
     // documents sweeps otherwise), and no journal entry.
-    await this.ensureWrittenAssets(write);
+    await this.ensureWrittenAssets(write, assertFenced);
     await journalRevision(write.objectId);
     return {
       objectId: write.objectId,
@@ -6226,7 +6404,7 @@ export class D1R2PersistenceService implements PersistenceService {
   async createUploadSession(
     userId: UserId,
     request: CreateUploadSessionRequest,
-    options?: {
+    options?: GuardedWriteOptions & {
       /**
        * Slice 7-3: a decrypted file of an encrypted project its owner is
        * turning back into plaintext, under the live decrypt lease this
@@ -6294,6 +6472,7 @@ export class D1R2PersistenceService implements PersistenceService {
       userId,
       'edit'
     );
+    const live = writeSessionFence(options?.sessionGuard);
     try {
       const inserted = await this.env.DB.prepare(
         `INSERT INTO upload_sessions
@@ -6307,7 +6486,7 @@ export class D1R2PersistenceService implements PersistenceService {
            WHERE id = ? AND user_id = ?
              AND ${liveEditor.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${notMigrating}
-         )${staging ? ` AND ${staging.sql}` : ''}`
+         )${staging ? ` AND ${staging.sql}` : ''}${live.sql}`
       )
         .bind(
           session.uploadSessionId,
@@ -6324,7 +6503,8 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           ...liveEditor.bindings,
-          ...(staging?.binds ?? [])
+          ...(staging?.binds ?? []),
+          ...live.bindings
         )
         .run();
       if (inserted.meta?.changes === 0) {
@@ -6387,7 +6567,8 @@ export class D1R2PersistenceService implements PersistenceService {
   async putUpload(
     userId: UserId,
     uploadSessionId: string,
-    body: ArrayBuffer
+    body: ArrayBuffer,
+    options?: GuardedWriteOptions
   ): Promise<void> {
     if (!this.env.DB) assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -6409,6 +6590,7 @@ export class D1R2PersistenceService implements PersistenceService {
         const storedBody = new Uint8Array(await stored.arrayBuffer());
         const retriedBody = new Uint8Array(body);
         if (storedBody.every((byte, index) => byte === retriedBody[index])) {
+          await this.refuseIfSessionEnded(options?.sessionGuard);
           return;
         }
       }
@@ -6432,9 +6614,10 @@ export class D1R2PersistenceService implements PersistenceService {
             uploadId: upload.multipartUploadId,
             parts: [{ partNumber: 1, etag: parts[0].etag }]
           },
-          true
+          true,
+          options?.sessionGuard
         );
-        return this.putUpload(userId, uploadSessionId, body);
+        return this.putUpload(userId, uploadSessionId, body, options);
       }
     }
     let uploadId: string;
@@ -6463,7 +6646,12 @@ export class D1R2PersistenceService implements PersistenceService {
         'upload_sessions.project_id',
         upload
       );
-      const editor = uploadSessionEditSql(this.env, userId, nowIso());
+      const editor = uploadSessionEditSql(
+        this.env,
+        userId,
+        nowIso(),
+        options?.sessionGuard
+      );
       try {
         const result = await this.env.DB.prepare(
           `UPDATE upload_sessions
@@ -6498,13 +6686,15 @@ export class D1R2PersistenceService implements PersistenceService {
       uploadId,
       1,
       body,
-      true
+      true,
+      options?.sessionGuard
     );
     await this.completeMultipartUploadInternal(
       userId,
       uploadSessionId,
       { uploadId, parts: [part] },
-      true
+      true,
+      options?.sessionGuard
     );
   }
 
@@ -7082,7 +7272,8 @@ export class D1R2PersistenceService implements PersistenceService {
 
   async createMultipartUpload(
     userId: UserId,
-    uploadSessionId: string
+    uploadSessionId: string,
+    options?: GuardedWriteOptions
   ): Promise<CreateMultipartUploadResponse> {
     if (!this.env.DB) assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -7108,6 +7299,7 @@ export class D1R2PersistenceService implements PersistenceService {
         session.reservationState
       )
     ) {
+      await this.refuseIfSessionEnded(options?.sessionGuard);
       return { uploadId: session.multipartUploadId };
     }
     if (
@@ -7126,7 +7318,12 @@ export class D1R2PersistenceService implements PersistenceService {
       'upload_sessions.project_id',
       session
     );
-    const editor = uploadSessionEditSql(this.env, userId, nowIso());
+    const editor = uploadSessionEditSql(
+      this.env,
+      userId,
+      nowIso(),
+      options?.sessionGuard
+    );
     try {
       const result = await this.env.DB.prepare(
         `UPDATE upload_sessions
@@ -7156,6 +7353,7 @@ export class D1R2PersistenceService implements PersistenceService {
           current.reservationState
         )
       ) {
+        await this.refuseIfSessionEnded(options?.sessionGuard);
         return { uploadId: current.multipartUploadId };
       }
       throw new ArtifactStorageError('Multipart upload could not be created.');
@@ -7168,7 +7366,8 @@ export class D1R2PersistenceService implements PersistenceService {
     uploadSessionId: string,
     uploadId: string,
     partNumber: number,
-    body: ArrayBuffer
+    body: ArrayBuffer,
+    options?: GuardedWriteOptions
   ): Promise<UploadedArtifactPart> {
     if (!this.env.DB) assertPlaintextWritesAllowed(this.env);
     return this.putUploadPartInternal(
@@ -7177,7 +7376,8 @@ export class D1R2PersistenceService implements PersistenceService {
       uploadId,
       partNumber,
       body,
-      false
+      false,
+      options?.sessionGuard
     );
   }
 
@@ -7221,7 +7421,8 @@ export class D1R2PersistenceService implements PersistenceService {
     uploadId: string,
     partNumber: number,
     body: ArrayBuffer,
-    allowSingle: boolean
+    allowSingle: boolean,
+    sessionGuard?: WriteSessionGuard
   ): Promise<UploadedArtifactPart> {
     if (!this.env.DB) {
       return getInMemoryPersistence().putUploadPart(
@@ -7246,7 +7447,12 @@ export class D1R2PersistenceService implements PersistenceService {
       session
     );
     let reserved: string | undefined;
-    const reservationEditor = uploadSessionEditSql(this.env, userId, nowIso());
+    const reservationEditor = uploadSessionEditSql(
+      this.env,
+      userId,
+      nowIso(),
+      sessionGuard
+    );
     try {
       const result = await this.env.DB.prepare(
         `INSERT INTO artifact_upload_parts
@@ -7290,7 +7496,12 @@ export class D1R2PersistenceService implements PersistenceService {
     );
     const part = await upload.uploadPart(partNumber, body);
     let recorded: number | undefined;
-    const recordingEditor = uploadSessionEditSql(this.env, userId, nowIso());
+    const recordingEditor = uploadSessionEditSql(
+      this.env,
+      userId,
+      nowIso(),
+      sessionGuard
+    );
     try {
       const result = await this.env.DB.prepare(
         `UPDATE artifact_upload_parts
@@ -7333,14 +7544,16 @@ export class D1R2PersistenceService implements PersistenceService {
   async completeMultipartUpload(
     userId: UserId,
     uploadSessionId: string,
-    request: CompleteMultipartUploadRequest
+    request: CompleteMultipartUploadRequest,
+    options?: GuardedWriteOptions
   ): Promise<void> {
     if (!this.env.DB) assertPlaintextWritesAllowed(this.env);
     return this.completeMultipartUploadInternal(
       userId,
       uploadSessionId,
       request,
-      false
+      false,
+      options?.sessionGuard
     );
   }
 
@@ -7348,7 +7561,8 @@ export class D1R2PersistenceService implements PersistenceService {
     userId: UserId,
     uploadSessionId: string,
     request: CompleteMultipartUploadRequest,
-    allowSingle: boolean
+    allowSingle: boolean,
+    sessionGuard?: WriteSessionGuard
   ): Promise<void> {
     if (!this.env.DB) {
       return getInMemoryPersistence().completeMultipartUpload(
@@ -7377,7 +7591,12 @@ export class D1R2PersistenceService implements PersistenceService {
         'upload_sessions.project_id',
         session
       );
-      const editor = uploadSessionEditSql(this.env, userId, nowIso());
+      const editor = uploadSessionEditSql(
+        this.env,
+        userId,
+        nowIso(),
+        sessionGuard
+      );
       const frozen = await this.env.DB.prepare(
         `UPDATE upload_sessions
          SET reservation_state = 'completing', completion_started_at = ?
@@ -7401,7 +7620,12 @@ export class D1R2PersistenceService implements PersistenceService {
     if (session.reservationState === 'completing' && !frozeCompletion) {
       const stored = await this.env.ARTIFACTS!.head(session.objectKey);
       if (stored?.size === session.reservedBytes) {
-        const editor = uploadSessionEditSql(this.env, userId);
+        const editor = uploadSessionEditSql(
+          this.env,
+          userId,
+          undefined,
+          sessionGuard
+        );
         const reconciled = await this.env.DB.prepare(
           `UPDATE upload_sessions
            SET reservation_state = 'completed', completion_started_at = NULL
@@ -7417,6 +7641,7 @@ export class D1R2PersistenceService implements PersistenceService {
           .run();
         if (reconciled.meta?.changes !== 1) {
           await this.refuseIfCompletionLeaseLost(uploadSessionId, session);
+          await this.refuseIfSessionEnded(sessionGuard);
           await this.requireUploadSession(userId, uploadSessionId, false);
         }
         await this.cleanupClaimedUpload(uploadSessionId, session);
@@ -7428,18 +7653,20 @@ export class D1R2PersistenceService implements PersistenceService {
       ) {
         throw new ArtifactStorageError('Multipart completion is in progress.');
       }
+      const live = writeSessionFence(sessionGuard);
       const reopened = await this.env.DB.prepare(
         `UPDATE upload_sessions
          SET reservation_state = 'uploading', completion_started_at = NULL
          WHERE id = ? AND reservation_state = 'completing'
            AND multipart_upload_id = ? AND reserved_bytes = ?
-           AND completion_started_at = ?`
+           AND completion_started_at = ?${live.sql}`
       )
         .bind(
           uploadSessionId,
           request.uploadId,
           session.reservedBytes,
-          session.completionStartedAt
+          session.completionStartedAt,
+          ...live.bindings
         )
         .run();
       if (reopened.meta?.changes !== 1) {
@@ -7451,7 +7678,8 @@ export class D1R2PersistenceService implements PersistenceService {
         userId,
         uploadSessionId,
         request,
-        allowSingle
+        allowSingle,
+        sessionGuard
       );
     }
     const parts = await this.uploadParts(uploadSessionId);
@@ -7471,6 +7699,7 @@ export class D1R2PersistenceService implements PersistenceService {
       throw error;
     }
     if (session.reservationState === 'completed') {
+      await this.refuseIfSessionEnded(sessionGuard);
       const stored = await this.env.ARTIFACTS!.head(session.objectKey);
       if (!stored || stored.size !== session.reservedBytes) {
         throw new ArtifactStorageError(
@@ -7506,7 +7735,12 @@ export class D1R2PersistenceService implements PersistenceService {
     // and reservation even if the session expired during R2 completion.
     // Project access and the staging lease still fence this transition.
     // Publishing the artifact or retrying the upload requires a live session.
-    const editor = uploadSessionEditSql(this.env, userId);
+    const editor = uploadSessionEditSql(
+      this.env,
+      userId,
+      undefined,
+      sessionGuard
+    );
     const completed = await this.env.DB.prepare(
       `UPDATE upload_sessions
        SET reservation_state = 'completed', completion_started_at = NULL
@@ -7522,6 +7756,7 @@ export class D1R2PersistenceService implements PersistenceService {
       .run();
     if (completed.meta?.changes !== 1) {
       await this.refuseIfCompletionLeaseLost(uploadSessionId, session);
+      await this.refuseIfSessionEnded(sessionGuard);
       const current = await this.requireUploadSession(userId, uploadSessionId);
       if (
         current.reservationState !== 'completed' ||
@@ -7553,7 +7788,8 @@ export class D1R2PersistenceService implements PersistenceService {
   async abortMultipartUpload(
     userId: UserId,
     uploadSessionId: string,
-    uploadId: string
+    uploadId: string,
+    options?: GuardedWriteOptions
   ): Promise<void> {
     if (!this.env.DB) {
       return getInMemoryPersistence().abortMultipartUpload(
@@ -7589,15 +7825,22 @@ export class D1R2PersistenceService implements PersistenceService {
       return;
     }
     if (session.reservationState !== 'aborting') {
+      const live = writeSessionFence(options?.sessionGuard);
       const claimed = await this.env.DB.prepare(
         `UPDATE upload_sessions
          SET reservation_state = 'aborting', completion_started_at = NULL
          WHERE id = ? AND reservation_state = ?
-           AND multipart_upload_id = ?`
+           AND multipart_upload_id = ?${live.sql}`
       )
-        .bind(uploadSessionId, session.reservationState, uploadId)
+        .bind(
+          uploadSessionId,
+          session.reservationState,
+          uploadId,
+          ...live.bindings
+        )
         .run();
       if (claimed.meta?.changes !== 1) {
+        await this.refuseIfSessionEnded(options?.sessionGuard);
         session = await this.loadUploadSession(uploadSessionId);
         if (!session) return;
         if (
@@ -8143,7 +8386,8 @@ export class D1R2PersistenceService implements PersistenceService {
 
   async finalizeArtifact(
     userId: UserId,
-    request: FinalizeArtifactRequest
+    request: FinalizeArtifactRequest,
+    options?: GuardedWriteOptions
   ): Promise<ArtifactRecord | null> {
     assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB) {
@@ -8175,6 +8419,7 @@ export class D1R2PersistenceService implements PersistenceService {
         (await this.meshDiscardClaim(request.artifactId))
       )
         return null;
+      await this.refuseIfSessionEnded(options?.sessionGuard);
       return artifactFromRow(existingArtifact);
     }
 
@@ -8277,6 +8522,10 @@ export class D1R2PersistenceService implements PersistenceService {
       upload
     );
     const editor = uploadSessionEditSql(this.env, userId, artifact.createdAt);
+    // The admitting session is judged once, by the insert: a thumbnail's
+    // batch first deletes the one it replaces, which an insert refused only
+    // afterwards must put back.
+    const boundName = sessionBoundValue(options?.sessionGuard);
     const validSessionSql = `EXISTS (
       SELECT 1 FROM upload_sessions
       WHERE id = ? AND artifact_id = ? AND project_id = ?
@@ -8312,7 +8561,7 @@ export class D1R2PersistenceService implements PersistenceService {
         `INSERT INTO artifacts
          (id, project_id, kind, name, object_key, content_type, bytes,
           metadata_json, created_at)
-         SELECT ?, project_id, ?, ?, object_key, content_type, ?, ?, ?
+         SELECT ?, project_id, ?, ${boundName.sql}, object_key, content_type, ?, ?, ?
          FROM upload_sessions
          WHERE id = ? AND artifact_id = ? AND project_id = ?
            AND owner_user_id = ?
@@ -8321,6 +8570,7 @@ export class D1R2PersistenceService implements PersistenceService {
       ).bind(
         artifact.artifactId,
         artifact.kind,
+        ...boundName.bindings,
         artifact.name,
         artifact.bytes,
         JSON.stringify(artifact.metadata),
@@ -8348,6 +8598,7 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       results = await this.env.DB.batch(statements);
     } catch (error) {
+      await this.refuseIfSessionEnded(options?.sessionGuard);
       const mapped = artifactAccountingError(
         error,
         (await this.ownerEntitlements(upload.ownerUserId)).storageLimitBytes
@@ -8367,6 +8618,7 @@ export class D1R2PersistenceService implements PersistenceService {
         if (current) await this.cleanupUploadSession(current);
         return null;
       }
+      await this.refuseIfSessionEnded(options?.sessionGuard);
       await this.requireLiveEditRole(userId, request.projectId);
       const existing = await this.env.DB.prepare(
         `SELECT id, project_id, kind, name, object_key, content_type, bytes,
@@ -8411,7 +8663,8 @@ export class D1R2PersistenceService implements PersistenceService {
     userId: UserId,
     projectId: string,
     artifactId: string,
-    originalKind?: 'stl-import' | 'mesh-import' | 'reference-image'
+    originalKind?: 'stl-import' | 'mesh-import' | 'reference-image',
+    options?: GuardedWriteOptions
   ): Promise<{ deleted: boolean }> {
     assertPlaintextWritesAllowed(this.env);
     if (!this.env.DB)
@@ -8442,7 +8695,8 @@ export class D1R2PersistenceService implements PersistenceService {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-openzcad-internal-source-cleanup': 'v1'
+            'x-openzcad-internal-source-cleanup': 'v1',
+            ...roomCredentialHeaders(options?.sessionGuard)
           },
           body: JSON.stringify({
             action: 'discard-mesh',
@@ -8452,6 +8706,7 @@ export class D1R2PersistenceService implements PersistenceService {
           })
         })
       );
+      if (response.status === 401) throw new WriteSessionEndedError();
       if (!response.ok)
         throw new ArtifactStorageError(
           'Mesh payload cleanup could not be completed.'
@@ -8510,7 +8765,11 @@ export class D1R2PersistenceService implements PersistenceService {
       if (!document || importArtifactIds(document).includes(artifactId))
         return { deleted: false };
     }
-    if (!claim) {
+    if (claim) {
+      // Finishing an earlier discard still needs a live session.
+      await this.refuseIfSessionEnded(options?.sessionGuard);
+    } else {
+      const session = writeSessionFence(options?.sessionGuard);
       await this.env.DB.prepare(
         `INSERT OR IGNORE INTO artifact_mesh_discards
            (artifact_id, project_id, object_key, claimed_at)
@@ -8539,7 +8798,7 @@ export class D1R2PersistenceService implements PersistenceService {
          ) OR EXISTS (
            SELECT 1 FROM upload_sessions WHERE artifact_id = ? AND project_id = ?
              AND kind = ? AND object_key = ?
-         ))`
+         ))${session.sql}`
       )
         .bind(
           artifactId,
@@ -8568,7 +8827,8 @@ export class D1R2PersistenceService implements PersistenceService {
           artifactId,
           projectId,
           expectedKind,
-          known!.object_key
+          known!.object_key,
+          ...session.bindings
         )
         .run();
       claim = await this.meshDiscardClaim(artifactId);
@@ -8576,8 +8836,10 @@ export class D1R2PersistenceService implements PersistenceService {
         !claim ||
         claim.project_id !== projectId ||
         claim.object_key !== known!.object_key
-      )
+      ) {
+        await this.refuseIfSessionEnded(options?.sessionGuard);
         return { deleted: false };
+      }
     }
     const upload = await this.env.DB.prepare(
       'SELECT id FROM upload_sessions WHERE artifact_id = ? AND project_id = ?'
@@ -8733,11 +8995,16 @@ export class D1R2PersistenceService implements PersistenceService {
    * claim it released before the row landed; once the row exists, no claim
    * on the key can be taken, so this check is the last one needed.
    */
-  private async ensureWrittenAssets(write: ProjectStorageWrite): Promise<void> {
+  private async ensureWrittenAssets(
+    write: ProjectStorageWrite,
+    /** Runs right before each object is stored; it may refuse. */
+    beforePut?: () => Promise<void>
+  ): Promise<void> {
     const bucket = this.projectStorageBucket();
     if (!bucket || typeof bucket.head !== 'function') return;
     for (const asset of write.missingAssets) {
       if (await bucket.head(asset.objectKey)) continue;
+      await beforePut?.();
       await bucket.put(
         asset.objectKey,
         Uint8Array.from(asset.storedBody).buffer,
@@ -8754,7 +9021,9 @@ export class D1R2PersistenceService implements PersistenceService {
    */
   private async repairStoredAssets(
     projectId: string,
-    assets: readonly ProjectStorageAssetObject[]
+    assets: readonly ProjectStorageAssetObject[],
+    /** Runs right before each object is stored; it may refuse. */
+    beforePut: () => Promise<void>
   ): Promise<void> {
     const bucket = this.projectStorageBucket();
     if (!bucket || typeof bucket.head !== 'function' || !assets.length) {
@@ -8772,6 +9041,7 @@ export class D1R2PersistenceService implements PersistenceService {
     for (const asset of assets) {
       if (!named.has(asset.objectKey)) continue;
       if (await bucket.head(asset.objectKey)) continue;
+      await beforePut();
       await bucket.put(
         asset.objectKey,
         Uint8Array.from(asset.storedBody).buffer,
@@ -9513,8 +9783,12 @@ export class D1R2PersistenceService implements PersistenceService {
    */
   private async insertRefusal(
     error: unknown,
-    userId: UserId
+    userId: UserId,
+    sessionGuard?: WriteSessionGuard
   ): Promise<unknown> {
+    // The insert's name is missing once its session ended
+    // (`sessionBoundValue`), whatever else would have refused it.
+    await this.refuseIfSessionEnded(sessionGuard);
     const message = error instanceof Error ? error.message : String(error);
     if (message.includes('r2_key_deleting')) {
       return new ProjectStorageCleanupPendingError();
@@ -9545,7 +9819,8 @@ export class D1R2PersistenceService implements PersistenceService {
     adoptionSource?: ProjectDocument,
     adoptionSourceArtifactIds: readonly string[] = [],
     storage?: ClientProjectStorage,
-    plaintextGuard?: { sql: string; bindings: readonly unknown[] }
+    plaintextGuard?: { sql: string; bindings: readonly unknown[] },
+    sessionGuard?: WriteSessionGuard
   ): Promise<ProjectSummary> {
     this.assertDocumentCanBeStored(document);
     // ADR-024 stage (b), #2618: the caller's condition rides in the insert
@@ -9571,6 +9846,7 @@ export class D1R2PersistenceService implements PersistenceService {
       adoptionSource ?? document,
       adoptionSourceArtifactIds
     );
+    const boundName = sessionBoundValue(sessionGuard);
     const insertGuard = discardGuard.sql
       ? ` WHERE 1 = 1${discardGuard.sql}`
       : '';
@@ -9591,7 +9867,19 @@ export class D1R2PersistenceService implements PersistenceService {
       : [];
     if (this.projectStorageBucket()) {
       const pending = plaintextGuard
-        ? await this.plaintextUploadRecords(userId, document, plaintextGuard)
+        ? await this.plaintextUploadRecords(
+            userId,
+            document,
+            sessionGuard
+              ? {
+                  sql: `(${plaintextGuard.sql}) AND (${sessionGuard.sql})`,
+                  bindings: [
+                    ...plaintextGuard.bindings,
+                    ...sessionGuard.bindings
+                  ]
+                }
+              : plaintextGuard
+          )
         : null;
       let write: ProjectStorageWrite;
       try {
@@ -9616,11 +9904,12 @@ export class D1R2PersistenceService implements PersistenceService {
                (id, user_id, name, document_json, document_object_id,
                 document_version, document_bytes, updated_at, status, pinned,
                 sort_order, last_revision_id, revision_count${format.column})
-             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
+             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ${boundName.sql}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
             )
             .bind(
               document.projectId,
               userId,
+              ...boundName.bindings,
               document.name,
               envelope,
               write.objectId,
@@ -9663,7 +9952,7 @@ export class D1R2PersistenceService implements PersistenceService {
               'Cloud project save outcome could not be verified.'
             );
           }
-          throw await this.insertRefusal(error, userId);
+          throw await this.insertRefusal(error, userId, sessionGuard);
         }
       }
       await this.ensureWrittenAssets(write);
@@ -9684,11 +9973,12 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       const insert = this.env
         .DB!.prepare(
-          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order${format.column}) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
+          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order${format.column}) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ${boundName.sql}, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
         )
         .bind(
           document.projectId,
           userId,
+          ...boundName.bindings,
           document.name,
           documentJson,
           document.version,
@@ -9720,7 +10010,7 @@ export class D1R2PersistenceService implements PersistenceService {
           );
       }
     } catch (error) {
-      throw await this.insertRefusal(error, userId);
+      throw await this.insertRefusal(error, userId, sessionGuard);
     }
     return {
       projectId: document.projectId,
@@ -9747,17 +10037,25 @@ export class D1R2PersistenceService implements PersistenceService {
 
   /** Keeps statement sizes, bound parameters and object-deletion fanout small. */
   private async destroyProjectsInBatches(
-    targets: DestroyTarget[]
-  ): Promise<void> {
+    targets: DestroyTarget[],
+    sessionGuard?: WriteSessionGuard,
+    condition?: DestroyCondition
+  ): Promise<string[]> {
+    const destroyed: string[] = [];
     for (
       let start = 0;
       start < targets.length;
       start += PROJECT_DESTROY_BATCH_SIZE
     ) {
-      await this.destroyProjects(
-        targets.slice(start, start + PROJECT_DESTROY_BATCH_SIZE)
+      destroyed.push(
+        ...(await this.destroyProjects(
+          targets.slice(start, start + PROJECT_DESTROY_BATCH_SIZE),
+          sessionGuard,
+          condition
+        ))
       );
     }
+    return destroyed;
   }
 
   /**
@@ -9774,13 +10072,18 @@ export class D1R2PersistenceService implements PersistenceService {
    * all hold only while that very claim does.
    *
    * Takes at most {@link PROJECT_DESTROY_BATCH_SIZE} ids; larger sets go
-   * through {@link destroyProjectsInBatches}.
+   * through {@link destroyProjectsInBatches}. Returns the ids it destroyed.
    */
-  private async destroyProjects(targets: DestroyTarget[]): Promise<void> {
+  private async destroyProjects(
+    targets: DestroyTarget[],
+    /** The session a caller's own deletion was admitted under. */
+    sessionGuard?: WriteSessionGuard,
+    /** What must still hold of a project for it to be claimed. */
+    condition?: DestroyCondition
+  ): Promise<string[]> {
     if (targets.length === 0) {
-      return;
+      return [];
     }
-    let projectIds = targets.map((target) => target.id);
     const instancesReady = await isProjectInstanceReady(this.env.DB);
     // Each target as [id, instance]: the instance (migration 0056) its
     // caller saw with its owner check or listing, or null for a caller that
@@ -9803,62 +10106,69 @@ export class D1R2PersistenceService implements PersistenceService {
     // It is taken, and read back, only for the very instance requested: a
     // project created again under the id after another deletion finished is
     // never claimed here.
-    let generations:
-      { projectId: string; claimedAt: string; instance: string }[] | null =
-      null;
-    if (await isE2eeShareLinkStorageReady(this.env.DB)) {
-      await this.env
-        .DB!.prepare(
-          `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
-           SELECT p.id, ? FROM json_each(?) g
-           JOIN projects p ON p.id = json_extract(g.value, '$[0]')
-           WHERE ${sameInstance}`
-        )
-        .bind(new Date().toISOString(), requested)
-        .run();
-      const claimed = await this.env
-        .DB!.prepare(
-          `SELECT c.project_id, c.claimed_at,
-                  ${
-                    instancesReady
-                      ? `COALESCE((SELECT i.instance_id FROM project_instances i
-                                   WHERE i.project_id = p.id), '')`
-                      : `''`
-                  } AS instance_id
-           FROM json_each(?) g
-           JOIN projects p ON p.id = json_extract(g.value, '$[0]')
-           JOIN project_copy_cleanup_claims c ON c.project_id = p.id
-           WHERE ${sameInstance}
-           ORDER BY c.project_id`
-        )
-        .bind(requested)
-        .all<{ project_id: string; claimed_at: string; instance_id: string }>();
-      generations = (claimed.results ?? []).map((row) => ({
-        projectId: row.project_id,
-        claimedAt: row.claimed_at,
-        instance: row.instance_id
-      }));
-      projectIds = generations.map((row) => row.projectId);
-      if (projectIds.length === 0) return;
-    }
+    // The claim commits the deletion, and only while the session that asked
+    // for it is live: from here it runs to its end, and an attempt that
+    // fails part way leaves the claim for the next one to finish under. Its
+    // table (migration 0027) is one every project write already reads, so a
+    // database still short of later migrations claims too.
+    const session = writeSessionFence(sessionGuard);
+    const claiming = await this.env
+      .DB!.prepare(
+        `INSERT OR IGNORE INTO project_copy_cleanup_claims (project_id, claimed_at)
+         SELECT p.id, ? FROM json_each(?) g
+         JOIN projects p ON p.id = json_extract(g.value, '$[0]')
+         WHERE ${sameInstance}${condition ? ` AND ${condition.sql}` : ''}${session.sql}`
+      )
+      .bind(
+        new Date().toISOString(),
+        requested,
+        ...(condition?.bindings ?? []),
+        ...session.bindings
+      )
+      .run();
+    // Nothing claimed anew: the session ended, the condition no longer holds,
+    // or an earlier attempt already claimed these. Resuming that one still
+    // needs a live session, but not the condition: its claim decided it.
+    if (claiming.meta?.changes === 0)
+      await this.refuseIfSessionEnded(sessionGuard);
+    const claimed = await this.env
+      .DB!.prepare(
+        `SELECT c.project_id, c.claimed_at,
+                ${
+                  instancesReady
+                    ? `COALESCE((SELECT i.instance_id FROM project_instances i
+                                 WHERE i.project_id = p.id), '')`
+                    : `''`
+                } AS instance_id
+         FROM json_each(?) g
+         JOIN projects p ON p.id = json_extract(g.value, '$[0]')
+         JOIN project_copy_cleanup_claims c ON c.project_id = p.id
+         WHERE ${sameInstance}
+         ORDER BY c.project_id`
+      )
+      .bind(requested)
+      .all<{ project_id: string; claimed_at: string; instance_id: string }>();
+    const generations = (claimed.results ?? []).map((row) => ({
+      projectId: row.project_id,
+      claimedAt: row.claimed_at,
+      instance: row.instance_id
+    }));
+    const projectIds = generations.map((row) => row.projectId);
+    if (projectIds.length === 0) return [];
     const generationOf = new Map(
-      (generations ?? []).map((row) => [row.projectId, row.claimedAt])
+      generations.map((row) => [row.projectId, row.claimedAt])
     );
     const instanceOf = new Map(
-      (generations ?? []).map((row) => [row.projectId, row.instance])
+      generations.map((row) => [row.projectId, row.instance])
     );
     /** One project's generation, as a fence of one condition. */
-    const generationFence = (projectId: string) =>
-      generations
-        ? {
-            sql: `EXISTS (SELECT 1 FROM project_copy_cleanup_claims
-                  WHERE project_id = ? AND claimed_at = ?)`,
-            binds: [projectId, generationOf.get(projectId)] as const
-          }
-        : undefined;
+    const generationFence = (projectId: string) => ({
+      sql: `EXISTS (SELECT 1 FROM project_copy_cleanup_claims
+            WHERE project_id = ? AND claimed_at = ?)`,
+      binds: [projectId, generationOf.get(projectId)] as const
+    });
     const stillCurrent = async (projectId: string) => {
       const fence = generationFence(projectId);
-      if (!fence) return true;
       return !!(await this.env
         .DB!.prepare(`SELECT 1 AS current WHERE ${fence.sql}`)
         .bind(...fence.binds)
@@ -9867,17 +10177,13 @@ export class D1R2PersistenceService implements PersistenceService {
     // The projects (of the generations being destroyed) a statement may
     // touch: `IN (…)` with a single JSON bind.
     const generationIds = JSON.stringify(
-      generations
-        ? generations.map((row) => [row.projectId, row.claimedAt])
-        : projectIds.map((id) => [id, null])
+      generations.map((row) => [row.projectId, row.claimedAt])
     );
-    const fencedIds = generations
-      ? `(SELECT json_extract(g.value, '$[0]') FROM json_each(?) g
+    const fencedIds = `(SELECT json_extract(g.value, '$[0]') FROM json_each(?) g
           WHERE EXISTS (
             SELECT 1 FROM project_copy_cleanup_claims c
             WHERE c.project_id = json_extract(g.value, '$[0]')
-              AND c.claimed_at = json_extract(g.value, '$[1]')))`
-      : `(SELECT json_extract(g.value, '$[0]') FROM json_each(?) g)`;
+              AND c.claimed_at = json_extract(g.value, '$[1]')))`;
     // Collaboration rooms keep the latest document and bounded snapshot
     // history in Durable Object storage that no D1/R2 sweep reaches. Erase
     // them before anything else: a failure keeps every database row, so the
@@ -10206,6 +10512,7 @@ export class D1R2PersistenceService implements PersistenceService {
     } finally {
       for (const claim of claims) await claim.release();
     }
+    return projectIds;
   }
 
   private async assertProjectOwner(
@@ -11854,6 +12161,8 @@ export class ProjectCollaborationRoom extends DurableObject {
         PROJECT_ROOM: undefined
       });
       const userId = toUserId(payload.userId as string);
+      // Named only when a signed-in request asked for this work.
+      const { credential } = trustedAdmittedIdentity(request.headers);
       // D1 access remains authoritative even for this private namespace route.
       await persistence.requireProjectEdit(userId, projectId);
       await this.restoreTrustedSourceArchives(userId, projectId);
@@ -11882,7 +12191,8 @@ export class ProjectCollaborationRoom extends DurableObject {
             },
             archives: payload.archives as CopiedImportArchive[]
           },
-          retained
+          retained,
+          credential
         );
       }
       if (payload.action === 'discard-mesh') {
@@ -11894,15 +12204,24 @@ export class ProjectCollaborationRoom extends DurableObject {
           )
         )
           return Response.json({ deleted: false });
-        return Response.json(
-          await persistence.discardMeshPayload(
-            userId,
-            projectId,
-            artifactId,
-            payload.kind as
-              'stl-import' | 'mesh-import' | 'reference-image' | undefined
-          )
-        );
+        try {
+          return Response.json(
+            await persistence.discardMeshPayload(
+              userId,
+              projectId,
+              artifactId,
+              payload.kind as
+                'stl-import' | 'mesh-import' | 'reference-image' | undefined,
+              credential
+                ? { sessionGuard: this.requestSessionGuard(userId, credential) }
+                : undefined
+            )
+          );
+        } catch (error) {
+          if (error instanceof WriteSessionEndedError)
+            return sessionEndedResponse();
+          throw error;
+        }
       }
       const expectedVersion = payload.expectedVersion as number;
       const newestVersion = Math.max(
@@ -11987,7 +12306,9 @@ export class ProjectCollaborationRoom extends DurableObject {
     persistence: D1R2PersistenceService,
     userId: UserId,
     request: ProjectCopyFinalizeRequest,
-    retained: readonly ProjectDocument[]
+    retained: readonly ProjectDocument[],
+    /** The session the copy was asked for under, when a request named one. */
+    credential?: E2eeRoomCredential
   ): Promise<Response> {
     const state = await persistence.loadProjectCopyState(
       userId,
@@ -12052,6 +12373,10 @@ export class ProjectCollaborationRoom extends DurableObject {
       throw new ArtifactStorageError(
         'Copied source ownership is too large to store.'
       );
+    // Until the journal nothing was published, so an ended session leaves a
+    // copy its caller can still remove whole.
+    if (credential && !(await this.requestSessionLive(userId, credential)))
+      return sessionEndedResponse();
     // The journal precedes either canonical write. Even if publication loses
     // its acknowledgement, a fresh room can resolve every stale local id.
     await this.roomContext.storage.put(ROOM_SOURCE_ARCHIVES_KEY, archives);
@@ -12076,7 +12401,10 @@ export class ProjectCollaborationRoom extends DurableObject {
         {
           document: selected,
           expectedHeadIdentity: state.identity
-        }
+        },
+        credential
+          ? { sessionGuard: this.requestSessionGuard(userId, credential) }
+          : undefined
       );
       const oversize = checkPersistedSize(result.document);
       if (oversize) {
@@ -12100,6 +12428,8 @@ export class ProjectCollaborationRoom extends DurableObject {
       });
       return Response.json(result);
     } catch (error) {
+      if (error instanceof WriteSessionEndedError)
+        return sessionEndedResponse();
       if (error instanceof RevisionConflictError)
         return Response.json(
           {
@@ -13461,7 +13791,8 @@ export class ProjectCollaborationRoom extends DurableObject {
           conflictResolution?: 'keep-local';
           checkpointReason?: string;
           savedRevisionId?: string;
-        }
+        },
+        encrypted.credential
       )
     );
   }
@@ -13479,10 +13810,15 @@ export class ProjectCollaborationRoom extends DurableObject {
       conflictResolution?: 'keep-local';
       checkpointReason?: string;
       savedRevisionId?: string;
-    }
+    },
+    credential: E2eeRoomCredential | undefined
   ): Promise<Response> {
     if (this.erasing)
       return new Response('Project was erased.', { status: 410 });
+    // The request waited for its body and for the room's queue: its session
+    // is judged by the last read before anything is stored, or any room
+    // content returned, as a socket's is (`sendIfSessionLive`).
+    const admit = () => this.requestSessionLive(userId, credential);
     if (!(await this.membershipStillAllowsAuthoring({ userId, role, email }))) {
       return rejectionResponse({
         code: 'permission-denied',
@@ -13540,6 +13876,13 @@ export class ProjectCollaborationRoom extends DurableObject {
               ? undefined
               : this.documentHistory.get(payload.baseVersion)
           );
+    // A plain accept is judged by its commit below.
+    if (
+      (resolution.kind !== 'accept' ||
+        payload.checkpointReason !== undefined) &&
+      !(await admit())
+    )
+      return sessionEndedResponse();
     if (resolution.kind === 'invalid') {
       return rejectionResponse({
         code: 'document-invalid',
@@ -13629,14 +13972,20 @@ export class ProjectCollaborationRoom extends DurableObject {
             });
           }
         }
+        if (!denied && !(await admit())) denied = sessionEndedResponse();
         if (denied) throw new Error('Checkpoint authorization changed.');
       };
       try {
         const published = await new D1R2PersistenceService(
           this.roomEnv
-        ).storeCollaborationCheckpoint(userId, checkpoint, recheckAuthor, () =>
-          this.commitDocument(checkpoint)
+        ).storeCollaborationCheckpoint(
+          userId,
+          checkpoint,
+          recheckAuthor,
+          () => this.commitDocument(checkpoint, new Set(), admit),
+          { sessionGuard: this.requestSessionGuard(userId, credential) }
         );
+        if (!published && !(await admit())) return sessionEndedResponse();
         if (!published)
           return rejectionResponse({
             code: 'document-invalid',
@@ -13646,6 +13995,7 @@ export class ProjectCollaborationRoom extends DurableObject {
       } catch (error) {
         if (denied) return denied;
         if (error instanceof ProjectNotFoundError) {
+          if (!(await admit())) return sessionEndedResponse();
           return rejectionResponse({
             code: 'permission-denied',
             message: 'Project membership no longer allows editing.'
@@ -13683,12 +14033,14 @@ export class ProjectCollaborationRoom extends DurableObject {
       if (oversize) {
         return rejectionResponse(oversize);
       }
-      if (!(await this.commitDocument(resolution.document)))
+      if (!(await this.commitDocument(resolution.document, new Set(), admit))) {
+        if (!(await admit())) return sessionEndedResponse();
         return rejectionResponse({
           code: 'document-invalid',
           message:
             'The project or one of its imported sources is being removed.'
         });
+      }
       await this.broadcast({
         type: 'document',
         clientId: payload.clientId,
@@ -13734,6 +14086,46 @@ export class ProjectCollaborationRoom extends DurableObject {
     _userId: UserId
   ): Promise<boolean> {
     return Promise.resolve(false);
+  }
+
+  /**
+   * {@link sessionLive} as a SQL condition, for a write whose own statement
+   * can carry it. The Worker's room supplies it; without it no session is
+   * live (fail closed).
+   */
+  protected sessionWriteGuard(
+    _env: CloudflareEnv,
+    _credential: E2eeRoomCredential,
+    _userId: UserId
+  ): WriteSessionGuard {
+    return { sql: '0', bindings: [] };
+  }
+
+  /**
+   * Whether the session an HTTP request reached the room under is live now.
+   * Never a cached verdict: the request is about to commit or answer once.
+   * One without a credential is refused outside development auth, since the
+   * Worker names the session of every request it forwards.
+   */
+  private async requestSessionLive(
+    userId: UserId,
+    credential: E2eeRoomCredential | undefined
+  ): Promise<boolean> {
+    if (this.developmentAuth()) return true;
+    return (
+      !!credential && (await this.sessionLive(this.roomEnv, credential, userId))
+    );
+  }
+
+  /** {@link requestSessionLive} for a D1 write's own statement. */
+  private requestSessionGuard(
+    userId: UserId,
+    credential: E2eeRoomCredential | undefined
+  ): WriteSessionGuard | undefined {
+    if (this.developmentAuth()) return undefined;
+    return credential
+      ? this.sessionWriteGuard(this.roomEnv, credential, userId)
+      : { sql: '0', bindings: [] };
   }
 
   /** Development auth has no session rows; its sockets are never ended. */
@@ -14687,6 +15079,14 @@ interface CollaborationRejection {
   code: CollaborationErrorCode;
   message: string;
   blobIds?: string[];
+}
+
+/**
+ * The session a request was admitted under ended before the room stored or
+ * answered anything. The Worker gives its own 401 in place of this one.
+ */
+function sessionEndedResponse(): Response {
+  return new Response('Your session expired. Sign in again.', { status: 401 });
 }
 
 /** Carries a refusal on the HTTP path in the same shape sockets receive. */

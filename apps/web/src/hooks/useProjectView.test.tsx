@@ -741,6 +741,7 @@ describe('a view held while something else is on screen (#2422)', () => {
     expect(before?.units).toBe('inch');
     const writes = vi.spyOn(workspaceSession, 'saveProjectView');
 
+    expect(result.current.suspended()).toBe(false);
     act(() => result.current.suspend());
     // Fit, a cut, a display mode, hidden bodies and sketches, a reload.
     act(() => result.current.onCameraSettled('preview-project', versionPose));
@@ -767,6 +768,7 @@ describe('a view held while something else is on screen (#2422)', () => {
     expect(workspaceSession.loadProjectView('preview-project')).toEqual(before);
     // Nothing of what is on screen is offered as the project's view.
     expect(result.current.snapshot()).toBeNull();
+    expect(result.current.suspended()).toBe(true);
 
     let landed: ReturnType<typeof result.current.resume> = null;
     act(() => {

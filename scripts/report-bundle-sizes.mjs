@@ -133,6 +133,14 @@ const CHECK = process.argv.includes('--check');
 // stood at 1,146,768 bytes, 112 under the edge; the two together measured
 // 1,150,283; the checkpoint and offset-merge fixes beside them add a few
 // hundred bytes more. Paying it back is still #2861.
+//
+// 2026-12-22: no raise. The UI polish took the entry chunk to 1,160,459
+// bytes, 5,387 over the edge. The library drew none of the workspace's own
+// frame (the top bar, the panel docks, the readout, the View rail) yet loaded
+// it, so that frame and the seed of an in-place edit now load beside the
+// viewport, under the opening screen that already waits for it
+// (`components/WorkspaceChrome`): 1,106,463 bytes. The next thing the entry
+// holds that only a workspace runs is the in-place command hook.
 const DEFAULT_RAW_BUDGET = (1024 + 104) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {

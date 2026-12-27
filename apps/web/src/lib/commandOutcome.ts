@@ -7,6 +7,7 @@
  */
 
 import type { WorkspaceMode } from './panelState';
+import { UNDO_FLOOR_TRIMMED_REASON } from './toasts';
 
 export const PAST_TENSE: Readonly<Record<string, string>> = {
   add: 'Added',
@@ -104,11 +105,29 @@ export function commandOutcomeMessage(label: string): string {
  */
 export function historyStepMessage(
   step: 'undo' | 'redo',
-  label: string | null | undefined
+  label: string | null | undefined,
+  /** What a parameter's row calls it ("Hole radius" for `hole_r`). */
+  parameterLabel: (name: string) => string = (name) => name
 ): string {
   const verb = step === 'undo' ? 'Undid' : 'Redid';
   const trimmed = label?.trim().replace(/[.!?]+$/, '') ?? '';
+  // A label with a setting in it is not a noun: "Undid Set parameter width."
+  const parameter = /^Set parameter (\S+)$/.exec(trimmed)?.[1];
+  if (parameter) return `${verb} the ${parameterLabel(parameter)} change.`;
+  const units = /^Show lengths in (.+)$/.exec(trimmed)?.[1];
+  if (units) return `${verb} the change to ${units}.`;
   return trimmed ? `${verb} ${trimmed}.` : `${verb} the last change.`;
+}
+
+/**
+ * Undo or Redo pressed with no step left: nothing happened, and it says so.
+ * `floorTrimmed`: older steps were dropped, so there was something to undo.
+ */
+export function nothingToStepMessage(
+  step: 'undo' | 'redo',
+  floorTrimmed = false
+): string {
+  return floorTrimmed ? `${UNDO_FLOOR_TRIMMED_REASON}.` : `Nothing to ${step}.`;
 }
 
 /**

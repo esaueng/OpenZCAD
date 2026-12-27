@@ -236,7 +236,7 @@ export function EncryptionIndicator({
       >
         {icon(13)}
       </summary>
-      <div className="topbar-menu-panel encryption-menu-panel">
+      <div className="topbar-menu-panel oz-popover oz-menu encryption-menu-panel">
         <div className="encryption-menu-head">
           <span className="encryption-menu-icon" aria-hidden="true">
             {icon(14)}

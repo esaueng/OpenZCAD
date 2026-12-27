@@ -8,7 +8,15 @@ import {
 } from '@testing-library/react';
 import { toProjectId, type ProjectSummary } from '@openzcad/shared';
 import type { ComponentProps } from 'react';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished
+} from 'vitest';
 import { LibrarySelectionBar, StartScreen } from './StartScreen';
 
 beforeAll(() => LibrarySelectionBar.preload());
@@ -400,6 +408,42 @@ describe('the compact library', () => {
     );
   });
 
+  it('names what a ⋯ sheet acts on, and turns it to the folders', async () => {
+    const { container } = await renderCompact();
+    fireEvent.click(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    );
+    const sheet = screen.getByRole('menu', { name: 'Actions for Bracket' });
+    expect(sheet).toHaveClass('compact-action-sheet');
+    expect(
+      sheet.querySelector('.compact-action-sheet-title')
+    ).toHaveTextContent('Bracket');
+    expect(
+      within(sheet).getByRole('menuitem', { name: 'Cancel' })
+    ).toBeVisible();
+    fireEvent.click(
+      within(sheet).getByRole('menuitem', { name: 'Move to folder…' })
+    );
+    const move = screen.getByRole('menu', { name: 'Move to folder' });
+    expect(move).toHaveTextContent('Move “Bracket”');
+    // Nothing is picked: the selection bar stood behind the old menu.
+    expect(container.querySelector('.is-selecting')).toBeNull();
+    // A press outside leaves it to the click, which would otherwise land on
+    // the tile behind.
+    const scrim = container.querySelector('.compact-action-sheet-scrim')!;
+    fireEvent.pointerDown(scrim);
+    expect(screen.getByRole('menu')).toBeVisible();
+    fireEvent.click(scrim);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    ).toHaveFocus();
+  });
+
   const pinnedOf = (entry: ProjectSummary) => ({
     ...entry,
     organization: { status: 'active' as const, pinned: true, sortOrder: 0 }
@@ -594,13 +638,39 @@ describe('the compact library', () => {
     await renderCompact({ projects: [], onSignIn });
     fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
     const prompt = screen
-      .getByText('Sign in to see shared projects')
+      .getByText('Sign in to see projects shared with you.')
       .closest('[role="status"]')!;
     fireEvent.click(
       within(prompt as HTMLElement).getByRole('button', { name: 'Sign in' })
     );
     expect(onSignIn).toHaveBeenCalledOnce();
-    expect(screen.queryByText('Nothing shared yet')).toBeNull();
+  });
+
+  it('offers no sign-in where the server has none', async () => {
+    await renderCompact({ projects: [], signInAvailable: false });
+    expect(screen.getByText('On this device only')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
+    expect(screen.getByText('Nothing shared yet')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+    expect(screen.queryByText(/Sign in to/)).toBeNull();
+  });
+
+  it('says the same on an empty Shared beside a full Projects', async () => {
+    await renderCompact({ projects: [bracket] });
+    fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
+    expect(screen.getByText('Nothing shared yet')).toBeVisible();
+    expect(screen.queryByText(/Show all projects/)).toBeNull();
+  });
+
+  it('makes a folder from the library options', async () => {
+    await renderCompact();
+    fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    const field = screen.getByRole('textbox', { name: 'Folder name' });
+    expect(field).toHaveFocus();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: /^Open folder/ })).toBeNull();
   });
 
   it('offers retry instead of sign-in when Shared cannot reach the cloud', async () => {
@@ -609,7 +679,7 @@ describe('the compact library', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Shared' }));
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onRetryCloud).toHaveBeenCalledOnce();
-    expect(screen.queryByText('Sign in to see shared projects')).toBeNull();
+    expect(screen.queryByText(/Sign in to see/)).toBeNull();
   });
 
   it("says what Shared holds on an empty library, not Projects' first-run prompt", async () => {
@@ -632,6 +702,18 @@ describe('the compact library', () => {
   });
 
   it('keeps each empty shelf to its title, with Trash still saying when it deletes', async () => {
+    // A phone's width: a tablet has room for the hint.
+    const { matchMedia } = window;
+    window.matchMedia = (query) =>
+      ({
+        ...matchMedia.call(window, query),
+        matches: false,
+        addEventListener() {},
+        removeEventListener() {}
+      }) as MediaQueryList;
+    onTestFinished(() => {
+      window.matchMedia = matchMedia;
+    });
     await renderCompact({ projects: [] });
     expect(screen.getByText('No projects yet')).toBeVisible();
     expect(screen.queryByText(/Start fresh/)).toBeNull();
@@ -694,6 +776,126 @@ describe('the compact library', () => {
     const menu = within(screen.getByRole('menu', { name: 'Actions for Gear' }));
     expect(menu.getByRole('menuitem', { name: 'Archive' })).toBeVisible();
     expect(menu.getByRole('menuitem', { name: 'Move to trash' })).toBeVisible();
+  });
+
+  // A grid card's width inside its border on a 320, 360 and 390px phone, and
+  // a list row's: two full actions are 168px, wider than the card at 360.
+  it.each([
+    [142, 66],
+    [162, 76],
+    [177, 84],
+    [334, 84]
+  ])(
+    'keeps a slid %ipx card in view beside its actions',
+    async (card, action) => {
+      await renderCompact();
+      const row = tileOf('Bracket');
+      Object.defineProperty(row, 'clientWidth', { value: card });
+      swipe(row.querySelector('.start-tile-open')!, -200);
+      const buttons = within(
+        await within(row).findByRole('group', { name: 'Row actions' })
+      ).getAllByRole('button');
+      expect(buttons.map((button) => button.style.width)).toEqual([
+        `${action}px`,
+        `${action}px`
+      ]);
+      // The card slides exactly as far as its actions are wide.
+      expect(row.style.getPropertyValue('--swipe-x')).toBe(`${-2 * action}px`);
+      expect(card - 2 * action).toBeGreaterThanOrEqual(9);
+    }
+  );
+
+  it('fits an open row to its card again when the card changes width', async () => {
+    const observed = new Map<Element, () => void>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private readonly targets: Element[] = [];
+        constructor(private readonly callback: () => void) {}
+        observe(target: Element) {
+          this.targets.push(target);
+          observed.set(target, this.callback);
+        }
+        unobserve() {}
+        disconnect() {
+          for (const target of this.targets) observed.delete(target);
+        }
+      }
+    );
+    onTestFinished(() => void vi.unstubAllGlobals());
+    await renderCompact();
+    const row = tileOf('Bracket');
+    let card = 177;
+    Object.defineProperty(row, 'clientWidth', { get: () => card });
+    swipe(row.querySelector('.start-tile-open')!, -200);
+    const group = await within(row).findByRole('group', {
+      name: 'Row actions'
+    });
+    const fit = () => [
+      row.style.getPropertyValue('--swipe-x'),
+      ...within(group)
+        .getAllByRole('button')
+        .map((button) => button.style.width)
+    ];
+    expect(fit()).toEqual(['-168px', '84px', '84px']);
+    // Turned upright on a narrower screen, and back.
+    card = 162;
+    act(() => observed.get(row)!());
+    expect(fit()).toEqual(['-152px', '76px', '76px']);
+    card = 177;
+    act(() => observed.get(row)!());
+    expect(fit()).toEqual(['-168px', '84px', '84px']);
+    // Closed, the row is no longer watched, and stays where it is.
+    fireEvent.pointerDown(tileOf('Gear').querySelector('.start-tile-open')!, {
+      pointerType: 'touch',
+      isPrimary: true,
+      pointerId: 8
+    });
+    expect(row.style.getPropertyValue('--swipe-x')).toBe('');
+    expect(observed.has(row)).toBe(false);
+  });
+
+  it('opens a row past half its own actions, not half of two full ones', async () => {
+    await renderCompact();
+    // Half of two actions is 76px on a 360px phone's card, 84 on a 390's.
+    for (const [name, card, opens] of [
+      ['Gear', 177, false],
+      ['Bracket', 162, true]
+    ] as const) {
+      const row = tileOf(name);
+      Object.defineProperty(row, 'clientWidth', { value: card });
+      swipe(row.querySelector('.start-tile-open')!, -80);
+      expect(
+        within(row).queryByRole('group', { name: 'Row actions' }) !== null,
+        `${name}, ${card}px`
+      ).toBe(opens);
+    }
+  });
+
+  it('measures the card as the finger lifts, not as the swipe began', async () => {
+    await renderCompact();
+    const row = tileOf('Bracket');
+    let card = 177;
+    Object.defineProperty(row, 'clientWidth', { get: () => card });
+    const finger = {
+      pointerType: 'touch',
+      isPrimary: true,
+      pointerId: 7,
+      clientX: 300,
+      clientY: 200
+    };
+    fireEvent.pointerDown(row.querySelector('.start-tile-open')!, finger);
+    fireEvent.pointerMove(window, { ...finger, clientX: 260 });
+    fireEvent.pointerMove(window, { ...finger, clientX: 220 });
+    // 80px: short of half two full actions, past half of what now fits.
+    card = 162;
+    fireEvent.pointerUp(window, { ...finger, clientX: 220 });
+    expect(
+      within(row)
+        .getAllByRole('button', { name: /^(Archive|Move) Bracket/ })
+        .map((button) => button.style.width)
+    ).toEqual(['76px', '76px']);
+    expect(row.style.getPropertyValue('--swipe-x')).toBe('-152px');
   });
 
   it('runs a revealed action when the finger lifts, with or without the click', async () => {

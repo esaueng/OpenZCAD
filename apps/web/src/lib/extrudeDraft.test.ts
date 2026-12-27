@@ -27,7 +27,7 @@ describe('extrude draft rules', () => {
   it('waits on a zero distance silently until it is edited', () => {
     expect(extrudeDraftRefusal(draft({}), ctx, false)).toBe('');
     expect(extrudeDraftRefusal(draft({}), ctx, true)).toMatch(
-      /Distance cannot be zero/
+      /Enter a distance other than 0/
     );
     expect(extrudeDraftValue(draft({ distance: 'thickness' }), ctx)).toEqual(
       expect.objectContaining({ distance: 'thickness', backDistance: 0 })
@@ -124,6 +124,14 @@ describe('extrude draft rules', () => {
         true
       )
     ).toBe('Select a target before applying.');
+    // With no other body there is nothing to select.
+    expect(
+      extrudeDraftRefusal(
+        draft({ distance: '10', choice: { operation: 'cut' } }),
+        { ...ctx, bodies: [] },
+        true
+      )
+    ).toBe('No other body to cut. Choose New body instead.');
     expect(extrudeChoiceWith(cut, 'new-body', ctx.bodies)).toEqual({
       operation: 'new-body'
     });

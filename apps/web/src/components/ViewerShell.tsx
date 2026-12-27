@@ -1,4 +1,5 @@
 import type { ParameterPreviewBody } from '../lib/parameterVisualPreview';
+import type { PmiFacePick } from '../lib/pmi/pmiSelection';
 import type {
   FeatureId,
   ProjectDocument,
@@ -22,6 +23,7 @@ import {
 } from '../lib/datumAxisDisplay';
 import { commentPinsOf } from '../lib/commentPins';
 import type { ProjectComment } from '@openzcad/shared';
+import { measurementsAtRest } from '../lib/assembly/assemblyView';
 import { useAssemblyView } from '../lib/assembly/useAssemblyView';
 import type { AssemblyOwnRowParts } from '../lib/assembly/assemblyView';
 import {
@@ -176,6 +178,8 @@ interface ViewerShellProps {
    * (`AssemblyComponentRows.own`), not as a live body other parts share.
    */
   assemblyOwnRowParts?: AssemblyOwnRowParts;
+  /** Draw an assembly's parts at their saved pose (View, Tweak). */
+  assemblyAtRest?: boolean;
   sketches: SketchOverlay[];
   measurementAnnotations: MeasurementViewportAnnotation[];
   measurementCloudSync?: MeasurementCloudSyncState;
@@ -202,7 +206,7 @@ interface ViewerShellProps {
   /** Increment to finish a spline through the points placed so far. */
   finishSketchCurveSignal?: number;
   autoFrame?: AutoFrameRequest | null;
-  creationFrame?: AutoFrameRequest | null;
+  creationFrame?: AutoFrameRequest | 'cancelled' | null;
   /** Asks to keep the model in the clear stage (ModelViewer). */
   clearStageRequests?: readonly ClearStageRequest[];
   viewRequest: {
@@ -221,6 +225,8 @@ interface ViewerShellProps {
   /** Drag-phase body appearance patch; forwarded to the viewer's material. */
   appearancePreview: BodyAppearancePreview | null;
   modeOverlay?: ReactNode;
+  /** What the mode is working on, over the stage's top (the open sketch). */
+  stageHeading?: ReactNode;
   /**
    * The column layout's dock: one centred bar holding the viewer bar, the
    * caller's extras (selection filter, snap, activity log) and the scale.
@@ -365,6 +371,7 @@ interface ViewerShellProps {
   onDirectManipulationChange(dragging: boolean, source?: 'move'): void;
   sketchMode: SketchModeState | null;
   sketchFillet?: ModelViewerProps['sketchFillet'];
+  sketchEdit?: ModelViewerProps['sketchEdit'];
   /** Where the text card's live outline sits; the card's Place reads it. */
   sketchTextAnchorRef?: MutableRefObject<{ x: number; y: number } | null>;
   onSketchCommit(object: SketchObjectData): void;
@@ -472,6 +479,8 @@ interface ViewerShellProps {
   sectionPlanePick?: boolean;
   /** The surfaces a running command takes, picked through others (see `ModelViewer`). */
   facePickSurfaces?: readonly string[] | null;
+  /** A running command takes whole bodies, lit whole (see `ModelViewer`). */
+  wholeBodyPick?: boolean;
   /** Shift adds faces of this body to a held face set (see `ModelViewer`). */
   faceSetPickBodyId?: string | null;
   /** A running command takes faces and no edges (ModelViewer). */
@@ -566,11 +575,14 @@ const AnalysisPanel = createLazyPanel<
   }))
 );
 
+const NO_MEASUREMENTS: MeasurementViewportAnnotation[] = [];
+
 export function ViewerShell({
   deferShaderWarmup = false,
   projectId,
   view,
   assemblyOwnRowParts,
+  assemblyAtRest = false,
   sketches,
   measurementAnnotations,
   measurementCloudSync,
@@ -601,6 +613,7 @@ export function ViewerShell({
   moveCommitHold,
   appearancePreview,
   modeOverlay,
+  stageHeading,
   hideViewerToolbar = false,
   selectionFilterAutomatic = true,
   dockLayout = false,
@@ -673,6 +686,7 @@ export function ViewerShell({
   onDirectManipulationChange,
   sketchMode,
   sketchFillet,
+  sketchEdit,
   sketchTextAnchorRef,
   onSketchCommit,
   onSketchCommitComposite,
@@ -734,6 +748,7 @@ export function ViewerShell({
   facePickOnly,
   sectionPlanePick,
   facePickSurfaces,
+  wholeBodyPick = false,
   faceSetPickBodyId = null,
   facePickOverEdges = false,
   onSelectSketchProfile,
@@ -833,14 +848,31 @@ export function ViewerShell({
     onSectionOverlapNote?.(sectionOverlapText);
     return () => onSectionOverlapNote?.(null);
   }, [onSectionOverlapNote, sectionOverlapText]);
-  // Assemble's posed view of the same document; null outside Assemble.
-  const assemblyView = useAssemblyView(view.document, assemblyOwnRowParts);
-  // D07: the selected face, for Objects' PMI rows (a click keeps its point).
+  // Assemble's posed view of the same document; View and Tweak draw its
+  // saved pose. Whatever is being measured, sectioned or commented on is read
+  // where the parts were modelled, so they stand there meanwhile. A kept
+  // measurement is not: it goes where its part stands (placedMeasurements).
+  const assemblyView = useAssemblyView(
+    view.document,
+    assemblyOwnRowParts,
+    assemblyAtRest &&
+      !commentPlacing &&
+      !sectionPlanePick &&
+      !settings.sectionView
+  );
+  // D07: the selected face, for Objects' PMI rows, with the point a click on
+  // it left. Only a selection is ever offered there: a face that Measure, a
+  // sketch plane or a running command took was clicked but not selected.
   // Loaded on demand: none of the PMI code is in an eagerly loaded chunk.
+  const clickedPmiFace = useRef<PmiFacePick | null>(null);
   useEffect(() => {
+    const clicked = clickedPmiFace.current;
     const face =
       selectedTopology?.kind === 'face' && selectedTopology.hash !== undefined
-        ? { bodyId: selectedTopology.bodyId, hash: selectedTopology.hash }
+        ? clicked?.bodyId === selectedTopology.bodyId &&
+          clicked.hash === selectedTopology.hash
+          ? clicked
+          : { bodyId: selectedTopology.bodyId, hash: selectedTopology.hash }
         : null;
     void import('../lib/pmi/pmiSelection').then((store) =>
       store.setPmiFace(face)
@@ -907,9 +939,22 @@ export function ViewerShell({
   // Same reading for the measurement labels: one standing beside a face
   // keeps that face's box only while the face is drawn as built. Memoized
   // so the viewer reinstalls its labels only when the answer changes.
+  // Over an assembly at rest each goes to its part's pose; while View's
+  // player moves the parts, none has a place to stand.
+  const restPose = assemblyView?.atRest ? assemblyView : null;
+  const playing = assemblyAtRest && assemblyView !== null && !restPose;
   const placedMeasurements = useMemo(
-    () => measurementAnnotationsOnScreen(measurementAnnotations, view),
-    [measurementAnnotations, view]
+    () =>
+      playing
+        ? NO_MEASUREMENTS
+        : measurementAnnotationsOnScreen(
+            restPose
+              ? measurementsAtRest(measurementAnnotations, restPose)
+              : measurementAnnotations,
+            view,
+            restPose?.matrices
+          ),
+    [measurementAnnotations, view, restPose, playing]
   );
   /** Kernel section geometry for the resting plane; null while dragging. */
   const exactSection: ExactSectionRegionDisplay[] | null =
@@ -1180,9 +1225,16 @@ export function ViewerShell({
                 z: detail.point.z
               }
             };
-            void import('../lib/pmi/pmiSelection').then((store) =>
-              store.setPmiFace(face)
-            );
+            clickedPmiFace.current = face;
+            // Clicked again, the selected face takes the newer point.
+            if (
+              selectedTopology?.kind === 'face' &&
+              selectedTopology.bodyId === face.bodyId &&
+              selectedTopology.hash === face.hash
+            )
+              void import('../lib/pmi/pmiSelection').then((store) =>
+                store.setPmiFace(face)
+              );
           }
           onSelectTopology(selection, additive, detail);
         }}
@@ -1257,6 +1309,7 @@ export function ViewerShell({
         onDirectManipulationChange={onDirectManipulationChange}
         sketchMode={sketchMode}
         sketchFillet={sketchFillet}
+        sketchEdit={sketchEdit}
         sketchTextAnchorRef={sketchTextAnchorRef}
         onSketchCommit={onSketchCommit}
         onSketchCommitComposite={onSketchCommitComposite}
@@ -1350,6 +1403,7 @@ export function ViewerShell({
         {...(facePickOnly ? { facePickOnly } : {})}
         {...(sectionPlanePick ? { sectionPlanePick } : {})}
         {...(facePickSurfaces ? { facePickSurfaces } : {})}
+        wholeBodyPick={wholeBodyPick}
         faceSetPickBodyId={faceSetPickBodyId}
         facePickOverEdges={facePickOverEdges}
         onSelectSketchProfile={onSelectSketchProfile}
@@ -1419,6 +1473,7 @@ export function ViewerShell({
           {!viewMode && !dockLayout && viewerToolbar}
         </>
       )}
+      {stageHeading}
       {modeOverlay}
       {/* M09: the analysis the Display menu switched on, with its legend,
           provenance and limits; its own island over the stage's foot. */}

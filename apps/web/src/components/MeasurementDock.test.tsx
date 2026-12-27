@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { formatMeasurement, type Measurement } from '../lib/measurements';
 import type {
   FormattedMeasureReading,
   MeasureSessionView
 } from '../lib/measureReadings';
+import { SheetHeadActionHost } from './compact/sheetHeadAction';
 import { MEASUREMENT_UPDATING_MS, MeasurementDock } from './MeasurementDock';
 
 function measurement(): Measurement {
@@ -33,7 +35,8 @@ function measurement(): Measurement {
 }
 
 function renderDock(
-  overrides: Partial<Parameters<typeof MeasurementDock>[0]> = {}
+  overrides: Partial<Parameters<typeof MeasurementDock>[0]> = {},
+  around: (dock: ReactElement) => ReactElement = (dock) => dock
 ) {
   const props: Parameters<typeof MeasurementDock>[0] = {
     measurements: [measurement()],
@@ -59,8 +62,51 @@ function renderDock(
     onExport: vi.fn(),
     ...overrides
   };
-  return { ...render(<MeasurementDock {...props} />), props };
+  return { ...render(around(<MeasurementDock {...props} />)), props };
 }
+
+describe('MeasurementDock on a page of the compact sheet', () => {
+  it('gives its head to the sheet’s, and leads with the reading', () => {
+    const host = document.createElement('span');
+    document.body.append(host);
+    const area = reading('parallel', 'Parallel distance', 5);
+    try {
+      const { container } = renderDock(
+        {
+          session: session({
+            first: { label: 'Mounting Bracket · Top face' },
+            readings: [area],
+            primary: area
+          })
+        },
+        (dock) => (
+          <SheetHeadActionHost.Provider value={host}>
+            {dock}
+          </SheetHeadActionHost.Provider>
+        )
+      );
+      // One "Measure", the sheet's; the unit stands beside its Close.
+      expect(screen.queryByRole('heading', { name: 'Measure' })).toBeNull();
+      expect(host).toContainElement(
+        screen.getByRole('button', { name: 'Measurement settings' })
+      );
+      const live = screen.getByRole('region', { name: 'Reading' });
+      const picks = screen.getByRole('group', { name: 'Picks' });
+      expect(container).toContainElement(live);
+      expect(
+        live.compareDocumentPosition(picks) & Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+      // What was picked first, whose it is after: cut short, the name that
+      // tells two picks apart is the one left.
+      expect(picks.querySelector('.measurement-pick-owner')).toHaveTextContent(
+        'Mounting Bracket'
+      );
+      expect(picks.textContent).toMatch(/Top face.*Mounting Bracket/);
+    } finally {
+      host.remove();
+    }
+  });
+});
 
 describe('MeasurementDock', () => {
   it('reports the row under the pointer or focus, for its highlight (M13)', () => {
@@ -153,6 +199,30 @@ describe('MeasurementDock', () => {
     expect(onCopy).toHaveBeenCalledWith(parallel.measurement);
     fireEvent.click(screen.getByRole('button', { name: 'Clear picks' }));
     expect(onClearPicks).toHaveBeenCalledTimes(1);
+  });
+
+  it('says a reading’s name once over the figure, and its detail when it adds to it', () => {
+    const plain = reading('parallel', 'Parallel distance', 5);
+    const radial = reading('parallel', 'Parallel distance', 5);
+    const detail = () =>
+      document.querySelector('.measurement-live-detail')?.textContent ?? null;
+    const shown = (primary: typeof plain, text: string) =>
+      renderDock({
+        session: session({
+          first: { label: 'Top face' },
+          second: { label: 'Bottom face' },
+          readings: [primary],
+          primary: {
+            ...primary,
+            formatted: { ...primary.formatted, detail: text }
+          }
+        })
+      });
+    const first = shown(plain, 'Parallel distance');
+    expect(detail()).toBeNull();
+    first.unmount();
+    shown(radial, 'Parallel distance, radial difference');
+    expect(detail()).toBe('Parallel distance, radial difference');
   });
 
   it('says why two picks read nothing', () => {

@@ -418,7 +418,7 @@ test('Hole takes a tap on a small face at Fit View', async ({ page }) => {
 
   await pressTool(page, /^Hole/);
   const bar = page.getByRole('group', { name: 'Hole command' });
-  await expect(bar).toContainText('Click a flat face');
+  await expect(bar).toContainText('Tap a flat face');
   await waitForStillViewport(page);
   const large = await projected(page, [20, 20, 40]);
   await page.touchscreen.tap(large.x, large.y);

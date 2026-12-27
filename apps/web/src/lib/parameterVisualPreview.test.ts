@@ -1,4 +1,4 @@
-import type { Mesh } from 'three';
+import { Vector3, type Mesh } from 'three';
 import { describe, expect, it } from 'vitest';
 import {
   CommandManager,
@@ -235,6 +235,46 @@ describe('matrix parameter preview', () => {
     expect(controller.group.children).toEqual(meshes);
     controller.dispose();
     expect(controller.group.children).toHaveLength(0);
+  });
+
+  it('stands in at every place an assembly draws the body', () => {
+    const { doc, compiled } = fixture();
+    const preview = parameterVisualPreview(doc, changeWidth(doc, 50))!;
+    const parts = preview[0]!.parts;
+    const copy = 'assembly-instance:holder_2:0' as BodyId;
+    // A quarter turn about Z, then a move, as the assembly's pose is stored.
+    const turned = [0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 100, 20, 5, 1];
+    const moved = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 60, 1];
+    const controller = new ParameterPreviewController();
+    const at = () =>
+      controller.group.children.map((mesh) =>
+        new Vector3(1, 2, 3)
+          .applyMatrix4(mesh.matrix)
+          .toArray()
+          .map((value) => Math.round(value * 1e6) / 1e6)
+      );
+    controller.update(preview);
+    const modelled = at();
+    controller.update(preview, {
+      copiesByBody: new Map([[compiled.bodyId, [copy]]]),
+      matrices: new Map([
+        [compiled.bodyId, turned],
+        [copy, moved]
+      ])
+    });
+    expect(at()).toEqual([
+      ...modelled.map(([x, y, z]) => [
+        100 - y!,
+        expect.closeTo(20 + x!, 5) as number,
+        5 + z!
+      ]),
+      ...modelled.map(([x, y, z]) => [x, y, 60 + z!])
+    ]);
+    // Back in Build it stands as modelled again, once.
+    controller.update(preview, null);
+    expect(at()).toEqual(modelled);
+    expect(controller.group.children).toHaveLength(parts.length);
+    controller.dispose();
   });
 
   it('leaves a grid with a skipped copy to the exact build (M02)', () => {

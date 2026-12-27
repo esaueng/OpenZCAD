@@ -19,7 +19,7 @@ import {
 import { ANIMATE_SPEEDS, assemblyLengthScale } from './assemblyUi';
 
 /**
- * Set up motion (AS02/AS06): the quick way to make one part move against a
+ * Make it move (AS02/AS06): the quick way to make one part move against a
  * fixed base without picking joint geometry. The user chooses the base, the
  * part that moves, slide or turn, a world axis, the range and the cycle; the
  * result is an ordinary as-built slider or revolute joint whose frames sit
@@ -56,7 +56,7 @@ export type MotionSetupBounds = (bodyId: BodyId) => MotionSetupBox | null;
 
 export const MOTION_SETUP_AXES: readonly MotionSetupAxis[] = ['x', 'y', 'z'];
 
-/** Set up motion's speeds: the same named speeds as a joint's Play. */
+/** Make it move's speeds: the same named speeds as a joint's Play. */
 export const MOTION_SETUP_SWEEPS = ANIMATE_SPEEDS;
 
 /** Used when the base's size along the axis is unknown (a mm project). */
@@ -195,7 +195,7 @@ export function defaultMotionRange(
 }
 
 /**
- * The parts Set up motion can move against a base: not the base, not fixed,
+ * The parts Make it move can move against a base: not the base, not fixed,
  * and not already moved by a joint — a second joint would close a loop, and
  * one between the same two parts is refused outright. The way to change an
  * existing motion is that joint's own controls.
@@ -215,7 +215,7 @@ export function motionSetupMovers(
 }
 
 /**
- * Why Set up motion has nothing to offer, or null when it does: every part
+ * Why Make it move has nothing to offer, or null when it does: every part
  * is fixed or already moves on a joint.
  */
 export function motionSetupUnavailableReason(
@@ -345,7 +345,7 @@ export function motionSetupJoint(
   const childFrame = asBuiltChildFrame(basePose, parentFrame, movingPose, kind);
   const source = {
     kind: 'body' as const,
-    label: `${motionSetupAxisLabel(draft.axis)} axis · part centre`
+    label: `${motionSetupAxisLabel(draft.axis)} axis · part center`
   };
   const joint: AssemblyJoint = {
     id,

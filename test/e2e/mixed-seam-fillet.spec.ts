@@ -61,7 +61,7 @@ test(
       page.getByRole('region', { name: 'Fillet operation' })
     ).toBeVisible();
     const chip = page.getByTestId('direct-manipulation-value');
-    await expect(chip).toHaveText('R 0 mm');
+    await expect(chip).toHaveText('Radius 0 mm');
     await chip.click();
     const keypad = page.getByRole('dialog', { name: 'Radius value' });
     await keypad.getByRole('textbox').fill('1');

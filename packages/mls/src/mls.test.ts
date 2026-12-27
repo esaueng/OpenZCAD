@@ -20,7 +20,7 @@ describe.each(transports)('MLS scenarios (%s)', (_, make) => {
     expect(await mls.buildInfo()).toEqual({
       crate: 'openzcad-mls 0.1.0',
       mls: 'mls-rs 0.58.0',
-      crypto: 'mls-rs-crypto-rustcrypto 0.22.1',
+      crypto: 'mls-rs-crypto-rustcrypto 0.24.0',
       cipherSuite: 2
     });
   });

@@ -35,11 +35,11 @@
 .assembly-study-select {
   display: flex;
   flex: 1;
-  align-items: baseline;
+  align-items: center;
   gap: var(--sp-2);
   min-width: 0;
   min-height: 26px;
-  padding: 0 6px;
+  padding: 0 var(--sp-2);
   border: 0;
   background: transparent;
   color: var(--color-text);
@@ -68,7 +68,7 @@
   flex: 1;
   min-width: 0;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 7px;
   border: 1px solid var(--color-accent-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-2);
@@ -96,6 +96,12 @@
 .assembly-study-row:focus-within .assembly-study-action,
 .assembly-study-row-selected .assembly-study-action {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .assembly-study-action {
+    opacity: 1;
+  }
 }
 
 .assembly-study-action:hover {
@@ -135,6 +141,17 @@
   box-shadow: var(--shadow-1);
 }
 
+/* On a wide stage it is centred on the command bar's own axis: as much room
+   is left at its right as the sidebar takes at its left. */
+@media (min-width: 1360px) {
+  .motion-timeline-floating {
+    right: max(
+      var(--lane-right, var(--island-gap)),
+      calc(var(--island-gap) * 2 + var(--assembly-sidebar-w, 0px))
+    );
+  }
+}
+
 /* The notice lane stands on the floating timeline, not on its tracks: a
    toast at the lane's usual foot covered the first track (I7). The
    timeline measures its own height (MotionStudyTimeline). */
@@ -144,6 +161,12 @@
       var(--workspace-guidance-h, 0px) + 8px + var(--motion-timeline-h, 0px) +
       8px
   );
+}
+
+/* And on View's player, one row of controls tall: a toast covered its
+   slider. The compact shell keeps its notices at the top of the stage. */
+.app-shell:not([data-shell='compact']) .viewer-area:has(.assembly-player) {
+  --lane-base: calc(var(--island-gap) * 3 + var(--command-bar-h) + 46px);
 }
 
 .motion-timeline-transport {
@@ -183,8 +206,13 @@
   color: var(--color-on-accent);
 }
 
-.motion-play:hover {
+.motion-play:not([aria-disabled='true']):hover {
   background: var(--color-accent-hi);
+}
+
+.motion-play[aria-disabled='true'] {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
 }
 
 .motion-time {
@@ -264,16 +292,22 @@
   margin-left: auto;
 }
 
-/* Until the study first moves: what to do next. */
+/* Until the study first moves: what to do next. It gives way before the
+   actions at the row's end do. */
 .motion-timeline-recording {
-  display: inline-flex;
+  display: flex;
+  flex: 1 1 120px;
   align-items: center;
   gap: 6px;
   min-width: 0;
   margin-left: 6px;
-  overflow: hidden;
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
+}
+
+.motion-recording-text {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -298,27 +332,23 @@
 }
 
 .motion-number {
+  background: var(--field-bg);
+  border: var(--field-border);
   display: inline-flex;
   align-items: center;
   height: 24px;
   padding: 0 6px 0 0;
-  border: var(--border-thin);
   border-radius: var(--radius-md);
-  background: var(--color-surface-2);
-}
-
-.motion-number:focus-within {
-  border-color: var(--color-accent);
 }
 
 .motion-number-input {
+  font-variant-numeric: tabular-nums;
   width: 44px;
   height: 22px;
   padding: 0 4px 0 6px;
   border: 0;
   background: transparent;
   color: var(--color-text);
-  font-family: var(--font-mono);
   font-size: var(--fs-xs);
   outline: none;
 }
@@ -329,7 +359,6 @@
 
 .motion-number-unit {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
   font-size: var(--fs-mini);
 }
 
@@ -451,6 +480,12 @@
   opacity: 1;
 }
 
+@media (hover: none) {
+  .motion-track-remove {
+    opacity: 1;
+  }
+}
+
 .motion-track-remove:hover {
   background: var(--color-surface-hover);
   color: var(--color-text);
@@ -496,7 +531,15 @@
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
+  /* Its line box stood out of the top of the ruler, which cut the digits. */
+  line-height: 1;
   white-space: nowrap;
+}
+
+/* The end's own label stands before it: centred, the playhead parked there
+   while recording struck it through at the panel's edge. */
+.motion-tick-end > .motion-tick-label {
+  transform: translateX(calc(-100% - var(--sp-1)));
 }
 
 .motion-playhead {
@@ -573,11 +616,6 @@
   min-width: 200px;
   max-height: min(240px, calc(100dvh - 16px));
   overflow-y: auto;
-  padding: 4px;
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-popover);
 }
 
 .motion-track-menu-item {
@@ -585,12 +623,8 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  min-height: 26px;
-  padding: 0 8px;
   border: 0;
-  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--color-text);
   font: inherit;
   font-size: var(--fs-sm);
   text-align: left;
@@ -649,12 +683,6 @@
 .assembly-player-study {
   max-width: 160px;
   height: 26px;
-  padding: 0 6px;
-  border: var(--border-thin);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-2);
-  color: var(--color-text);
-  font: inherit;
   font-size: var(--fs-xs);
 }
 
@@ -716,14 +744,58 @@
   background: var(--color-accent);
 }
 
+/* Its controls take a finger's size, and the notices above it the room. */
+@media (pointer: coarse) {
+  .assembly-player > button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .assembly-player-slider,
+  .assembly-player-study {
+    height: 44px;
+  }
+
+  .app-shell:not([data-shell='compact']) .viewer-area:has(.assembly-player) {
+    --lane-base: calc(var(--island-gap) * 3 + var(--command-bar-h) + 60px);
+  }
+}
+
 @media (max-width: 620px) {
   .motion-timeline-grid {
     grid-template-columns: 110px minmax(0, 1fr);
   }
 
-  /* The sidebar sits above it here, not beside it: use the full width. */
+  /* The sidebar sits above it here, not beside it: use the width up to the
+     instrument rail, which stands down the stage's right edge at this
+     height and took the taps meant for Close. */
   .motion-timeline-floating {
     left: var(--island-gap);
+    right: calc(var(--rail-w) + var(--island-gap) * 2);
+  }
+
+  /* The scale bar has no corner left under either bar, nor under the
+     sidebar, whose foot cut it in half. */
+  .viewer-area:has(
+      > .assembly-panel-float,
+      .assembly-player,
+      .motion-timeline-floating
+    )
+    .viewport-scale-indicator {
+    visibility: hidden;
+  }
+
+  /* The player stands over the notices' own row here, so they stand on it,
+     and the view cube, over the bar's right end, clear of it. */
+  .app-shell:not([data-shell='compact']) .viewer-area:has(.assembly-player) {
+    --lane-base: calc(var(--island-gap) * 4 + var(--command-bar-h) + 96px);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.assembly-player)
+    .viewer-rail-stack {
+    bottom: var(--lane-base);
   }
 
   /* And the sidebar ends above it, at the stage's foot claim, which the
@@ -739,13 +811,32 @@
   }
 
   .assembly-player {
+    left: var(--island-gap);
+    right: calc(var(--rail-w) + var(--island-gap) * 2);
     bottom: calc(var(--island-gap) * 3 + var(--command-bar-h) + 36px);
     gap: 6px;
+    max-width: none;
+    transform: none;
   }
 
   .assembly-player-study,
   .assembly-player-name {
     max-width: 96px;
+  }
+
+  /* The name keeps its width; the slider gives. */
+  .assembly-player-slider {
+    flex-basis: 80px;
+  }
+}
+
+/* Beside the rail a phone has room for the controls and one word: the
+   animation's name, since the slider shows the time as well. */
+@media (max-width: 520px) {
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > .assembly-player-time {
+    display: none;
   }
 }
 

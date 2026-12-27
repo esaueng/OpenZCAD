@@ -233,8 +233,7 @@ describe('a held resize of an imported wall', () => {
         document: base,
         currentDocument: () => base,
         warnings: [],
-        rebuild: vi.fn(async () => derived),
-        track: vi.fn()
+        rebuild: vi.fn(async () => derived)
       })
     );
     await act(async () => {
@@ -583,8 +582,7 @@ describe('a second drag folded into a resize of an imported wall', () => {
           document: base,
           currentDocument: () => base,
           warnings: [],
-          rebuild: vi.fn(async () => derived),
-          track: vi.fn()
+          rebuild: vi.fn(async () => derived)
         })
       );
       await act(async () => {
