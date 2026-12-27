@@ -1074,12 +1074,20 @@ describe('BottomSheet at peek on its row', () => {
     const finger = { ...at, button: 0, pointerId: 1, pointerType: 'touch' };
     const cancel = screen.getByRole('button', { name: 'Cancel' });
     const heading = screen.getByRole('heading', { name: 'Cube' });
-    fireEvent.pointerDown(heading, finger);
-    fireEvent.pointerUp(heading, finger);
+    // The sheet captures the press, so the lift comes to it.
+    const tapHeading = () => {
+      fireEvent.pointerDown(heading, finger);
+      fireEvent.pointerUp(sheet(), finger);
+    };
+    tapHeading();
     expect(sheet().dataset.detent).toBe('half');
     fireEvent.click(cancel, at);
     expect(onCancel).not.toHaveBeenCalled();
-    // A press of its own reaches it.
+    // A press of its own reaches it, also when the browser made no click of
+    // the tap before.
+    tapHeading();
+    tapHeading();
+    expect(sheet().dataset.detent).toBe('half');
     fireEvent.pointerDown(cancel, finger);
     fireEvent.pointerUp(cancel, finger);
     fireEvent.click(cancel, at);
@@ -1675,6 +1683,20 @@ describe('BottomSheet at peek on its row', () => {
     act(() => tile.focus());
     expect(sheet()).toHaveClass('is-typing');
     fireEvent.click(tile);
+    await act(
+      () => new Promise<void>((done) => requestAnimationFrame(() => done()))
+    );
+    expect(sheet()).not.toHaveClass('is-typing');
+    act(() => screen.getByRole('searchbox', { name: 'Search tools' }).focus());
+    expect(sheet()).toHaveClass('is-typing');
+    // The grip as well, whose click is swallowed: it still ends the tap.
+    const grip = screen.getByRole('slider', { name: 'Sheet height' });
+    const finger = { button: 0, pointerId: 4, pointerType: 'touch' };
+    fireEvent.pointerDown(grip, finger);
+    fireEvent.pointerUp(grip, finger);
+    act(() => grip.focus());
+    expect(sheet()).toHaveClass('is-typing');
+    fireEvent.click(grip);
     await act(
       () => new Promise<void>((done) => requestAnimationFrame(() => done()))
     );
