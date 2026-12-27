@@ -229,6 +229,7 @@ export function parseStoredEntry(value: unknown): AssistantEntry | null {
         text: text(entry.text),
         attachments: parseAttachments(entry.attachments),
         answers: parseAnswers(entry.answers),
+        ...(entry.recipe === true ? { recipe: true } : {}),
         ...timestamp(entry.at)
       };
     case 'questions': {

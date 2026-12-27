@@ -49,6 +49,8 @@ export interface AssistantUserEntry extends AssistantEntryTime {
   attachments: AssistantAttachmentPreview[];
   /** Present when this turn answered an earlier question card. */
   answers: AssistantAnswer[];
+  /** A verified recipe: trying it again never asks the AI either. */
+  recipe?: true;
 }
 
 export interface AssistantQuestionsEntry extends AssistantEntryTime {
@@ -106,6 +108,7 @@ export type AssistantAction =
       answers?: AssistantAnswer[];
       /** Question card these answers came from, so it can be marked sent. */
       answeredEntryId?: string;
+      recipe?: true;
     }
   | { type: 'reply'; id: string; reply: AssistantReply; at?: number }
   | { type: 'fail'; id: string; message: string; at?: number }
@@ -156,6 +159,7 @@ export function assistantReducer(
             text: action.text,
             attachments: action.attachments ?? [],
             answers: action.answers ?? [],
+            ...(action.recipe ? { recipe: true } : {}),
             ...stamp(action.at)
           }
         ],
