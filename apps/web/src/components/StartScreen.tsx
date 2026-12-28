@@ -5174,9 +5174,11 @@ export function StartScreen({
               aria-label="More in the Model library"
               title="Model library"
             >
-              <span className="start-model-library-name">Model library</span>
-              <span className="start-model-library-more">More</span>
-              <ArrowRight size={14} aria-hidden="true" />
+              <span className="start-model-library-pill">
+                <span className="start-model-library-name">Model library</span>
+                <span className="start-model-library-more">More</span>
+                <ArrowRight size={14} aria-hidden="true" />
+              </span>
             </a>
           ) : showExamples && !compact ? (
             <span className="start-section-note">
