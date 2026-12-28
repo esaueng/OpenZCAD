@@ -33,6 +33,7 @@
  * 503, and Commits, the owner's removals and role changes work as before.
  */
 import { fromBase64Url, toHex } from '@openzcad/crypto';
+import { PROJECT_MEMBER_CAP } from '@openzcad/persistence';
 import type {
   E2eeMlsProposalRecord,
   E2eeMlsProposalResponse,
@@ -66,12 +67,11 @@ import {
 
 /** A SelfRemove PublicMessage is well under 1 KiB (judgment; leave room). */
 const MAX_PROPOSAL_BYTES = 16 * 1024;
-/**
- * Most proposals one Commit settles (judgment): the Commit row's gate binds
- * one value per proposal, and D1 allows 100 bound values per statement.
- */
-const MAX_SETTLED = 16;
-const LIST_LIMIT = 100;
+// Leaving consumes a membership. Adding one advances the epoch, so every
+// member at its start can have a pending proposal, in either outcome.
+const MAX_SETTLED = PROJECT_MEMBER_CAP;
+// The owner can see leafless identities from more than one epoch at once.
+export const PROPOSAL_LIST_LIMIT = Math.max(100, MAX_SETTLED);
 
 interface ProposalRow {
   key_epoch: number;
@@ -247,7 +247,7 @@ export async function listProposals(
          WHERE project_id = ? AND key_epoch = ? AND ${outcome}
          ORDER BY created_at, proposal_hash LIMIT ?`
       )
-      .bind(projectId, keyEpoch, LIST_LIMIT)
+      .bind(projectId, keyEpoch, PROPOSAL_LIST_LIMIT)
       .all<ProposalRow>();
   const { results } = await listed('outcome IS NULL');
   const committed = await listed("outcome = 'committed'");
@@ -261,7 +261,7 @@ export async function listProposals(
            WHERE m.project_id = p.project_id AND m.user_id = p.sender_user_id)
        ORDER BY 1 LIMIT ?`
     )
-    .bind(projectId, projectId, LIST_LIMIT)
+    .bind(projectId, projectId, PROPOSAL_LIST_LIMIT)
     .all<{ user_id: string }>();
   return json({
     available: true,
@@ -505,6 +505,9 @@ export async function prepareProposalSettlement(
   const applied = hashList(input.proposals, 'proposals');
   const rejected = hashList(input.rejectedProposals, 'rejectedProposals');
   const stated = [...applied, ...rejected];
+  if (stated.length > MAX_SETTLED) {
+    invalid(`A Commit settles at most ${MAX_SETTLED} proposals`);
+  }
   if (new Set(stated).size !== stated.length) {
     invalid('A proposal is settled twice');
   }
@@ -573,7 +576,7 @@ export async function prepareProposalSettlement(
     WHERE project_id = ? AND key_epoch = ? AND outcome IS NULL`;
   const gateSql = stated.length
     ? `${pendingCount}) = ? AND ${pendingCount}
-        AND proposal_hash IN (${stated.map(() => '?').join(', ')})) = ?`
+        AND proposal_hash IN (SELECT value FROM json_each(?))) = ?`
     : `${pendingCount}) = 0`;
   const gateBinds = stated.length
     ? [
@@ -582,7 +585,7 @@ export async function prepareProposalSettlement(
         stated.length,
         projectId,
         keyEpoch,
-        ...stated,
+        JSON.stringify(stated),
         stated.length
       ]
     : [projectId, keyEpoch];

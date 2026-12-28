@@ -37,11 +37,15 @@ import {
   type EpochContext
 } from '../src/lib/e2ee/mls/epochRoles';
 import { CHAINED, idField, invalid, record, refuse } from './e2eeProjects';
-import { accessCleanupStatements, removalEvent } from './e2eeProposals';
+import {
+  PROPOSAL_LIST_LIMIT,
+  accessCleanupStatements,
+  removalEvent
+} from './e2eeProposals';
 
 type MemberRole = E2eeMlsRoleChange['role'];
 
-/** Most members one Commit changes or drops (judgment; D1 binds 100 values). */
+/** Bound the work for changes to active memberships, including cleanup. */
 const MAX_TARGETS = 16;
 
 /** What a stated membership change adds to its Commit's batch. */
@@ -71,8 +75,8 @@ const ownershipRefused = (): never =>
 
 function droppedUsers(value: unknown): string[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > MAX_TARGETS) {
-    invalid(`dropUsers must list at most ${MAX_TARGETS} users`);
+  if (!Array.isArray(value) || value.length > PROPOSAL_LIST_LIMIT) {
+    invalid(`dropUsers must list at most ${PROPOSAL_LIST_LIMIT} users`);
   }
   const list = value.map((item, index) => idField(item, `dropUsers[${index}]`));
   if (new Set(list).size !== list.length) {
@@ -175,7 +179,7 @@ export async function prepareMembershipCommit(
 
   // The stated changes: the owner's, for current members.
   const previous = new Map<string, MemberRole>();
-  const droppedRows = new Map<string, MemberRole | null>();
+  const droppedRows = new Map<string, MemberRole>();
   if (roles.length || drops.length) {
     if (input.kind !== 'commit') invalid('Only a Commit changes roles');
     if (userId !== owner) {
@@ -197,10 +201,21 @@ export async function prepareMembershipCommit(
       }
       previous.set(change.userId, role);
     }
-    for (const id of drops) {
-      if (id === owner) ownershipRefused();
-      // A member who left (slice 5-5) has no row left.
-      droppedRows.set(id, await memberRole(db, projectId, id));
+    // A whole epoch of departures can leave roles behind. Only active
+    // removals add access events, membership deletes and cleanup statements.
+    if (drops.includes(owner)) ownershipRefused();
+    if (drops.length) {
+      const { results = [] } = await db
+        .prepare(
+          `SELECT user_id, role FROM project_members
+         WHERE project_id = ? AND user_id IN (SELECT value FROM json_each(?))`
+        )
+        .bind(projectId, JSON.stringify(drops))
+        .all<{ user_id: string; role: MemberRole }>();
+      if (results.length > MAX_TARGETS) {
+        invalid(`dropUsers must list at most ${MAX_TARGETS} active members`);
+      }
+      for (const row of results) droppedRows.set(row.user_id, row.role);
     }
   }
 

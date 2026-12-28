@@ -11,7 +11,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { fromBase64Url, toBase64Url, toHex } from '@openzcad/crypto';
 import { isE2eeMlsProposalStorageReady } from '@openzcad/cloudflare-adapters';
-import { proposalErasureStatements } from '../apps/web/worker/e2eeProposals';
+import {
+  prepareProposalSettlement,
+  proposalErasureStatements
+} from '../apps/web/worker/e2eeProposals';
 import { ownProjectRole } from '../apps/web/src/lib/e2ee/memberships';
 import {
   ProjectGroupApiError,
@@ -479,6 +482,175 @@ describe('the owner removes a member (slice 5-5)', { timeout: 60_000 }, () => {
 });
 
 describe('a member leaves (slice 5-5)', { timeout: 60_000 }, () => {
+  it(
+    'commits 17 simultaneous departures and clears all their roles',
+    { timeout: 120_000 },
+    async () => {
+      const leavers = await Promise.all(
+        Array.from({ length: 17 }, (_, i) =>
+          makeAccount(`user_leave_${i}`, [`leave_device_${i}`])
+        )
+      );
+      const all = [owner, ...leavers];
+      const { srv, laptop, member, projectId } = await sharedProject(
+        all,
+        owner,
+        leavers[0]!,
+        'editor'
+      );
+      const devices = [member];
+      for (const account of leavers.slice(1)) {
+        devices.push(
+          await addMember(
+            srv,
+            laptop,
+            projectId,
+            account,
+            'editor',
+            account.devices.keys().next().value!,
+            all.filter((a) => a !== account)
+          )
+        );
+      }
+      await apiRefusal(
+        commitProjectGroup(laptop.groups, projectId, {
+          dropUsers: leavers.map((account) => account.userId)
+        }),
+        400,
+        'E2EE_REQUEST_INVALID'
+      );
+      // Collect every proposal before delivery so all devices leave the same epoch.
+      const held: (() => Promise<unknown>)[] = [];
+      for (const d of devices) {
+        const api = d.groups.api;
+        await leaveProject(
+          {
+            ...d.groups,
+            api: {
+              ...api,
+              propose: async (id, request) => {
+                held.push(() => api.propose!(id, request));
+                throw new Error('held');
+              }
+            }
+          },
+          projectId
+        ).catch((error: unknown) =>
+          expect(error).toMatchObject({ message: 'held' })
+        );
+      }
+      for (const post of held) await post();
+      expect(proposals(srv, projectId)).toHaveLength(17);
+      const epoch = serverKeyEpoch(srv, projectId);
+      await commitPendingDepartures(laptop.groups, projectId);
+      expect(
+        proposals(srv, projectId).filter((p) => p.outcome === 'committed')
+      ).toHaveLength(17);
+      await commitPendingDepartures(laptop.groups, projectId);
+      expect(
+        (await epochRoles(laptop.groups, projectId, epoch + 2)).users.map(
+          (u) => u.userId
+        )
+      ).toEqual([OWNER]);
+    }
+  );
+
+  it('resumes rejoin and rotation after a mixed set of 33 departures', async () => {
+    const { srv, projectId, laptop, member } = await sharedProject(
+      accounts(),
+      owner,
+      other,
+      'editor'
+    );
+    await catchUpProjectGroup(laptop.groups, projectId);
+    await leaveProject(member.groups, projectId);
+    const epoch = serverKeyEpoch(srv, projectId);
+    // Alongside the real departure, seed messages the client must reject.
+    const insert = srv.db.prepare(`INSERT INTO e2ee_mls_proposals
+      (project_id,key_epoch,proposal_hash,kind,message,created_at)
+      VALUES (?,?,?,'self-remove','AQ',?)`);
+    for (let i = 0; i < 32; i++)
+      insert.run(projectId, epoch, i.toString(16).padStart(64, '0'), NOW);
+    const desktop = device(srv, owner, 'owner_desktop', {
+      members: [other, third]
+    });
+    await apiRefusal(
+      joinProjectGroup(desktop.groups, projectId),
+      409,
+      'E2EE_DEPARTURE_PENDING'
+    );
+    await commitPendingDepartures(laptop.groups, projectId);
+    const settled = proposals(srv, projectId);
+    expect(settled.filter((p) => p.outcome === 'committed')).toHaveLength(1);
+    expect(settled.filter((p) => p.outcome === 'rejected')).toHaveLength(32);
+    await joinProjectGroup(desktop.groups, projectId);
+    const joined = serverKeyEpoch(srv, projectId);
+    expect(joined).toBeGreaterThan(epoch + 1);
+    await commitProjectGroup(laptop.groups, projectId);
+    expect(serverKeyEpoch(srv, projectId)).toBe(joined + 1);
+    expect((await desktop.store.loadProject(projectId)).projectId).toBe(
+      projectId
+    );
+  });
+
+  it.each([
+    [1, 0],
+    [1, 1],
+    [16, 17],
+    [50, 0],
+    [0, 50]
+  ])('settles %i applied and %i rejected hashes together', async (yes, no) => {
+    const { srv, projectId } = await sharedProject(
+      accounts(),
+      owner,
+      other,
+      'editor'
+    );
+    const epoch = serverKeyEpoch(srv, projectId);
+    const hashes = Array.from({ length: yes + no }, (_, i) =>
+      i.toString(16).padStart(64, '0')
+    );
+    const insert = srv.db.prepare(`INSERT INTO e2ee_mls_proposals
+      (project_id,key_epoch,proposal_hash,kind,message,created_at)
+      VALUES (?,?,?,'self-remove','AQ',?)`);
+    for (const hash of hashes) insert.run(projectId, epoch, hash, NOW);
+    const db = srv.env.DB as D1Database;
+    const settlement = await prepareProposalSettlement(db, {
+      projectId,
+      epoch,
+      keyEpochBase: 0,
+      kind: 'commit',
+      proposals: hashes.slice(0, yes),
+      rejectedProposals: hashes.slice(yes)
+    });
+    // A different pending set of the same size must fail the SQL gate too.
+    if (yes + no === 33) {
+      const check = srv.db.prepare(`SELECT ${settlement.gateSql} AS accepted`);
+      const binds = settlement.gateBinds as (number | string)[];
+      srv.db.exec('SAVEPOINT changed_set');
+      srv.db
+        .prepare('DELETE FROM e2ee_mls_proposals WHERE proposal_hash = ?')
+        .run(hashes[0]!);
+      insert.run(projectId, epoch, 'f'.repeat(64), NOW);
+      expect(check.get(...binds)?.accepted).toBe(0);
+      srv.db.exec('ROLLBACK TO changed_set; RELEASE changed_set');
+    }
+    const gate = db
+      .prepare(
+        `UPDATE e2ee_project_groups SET epoch=epoch WHERE project_id=? AND ${settlement.gateSql}`
+      )
+      .bind(projectId, ...settlement.gateBinds);
+    await db.batch([gate, ...settlement.chained()]);
+    expect(
+      proposals(srv, projectId)
+        .map((p) => p.outcome)
+        .sort()
+    ).toEqual([
+      ...Array<string>(yes).fill('committed'),
+      ...Array<string>(no).fill('rejected')
+    ]);
+  });
+
   it('loses access at the proposal; a viewer commits the departure with a new dedupe secret; the owner then drops the identity', async () => {
     const { srv, laptop, member, viewer, projectId } = await threeMembers();
     fillAccessHistory(srv, projectId);
