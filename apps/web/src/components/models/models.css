@@ -46,7 +46,6 @@
   outline-offset: 3px;
 }
 .model-library button:disabled {
-  opacity: 0.52;
   cursor: default;
 }
 .model-library .model-brand,
