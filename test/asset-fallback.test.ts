@@ -66,3 +66,55 @@ describe('asset miss fallback', () => {
     }
   );
 });
+
+describe('model library landing pages', () => {
+  const assets = () => ({
+    fetch: async (request: Request) => {
+      expect(request.headers.has('if-none-match')).toBe(false);
+      const response = shell();
+      response.headers.set('etag', 'root');
+      return response;
+    }
+  });
+  it.each(['/models', '/models/mounting-bracket'])(
+    'serves share metadata for %s without client-only dimensions',
+    async (path) => {
+      const response = await serveAssetFallback(
+        new Request(
+          'https://app.example' + path + '?width=110&unrelated=value',
+          { headers: { 'if-none-match': 'root' } }
+        ),
+        assets
+      );
+      expect(response?.status).toBe(200);
+      expect(response?.headers.get('content-security-policy')).toBe(
+        "default-src 'self'"
+      );
+      expect(response?.headers.has('etag')).toBe(false);
+      const html = await response!.text();
+      expect(html).toContain(
+        '<link rel="canonical" href="https://app.example' + path + '"'
+      );
+      expect(html).toContain(
+        '<meta property="og:image" content="https://app.example/models/mounting-bracket.webp"'
+      );
+      expect(html).toContain(
+        path === '/models'
+          ? 'Model library · OpenZCAD'
+          : 'Mounting bracket · OpenZCAD'
+      );
+      expect(html).not.toMatch(/width=|unrelated/);
+    }
+  );
+  it.each(['GET', 'HEAD'])(
+    'returns a real 404 for unknown models on %s',
+    async (method) => {
+      const response = await serveAssetFallback(
+        new Request('https://app.example/models/missing', { method }),
+        assets
+      );
+      expect(response?.status).toBe(404);
+      if (method === 'HEAD') expect(response?.body).toBeNull();
+    }
+  );
+});

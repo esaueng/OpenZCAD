@@ -988,6 +988,7 @@ import {
   VISUAL_SELECTION_ACCEPTANCE_DEMO
 } from './lib/demoDefinitions';
 import type { DemoDefinition } from './lib/demoDefinitions';
+import type { DemoSeed } from './lib/demos';
 import { reducesMotion } from './lib/reducedMotion';
 import { createProjectSharingClient } from './lib/projectSharing';
 import { collaborationSaveState } from './lib/collaborationSaveState';
@@ -1871,6 +1872,9 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
 const loadConfigurationRowsHost = loadChunkRetryingFresh(
   'ConfigurationRowsHost',
   () => import('./components/ConfigurationRowsHost')
+);
+const LazyModelLibrary = lazyWithStaleChunkNotice(
+  () => import('./components/models/ModelLibrary')
 );
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
@@ -4049,6 +4053,17 @@ export function App() {
     const chord = keymap.label(id);
     return chord ? platformShortcutLabel(chord) : undefined;
   };
+  // Public model URLs take precedence over reopening the last private file.
+  // Existing invitation and shared-link navigation retain their own handling.
+  const [modelPath, setModelPath] = useState(() => {
+    if (isDesktopApp() || isIosShell()) return null;
+    const path = window.location.pathname.replace(/\/+$/, '');
+    return !pendingInvitationToken &&
+      pendingShareToken === null &&
+      (path === '/models' || path.startsWith('/models/'))
+      ? path
+      : null;
+  });
   // The active-project pointer is synchronous knowledge. Reading it lazily
   // lets the first render choose a stable restore surface instead of mounting
   // the launcher while IndexedDB and the optional cloud copy are still loading.
@@ -4061,6 +4076,7 @@ export function App() {
       startupProjectId:
         !pendingInvitationToken &&
         pendingShareToken === null &&
+        !modelPath &&
         appSettings.general.reopenLastProject
           ? pointer.activeProjectId
           : null
@@ -11693,7 +11709,7 @@ export function App() {
         );
       } catch (error) {
         if (!cancelled) {
-          clearActiveProject(undefined, startupPointer);
+          if (startupProjectId) clearActiveProject(undefined, startupPointer);
           setStatus(errorMessage(error, 'Could not restore the workspace.'));
         }
       } finally {
@@ -20262,6 +20278,36 @@ export function App() {
       }
     }
     return null;
+  }
+
+  async function openPublicModel({ document: part, saveStates }: DemoSeed) {
+    const isCurrent = beginProjectNavigation();
+    try {
+      const activeProjectSince = snapshotActiveProject();
+      const ownsPart = () =>
+        (sessionRef.current?.userId ?? localUserId) === part.ownerUserId;
+      if (!ownsPart()) throw new Error('The account changed. Try again.');
+      await saveLocalProject(part, {
+        inheritedSaveStates: saveStates,
+        fence: () => isCurrent() && ownsPart()
+      });
+      if (!isCurrent()) return;
+      if (!ownsPart()) throw new Error('The account changed. Try again.');
+      if (!hydrateDocument(part, { activeProjectSince })) {
+        throw new Error('Could not open this part.');
+      }
+      setProjects((current) => [
+        summarizeLocalDocument(part),
+        ...current.filter((p) => p.projectId !== part.projectId)
+      ]);
+      setCloudAvailable(false);
+      setWorkspaceMode('build');
+      setModelPath(null);
+      window.history.replaceState(null, '', '/');
+      setStatus(`Opened a copy of ${part.name} on this device.`);
+    } finally {
+      isCurrent.end();
+    }
   }
 
   async function handleOpenDemo(definition: DemoDefinition) {
@@ -43408,8 +43454,15 @@ export function App() {
   const sharingAvailable =
     accountOffered && cloudFunctionsEnabled && projectSharingPreferenceEnabled;
 
+  const libraryPath =
+    !doc &&
+    !sharedInvitation &&
+    !pendingInvitationToken &&
+    pendingShareToken === null
+      ? modelPath
+      : null;
   usePageTitle(
-    sharePage
+    sharePage || libraryPath
       ? null
       : pageTitle({
           projectName: doc ? shownProjectName(doc.name) : null,
@@ -43596,6 +43649,25 @@ export function App() {
     </Suspense>
   ) : null;
 
+  if (libraryPath) {
+    return (
+      <Suspense fallback={<StartupScreen />}>
+        <LazyModelLibrary
+          path={libraryPath}
+          geometry={geometry}
+          owner={session?.userId ?? localUserId}
+          ready={startupState === 'ready'}
+          onOpen={openPublicModel}
+        />
+        {settingsOverlay}
+        {agentConnectOverlay}
+        {confirmDialog}
+        {pinResetDialog}
+        <ToastHost toast={toast} onDismiss={dismissToast} />
+      </Suspense>
+    );
+  }
+
   if (!doc) {
     return (
       <>
@@ -43656,6 +43728,7 @@ export function App() {
               ? startupLibraryAccountId
               : (thumbnailAccountUserId ?? null)
           }
+          showModelLibrary={!isDesktopApp() && !isIosShell()}
           demos={START_SCREEN_DEMOS}
           defaultUnits={appSettings.general.defaultUnits}
           cardSize={appSettings.appearance.libraryCardSize}
