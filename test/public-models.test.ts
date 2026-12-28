@@ -52,6 +52,7 @@ describe('public library solids', () => {
           );
         }
         if (model.slug === 'parts-tray') {
+          if (!('volume' in body)) throw new Error('Missing tray volume');
           const w = Number(values.width),
             d = Number(values.depth),
             h = Number(values.height),
