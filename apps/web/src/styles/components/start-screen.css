@@ -4178,3 +4178,16 @@
     animation-name: oz-drop;
   }
 }
+
+.start-model-library {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-inline-start: auto;
+  font-size: var(--fs-sm);
+  color: var(--color-accent);
+  text-decoration: none;
+}
+.start-model-library:hover {
+  text-decoration: underline;
+}

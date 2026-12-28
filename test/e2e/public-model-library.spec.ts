@@ -1,0 +1,193 @@
+import { readFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
+import type { ProjectDocument } from '@openzcad/shared';
+import {
+  expect,
+  expectBodyCount,
+  stubAnonymousApi,
+  stubApi,
+  test,
+  WORKSPACE_SESSION_STORAGE_KEY
+} from './openzcad-fixtures';
+
+test('visitors can browse, search and filter models on a phone', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Model library' }).click();
+  const images = page.locator('.model-grid img');
+  await expect(images).toHaveCount(6);
+  await images.evaluateAll((nodes) =>
+    Promise.all(nodes.map((node) => (node as HTMLImageElement).decode()))
+  );
+  expect(
+    await page
+      .locator('.model-library')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth)
+  ).toBe(true);
+  await page.getByRole('button', { name: 'Mounting' }).click();
+  await expect(images).toHaveCount(2);
+  const search = page.getByRole('searchbox');
+  await search.fill('plate');
+  await expect(images).toHaveCount(1);
+  await search.fill('tray');
+  await page.getByRole('button', { name: 'Show all models' }).click();
+  await expect(images).toHaveCount(6);
+  await page.getByRole('link', { name: /Parts tray/ }).click();
+  await expect(
+    page.getByRole('button', { name: 'STL', exact: true })
+  ).toBeEnabled({ timeout: 30_000 });
+  expect(
+    await page
+      .locator('.model-library')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth)
+  ).toBe(true);
+  await page.goto('/models/unknown');
+  await expect(
+    page.getByRole('heading', { name: 'Model not found' })
+  ).toBeVisible();
+  await expect(
+    page.getByRole('link', { name: 'Model library' })
+  ).toHaveAttribute('href', '/models');
+});
+
+async function download(page: Page, format: 'STL' | 'STEP') {
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: format, exact: true }).click()
+  ]);
+  expect(file.suggestedFilename()).toBe('parts-tray.' + format.toLowerCase());
+  return readFile(await file.path(), 'utf8');
+}
+
+test('a guest can share and export only the current valid dimensions', async ({
+  page,
+  context
+}) => {
+  await stubAnonymousApi(page);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/models/parts-tray?width=999&unrelated=value');
+  const width = page.getByRole('spinbutton', { name: 'Width' });
+  const stl = page.getByRole('button', { name: 'STL', exact: true });
+  await expect(width).toHaveAttribute('aria-invalid', 'true');
+  await expect(stl).toBeDisabled();
+  await page.getByRole('button', { name: 'Reset' }).click();
+  await expect(width).toHaveValue('100');
+  await expect(stl).toBeEnabled({ timeout: 30_000 });
+  const preview = page.locator('.model-stage img');
+  const original = await preview.getAttribute('src');
+  await width.fill('25');
+  await expect(stl).toBeDisabled();
+  await expect(
+    page.getByRole('button', { name: 'Open in editor' })
+  ).toBeDisabled();
+  await width.fill('123.5');
+  await expect(stl).toBeEnabled({ timeout: 30_000 });
+  expect(await preview.getAttribute('src')).not.toBe(original);
+  await page.getByRole('button', { name: 'Copy link' }).click();
+  await expect(
+    page.getByText('Link copied with these dimensions.')
+  ).toBeVisible();
+  const url = await page.evaluate(() => navigator.clipboard.readText());
+  expect(url).toBe(new URL('/models/parts-tray?width=123.5', page.url()).href);
+  await page.goto(url);
+  await expect(width).toHaveValue('123.5');
+  const mesh = await download(page, 'STL');
+  const xs = Array.from(mesh.matchAll(/vertex\s+(\S+)/g), (m) => Number(m[1]));
+  expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(123.5, 5);
+  const step = await download(page, 'STEP');
+  expect(step).toContain('ISO-10303-21;');
+  expect(step).toContain('MANIFOLD_SOLID_BREP');
+});
+
+function savedModels(page: Page) {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('openzcad-v2');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(new Error('Cannot open local projects'));
+    });
+    try {
+      const docs = await new Promise<ProjectDocument[]>((resolve, reject) => {
+        const request = db
+          .transaction('projects')
+          .objectStore('projects')
+          .getAll();
+        request.onsuccess = () => resolve(request.result as ProjectDocument[]);
+        request.onerror = () => reject(new Error('Cannot read local projects'));
+      });
+      return docs.map((doc) => {
+        const width = Object.values(doc.nodes).find(
+          (n) => n.kind === 'parameter' && n.name === 'width'
+        );
+        return {
+          id: doc.projectId,
+          width: width?.kind === 'parameter' ? width.expression : null
+        };
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
+test('opening the same recipe twice preserves both editable local projects', async ({
+  page
+}) => {
+  await stubApi(page);
+  async function openCopy(width: number) {
+    await page.goto('/models/mounting-bracket?width=' + width);
+    await page.getByRole('button', { name: 'Open in editor' }).click();
+    await expectBodyCount(page, 1, 30_000);
+    expect(new URL(page.url()).pathname).toBe('/');
+  }
+  await openCopy(92);
+  const first = await savedModels(page);
+  expect(first).toHaveLength(1);
+  expect(first[0]?.width).toBe('92');
+  await page.goto('/models/spacer');
+  await expect(
+    page.getByRole('button', { name: 'STL', exact: true })
+  ).toBeEnabled({ timeout: 30_000 });
+  expect(await savedModels(page)).toEqual(first);
+  expect(
+    await page.evaluate(
+      (key) =>
+        (
+          JSON.parse(sessionStorage.getItem(key) ?? '{}') as {
+            activeProjectId?: string;
+          }
+        ).activeProjectId,
+      WORKSPACE_SESSION_STORAGE_KEY
+    )
+  ).toBe(first[0]?.id);
+  await openCopy(120);
+  const both = await savedModels(page);
+  expect(both).toHaveLength(2);
+  expect(both).toContainEqual(first[0]);
+  expect(both.map((doc) => doc.width)).toContain('120');
+  await page.reload();
+  await expectBodyCount(page, 1, 30_000);
+});
+
+test('Back to projects shows the shelf even with a remembered editor', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.goto('/models/spacer');
+  await page.getByRole('button', { name: 'Open in editor' }).click();
+  await expectBodyCount(page, 1, 30_000);
+  const saved = await savedModels(page);
+  expect(saved).toHaveLength(1);
+
+  await page.goto('/models');
+  await page.getByText('Back to projects', { exact: true }).click();
+  await expect(page.getByLabel('Project name')).toBeVisible();
+  await expect(page.locator('.start-tile-project')).toContainText('Spacer');
+  expect(new URL(page.url()).pathname).toBe('/');
+  await page.reload();
+  await expect(page.locator('.start-tile-project')).toContainText('Spacer');
+  expect(await savedModels(page)).toEqual(saved);
+});

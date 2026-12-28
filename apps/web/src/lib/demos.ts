@@ -59,7 +59,7 @@ export interface DemoSeed {
   saveStates: ProjectDocument[];
 }
 
-class DemoBuilder {
+export class DemoBuilder {
   private readonly manager: CommandManager;
   private readonly saveStates: ProjectDocument[] = [];
 
@@ -90,7 +90,7 @@ class DemoBuilder {
   }
 }
 
-function params(
+export function params(
   values: Record<string, number>,
   descriptions: Record<string, string> = {}
 ): AnyCommand[] {
@@ -235,10 +235,11 @@ const near = (value: number, target: number, tolerance = 0.75) =>
 // Demo 1 — Mounting Bracket (the workspace concept part)
 // ---------------------------------------------------------------------------
 
-async function buildBracket(
-  definition: DemoDefinition,
+export async function buildBracket(
+  definition: Pick<DemoDefinition, 'name'>,
   ownerUserId: UserId,
-  syncExact: ExactSyncFn
+  syncExact: ExactSyncFn,
+  dimensions?: Record<string, number>
 ): Promise<DemoSeed> {
   const builder = new DemoBuilder(definition.name, ownerUserId);
 
@@ -253,7 +254,8 @@ async function buildBracket(
         hole_r: 4,
         mount_r: 3,
         mount_inset: 16,
-        fillet_r: 3
+        fillet_r: 3,
+        ...dimensions
       },
       {
         plate_t: 'Plate thickness',
@@ -539,10 +541,11 @@ async function buildVisualSelectionAcceptance(
 // Demo 2 — Pipe Flange (revolve + circular pattern)
 // ---------------------------------------------------------------------------
 
-async function buildFlange(
-  definition: DemoDefinition,
+export async function buildFlange(
+  definition: Pick<DemoDefinition, 'name'>,
   ownerUserId: UserId,
-  syncExact: ExactSyncFn
+  syncExact: ExactSyncFn,
+  dimensions?: Record<string, number>
 ): Promise<DemoSeed> {
   const builder = new DemoBuilder(definition.name, ownerUserId);
 
@@ -556,7 +559,8 @@ async function buildFlange(
       bolt_r: 3,
       bolt_circle: 34,
       bolt_count: 6,
-      chamfer_d: 1.5
+      chamfer_d: 1.5,
+      ...dimensions
     })
   ]);
 
@@ -705,10 +709,11 @@ async function buildFlange(
 // Demo 3 — Heat Sink (sketch extrude + linear pattern)
 // ---------------------------------------------------------------------------
 
-async function buildHeatSink(
-  definition: DemoDefinition,
+export async function buildHeatSink(
+  definition: Pick<DemoDefinition, 'name'>,
   ownerUserId: UserId,
-  syncExact: ExactSyncFn
+  syncExact: ExactSyncFn,
+  dimensions?: Record<string, number>
 ): Promise<DemoSeed> {
   const builder = new DemoBuilder(definition.name, ownerUserId);
 
@@ -721,7 +726,8 @@ async function buildHeatSink(
       fin_h: 22,
       fin_count: 8,
       fin_spacing: 11,
-      fillet_r: 2.5
+      fillet_r: 2.5,
+      ...dimensions
     })
   ]);
 
@@ -756,7 +762,13 @@ async function buildHeatSink(
     commandFactories.addPrimitive({
       name: 'Fin',
       primitiveKind: 'box',
-      dimensions: { width: 'fin_t', height: 'base_d', depth: 'fin_h' },
+      // In the library fin height is measured above the base. Account for
+      // the buried seat without changing the original demo's history.
+      dimensions: {
+        width: 'fin_t',
+        height: 'base_d',
+        depth: dimensions ? 'fin_h + 0.5' : 'fin_h'
+      },
       ids: fin
     }),
     commandFactories.transformBody({

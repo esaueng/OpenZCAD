@@ -221,6 +221,7 @@ interface StartScreenProps {
   scopePending?: boolean;
   /** Verified startup identity, available before account project discovery finishes. */
   folderAccountId?: string | null;
+  showModelLibrary?: boolean;
   demos: DemoDefinition[];
   defaultUnits: UnitSystem;
   /** The grid's card size (Settings › Appearance); small is the original. */
@@ -887,6 +888,7 @@ export function StartScreen({
   loading = false,
   scopePending = false,
   folderAccountId,
+  showModelLibrary,
   demos,
   defaultUnits,
   cardSize = 'small',
@@ -5163,12 +5165,15 @@ export function StartScreen({
               </button>
             </h2>
           )}
-          {/* A phone's heading says what the rows are on its own. */}
-          {showExamples && !compact && (
+          {showModelLibrary ? (
+            <a className="start-model-library" href="/models">
+              Model library <ArrowRight size={14} aria-hidden="true" />
+            </a>
+          ) : showExamples && !compact ? (
             <span className="start-section-note">
               working parts and assemblies to try
             </span>
-          )}
+          ) : null}
         </div>
         <div
           id={`${instanceId}-demo-list`}
