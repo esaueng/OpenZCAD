@@ -5174,10 +5174,15 @@ export function StartScreen({
               aria-label="More in the Model library"
               title="Model library"
             >
-              <span className="start-model-library-pill">
+              <span className="start-model-library-words">
                 <span className="start-model-library-name">Model library</span>
                 <span className="start-model-library-more">More</span>
-                <ArrowRight size={14} aria-hidden="true" />
+              </span>
+              {/* Two arrows in one slot: on hover the first leaves to the
+                  right as the second comes in behind it. */}
+              <span className="start-model-library-arrow" aria-hidden="true">
+                <ArrowRight size={14} />
+                <ArrowRight size={14} />
               </span>
             </a>
           ) : showExamples && !compact ? (

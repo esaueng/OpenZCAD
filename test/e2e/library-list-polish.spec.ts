@@ -327,9 +327,9 @@ test('the example projects heading and its library link share one line', async (
   expect(Math.abs(middle(headingBox) - middle(linkBox))).toBeLessThan(1.5);
   expect(linkBox.x).toBeGreaterThan(headingBox.x + headingBox.width);
 
-  // Pointed at, the accent sweeps across the pill.
-  const pill = page.locator('.start-model-library-pill');
-  await expect(pill).toHaveCSS('background-size', '0% 100%');
+  // Pointed at, the accent washes through the words.
+  const words = page.locator('.start-model-library-words');
+  await expect(words).toHaveCSS('background-position-x', '100%');
   await link.hover();
-  await expect(pill).toHaveCSS('background-size', '100% 100%');
+  await expect(words).toHaveCSS('background-position-x', /^0(%|px)$/);
 });
