@@ -109,6 +109,19 @@ test('Printables links select the published solid for inspection, export and edi
   await expect(page.locator('.model-grid img')).toHaveCount(1);
   await page.getByRole('link', { name: /Walking Stick Foot/ }).click();
   await expect(button('25 mm')).toHaveAttribute('aria-pressed', 'true');
+  const order = page.getByRole('link', { name: /Buy a print from Esau Labs/ });
+  const store = 'https://esaulabs.com/print/';
+  await expect(order).toHaveAttribute('target', '_blank');
+  await expect(order).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'walking-stick-foot?size=25'
+  );
+  await button('30 mm').click();
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'walking-stick-foot?size=30'
+  );
   await expect(
     page.getByRole('link', { name: /Esau Labs on Printables/ })
   ).toHaveAttribute(
@@ -118,13 +131,19 @@ test('Printables links select the published solid for inspection, export and edi
   await page.getByRole('link', { name: /Apple TV 4K Wall Mount/ }).click();
   await expect(button('STEP')).toBeEnabled({ timeout: 30000 });
   await expect(page.getByText(/3rd-generation/)).toBeVisible();
+  await expect(order).toHaveAttribute('href', store + 'apple-tv-4k-wall-mount');
 
   const path = '/models/hammer-holder-wall-mount';
   await page.goto(path + '?size=41');
   await expect(page.getByText('Choose an available size.')).toBeVisible();
   await expect(button('STEP')).toBeDisabled();
   await expect(button('Copy link')).toBeDisabled();
+  await expect(order).toHaveCount(0);
   await button('36 mm').click();
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'hammer-holder-wall-mount?size=36'
+  );
   await button('3D view').click();
   const canvas = page.locator('.print-stage canvas');
   await expect(canvas).toBeVisible();
@@ -139,6 +158,10 @@ test('Printables links select the published solid for inspection, export and edi
   expect(url).toBe(new URL(path + '?size=46', page.url()).href);
   await page.goto(url);
   await expect(button('46 mm')).toHaveAttribute('aria-pressed', 'true');
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'hammer-holder-wall-mount?size=46'
+  );
   const stem = 'hammer-holder-46mm-v4';
   const step = await download(page, 'STEP', stem);
   expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
@@ -168,6 +191,13 @@ test('the Esau Labs pages show the right revisions, fit notes and download names
   ] as const) {
     await expect(page).toHaveURL(new RegExp('/models/' + slug + '$'));
     await expect(page.getByText(notes)).toBeVisible();
+    if (slug === 'easy-classic-clothes-pin')
+      await expect(
+        page.getByRole('link', { name: /Buy a print from Esau Labs/ })
+      ).toContainText('5-pack');
+    await expect(
+      page.getByRole('link', { name: /Buy a print from Esau Labs/ })
+    ).toHaveAttribute('href', 'https://esaulabs.com/print/' + slug);
     await expect(
       page.getByRole('link', { name: /Esau Labs on Printables/ })
     ).toHaveAttribute('href', new RegExp('-' + slug + '$'));

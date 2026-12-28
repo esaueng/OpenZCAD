@@ -1,5 +1,5 @@
 import { Suspense, useState, type ReactNode } from 'react';
-import { ArrowUpRight, Box, Image } from 'lucide-react';
+import { ArrowUpRight, Box, Image, ShoppingBag } from 'lucide-react';
 import type { DemoSeed } from '../../lib/demos';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 import {
@@ -31,6 +31,9 @@ export default function PrintablesPage({
 }) {
   const [inspect, setInspect] = useState(false);
   const field = model.fields[0];
+  const selected = model.files.find(
+    (file) => file.mm === null || String(file.mm) === values.size
+  );
   const body =
     seed &&
     Object.values(seed.document.derived.bodyRepresentations).find(
@@ -137,6 +140,29 @@ export default function PrintablesPage({
             <p>{model.notes}</p>
           </div>
           {actions}
+          {selected && (
+            <a
+              className="print-order"
+              href={
+                'https://esaulabs.com/print/' +
+                model.slug +
+                (selected.mm === null ? '' : '?size=' + selected.mm)
+              }
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <ShoppingBag size={21} aria-hidden="true" />
+              <span>
+                Buy a print from Esau Labs
+                <small>
+                  {model.slug === 'easy-classic-clothes-pin' && '5-pack · '}
+                  {selected.mm !== null && selected.mm + ' mm · '}
+                  See price and choose when it ships
+                </small>
+              </span>
+              <ArrowUpRight size={18} aria-hidden="true" />
+            </a>
+          )}
         </div>
       </div>
       <section className="print-more">

@@ -474,6 +474,31 @@
   font-size: 15px;
   margin: 8px 0 4px;
 }
+.model-library .print-order {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  margin-top: 16px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  font-weight: 600;
+}
+.print-order svg {
+  flex-shrink: 0;
+  color: var(--color-accent);
+}
+.print-order svg:last-child {
+  margin-left: auto;
+}
+.print-order small {
+  font-weight: 400;
+}
+.print-order:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-accent);
+}
 .print-more {
   border-top: 1px solid var(--color-border);
   margin-top: 26px;
