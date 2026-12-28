@@ -109,7 +109,7 @@
   min-width: 245px;
   width: 30%;
   border: 1px solid var(--color-border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
 }
 .model-library input {
   color: var(--color-text);
@@ -152,7 +152,7 @@
   gap: 28px;
 }
 .model-grid a {
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
 }
 .model-grid a:hover h2,
 .model-filters button:hover {
@@ -165,7 +165,7 @@
 .model-stage {
   display: grid;
   place-items: center;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   position: relative;
   overflow: hidden;
   aspect-ratio: 1.65;
@@ -195,7 +195,7 @@
   position: absolute;
   padding: 6px 10px;
   background: var(--color-surface);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 14px;
 }
 .model-stage:has(span) img {
@@ -227,7 +227,7 @@
   width: 102px;
   min-height: 40px;
   border: 1px solid var(--color-border-strong);
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   padding: 8px;
   text-align: right;
 }
@@ -246,7 +246,7 @@
   justify-content: center;
   gap: 8px;
   border: 1px solid var(--color-border-strong);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   min-height: 46px;
   font-weight: 600;
 }
