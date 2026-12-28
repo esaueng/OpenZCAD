@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { stepOccurrenceFrames } from './step-occurrence-frames';
 import type { Page } from '@playwright/test';
 import type { ProjectDocument } from '@openzcad/shared';
 import {
@@ -18,7 +19,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await page.goto('/');
   await page.getByRole('link', { name: 'Model library' }).click();
   const images = page.locator('.model-grid img');
-  await expect(images).toHaveCount(30);
+  await expect(images).toHaveCount(42);
   // Exercise lazy loading right down to the last row.
   for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
   await images.evaluateAll((nodes) =>
@@ -30,14 +31,14 @@ test('visitors can browse, search and filter models on a phone', async ({
       .evaluate((el) => el.scrollWidth <= el.clientWidth)
   ).toBe(true);
   await page.getByRole('button', { name: 'Mounting' }).click();
-  await expect(images).toHaveCount(6);
+  await expect(images).toHaveCount(7);
   const search = page.getByRole('searchbox');
   await search.fill('adapter plate');
   await expect(images).toHaveCount(1);
   await expect(page.getByRole('link', { name: /Adapter plate/ })).toBeVisible();
   await search.fill('tray');
   await page.getByRole('button', { name: 'Show all models' }).click();
-  await expect(images).toHaveCount(30);
+  await expect(images).toHaveCount(42);
   await page.getByRole('link', { name: /Parts tray/ }).click();
   await expect(
     page.getByRole('button', { name: 'STL', exact: true })
@@ -79,12 +80,16 @@ test('a guest can find a new enclosure by its use and open a custom copy', async
   ]);
 });
 
-async function download(page: Page, format: 'STL' | 'STEP') {
+async function download(
+  page: Page,
+  format: 'STL' | 'STEP',
+  stem = 'parts-tray'
+) {
   const [file] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: format, exact: true }).click()
   ]);
-  expect(file.suggestedFilename()).toBe('parts-tray.' + format.toLowerCase());
+  expect(file.suggestedFilename()).toBe(stem + '.' + format.toLowerCase());
   return readFile(await file.path(), 'utf8');
 }
 
@@ -154,7 +159,11 @@ function savedModels(page: Page) {
         return {
           id: doc.projectId,
           width: parameter('width'),
-          portWidth: parameter('port_w')
+          portWidth: parameter('port_w'),
+          components: doc.assembly?.components.length,
+          travel: doc.assembly?.joints.find(
+            (joint) => joint.id === 'carriage-joint'
+          )?.values[0]
         };
       });
     } finally {
@@ -220,4 +229,76 @@ test('Back to projects shows the shelf even with a remembered editor', async ({
   await page.reload();
   await expect(page.locator('.start-tile-project')).toContainText('Spacer');
   expect(await savedModels(page)).toEqual(saved);
+});
+
+test('a guest can pose, explode, export and open a complete linear slide', async ({
+  page,
+  context
+}) => {
+  await stubAnonymousApi(page);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 375, height: 850 });
+  await page.goto('/models');
+  await page.getByRole('button', { name: 'Assemblies' }).click();
+  await expect(page.locator('.model-grid img')).toHaveCount(6);
+  await page.getByRole('searchbox').fill('assembly rod');
+  await expect(page.locator('.model-grid img')).toHaveCount(1);
+  await page.getByRole('link', { name: /Linear slide/ }).click();
+  const step = page.getByRole('button', { name: 'STEP', exact: true });
+  await expect(step).toBeEnabled({ timeout: 30_000 });
+  const image = page.locator('.model-stage img');
+  const initial = await image.getAttribute('src');
+  const travel = page.getByRole('spinbutton', { name: 'Travel' });
+  await travel.fill('61');
+  await expect(step).toBeDisabled();
+  await page.getByRole('slider', { name: 'Adjust travel' }).press('End');
+  await expect(travel).toHaveValue('60');
+  await expect(step).toBeEnabled();
+  const extended = await image.getAttribute('src');
+  expect(extended).not.toBe(initial);
+  await page.getByRole('button', { name: 'Copy link' }).click();
+  await expect(
+    page.getByText('Link copied with these dimensions.')
+  ).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    new URL('/models/linear-slide?position=60', page.url()).href
+  );
+
+  await page.getByRole('button', { name: 'Exploded' }).click();
+  await expect(step).toBeEnabled();
+  expect(await image.getAttribute('src')).not.toBe(extended);
+  expect(
+    await page
+      .locator('.model-library')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth)
+  ).toBe(true);
+  const whole = await download(page, 'STEP', 'linear-slide');
+  expect(whole.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(5);
+  expect(whole.match(/NEXT_ASSEMBLY_USAGE_OCCURRENCE/g)).toHaveLength(5);
+  expect(stepOccurrenceFrames(whole).map((frame) => frame.origin)).toEqual([
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [-60, 0, 0]
+  ]);
+  await page
+    .getByRole('combobox', { name: 'Download scope' })
+    .selectOption('carriage');
+  const single = await download(page, 'STEP', 'linear-slide-carriage');
+  expect(single.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  const mesh = await download(page, 'STL', 'linear-slide-carriage');
+  const xs = Array.from(mesh.matchAll(/vertex\s+(\S+)/g), (m) => Number(m[1]));
+  expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(40, 5);
+  await page.setViewportSize({ width: 1440, height: 920 });
+  await page.getByRole('button', { name: 'Open in editor' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Assemble', exact: true })
+  ).toHaveAttribute('aria-pressed', 'true', { timeout: 30_000 });
+  await expect(
+    page.getByRole('complementary', { name: 'Assembly' })
+  ).toContainText('Carriage');
+  expect(await savedModels(page)).toMatchObject([
+    { components: 5, travel: 60 }
+  ]);
 });

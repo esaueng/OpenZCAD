@@ -3,10 +3,30 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId } from '@openzcad/shared';
-import { buildPublicModel } from '../apps/web/src/lib/buildPublicModel';
+import {
+  assemblyInterferenceOperands,
+  assertStorableDocument
+} from '@openzcad/document-core';
+import {
+  assemblyExplodeOffset,
+  solveAssembly,
+  toUserId
+} from '@openzcad/shared';
+import {
+  buildPublicModel,
+  movePublicAssembly
+} from '../apps/web/src/lib/buildPublicModel';
 import { publicModels } from '../apps/web/src/lib/publicModels';
 import { meshEdgeUse } from './parity/mesh-probe';
+
+const assemblySize = {
+  'spur-gear-drive': 3,
+  'linear-slide': 5,
+  'vented-enclosure': 3,
+  'barrel-hinge': 3,
+  'arbor-press': 4,
+  'rotary-table': 3
+};
 
 describe('public library solids', () => {
   let adapter: ExactKernelAdapter;
@@ -17,17 +37,18 @@ describe('public library solids', () => {
 
   for (const model of publicModels) {
     it.each(['min', 'initial', 'max'] as const)(
-      model.slug + ' exports one closed solid at %s dimensions',
+      model.slug + ' exports closed solids at %s dimensions',
       async (limit) => {
         const values = Object.fromEntries(
           model.fields.map((f) => [f.key, String(f[limit])])
         );
-        const { document: part, saveStates } = await buildPublicModel(
+        const seed = await buildPublicModel(
           model,
           values,
           toUserId('local'),
           (candidate) => adapter.syncDocument(candidate)
         );
+        const { document: part, saveStates } = seed;
         expect(saveStates).toHaveLength(part.checkpoints.length);
         expect(saveStates.every((s) => s.projectId === part.projectId)).toBe(
           true
@@ -36,15 +57,74 @@ describe('public library solids', () => {
         const bodies = Object.values(part.derived.bodyRepresentations).filter(
           (b) => !b.consumed
         );
-        expect(bodies).toHaveLength(1);
+        const count =
+          model.category === 'Assemblies' ? assemblySize[model.slug] : 1;
+        expect(bodies).toHaveLength(count);
+        for (const body of bodies) {
+          expect(body.exportableStep).toBe(true);
+          expect(
+            meshEdgeUse(body.mesh.vertices, body.mesh.indices)
+          ).toMatchObject({
+            boundaryEdges: 0,
+            nonManifoldEdges: 0
+          });
+          if (!('volume' in body)) throw new Error('Missing solid volume');
+          expect(body.volume).toBeGreaterThan(0);
+        }
+        const step = await adapter.exportStep(
+          part,
+          bodies.map((b) => b.bodyId)
+        );
+        expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(count);
+        if (model.category === 'Assemblies') {
+          assertStorableDocument(part);
+          const set = part.assembly!;
+          expect(set.components).toHaveLength(count);
+          expect(set.joints).toHaveLength(count - 1);
+          expect(set.components.filter((c) => c.grounded)).toHaveLength(1);
+          for (const component of set.components) {
+            expect(assemblyExplodeOffset(set, component.id)).toBeTruthy();
+          }
+          const solved = solveAssembly(set);
+          expect(solved.unsolved.size).toBe(0);
+          expect(solved.poses.size).toBe(count);
+          const position = Number(values.position);
+          const driver = set.joints.find((joint) => joint.kind !== 'rigid')!;
+          expect(solved.values.get(driver.id)).toEqual([position]);
+          if (model.slug === 'spur-gear-drive') {
+            expect(solved.values.get('wheel-joint')?.[0]).toBeCloseTo(
+              -position / 2
+            );
+          }
+          if (model.slug === 'arbor-press') {
+            for (const id of ['ram', 'handle', 'foot']) {
+              expect(solved.poses.get(id)?.t.z).toBeCloseTo(-position);
+            }
+          }
+          const { operands, missing } = assemblyInterferenceOperands(part);
+          expect(missing).toEqual([]);
+          const report = await adapter.assemblyInterference(part, operands);
+          expect(report.pairs).toHaveLength((count * (count - 1)) / 2);
+          for (const pair of report.pairs)
+            expect(pair.verdict.kind).toBe('clear');
+          if (limit === 'initial') {
+            const moved = movePublicAssembly(seed, 1.5);
+            assertStorableDocument(moved.document);
+            expect(moved.document.derived.bodyRepresentations).toBe(
+              part.derived.bodyRepresentations
+            );
+            expect(moved.document.assembly).toEqual(
+              moved.saveStates.at(-1)?.assembly
+            );
+            const pose = solveAssembly(moved.document.assembly!);
+            expect(pose.values.get(driver.id)).toEqual([1.5]);
+            if (model.slug === 'spur-gear-drive')
+              expect(pose.values.get('wheel-joint')).toEqual([-0.75]);
+            expect(driver.values).toEqual([position]);
+          }
+          return;
+        }
         const body = bodies[0]!;
-        expect(body.exportableStep).toBe(true);
-        expect(
-          meshEdgeUse(body.mesh.vertices, body.mesh.indices)
-        ).toMatchObject({
-          boundaryEdges: 0,
-          nonManifoldEdges: 0
-        });
         if (model.slug === 'heat-sink') {
           expect(body.bbox.max.z - body.bbox.min.z).toBeCloseTo(
             6 + Number(values.fin_h),
@@ -52,7 +132,6 @@ describe('public library solids', () => {
           );
         }
         if (!('volume' in body)) throw new Error('Missing solid volume');
-        expect(body.volume).toBeGreaterThan(0);
         if (model.slug === 'parts-tray' || model.slug === 'divided-tray') {
           const walls = model.slug === 'parts-tray' ? 2 : 4;
           const w = Number(values.width),
@@ -87,9 +166,6 @@ describe('public library solids', () => {
             4
           );
         }
-        expect(await adapter.exportStep(part, [body.bodyId])).toContain(
-          'MANIFOLD_SOLID_BREP'
-        );
       },
       60_000
     );

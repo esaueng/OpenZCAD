@@ -6,6 +6,8 @@ export interface ModelField {
   min: number;
   max: number;
   integer?: boolean;
+  /** Initial joint setting, kept on the assembly rather than a length parameter. */
+  motion?: 'deg' | 'mm';
 }
 
 function field(
@@ -19,9 +21,174 @@ function field(
   return { key, label, initial, min, max, integer };
 }
 
+function motion(
+  label: string,
+  initial: number,
+  max: number,
+  unit: 'mm' | 'deg'
+): ModelField {
+  return { ...field('position', label, initial, 0, max), motion: unit };
+}
+
 // Bounds are independent: every combination must leave material around each
 // cut, avoid intersecting fins and preserve the picked finishing edges.
 export const publicModels = [
+  {
+    slug: 'spur-gear-drive',
+    name: 'Spur gear drive',
+    category: 'Assemblies',
+    description:
+      'Turn a 20-tooth pinion and drive a 40-tooth wheel at half speed.',
+    fields: [
+      field('face_w', 'Gear face width', 9, 4, 16),
+      field('shaft_d', 'Axle diameter', 9, 6, 14),
+      field('mount_d', 'Mounting hole diameter', 5, 3, 8),
+      motion('Pinion angle', 18, 360, 'deg')
+    ]
+  },
+  {
+    slug: 'radial-impeller',
+    name: 'Radial impeller',
+    category: 'Components',
+    description:
+      'Eight straight vanes on a backing disc with a bored drive hub.',
+    fields: [
+      field('diameter', 'Disc diameter', 86, 60, 140),
+      field('vane_h', 'Vane height', 16, 6, 36),
+      field('vane_t', 'Vane thickness', 3, 1.5, 5),
+      field('bore_d', 'Shaft diameter', 8, 3, 14)
+    ]
+  },
+  {
+    slug: 'linear-slide',
+    name: 'Linear slide',
+    category: 'Assemblies',
+    description:
+      'Move a drilled carriage along two guide rods between end supports.',
+    fields: [
+      field('length', 'Overall length', 168, 136, 250),
+      field('width', 'Carriage length', 40, 26, 48),
+      field('rod_d', 'Guide rod diameter', 12, 8, 16),
+      motion('Travel', 35, 60, 'mm')
+    ]
+  },
+  {
+    slug: 'vented-enclosure',
+    name: 'Vented enclosure',
+    category: 'Assemblies',
+    description:
+      'Lift a vented lid off a circuit board on four integral mounting posts.',
+    fields: [
+      field('width', 'Outside width', 112, 84, 180),
+      field('depth', 'Outside depth', 78, 66, 140),
+      field('height', 'Case height', 35, 26, 70),
+      motion('Lid lift', 24, 60, 'mm')
+    ]
+  },
+  {
+    slug: 'flywheel',
+    name: 'Flywheel',
+    category: 'Components',
+    description:
+      'Six lightening holes, a raised rim and a hub with two drive pin holes.',
+    fields: [
+      field('diameter', 'Rim diameter', 100, 84, 150),
+      field('thickness', 'Web thickness', 7, 4, 14),
+      field('bore_d', 'Shaft diameter', 12, 7, 18),
+      field('pin_d', 'Drive pin diameter', 3, 2, 4)
+    ]
+  },
+  {
+    slug: 'barrel-hinge',
+    name: 'Barrel hinge',
+    category: 'Assemblies',
+    description: 'Swing a three-knuckle hinge around a removable headed pin.',
+    fields: [
+      field('wing', 'Leaf reach from axis', 36, 26, 65),
+      field('span', 'Hinge height', 72, 48, 120),
+      field('pin_d', 'Pin diameter', 6, 3, 9),
+      field('hole_d', 'Fixing hole diameter', 5, 2, 8),
+      motion('Swing angle', 32, 100, 'deg')
+    ]
+  },
+  {
+    slug: 'pillow-block',
+    name: 'Pillow block',
+    category: 'Mounting',
+    description:
+      'Raised bearing housing with a stepped shaft seat and two mounting feet.',
+    fields: [
+      field('seat_d', 'Bearing seat diameter', 32, 20, 52),
+      field('bore_d', 'Through bore diameter', 14, 6, 18),
+      field('depth', 'Housing depth', 25, 16, 45),
+      field('mount_d', 'Bolt diameter', 8, 4, 10)
+    ]
+  },
+  {
+    slug: 'arbor-press',
+    name: 'Arbor press',
+    category: 'Assemblies',
+    description:
+      'Slide the ram, cross handle and round pressing foot together in a C-frame.',
+    fields: [
+      field('depth', 'Frame depth', 42, 32, 65),
+      field('rod_d', 'Ram diameter', 18, 14, 26),
+      field('pad_d', 'Foot diameter', 38, 30, 46),
+      motion('Downstroke', 20, 42, 'mm')
+    ]
+  },
+  {
+    slug: 't-slot-rail',
+    name: 'T-slot rail',
+    category: 'Components',
+    description:
+      'Four undercut T-slots and a center bore run the length of the extrusion.',
+    fields: [
+      field('size', 'Profile width', 40, 36, 64),
+      field('length', 'Rail length', 86, 30, 240),
+      field('slot', 'Slot opening', 8, 5, 10),
+      field('bore_d', 'Center bore diameter', 6, 3, 9)
+    ]
+  },
+  {
+    slug: 'rotary-table',
+    name: 'Rotary table',
+    category: 'Assemblies',
+    description:
+      'Turn a slotted indexing plate around a fixed spindle and retaining cap.',
+    fields: [
+      field('disk_d', 'Turntable diameter', 110, 90, 150),
+      field('thickness', 'Plate thickness', 12, 7, 20),
+      field('hole_d', 'Index hole diameter', 6, 3, 8),
+      motion('Table angle', 15, 360, 'deg')
+    ]
+  },
+  {
+    slug: 'machinist-v-block',
+    name: 'Machinist V-block',
+    category: 'Workshop',
+    description:
+      'A 90° channel supports round stock above a relief groove and mounting holes.',
+    fields: [
+      field('width', 'Block width', 86, 76, 140),
+      field('depth', 'Block length', 58, 34, 120),
+      field('groove', 'V depth', 17, 8, 20),
+      field('hole_d', 'Bolt diameter', 6, 3, 9)
+    ]
+  },
+  {
+    slug: 'distribution-manifold',
+    name: 'Distribution manifold',
+    category: 'Workshop',
+    description:
+      'Four stepped outlets connect to a cross-drilled passage between mounting ears.',
+    fields: [
+      field('pitch', 'Outlet spacing', 24, 19, 48),
+      field('port_d', 'Outlet diameter', 9, 5, 12),
+      field('passage_d', 'Main bore diameter', 16, 14, 18),
+      field('mount_d', 'Mounting hole diameter', 6, 3, 8)
+    ]
+  },
   {
     slug: 'mounting-bracket',
     name: 'Mounting bracket',
@@ -418,7 +585,7 @@ export function modelAtPath(path: string) {
   return publicModels.find((model) => path === '/models/' + model.slug);
 }
 
-/** The public URL carries only these numeric dimensions in millimetres.
+/** The public URL carries only these numeric dimensions, counts and joint settings.
  * No document, account identifiers, share fragments or expressions. */
 export function dimensionsFromSearch(
   model: PublicModel,

@@ -67,7 +67,7 @@ export default function ModelLibrary({
         ) : (
           <>
             <h1>Model not found</h1>
-            <p>Choose a part from the model library.</p>
+            <p>Choose a model from the library.</p>
           </>
         )}
       </main>
@@ -81,7 +81,12 @@ function Catalog() {
   const terms = query.trim().toLowerCase().split(/\s+/);
   const matches = publicModels.filter((model) => {
     if (category !== categories[0] && model.category !== category) return false;
-    const text = [model.name, model.description, model.category]
+    const text = [
+      model.name,
+      model.description,
+      model.category,
+      model.category === 'Assemblies' ? 'assembly' : ''
+    ]
       .join(' ')
       .toLowerCase();
     return terms.every((term) => text.includes(term));
@@ -92,8 +97,8 @@ function Catalog() {
         <div>
           <h1>Model library</h1>
           <p>
-            Choose a part, change its dimensions and export a file. No account
-            needed.
+            Customize parts and assemblies. Download STL or STEP files without
+            an account.
           </p>
         </div>
         <label className="model-search">
@@ -131,6 +136,7 @@ function Catalog() {
                 width="720"
                 height="400"
               />
+              {model.category === 'Assemblies' && <small>Assembly</small>}
             </div>
             <h2>
               {model.name}
