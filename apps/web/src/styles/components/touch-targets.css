@@ -148,6 +148,7 @@
   .start-sort select,
   .start-empty-actions > button,
   .start-learn-toggle,
+  .start-model-library,
   .start-tile-menu [role='menuitem'],
   .topbar-menu-item,
   /* I03: the File menu's Units chips sit side by side, so each is drawn

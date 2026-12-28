@@ -85,7 +85,8 @@ function Catalog() {
       model.name,
       model.description,
       model.category,
-      model.category === 'Assemblies' ? 'assembly' : ''
+      model.category === 'Assemblies' ? 'assembly' : '',
+      model.category === 'Printables' ? 'Esau Labs ' + model.printing : ''
     ]
       .join(' ')
       .toLowerCase();
@@ -128,13 +129,19 @@ function Catalog() {
       <div className="model-grid">
         {matches.map((model, index) => (
           <a key={model.slug} href={modelPath(model)}>
-            <div className="model-stage">
+            <div
+              className={
+                model.category === 'Printables'
+                  ? 'model-stage print-card'
+                  : 'model-stage'
+              }
+            >
               <img
                 src={'/models/' + model.slug + '.webp'}
                 loading={index < 6 ? 'eager' : 'lazy'}
                 alt=""
-                width="720"
-                height="400"
+                width={model.category === 'Printables' ? 1248 : 720}
+                height={model.category === 'Printables' ? 832 : 400}
               />
               {model.category === 'Assemblies' && <small>Assembly</small>}
             </div>

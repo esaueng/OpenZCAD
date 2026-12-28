@@ -19,7 +19,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await page.goto('/');
   await page.getByRole('link', { name: 'Model library' }).click();
   const images = page.locator('.model-grid img');
-  await expect(images).toHaveCount(42);
+  await expect(images).toHaveCount(48);
   // Exercise lazy loading right down to the last row.
   for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
   await images.evaluateAll((nodes) =>
@@ -38,7 +38,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await expect(page.getByRole('link', { name: /Adapter plate/ })).toBeVisible();
   await search.fill('tray');
   await page.getByRole('button', { name: 'Show all models' }).click();
-  await expect(images).toHaveCount(42);
+  await expect(images).toHaveCount(48);
   await page.getByRole('link', { name: /Parts tray/ }).click();
   await expect(
     page.getByRole('button', { name: 'STL', exact: true })
@@ -92,6 +92,130 @@ async function download(
   expect(file.suggestedFilename()).toBe(stem + '.' + format.toLowerCase());
   return readFile(await file.path(), 'utf8');
 }
+
+test('Printables links select the published solid for inspection, export and editing', async ({
+  page,
+  context
+}) => {
+  await stubAnonymousApi(page);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 375, height: 812 });
+  const button = (name: string) =>
+    page.getByRole('button', { name, exact: true });
+  await page.goto('/models');
+  await button('Printables').click();
+  await expect(page.locator('.model-grid img')).toHaveCount(6);
+  await page.getByRole('searchbox').fill('Esau TPU');
+  await expect(page.locator('.model-grid img')).toHaveCount(1);
+  await page.getByRole('link', { name: /Walking Stick Foot/ }).click();
+  await expect(button('25 mm')).toHaveAttribute('aria-pressed', 'true');
+  const order = page.getByRole('link', { name: /Buy a print from Esau Labs/ });
+  const store = 'https://esaulabs.com/print/';
+  await expect(order).toHaveAttribute('target', '_blank');
+  await expect(order).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'walking-stick-foot?size=25'
+  );
+  await button('30 mm').click();
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'walking-stick-foot?size=30'
+  );
+  await expect(
+    page.getByRole('link', { name: /Esau Labs on Printables/ })
+  ).toHaveAttribute(
+    'href',
+    'https://www.printables.com/model/359908-walking-stick-foot'
+  );
+  await page.getByRole('link', { name: /Apple TV 4K Wall Mount/ }).click();
+  await expect(button('STEP')).toBeEnabled({ timeout: 30000 });
+  await expect(page.getByText(/3rd-generation/)).toBeVisible();
+  await expect(order).toHaveAttribute('href', store + 'apple-tv-4k-wall-mount');
+
+  const path = '/models/hammer-holder-wall-mount';
+  await page.goto(path + '?size=41');
+  await expect(page.getByText('Choose an available size.')).toBeVisible();
+  await expect(button('STEP')).toBeDisabled();
+  await expect(button('Copy link')).toBeDisabled();
+  await expect(order).toHaveCount(0);
+  await button('36 mm').click();
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'hammer-holder-wall-mount?size=36'
+  );
+  await button('3D view').click();
+  const canvas = page.locator('.print-stage canvas');
+  await expect(canvas).toBeVisible();
+  await canvas.press('ArrowRight');
+  await button('Reset view').click();
+  await button('46 mm').click();
+  await expect(button('STL')).toBeDisabled();
+  await expect(canvas).toBeVisible({ timeout: 30000 });
+  await button('Copy link').click();
+  await expect(page.getByText('Model link copied.')).toBeVisible();
+  const url = await page.evaluate(() => navigator.clipboard.readText());
+  expect(url).toBe(new URL(path + '?size=46', page.url()).href);
+  await page.goto(url);
+  await expect(button('46 mm')).toHaveAttribute('aria-pressed', 'true');
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'hammer-holder-wall-mount?size=46'
+  );
+  const stem = 'hammer-holder-46mm-v4';
+  const step = await download(page, 'STEP', stem);
+  expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  const mesh = await download(page, 'STL', stem);
+  expect(mesh).toContain('facet normal');
+  await button('Open in editor').click();
+  await expectBodyCount(page, 1, 30000);
+  expect(await savedModels(page)).toHaveLength(1);
+});
+
+test('the Esau Labs pages show the right revisions, fit notes and download names', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/models');
+  await page.getByRole('searchbox').fill('LV-H128');
+  await page.getByRole('link', { name: /DIY CORE One Filter/ }).click();
+  for (const [slug, file, notes] of [
+    ['diy-core-one-filter', 'core-one-lv-h128-mount-v7', /restricts airflow/],
+    ['easy-classic-clothes-pin', 'easy-clothes-pin-v3', /four perimeters/],
+    [
+      'security-camera-weather-shield',
+      'security-camera-weather-shield-v4',
+      /3.5 mm mounting hole/
+    ]
+  ] as const) {
+    await expect(page).toHaveURL(new RegExp('/models/' + slug + '$'));
+    await expect(page.getByText(notes)).toBeVisible();
+    if (slug === 'easy-classic-clothes-pin')
+      await expect(
+        page.getByRole('link', { name: /Buy a print from Esau Labs/ })
+      ).toContainText('5-pack');
+    await expect(
+      page.getByRole('link', { name: /Buy a print from Esau Labs/ })
+    ).toHaveAttribute('href', 'https://esaulabs.com/print/' + slug);
+    await expect(
+      page.getByRole('link', { name: /Esau Labs on Printables/ })
+    ).toHaveAttribute('href', new RegExp('-' + slug + '$'));
+    await expect(
+      page.getByRole('button', { name: 'STEP', exact: true })
+    ).toBeEnabled({ timeout: 30000 });
+    const step = await download(page, 'STEP', file);
+    expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+    if (slug === 'diy-core-one-filter')
+      await page
+        .getByRole('link', { name: /Easy Classic Clothes Pin/ })
+        .click();
+    if (slug === 'easy-classic-clothes-pin')
+      await page
+        .getByRole('link', { name: /Security Camera Weather Shield/ })
+        .click();
+  }
+});
 
 test('a guest can share and export only the current valid dimensions', async ({
   page,

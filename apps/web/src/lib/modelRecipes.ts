@@ -74,7 +74,7 @@ export function recipe(blank: Shape, ...features: Feature[]) {
 }
 
 type RecipeSlug = Exclude<
-  Exclude<PublicModel, { category: 'Assemblies' }>['slug'],
+  Exclude<PublicModel, { category: 'Assemblies' | 'Printables' }>['slug'],
   'mounting-bracket' | 'pipe-flange' | 'heat-sink'
 >;
 

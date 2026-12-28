@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createExactKernelAdapter,
@@ -36,17 +37,28 @@ describe('public library solids', () => {
   afterAll(() => adapter.dispose());
 
   for (const model of publicModels) {
-    it.each(['min', 'initial', 'max'] as const)(
+    const limits =
+      model.category === 'Printables'
+        ? (model.fields[0]?.choices ?? ['initial' as const])
+        : (['min', 'initial', 'max'] as const);
+    it.each([...limits])(
       model.slug + ' exports closed solids at %s dimensions',
       async (limit) => {
         const values = Object.fromEntries(
-          model.fields.map((f) => [f.key, String(f[limit])])
+          model.fields.map((f) => [
+            f.key,
+            String(typeof limit === 'number' ? limit : f[limit])
+          ])
         );
         const seed = await buildPublicModel(
           model,
           values,
           toUserId('local'),
-          (candidate) => adapter.syncDocument(candidate)
+          (candidate) => adapter.syncDocument(candidate),
+          async (path) =>
+            new Response(
+              new Uint8Array(await readFile('apps/web/public' + path))
+            )
         );
         const { document: part, saveStates } = seed;
         expect(saveStates).toHaveLength(part.checkpoints.length);
@@ -125,6 +137,23 @@ describe('public library solids', () => {
           return;
         }
         const body = bodies[0]!;
+        if (model.category === 'Printables') {
+          assertStorableDocument(part);
+          expect(body.bbox.min.z).toBeCloseTo(0, 4);
+          const width = body.bbox.max.x - body.bbox.min.x;
+          const widths = {
+            'walking-stick-foot': Number(values.size) + 15,
+            'hammer-holder-wall-mount': Number(values.size) + 28,
+            'apple-tv-4k-wall-mount': 105,
+            'diy-core-one-filter': 174,
+            'easy-classic-clothes-pin': 100,
+            'security-camera-weather-shield': 107.98113
+          };
+          expect(width).toBeCloseTo(widths[model.slug], 4);
+          expect(await adapter.exportStl(part, [body.bodyId])).toContain(
+            'facet normal'
+          );
+        }
         if (model.slug === 'heat-sink') {
           expect(body.bbox.max.z - body.bbox.min.z).toBeCloseTo(
             6 + Number(values.fin_h),

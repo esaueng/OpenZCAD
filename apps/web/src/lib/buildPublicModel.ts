@@ -9,6 +9,7 @@ import {
   createCheckpoint
 } from '@openzcad/document-core';
 import {
+  createId,
   solveAssembly,
   type AssemblyFrame,
   type UserId
@@ -27,6 +28,7 @@ import {
   type DemoSeed,
   type ExactSyncFn
 } from './demos';
+import { printFile } from './printablesModels';
 import { modelRecipe } from './modelRecipes';
 import {
   validDimension,
@@ -40,7 +42,8 @@ export async function buildPublicModel(
   model: PublicModel,
   values: ModelValues,
   owner: UserId,
-  sync: ExactSyncFn
+  sync: ExactSyncFn,
+  readAsset: (path: string) => Promise<Response> = (path) => fetch(path)
 ) {
   const dimensions: Record<string, number> = {};
   for (const f of model.fields) {
@@ -56,6 +59,54 @@ export async function buildPublicModel(
     if (failure) throw new Error(failure.message);
     return derived;
   };
+  if (model.category === 'Printables') {
+    const { mm, file, base } = printFile(model, values);
+    const response = await readAsset('/models/esau/' + file + '.step.gz');
+    if (!response.ok) throw new Error('Could not load the source file.');
+    // Some asset hosts already decode gzip on the way to the browser.
+    const bytes = await response.arrayBuffer();
+    const stepText =
+      new Uint8Array(bytes)[0] === 0x1f
+        ? await new Response(
+            new Blob([bytes])
+              .stream()
+              .pipeThrough(new DecompressionStream('gzip'))
+          ).text()
+        : new TextDecoder().decode(bytes);
+    if (
+      !stepText.startsWith('ISO-10303-21;') ||
+      !stepText.trimEnd().endsWith('END-ISO-10303-21;')
+    )
+      throw new Error('Could not read the source file.');
+    const name = model.name + (mm ? ' · ' + mm + ' mm' : '');
+    const b = new DemoBuilder(name, owner);
+    const ids = createBodyFeatureIds();
+    const steps: AnyCommand[] = [
+      commands.importStep({
+        ids,
+        name,
+        sourceName: file + '.step',
+        stepText,
+        artifactId: createId('artifact')
+      })
+    ];
+    if (base)
+      steps.push(
+        commands.transformBody({
+          name: 'Place on XY plane',
+          targetBodyId: ids.bodyId,
+          translation: { x: 0, y: 0, z: -base }
+        })
+      );
+    steps.push(
+      commands.setNodeMetadata(
+        { nodeId: ids.bodyNodeId, metadata: { color: model.color } },
+        'Part color'
+      )
+    );
+    b.stage('Import Esau Labs design', 'Original', steps);
+    return b.finish(await checked(b.document));
+  }
   switch (model.slug) {
     case 'mounting-bracket':
       return buildBracket(model, owner, checked, dimensions);
