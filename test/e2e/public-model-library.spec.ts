@@ -19,7 +19,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await page.goto('/');
   await page.getByRole('link', { name: 'Model library' }).click();
   const images = page.locator('.model-grid img');
-  await expect(images).toHaveCount(48);
+  await expect(images).toHaveCount(50);
   // Exercise lazy loading right down to the last row.
   for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
   await images.evaluateAll((nodes) =>
@@ -38,7 +38,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await expect(page.getByRole('link', { name: /Adapter plate/ })).toBeVisible();
   await search.fill('tray');
   await page.getByRole('button', { name: 'Show all models' }).click();
-  await expect(images).toHaveCount(48);
+  await expect(images).toHaveCount(50);
   await page.getByRole('link', { name: /Parts tray/ }).click();
   await expect(
     page.getByRole('button', { name: 'STL', exact: true })
@@ -425,4 +425,76 @@ test('a guest can pose, explode, export and open a complete linear slide', async
   expect(await savedModels(page)).toMatchObject([
     { components: 5, travel: 60 }
   ]);
+});
+
+test('a stock holder opens a custom rack without a custom purchase link', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.goto('/models/hammer-holder-wall-mount?size=46');
+  await page.getByRole('link', { name: /Customize the fit/ }).click();
+  await expect(page.getByLabel('Handle clearance')).toHaveValue('46');
+  await expect(page.locator('.print-order')).toHaveCount(0);
+  await page.getByLabel('Hammer count').fill('2');
+  await page.getByLabel('Handle clearance').fill('38.5');
+  await expect(page.getByText(/Hammer centers are 153.5/)).toBeVisible();
+  const step = await download(page, 'STEP', 'hammer-holder');
+  expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  await page.getByRole('button', { name: 'Open in editor' }).click();
+  await expectBodyCount(page, 1, 30000);
+});
+
+test('guests can inspect, share and export a divided magnetic bin with optional counts', async ({
+  page,
+  context
+}) => {
+  await stubAnonymousApi(page);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 375, height: 812 });
+  const metrics: string[] = [];
+  await page.route('**/api/glimpse/usage', async (route) => {
+    const { event, bucket } = route.request().postDataJSON() as {
+      event: string;
+      bucket: string;
+    };
+    metrics.push(event + ' ' + bucket);
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto('/models/gridfinity-bin?magnets=2');
+  const stl = page.getByRole('button', { name: 'STL', exact: true });
+  await expect(stl).toBeDisabled();
+  await page.getByLabel('Magnet pockets').selectOption('1');
+  await expect(stl).toBeEnabled({ timeout: 30000 });
+  expect(metrics).toEqual([]);
+  await page
+    .getByRole('checkbox', { name: 'Share anonymous library counts' })
+    .check();
+  await page.getByLabel('Depth in grid units').fill('2');
+  await page.getByLabel('Compartment rows').fill('3');
+  await expect(page.getByText(/83.5 × 83.5 × 42 mm/)).toBeVisible();
+  await page.getByRole('button', { name: 'Rotate in 3D' }).click();
+  await page.locator('.print-stage canvas').press('ArrowUp');
+  await page.getByRole('button', { name: 'Copy link' }).click();
+  await expect(page.getByText(/Link copied with/)).toBeVisible();
+  const url = await page.evaluate(() => navigator.clipboard.readText());
+  expect(url).toContain('/models/gridfinity-bin?deep=2&rows=3&magnets=1');
+  expect(await download(page, 'STL', 'gridfinity-bin')).toContain(
+    'facet normal'
+  );
+  await expect.poll(() => metrics).toContain('library_custom_export bin');
+  expect(metrics).toContain('library_view bin');
+  expect(metrics).toContain('library_stl bin');
+  expect(
+    metrics.filter((event) => event === 'library_customize bin')
+  ).toHaveLength(1);
+  expect(
+    await page
+      .locator('.model-library')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth)
+  ).toBe(true);
+  await page.goto(url);
+  await expect(page.getByLabel('Magnet pockets')).toHaveValue('1');
+  await page.getByRole('button', { name: 'Open in editor' }).click();
+  await expectBodyCount(page, 1, 30000);
+  await expect.poll(() => metrics).toContain('library_editor bin');
 });

@@ -316,6 +316,13 @@ used, size ranges and timing ranges. Browser "Do Not Track" and Global Privacy
 Control signals switch them off. The desktop app never sends them. You can
 turn them off at any time; sending stops immediately.
 
+**Model library counts (off unless you opt in).** A separate switch at the
+bottom of library pages enables counts of public model groups, views, arrivals
+from Printables, changes, exports, editor opens, clicks to Esau Labs and returns
+on a later UTC day. The last library day stays in the browser until withdrawal.
+No dimensions, referrer addresses or dates are sent. Cloud features must be on.
+Do Not Track and Global Privacy Control pause collection.
+
 **Cloud account statistics (off unless you opt in).** In Settings → Privacy &
 data you can allow aggregate counts of your account's projects (including
 retained Trash), revisions and known stored bytes to be included in hourly

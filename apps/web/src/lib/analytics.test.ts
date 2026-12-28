@@ -322,3 +322,65 @@ describe('Basic workspace sessions', () => {
     }
   );
 });
+
+describe('library counts', () => {
+  it('requires separate permission and transmits fixed codes only', () => {
+    analytics.setAnalyticsEnabled(true);
+    analytics.trackDetail('library_view', 'rack');
+    analytics.trackLibraryView('rack');
+    expect(send).not.toHaveBeenCalled();
+    analytics.setAnalyticsEnabled(false);
+    analytics.setLibraryConsent(true);
+    expect(analytics.isAnalyticsEnabled()).toBe(false);
+    vi.stubGlobal('document', {
+      referrer: 'https://www.printables.com/model/secret?width=55'
+    });
+    analytics.trackLibraryView('rack');
+    analytics.trackLibrary('library_order', 'rack');
+    analytics.trackLibraryView('secret.step');
+    expect(
+      send.mock.calls.map(
+        ([, init]) => JSON.parse(init?.body as string) as unknown
+      )
+    ).toEqual([
+      { event: 'library_view', bucket: 'rack' },
+      { event: 'library_printables', bucket: 'rack' }
+    ]);
+    expect(send.mock.calls[0]![1]).toMatchObject({
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer'
+    });
+    analytics.setLibraryConsent(false);
+    expect(send.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+    expect(store.size).toBe(0);
+  });
+  it('counts a return only once on a later UTC day, rejecting lookalike domains', () => {
+    vi.stubGlobal('document', {
+      referrer: 'https://www.printables.com.invalid/'
+    });
+    analytics.setLibraryConsent(true);
+    store.set('openzcad.glimpse.library.day', '2001-01-01');
+    analytics.trackLibraryView('bin');
+    analytics.trackLibraryView('catalog');
+    expect(
+      send.mock.calls.map(
+        ([, init]) => JSON.parse(init?.body as string) as unknown
+      )
+    ).toEqual([
+      { event: 'library_view', bucket: 'bin' },
+      { event: 'library_return', bucket: 'bin' },
+      { event: 'library_view', bucket: 'catalog' }
+    ]);
+  });
+  it.each([{ doNotTrack: '1' }, { globalPrivacyControl: true }])(
+    'respects privacy signals %j',
+    (signal) => {
+      analytics.setLibraryConsent(true);
+      vi.stubGlobal('navigator', signal);
+      analytics.trackLibraryView('bin');
+      analytics.trackLibrary('library_editor', 'bin');
+      expect([...store.values()]).toEqual(['granted']);
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+});

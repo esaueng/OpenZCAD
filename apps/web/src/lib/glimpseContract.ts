@@ -152,6 +152,46 @@ export const EXPANDED: Readonly<Record<string, readonly string[]>> = {
   ],
   ...Object.fromEntries(DIAGNOSTICS.map((event) => [event, ['none']]))
 };
+// Public library only. Never accept arbitrary slugs, paths or settings.
+export const LIBRARY_MODELS = [
+  'rack',
+  'bin',
+  'holder',
+  'foot',
+  'tv_mount',
+  'filter',
+  'clothespin',
+  'shield',
+  'other'
+] as const;
+export const LIBRARY_EVENTS = [
+  'library_view',
+  'library_printables',
+  'library_return',
+  'library_customize',
+  'library_stl',
+  'library_step',
+  'library_custom_export',
+  'library_editor',
+  'library_order'
+] as const;
+export function libraryMetric(event: string, bucket: string): boolean {
+  if (!(LIBRARY_EVENTS as readonly string[]).includes(event)) return false;
+  if (bucket === 'catalog')
+    return ['library_view', 'library_printables', 'library_return'].includes(
+      event
+    );
+  if (event === 'library_order')
+    return [
+      'holder',
+      'foot',
+      'tv_mount',
+      'filter',
+      'clothespin',
+      'shield'
+    ].includes(bucket);
+  return (LIBRARY_MODELS as readonly string[]).includes(bucket);
+}
 export function expandedMetric(
   event: unknown,
   bucket: unknown,
@@ -159,6 +199,7 @@ export function expandedMetric(
 ): boolean {
   if (!['openzcad', 'openfea'].includes(app)) return false;
   if (typeof event !== 'string' || typeof bucket !== 'string') return false;
+  if (app === 'openzcad' && libraryMetric(event, bucket)) return true;
   if (
     app === 'openzcad' &&
     [

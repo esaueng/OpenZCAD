@@ -25,11 +25,13 @@ import {
   buildFlange,
   buildHeatSink,
   params,
+  pickEdges,
+  requireReferencedEdges,
   type DemoSeed,
   type ExactSyncFn
 } from './demos';
 import { printFile } from './printablesModels';
-import { modelRecipe } from './modelRecipes';
+import { add, box, hole, modelRecipe, recipe } from './modelRecipes';
 import {
   validDimension,
   type ModelValues,
@@ -59,6 +61,25 @@ export async function buildPublicModel(
     if (failure) throw new Error(failure.message);
     return derived;
   };
+  if (model.slug === 'gridfinity-bin') {
+    const { gridfinityStep } = await import('./gridfinity');
+    const b = new DemoBuilder(model.name, owner);
+    const ids = createBodyFeatureIds();
+    b.stage('Generate bin', 'Bin', [
+      commands.importStep({
+        ids,
+        name: model.name,
+        sourceName: model.slug + '.step',
+        stepText: gridfinityStep(dimensions),
+        artifactId: createId('artifact')
+      }),
+      commands.setNodeMetadata(
+        { nodeId: ids.bodyNodeId, metadata: { color: '#4286ba' } },
+        'Bin color'
+      )
+    ]);
+    return b.finish(await checked(b.document));
+  }
   if (model.category === 'Printables') {
     const { mm, file, base } = printFile(model, values);
     const response = await readAsset('/models/esau/' + file + '.step.gz');
@@ -117,6 +138,19 @@ export async function buildPublicModel(
   }
 
   const b = new DemoBuilder(model.name, owner);
+  if (model.slug === 'hammer-holder') {
+    const { hammers, ...lengths } = dimensions;
+    b.stage(
+      'Define dimensions',
+      'Dimensions',
+      params(
+        lengths,
+        Object.fromEntries(model.fields.map((f) => [f.key, f.label]))
+      )
+    );
+    await buildHammerRack(b, checked, hammers!, model.name);
+    return b.finish(await checked(b.document));
+  }
   b.stage(
     'Define dimensions',
     'Dimensions',
@@ -137,13 +171,72 @@ export async function buildPublicModel(
   return b.finish(await checked(b.document));
 }
 
+// The number of fork pairs sets the feature tree. All lengths stay editable
+// in the project, including the spacing of the two through holes.
+async function buildHammerRack(
+  b: DemoBuilder,
+  sync: ExactSyncFn,
+  count: number,
+  name: string
+) {
+  const pitch = '(opening + 2 * arm + 95)';
+  const span = count - 1 + ' * ' + pitch;
+  const width = 'max(spacing + 24, opening + 2 * arm + 12 + ' + span + ')';
+  const blank = box(width, 54, 7);
+  const plate = createBodyFeatureIds();
+  b.stage('Back plate', 'Plate', [
+    commands.addPrimitive({ ids: plate, name: 'Plate', ...blank })
+  ]);
+  const edges = requireReferencedEdges(
+    pickEdges(
+      await sync(b.document),
+      plate.bodyId,
+      () => true,
+      (s) => s.x < 0.01 && s.y < 0.01 && s.z > 6.9
+    ),
+    'plate corners',
+    { count: 4 }
+  );
+  const rounded = createBodyFeatureIds();
+  b.stage('Round plate', 'Corners', [
+    commands.filletEdges({
+      name: 'Round plate',
+      targetBodyId: plate.bodyId,
+      edgeHashes: edges.hashes,
+      edgeReferences: edges.references,
+      size: 'corner_r',
+      ids: rounded
+    })
+  ]);
+  const features = ['-', '+'].map((sign) =>
+    hole('(' + width + ' ' + sign + ' spacing) / 2', 42, '7')
+  );
+  for (let i = 0; i < count; i++) {
+    const center = '(' + width + ' - ' + span + ') / 2 + ' + i + ' * ' + pitch;
+    for (const side of [' - opening / 2 - arm', ' + opening / 2']) {
+      const x = center + side;
+      features.push(
+        add('Support arm', box('arm', 'arm', 'reach + 7'), x, 8, 6),
+        add('End stop', box('arm', 10, 6), x, 'arm + 7', 'reach + 7')
+      );
+    }
+  }
+  buildPart(
+    b,
+    { name, shape: recipe(blank, ...features), color: '#df6337' },
+    false,
+    rounded
+  );
+}
+
 function buildPart(
   b: DemoBuilder,
   part: Pick<LibraryPart, 'name' | 'shape' | 'color' | 'placement'>,
-  group: boolean
+  group: boolean,
+  existing?: ReturnType<typeof createBodyFeatureIds>
 ) {
   const { name, shape, color, placement } = part;
-  let stock = createBodyFeatureIds();
+  let stock = existing ?? createBodyFeatureIds();
   // A component makes one revision. Single parts keep their finer-grained stages.
   const batch: AnyCommand[] = [];
   function stage(label: string, steps: AnyCommand[]) {
@@ -153,9 +246,10 @@ function buildPart(
   if ('gearType' in shape) {
     stage(name, [commands.gearBody({ ids: stock, name, ...shape })]);
   } else {
-    stage('Create blank', [
-      commands.addPrimitive({ ids: stock, name: 'Blank', ...shape.blank })
-    ]);
+    if (!existing)
+      stage('Create blank', [
+        commands.addPrimitive({ ids: stock, name: 'Blank', ...shape.blank })
+      ]);
     for (const {
       name,
       operation,

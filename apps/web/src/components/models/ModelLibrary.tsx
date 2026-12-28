@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, ArrowUpRight, Search } from 'lucide-react';
-import { Suspense, useState } from 'react';
+import { Suspense, useState, useEffect, useRef } from 'react';
 import type { UserId } from '@openzcad/shared';
 import type { DemoSeed } from '../../lib/demos';
 import type { GeometryWorkerApi } from '../../hooks/useGeometryWorker';
@@ -7,6 +7,14 @@ import { modelAtPath, modelPath, publicModels } from '../../lib/publicModels';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 import { usePageTitle } from '../../hooks/usePageTitle';
 import { BrandMark } from '../BrandMark';
+import {
+  hasLibraryConsent,
+  setLibraryConsent,
+  trackLibraryView
+} from '../../lib/analytics';
+import { libraryGroup } from '../../lib/libraryMetrics';
+import { isDesktopApp } from '../../lib/desktopBridge';
+import { isIosShell } from '../../lib/nativeShell';
 import './models.css';
 
 const Customizer = lazyWithStaleChunkNotice(() => import('./ModelCustomizer'));
@@ -62,7 +70,7 @@ export default function ModelLibrary({
           <Catalog />
         ) : model ? (
           <Suspense fallback={<p role="status">Loading {model.name}…</p>}>
-            <Customizer model={model} {...host} />
+            <Customizer key={model.slug} model={model} {...host} />
           </Suspense>
         ) : (
           <>
@@ -70,8 +78,56 @@ export default function ModelLibrary({
             <p>Choose a model from the library.</p>
           </>
         )}
+        {(catalog || model) && !isDesktopApp() && !isIosShell() && (
+          <LibraryConsent key={path} group={libraryGroup(model)} />
+        )}
       </main>
     </div>
+  );
+}
+
+function LibraryConsent({ group }: { group: string }) {
+  const [enabled, setEnabled] = useState(hasLibraryConsent);
+  const [failed, setFailed] = useState(false);
+  const counted = useRef(false);
+  useEffect(() => {
+    const update = () => {
+      setEnabled(hasLibraryConsent());
+      if (!counted.current && document.visibilityState === 'visible')
+        counted.current = trackLibraryView(group);
+    };
+    update();
+    window.addEventListener('glimpse-consent-changed', update);
+    document.addEventListener('visibilitychange', update);
+    return () => {
+      window.removeEventListener('glimpse-consent-changed', update);
+      document.removeEventListener('visibilitychange', update);
+    };
+  }, [group]);
+  return (
+    <footer className="library-consent">
+      <label>
+        <input
+          type="checkbox"
+          checked={enabled}
+          onChange={(e) => setFailed(!setLibraryConsent(e.target.checked))}
+        />
+        Share anonymous library counts
+      </label>
+      <p>
+        Help improve the library with optional counts of public model views,
+        visits from Printables, changes, downloads, editor opens and Esau Labs
+        clicks. This browser remembers the last visit day to count returns. No
+        dimensions or identifiers are sent. Turn off here to clear the day.{' '}
+        <a href="/privacy#analytics">Privacy</a>
+      </p>
+      {failed && (
+        <p role="status">
+          Could not save your choice. Counts are off on this page. Clear site
+          data to remove an earlier choice.
+        </p>
+      )}
+    </footer>
   );
 }
 

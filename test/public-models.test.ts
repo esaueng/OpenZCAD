@@ -137,6 +137,7 @@ describe('public library solids', () => {
           return;
         }
         const body = bodies[0]!;
+        if (!('volume' in body)) throw new Error('Missing solid volume');
         if (model.category === 'Printables') {
           assertStorableDocument(part);
           expect(body.bbox.min.z).toBeCloseTo(0, 4);
@@ -154,13 +155,65 @@ describe('public library solids', () => {
             'facet normal'
           );
         }
+        if (model.slug === 'gridfinity-bin' || model.slug === 'hammer-holder') {
+          assertStorableDocument(part);
+          expect(body.bbox.min.z).toBeCloseTo(0, 4);
+          expect(await adapter.exportStl(part, [body.bodyId])).toContain(
+            'facet normal'
+          );
+          const width = body.bbox.max.x - body.bbox.min.x;
+          if (model.slug === 'hammer-holder') {
+            const arm = Number(values.arm),
+              n = Number(values.hammers);
+            const pair = Number(values.opening) + 2 * arm;
+            const w = Math.max(
+              Number(values.spacing) + 24,
+              n * pair + (n - 1) * 95 + 12
+            );
+            expect(width).toBeCloseTo(w, 4);
+            expect(body.bbox.max.z).toBeCloseTo(Number(values.reach) + 13, 4);
+            const plate =
+              54 * w -
+              (4 - Math.PI) * Number(values.corner_r) ** 2 -
+              2 * Math.PI * (Number(values.hole_d) / 2) ** 2;
+            const fork = arm * arm * (Number(values.reach) + 6) + arm * 9 * 6;
+            expect(body.volume).toBeCloseTo(plate * 7 + 2 * n * fork, 3);
+          } else {
+            const cells = Number(values.wide) * Number(values.deep);
+            const w = 42 * Number(values.wide) - 0.5,
+              d = 42 * Number(values.deep) - 0.5,
+              h = 7 * Number(values.high);
+            expect(width).toBeCloseTo(w, 4);
+            expect(body.bbox.max.y - body.bbox.min.y).toBeCloseTo(d, 4);
+            expect(body.bbox.max.z).toBeCloseTo(h, 4);
+            // Integrate each tapered segment with Simpson's rule (quadratic area).
+            const pad = (r: number) => 34 ** 2 + 136 * r + Math.PI * r * r;
+            const taper = (a: number, b: number, z: number) =>
+              (z * (pad(a) + 4 * pad((a + b) / 2) + pad(b))) / 6;
+            const foot =
+              taper(0.8, 1.6, 0.8) + 1.8 * pad(1.6) + taper(1.6, 3.7, 2.15);
+            const sockets =
+              Number(values.magnets) * 4 * Math.PI * 3.25 ** 2 * 2.4;
+            const cols = Number(values.columns),
+              rows = Number(values.rows);
+            const pocket =
+              ((w - 1.6) / cols - 1.6) * ((d - 1.6) / rows - 1.6) -
+              (4 - Math.PI) * 2.15 ** 2;
+            const outside = (w * d - (4 - Math.PI) * 3.75 ** 2) * (h - 4.75);
+            expect(body.volume).toBeCloseTo(
+              outside +
+                cells * (foot - sockets) -
+                pocket * cols * rows * (h - 7),
+              2
+            );
+          }
+        }
         if (model.slug === 'heat-sink') {
           expect(body.bbox.max.z - body.bbox.min.z).toBeCloseTo(
             6 + Number(values.fin_h),
             4
           );
         }
-        if (!('volume' in body)) throw new Error('Missing solid volume');
         if (model.slug === 'parts-tray' || model.slug === 'divided-tray') {
           const walls = model.slug === 'parts-tray' ? 2 : 4;
           const w = Number(values.width),

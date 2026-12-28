@@ -198,3 +198,22 @@ Imported STEP/mesh documents are saved without the model. The file can be
 dropped into `test/direct-edit-corpus/fixtures/` and replayed.
 Name replacement covers unquoted text, all quoting styles and kernel details,
 including names of trimmed features and documents whose model is omitted.
+
+## Model library
+
+The separate **Share anonymous library counts** checkbox below the catalog
+and model pages starts off. The existing settings grant does not enable it,
+and library consent does not enable general usage analytics. The browser
+stores only this choice and the last library UTC day for these metrics.
+Withdrawal clears both and aborts pending sends.
+
+See **Usage → Model library** for the selected channel in Glimpse. A view
+counts once on a visible page, including when the visitor opts in there.
+Printables counts arrivals with a recognized referrer origin. A return is
+the first visit on a later UTC day. Either count can be incomplete.
+Edited counts the first successfully built change from the landing settings.
+Edited exports count each successful save with changed settings, already
+included in STL or STEP. Editor opens count successful handoffs. Esau Labs
+clicks indicate interest only. Fixed groups distinguish the two generators,
+six Esau Labs designs, the catalog and all other models combined. The relay
+never receives dimensions, URLs, referrer text, visit days or identifiers.

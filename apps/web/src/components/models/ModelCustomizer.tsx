@@ -13,7 +13,9 @@ import {
   type ModelValues,
   type PublicModel
 } from '../../lib/publicModels';
-import { trackUsage } from '../../lib/analytics';
+import { libraryGroup } from '../../lib/libraryMetrics';
+import { PrintViewer } from './PrintablesPage';
+import { trackLibrary, trackUsage } from '../../lib/analytics';
 import { saveCadTextFile } from '../../lib/desktopBridge';
 import { panelAssemblyView } from '../../lib/assembly/assemblyView';
 import { renderPartThumbnail } from '../../lib/partThumbnail';
@@ -58,6 +60,15 @@ export default function ModelCustomizer({
   const [values, setValues] = useState(() =>
     dimensionsFromSearch(model, location.search)
   );
+  const initial = useRef(values);
+  const customized = useRef(false);
+  const group = libraryGroup(model);
+  const changed = model.fields.some(
+    (f) => Number(values[f.key]) !== Number(initial.current[f.key])
+  );
+  const [inspect, setInspect] = useState(false);
+  const generator =
+    model.slug === 'gridfinity-bin' || model.slug === 'hammer-holder';
   const [built, setBuilt] = useState<Build>();
   const [selectedId, setSelectedId] = useState('');
   const [exploded, setExploded] = useState(false);
@@ -94,6 +105,17 @@ export default function ModelCustomizer({
       (preview?.seed === seed &&
         preview.selectedId === selectedId &&
         preview.exploded === exploded));
+  useEffect(() => {
+    if (drawn && changed && !customized.current) {
+      customized.current = trackLibrary('library_customize', group);
+    }
+  }, [drawn, changed, group]);
+  const body =
+    inspect &&
+    seed &&
+    Object.values(seed.document.derived.bodyRepresentations).find(
+      (b) => !b.consumed
+    );
   const error = current && 'error' in current ? current.error : '';
   useEffect(() => {
     if (invalid) return;
@@ -206,6 +228,7 @@ export default function ModelCustomizer({
         );
       } else if (action === 'open') {
         await onOpen(seed);
+        trackLibrary('library_editor', group);
       } else {
         const name =
           (print
@@ -236,6 +259,11 @@ export default function ModelCustomizer({
           throw new Error('Check the model in the editor before exporting.');
         if (await saveCadTextFile(name, action, result.text)) {
           setMessage('Exported ' + name);
+          trackLibrary(
+            action === 'stl' ? 'library_stl' : 'library_step',
+            group
+          );
+          if (changed) trackLibrary('library_custom_export', group);
           trackUsage('export_completed');
         }
       }
@@ -339,8 +367,12 @@ export default function ModelCustomizer({
         <p>{model.description}</p>
       </div>
       <div className="model-detail">
-        <div className="model-stage" aria-busy={!drawn && !invalid && !error}>
-          {preview && (
+        <div
+          className={inspect ? 'model-stage print-stage' : 'model-stage'}
+          aria-busy={!drawn && !invalid && !error}
+        >
+          {body && <PrintViewer body={body} reverse={false} />}
+          {!inspect && preview && (
             <img
               src={preview.image}
               alt={
@@ -355,6 +387,18 @@ export default function ModelCustomizer({
             <span>
               {invalid || error ? 'Check dimensions' : 'Building model…'}
             </span>
+          )}
+          {generator && (
+            <div className="model-views">
+              <button
+                type="button"
+                aria-pressed={inspect}
+                onClick={() => setInspect(!inspect)}
+                disabled={!drawn}
+              >
+                {inspect ? 'Show preview' : 'Rotate in 3D'}
+              </button>
+            </div>
           )}
           {assembly && (
             <div
@@ -394,30 +438,97 @@ export default function ModelCustomizer({
               <RotateCcw size={14} /> Reset
             </button>
           </h2>
-          {model.fields.map((f) => (
-            <label key={f.key}>
-              <span>
-                {f.label}
-                <small>
-                  {f.min}–{f.max}
-                  {f.motion === 'deg' ? '°' : f.integer ? '' : ' mm'}
-                </small>
-              </span>
-              <input
-                type="number"
-                min={f.min}
-                max={f.max}
-                step={f.integer ? 1 : 'any'}
-                inputMode={f.integer ? 'numeric' : 'decimal'}
-                required
-                value={values[f.key] ?? ''}
-                aria-label={f.label}
-                aria-invalid={!validDimension(f, values[f.key] ?? '')}
-                disabled={!!pending}
-                onChange={(e) => edit({ ...values, [f.key]: e.target.value })}
-              />
-            </label>
-          ))}
+          {model.slug === 'gridfinity-bin' && !invalid && (
+            <p aria-live="polite">
+              <strong>
+                {42 * Number(values.wide) - 0.5} ×{' '}
+                {42 * Number(values.deep) - 0.5} × {7 * Number(values.high)} mm
+              </strong>
+              {' · '}
+              {Number(values.columns) * Number(values.rows)}{' '}
+              {values.columns === '1' && values.rows === '1'
+                ? 'compartment'
+                : 'compartments'}
+            </p>
+          )}
+          {model.fields.map((f) =>
+            f.key === 'magnets' ? (
+              <label key={f.key}>
+                <span>
+                  Magnet pockets
+                  <small>Four per cell for 6 × 2 mm magnets</small>
+                </span>
+                <select
+                  aria-label={f.label}
+                  required
+                  value={values[f.key] ?? ''}
+                  disabled={!!pending}
+                  onChange={(e) => edit({ ...values, magnets: e.target.value })}
+                >
+                  <option value="" disabled>
+                    Choose
+                  </option>
+                  <option value="0">None</option>
+                  <option value="1">Include</option>
+                </select>
+              </label>
+            ) : (
+              <label key={f.key}>
+                <span>
+                  {f.label}
+                  <small>
+                    {f.min}–{f.max}
+                    {f.motion === 'deg' ? '°' : f.integer ? '' : ' mm'}
+                  </small>
+                </span>
+                <input
+                  type="number"
+                  min={f.min}
+                  max={f.max}
+                  step={f.integer ? 1 : 'any'}
+                  inputMode={f.integer ? 'numeric' : 'decimal'}
+                  required
+                  value={values[f.key] ?? ''}
+                  aria-label={f.label}
+                  aria-invalid={!validDimension(f, values[f.key] ?? '')}
+                  disabled={!!pending}
+                  onChange={(e) => edit({ ...values, [f.key]: e.target.value })}
+                />
+              </label>
+            )
+          )}
+          {model.slug === 'gridfinity-bin' && (
+            <p>
+              Walls are 1.6 mm thick. Set the layout here before opening the bin
+              as a single STEP solid in the editor.
+            </p>
+          )}
+          {model.slug === 'hammer-holder' && (
+            <p>
+              Allow clearance around the widest part of the handle. Check that
+              the head spans both forks.
+              {Number(values.hammers) > 1 && !invalid && (
+                <>
+                  {' '}
+                  Hammer centers are{' '}
+                  {Number(
+                    (
+                      Number(values.opening) +
+                      2 * Number(values.arm) +
+                      95
+                    ).toFixed(2)
+                  )}{' '}
+                  mm apart.
+                </>
+              )}{' '}
+              <a
+                className="model-link generator-link"
+                href="/models/hammer-holder-wall-mount"
+              >
+                Buy an original stock size
+              </a>
+            </p>
+          )}
           {model.fields
             .filter((f) => f.motion)
             .map((f) => (
