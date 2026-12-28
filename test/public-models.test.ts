@@ -51,14 +51,39 @@ describe('public library solids', () => {
             4
           );
         }
-        if (model.slug === 'parts-tray') {
-          if (!('volume' in body)) throw new Error('Missing tray volume');
+        if (!('volume' in body)) throw new Error('Missing solid volume');
+        expect(body.volume).toBeGreaterThan(0);
+        if (model.slug === 'parts-tray' || model.slug === 'divided-tray') {
+          const walls = model.slug === 'parts-tray' ? 2 : 4;
           const w = Number(values.width),
             d = Number(values.depth),
             h = Number(values.height),
             t = Number(values.wall);
           expect(body.volume).toBeCloseTo(
-            w * d * h - (w - 2 * t) * (d - 2 * t) * (h - t),
+            w * d * h - (w - walls * t) * (d - 2 * t) * (h - t),
+            4
+          );
+        }
+        if (model.slug === 'pcb-carrier') {
+          const w = Number(values.pitch_x) + 14;
+          const d = Number(values.pitch_y) + 14;
+          const base = Number(values.base);
+          const height = Number(values.height);
+          const radius = Number(values.hole_d) / 2;
+          // All four holes must pass through the standoffs and the base.
+          const boss = Math.PI * (radius + 2.5) ** 2 * height;
+          const bore = Math.PI * radius ** 2 * (height + base);
+          expect(body.volume).toBeCloseTo(w * d * base + 4 * (boss - bore), 4);
+        }
+        if (model.slug === 'phone-stand') {
+          const w = Number(values.width);
+          const h = Number(values.height);
+          const slot = Number(values.slot);
+          const tilt = (12 * Math.PI) / 180;
+          const midDepth = h - 8 + (slot * Math.sin(tilt)) / 2;
+          const cutArea = (slot * midDepth) / Math.cos(tilt);
+          expect(body.volume).toBeCloseTo(
+            w * (Number(values.depth) * h - cutArea),
             4
           );
         }

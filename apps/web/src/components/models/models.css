@@ -133,7 +133,8 @@
 }
 .model-filters {
   display: flex;
-  gap: clamp(14px, 3vw, 36px);
+  flex-wrap: wrap;
+  gap: 0 clamp(14px, 3vw, 36px);
   border-bottom: 1px solid var(--color-border-strong);
   margin-bottom: 26px;
 }
@@ -293,8 +294,7 @@
     min-width: 0;
   }
   .model-filters {
-    gap: 4px;
-    justify-content: space-between;
+    gap: 0 16px;
     font-size: clamp(12px, 3.55vw, 16px);
     margin-bottom: 20px;
   }

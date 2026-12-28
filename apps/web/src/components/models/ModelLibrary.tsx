@@ -78,14 +78,14 @@ export default function ModelLibrary({
 function Catalog() {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState(categories[0]);
-  const matches = publicModels.filter(
-    (model) =>
-      (category === categories[0] || model.category === category) &&
-      [model.name, model.description, model.category]
-        .join(' ')
-        .toLowerCase()
-        .includes(query.trim().toLowerCase())
-  );
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  const matches = publicModels.filter((model) => {
+    if (category !== categories[0] && model.category !== category) return false;
+    const text = [model.name, model.description, model.category]
+      .join(' ')
+      .toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
   return (
     <>
       <div className="model-intro">
@@ -116,15 +116,17 @@ function Catalog() {
             onClick={() => setCategory(name)}
           >
             {name}
+            {name === categories[0] && ' (' + publicModels.length + ')'}
           </button>
         ))}
       </div>
       <div className="model-grid">
-        {matches.map((model) => (
+        {matches.map((model, index) => (
           <a key={model.slug} href={modelPath(model)}>
             <div className="model-stage">
               <img
                 src={'/models/' + model.slug + '.webp'}
+                loading={index < 6 ? 'eager' : 'lazy'}
                 alt=""
                 width="720"
                 height="400"
