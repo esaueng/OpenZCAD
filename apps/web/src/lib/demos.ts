@@ -135,7 +135,7 @@ function pickEdgeHashes(
 }
 
 /** The exact edges themselves, for a pick that also needs their lineage. */
-function pickEdges(
+export function pickEdges(
   derived: DerivedState,
   bodyId: BodyFeatureIds['bodyId'],
   predicate: (p: P3) => boolean,
@@ -185,7 +185,7 @@ function pickEdges(
  * seeds survives a parameter tweak. Throws otherwise: a demo that silently
  * fell back to hashes would break again the way ZCAD-001 did.
  */
-function requireReferencedEdges(
+export function requireReferencedEdges(
   edges: EdgeTopology[],
   what: string,
   expected?: { count?: number; min?: number }

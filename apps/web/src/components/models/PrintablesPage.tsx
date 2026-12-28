@@ -6,9 +6,13 @@ import {
   printablesModels,
   type PrintablesModel
 } from '../../lib/printablesModels';
+import { trackLibrary } from '../../lib/analytics';
+import { libraryGroup } from '../../lib/libraryMetrics';
 import { modelPath, type ModelValues } from '../../lib/publicModels';
 
-const PrintViewer = lazyWithStaleChunkNotice(() => import('./PrintViewer'));
+export const PrintViewer = lazyWithStaleChunkNotice(
+  () => import('./PrintViewer')
+);
 
 export default function PrintablesPage({
   model,
@@ -132,6 +136,14 @@ export default function PrintablesPage({
               </div>
             </>
           )}
+          {model.slug === 'hammer-holder-wall-mount' && selected && (
+            <a
+              className="model-link generator-link"
+              href={'/models/hammer-holder?opening=' + selected.mm}
+            >
+              Customize the fit or add hammers <ArrowUpRight size={16} />
+            </a>
+          )}
           <h2>Fit guide</h2>
           <p>{model.fit}</p>
           <div className="print-notes">
@@ -143,6 +155,7 @@ export default function PrintablesPage({
           {selected && (
             <a
               className="print-order"
+              onClick={() => trackLibrary('library_order', libraryGroup(model))}
               href={
                 'https://esaulabs.com/print/' +
                 model.slug +

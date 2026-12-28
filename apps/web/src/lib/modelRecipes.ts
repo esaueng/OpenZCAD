@@ -75,7 +75,11 @@ export function recipe(blank: Shape, ...features: Feature[]) {
 
 type RecipeSlug = Exclude<
   Exclude<PublicModel, { category: 'Assemblies' | 'Printables' }>['slug'],
-  'mounting-bracket' | 'pipe-flange' | 'heat-sink'
+  | 'mounting-bracket'
+  | 'pipe-flange'
+  | 'heat-sink'
+  | 'hammer-holder'
+  | 'gridfinity-bin'
 >;
 
 // Unlike the demo parts, these recipes need no intermediate edge selections.

@@ -293,3 +293,14 @@ it('relays only a fixed Basic workspace counter from an empty same-origin POST',
   expect((await send()).status).toBe(204);
   expect(record).toHaveBeenCalledOnce();
 });
+
+it('limits library traffic to known public model groups without settings or URLs', () => {
+  const view = { event: 'library_view', bucket: 'bin' };
+  expect(parseUsage(view)).toEqual({ ...view, level: 'optional' });
+  expect(parseUsage({ ...view, bucket: 'private.step' })).toBeNull();
+  expect(
+    parseUsage({ ...view, referrer: 'https://www.printables.com' })
+  ).toBeNull();
+  expect(parseUsage({ ...view, width: 42 })).toBeNull();
+  expect(parseUsage({ ...view, event: 'library_order' })).toBeNull();
+});

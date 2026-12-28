@@ -38,6 +38,37 @@ function motion(
 export const publicModels = [
   ...printablesModels,
   {
+    slug: 'hammer-holder',
+    name: 'Custom hammer holder',
+    category: 'Workshop',
+    description:
+      'Fit a wall rack to your handles and mounting holes. Raised stops keep the heads on the forks.',
+    fields: [
+      field('opening', 'Handle clearance', 36, 18, 65),
+      field('reach', 'Clear depth', 42, 22, 85),
+      field('arm', 'Arm thickness', 10, 6, 16),
+      field('spacing', 'Screw spacing', 46, 20, 180),
+      field('hole_d', 'Screw hole diameter', 5, 3, 9),
+      field('corner_r', 'Corner radius', 6, 1, 10),
+      field('hammers', 'Hammer count', 1, 1, 3, true)
+    ]
+  },
+  {
+    slug: 'gridfinity-bin',
+    name: 'Gridfinity bin',
+    category: 'Storage',
+    description:
+      'Divide a drawer bin into equal compartments on a 42 mm grid. Flat rim without a stacking lip.',
+    fields: [
+      field('wide', 'Width in grid units', 2, 1, 4, true),
+      field('deep', 'Depth in grid units', 1, 1, 4, true),
+      field('high', 'Height in 7 mm units', 6, 2, 12, true),
+      field('columns', 'Compartment columns', 2, 1, 4, true),
+      field('rows', 'Compartment rows', 1, 1, 4, true),
+      field('magnets', 'Magnet pockets', 0, 0, 1, true)
+    ]
+  },
+  {
     slug: 'spur-gear-drive',
     name: 'Spur gear drive',
     category: 'Assemblies',

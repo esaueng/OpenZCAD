@@ -9,9 +9,17 @@ import { isDesktopApp } from './desktopBridge';
 import { isIosShell } from './nativeShell';
 import { DEPLOYMENT_REALM } from './deploymentRealm';
 
-import { expandedMetric, type Report } from './glimpseContract';
+import {
+  expandedMetric,
+  libraryMetric,
+  type LIBRARY_EVENTS,
+  type Report
+} from './glimpseContract';
 // Glimpse optional analytics: app-scoped consent preference, never a visitor ID.
 const CONSENT_KEY = 'openzcad.glimpse.consent.v1';
+const LIBRARY_KEY = 'openzcad.glimpse.library.v1';
+const LIBRARY_DAY = 'openzcad.glimpse.library.day';
+let libraryWithdrawn = false;
 const EVENTS = [
   'workspace_opened',
   'export_completed',
@@ -123,8 +131,100 @@ const reportCounts = new Map<
   string,
   { event: string; bucket: string; count: number }
 >();
+// Library pages have their own opt-in. A previous settings grant does
+// not cover an arrival source or a return visit, or vice versa.
+export function hasLibraryConsent() {
+  try {
+    return (
+      !libraryWithdrawn &&
+      window.localStorage.getItem(LIBRARY_KEY) === 'granted'
+    );
+  } catch {
+    return false;
+  }
+}
+
+const libraryPending = new Set<AbortController>();
+function stopLibrary() {
+  for (const controller of libraryPending) controller.abort();
+  libraryPending.clear();
+}
+export function setLibraryConsent(enabled: boolean) {
+  if (!enabled) stopLibrary();
+  try {
+    if (enabled) window.localStorage.setItem(LIBRARY_KEY, 'granted');
+    else {
+      window.localStorage.removeItem(LIBRARY_KEY);
+      window.localStorage.removeItem(LIBRARY_DAY);
+    }
+    libraryWithdrawn = false;
+    window.dispatchEvent(new Event('glimpse-consent-changed'));
+    return true;
+  } catch {
+    libraryWithdrawn = true;
+    stopLibrary();
+    window.dispatchEvent(new Event('glimpse-consent-changed'));
+    return false;
+  }
+}
+
+export function trackLibrary(
+  event: (typeof LIBRARY_EVENTS)[number],
+  bucket: string
+) {
+  if (
+    !libraryMetric(event, bucket) ||
+    !hasLibraryConsent() ||
+    !canSendBrowserAnalytics()
+  )
+    return false;
+  sendMetric(event, bucket);
+  return true;
+}
+
+export function trackLibraryView(bucket: string) {
+  if (
+    !hasLibraryConsent() ||
+    !canSendBrowserAnalytics() ||
+    !libraryMetric('library_view', bucket)
+  )
+    return false;
+  trackLibrary('library_view', bucket);
+  try {
+    const source = new URL(document.referrer);
+    if (
+      ['https://printables.com', 'https://www.printables.com'].includes(
+        source.origin
+      )
+    )
+      trackLibrary('library_printables', bucket);
+  } catch {
+    /* Empty or withheld referrer. */
+  }
+  try {
+    // Updating the day must never restore a choice withdrawn in another tab.
+    const today = new Date().toISOString().slice(0, 10);
+    const previous = window.localStorage.getItem(LIBRARY_DAY);
+    if (previous !== today && hasLibraryConsent()) {
+      window.localStorage.setItem(LIBRARY_DAY, today);
+      if (!hasLibraryConsent()) window.localStorage.removeItem(LIBRARY_DAY);
+      else if (previous && previous < today)
+        trackLibrary('library_return', bucket);
+    }
+  } catch {
+    /* No persistent marker, no inferred return. */
+  }
+  return true;
+}
+
 function sendMetric(event: string, bucket: string, detailed = false): void {
-  if (!isAnalyticsEnabled()) return;
+  const library = libraryMetric(event, bucket);
+  if (
+    library
+      ? !hasLibraryConsent() || !canSendBrowserAnalytics()
+      : !isAnalyticsEnabled()
+  )
+    return;
   if (detailed) {
     const key = `${event}:${bucket}`;
     const prior = reportCounts.get(key);
@@ -135,6 +235,7 @@ function sendMetric(event: string, bucket: string, detailed = false): void {
   if (pending.size >= 4) return;
   const controller = new AbortController();
   pending.add(controller);
+  if (library) libraryPending.add(controller);
   let request: CloudRequestLifetime | undefined;
   try {
     // Its body is never read, so the request is done once fetch settles.
@@ -151,10 +252,12 @@ function sendMetric(event: string, bucket: string, detailed = false): void {
       .catch(() => undefined)
       .finally(() => {
         pending.delete(controller);
+        libraryPending.delete(controller);
         request?.release();
       });
   } catch {
     pending.delete(controller);
+    libraryPending.delete(controller);
     request?.release();
   }
 }
@@ -165,7 +268,10 @@ export function trackUsage(event: UsageEvent, elapsedMs?: number): void {
   if (bucket) sendMetric(event, bucket);
 }
 export function trackDetail(event: string, bucket = 'none'): void {
-  if (expandedMetric(event, bucket, 'openzcad'))
+  if (
+    !libraryMetric(event, bucket) &&
+    expandedMetric(event, bucket, 'openzcad')
+  )
     sendMetric(event, bucket, true);
 }
 export function sizeBucket(bytes: number): string | null {
@@ -229,11 +335,13 @@ if (typeof window !== 'undefined') {
   );
   window.addEventListener('storage', (event) => {
     if (
+      event.key === LIBRARY_KEY ||
       event.key === CONSENT_KEY ||
       event.key === CLOUD_FUNCTIONS_STORAGE_KEY ||
       event.key === null
     ) {
-      if (!isAnalyticsEnabled()) stopPending();
+      if (event.key !== LIBRARY_KEY && !isAnalyticsEnabled()) stopPending();
+      if (!hasLibraryConsent() || !canSendBrowserAnalytics()) stopLibrary();
       window.dispatchEvent(new Event('glimpse-consent-changed'));
     }
   });
