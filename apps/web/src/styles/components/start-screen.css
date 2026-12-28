@@ -4182,6 +4182,8 @@
 .start-model-library {
   display: inline-flex;
   align-items: center;
+  /* The toggle's baseline is its chevron's, which sat the link 2px low. */
+  align-self: center;
   gap: var(--sp-1);
   margin-inline-start: auto;
   font-size: var(--fs-sm);
@@ -4190,4 +4192,40 @@
 }
 .start-model-library:hover {
   text-decoration: underline;
+}
+
+.start-model-library-more {
+  display: none;
+}
+
+/* In the column the heading and the link share one line: the full name
+   wrapped under the heading as a second, right-aligned header row. */
+@media (min-width: 901px) {
+  .start-screen:not(.is-fresh) .start-learn-head {
+    flex-wrap: nowrap;
+  }
+
+  .start-screen:not(.is-fresh) .start-model-library {
+    flex: none;
+    color: var(--color-text-subtle);
+    font-size: var(--fs-mini);
+  }
+
+  .start-screen:not(.is-fresh) .start-model-library:hover {
+    color: var(--color-text);
+    text-decoration: none;
+  }
+
+  .start-screen:not(.is-fresh) .start-model-library > svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  .start-screen:not(.is-fresh) .start-model-library-name {
+    display: none;
+  }
+
+  .start-screen:not(.is-fresh) .start-model-library-more {
+    display: inline;
+  }
 }

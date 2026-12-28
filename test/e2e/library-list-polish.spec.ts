@@ -311,3 +311,19 @@ test('a double-click on a first-row ⋯ opens its menu clear of the pointer', as
     .poll(async () => Math.round((await menu.boundingBox())!.x - tile.x))
     .toBe(40);
 });
+
+test('the example projects heading and its library link share one line', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openLibrary(page);
+  const heading = page.getByRole('heading', { name: 'Example projects' });
+  const link = page.getByRole('link', { name: 'Model library' });
+  await expect(link).toHaveText(/More/);
+  await expect(link).toBeVisible();
+  const headingBox = (await heading.boundingBox())!;
+  const linkBox = (await link.boundingBox())!;
+  const middle = (box: { y: number; height: number }) => box.y + box.height / 2;
+  expect(Math.abs(middle(headingBox) - middle(linkBox))).toBeLessThan(1.5);
+  expect(linkBox.x).toBeGreaterThan(headingBox.x + headingBox.width);
+});
