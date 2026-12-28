@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { PlaneBasis } from '@openzcad/geometry';
 import type {
+  BodyId,
   DerivedBodyRepresentation,
   ProjectDocument
 } from '@openzcad/shared';
@@ -212,7 +213,8 @@ export function thumbnailEdgeSegments(
  */
 export function renderThumbnailFrame(
   bodies: DerivedBodyRepresentation[],
-  sketchDocument?: ProjectDocument
+  sketchDocument?: ProjectDocument,
+  matrices?: ReadonlyMap<BodyId, number[]>
 ): string | null {
   const visibleBodies = bodies.filter(hasThumbnailMesh);
   const sketches =
@@ -310,6 +312,8 @@ export function renderThumbnailFrame(
         lines.name = 'thumbnail-edge';
         object.add(lines);
       }
+      const matrix = matrices?.get(body.bodyId);
+      if (matrix) object.applyMatrix4(new THREE.Matrix4().fromArray(matrix));
       bodyGroup.add(object);
     }
 
@@ -318,6 +322,33 @@ export function renderThumbnailFrame(
       bounds.expandByObject(object);
     }
     const camera = createThumbnailCamera(bounds);
+    // The empty space between separated components can dominate the bounding
+    // sphere. Fit the projected assembly itself, keeping a margin on all sides.
+    if (matrices) {
+      camera.updateMatrixWorld();
+      const clip = new THREE.Matrix4().multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse
+      );
+      const point = new THREE.Vector3();
+      let extent = 0;
+      for (const body of visibleBodies) {
+        const pose = matrices.get(body.bodyId);
+        if (!pose) continue;
+        const matrix = clip
+          .clone()
+          .multiply(new THREE.Matrix4().fromArray(pose));
+        const vertices = body.mesh.vertices;
+        for (let i = 0; i < vertices.length; i += 3) {
+          point.fromArray(vertices, i).applyMatrix4(matrix);
+          extent = Math.max(extent, Math.abs(point.x), Math.abs(point.y));
+        }
+      }
+      if (extent > 0) {
+        camera.zoom = 0.89 / extent;
+        camera.updateProjectionMatrix();
+      }
+    }
     aimCameraKey(cameraKey, camera.quaternion);
 
     renderer.render(scene, camera);
@@ -398,11 +429,14 @@ function thumbnailRenderer(): THREE.WebGLRenderer {
  */
 export async function renderPartThumbnail(
   bodies: DerivedBodyRepresentation[],
-  sketchDocument?: ProjectDocument
+  sketchDocument?: ProjectDocument,
+  matrices?: ReadonlyMap<BodyId, number[]>
 ): Promise<string | null> {
   if (sketchDocument?.sketchOrder.length && !bodies.some(hasThumbnailMesh)) {
     await preloadDocumentFonts(sketchDocument);
   }
   await prepareThumbnailBodies(bodies);
-  return queuePartThumbnail(() => renderThumbnailFrame(bodies, sketchDocument));
+  return queuePartThumbnail(() =>
+    renderThumbnailFrame(bodies, sketchDocument, matrices)
+  );
 }

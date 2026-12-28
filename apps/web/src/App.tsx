@@ -20306,7 +20306,7 @@ export function App() {
         ...current.filter((p) => p.projectId !== part.projectId)
       ]);
       setCloudAvailable(false);
-      setWorkspaceMode('build');
+      setWorkspaceMode(part.assembly ? 'assemble' : 'build');
       leaveModelLibrary();
       setStatus(`Opened a copy of ${part.name} on this device.`);
     } finally {

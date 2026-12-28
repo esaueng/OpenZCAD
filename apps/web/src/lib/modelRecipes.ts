@@ -1,10 +1,10 @@
 import type { PrimitiveInput } from '@openzcad/document-core';
 import type { PublicModel } from './publicModels';
 
-type Dimension = number | string;
+export type Dimension = number | string;
 type Shape = Pick<PrimitiveInput, 'primitiveKind' | 'dimensions'>;
 
-interface Feature {
+export interface Feature {
   name: string;
   operation: 'subtract' | 'union';
   shape: Shape;
@@ -14,21 +14,21 @@ interface Feature {
 
 // Boxes start at the lower corner. Cylinders start at the centre of the
 // bottom face. Keep every dimension as an expression for later editor changes.
-function box(x: Dimension, y: Dimension, z: Dimension): Shape {
+export function box(x: Dimension, y: Dimension, z: Dimension): Shape {
   return {
     primitiveKind: 'box',
     dimensions: { width: x, height: y, depth: z }
   };
 }
 
-function round(diameter: string, height: Dimension): Shape {
+export function round(diameter: string, height: Dimension): Shape {
   return {
     primitiveKind: 'cylinder',
     dimensions: { radius: '(' + diameter + ') / 2', height }
   };
 }
 
-function cut(
+export function cut(
   name: string,
   shape: Shape,
   x: Dimension,
@@ -45,7 +45,7 @@ function cut(
   };
 }
 
-function add(
+export function add(
   name: string,
   shape: Shape,
   x: Dimension,
@@ -56,7 +56,7 @@ function add(
 }
 
 // Overrun each end of a through cut to keep the tool caps clear of the faces.
-function hole(
+export function hole(
   x: Dimension,
   y: Dimension,
   thickness = 'thickness',
@@ -65,16 +65,16 @@ function hole(
   return cut('Through hole', round(diameter, thickness + ' + 2'), x, y, -1);
 }
 
-function corners(xs: Dimension[], ys: Dimension[]) {
+export function corners(xs: Dimension[], ys: Dimension[]) {
   return xs.flatMap((x) => ys.map((y) => ({ x, y })));
 }
 
-function recipe(blank: Shape, ...features: Feature[]) {
+export function recipe(blank: Shape, ...features: Feature[]) {
   return { blank, features };
 }
 
 type RecipeSlug = Exclude<
-  PublicModel['slug'],
+  Exclude<PublicModel, { category: 'Assemblies' }>['slug'],
   'mounting-bracket' | 'pipe-flange' | 'heat-sink'
 >;
 
@@ -82,6 +82,154 @@ type RecipeSlug = Exclude<
 // Construct just the requested part, then sync the whole feature history once.
 export function modelRecipe(slug: RecipeSlug): ReturnType<typeof recipe> {
   switch (slug) {
+    case 'radial-impeller':
+      return recipe(
+        round('diameter', 4),
+        add('Drive hub', round('22', 'vane_h + 5'), 0, 0, 3),
+        ...Array.from({ length: 8 }, (_, i) => {
+          const angle = (i * Math.PI) / 4;
+          // Rotate the inner corner with the blade so its centre line is radial.
+          const c = Math.cos(angle).toFixed(10);
+          const s = Math.sin(angle).toFixed(10);
+          return {
+            ...add(
+              'Vane ' + (i + 1),
+              box('diameter / 2 - 15', 'vane_t', 'vane_h + 1'),
+              '13 * (' + c + ') + vane_t / 2 * (' + s + ')',
+              '13 * (' + s + ') - vane_t / 2 * (' + c + ')',
+              3
+            ),
+            rotationDeg: { x: 0, y: 0, z: i * 45 }
+          };
+        }),
+        hole(0, 0, 'vane_h + 8', 'bore_d')
+      );
+    case 'pillow-block': {
+      const x = 'seat_d / 2 + 27';
+      const z = 'seat_d / 2 + 16';
+      const across = { x: 90, y: 0, z: 0 };
+      return recipe(
+        box('seat_d + 54', 'depth', 8),
+        add(
+          'Bearing web',
+          box('seat_d + 8', 'depth', 'seat_d / 2 + 10'),
+          23,
+          0,
+          6
+        ),
+        {
+          ...add(
+            'Housing',
+            round('seat_d + 14', 'depth + 4'),
+            x,
+            'depth + 2',
+            z
+          ),
+          rotationDeg: across
+        },
+        cut(
+          'Shaft passage',
+          round('bore_d', 'depth + 6'),
+          x,
+          'depth + 3',
+          z,
+          across
+        ),
+        cut(
+          'Bearing seat',
+          round('seat_d', 'depth / 2 + 3'),
+          x,
+          'depth / 2',
+          z,
+          across
+        ),
+        ...[10, 'seat_d + 44'].map((px) =>
+          hole(px, 'depth / 2', '8', 'mount_d')
+        )
+      );
+    }
+    case 't-slot-rail': {
+      const neck = '(size - slot) / 2';
+      const recess = 'size / 2 - 7';
+      return recipe(
+        box('size', 'size', 'length'),
+        hole('size / 2', 'size / 2', 'length', 'bore_d'),
+        ...(
+          [
+            [-1, 4],
+            ['size - 5', 'size - 9']
+          ] as const
+        ).flatMap(([edge, inside]) => [
+          cut('Nut channel', box(5, 14, 'length + 4'), inside, recess, -2),
+          cut('Slot mouth', box(6, 'slot', 'length + 2'), edge, neck, -1),
+          cut('Nut channel', box(14, 5, 'length + 4'), recess, inside, -2),
+          cut('Slot mouth', box('slot', 6, 'length + 2'), neck, edge, -1)
+        ])
+      );
+    }
+    case 'machinist-v-block':
+      return recipe(
+        box('width', 'depth', 34),
+        cut(
+          'Right angle seat',
+          box(36, 'depth + 2', 36),
+          'width / 2',
+          -1,
+          '34 - groove',
+          { x: 0, y: -45, z: 0 }
+        ),
+        cut(
+          'Root relief',
+          box(4, 'depth + 2', 'groove + 4'),
+          'width / 2 - 2',
+          -1,
+          '31 - groove'
+        ),
+        ...corners([9, 'width - 9'], [8, 'depth - 8']).map(({ x, y }) =>
+          hole(x, y, '34')
+        )
+      );
+    case 'flywheel':
+      return recipe(
+        round('diameter', 'thickness + 6'),
+        cut('Rim recess', round('diameter - 10', 7), 0, 0, 'thickness'),
+        add('Raised hub', round('32', 12), 0, 0, 'thickness - 1'),
+        ...Array.from({ length: 6 }, (_, i) => {
+          const angle = (i * Math.PI) / 3;
+          return hole(
+            'diameter * (' + (0.32 * Math.cos(angle)).toFixed(10) + ')',
+            'diameter * (' + (0.32 * Math.sin(angle)).toFixed(10) + ')',
+            'thickness',
+            'diameter * 0.18'
+          );
+        }),
+        ...[-12.5, 12.5].map((x) => hole(x, 0, 'thickness + 11', 'pin_d')),
+        hole(0, 0, 'thickness + 11', 'bore_d')
+      );
+    case 'distribution-manifold': {
+      const width = '3 * pitch + 24';
+      return recipe(
+        box(width, 62, 30),
+        ...[-1, 46].map((y) =>
+          cut('Mounting ledge', box(width + ' + 2', 17, 24), -1, y, 7)
+        ),
+        ...corners([10, width + ' - 10'], [8, 54]).map(({ x, y }) =>
+          hole(x, y, '7', 'mount_d')
+        ),
+        cut('Header passage', round('passage_d', width + ' + 2'), -1, 31, 16, {
+          x: 0,
+          y: 90,
+          z: 0
+        }),
+        ...[0, 1, 2, 3].flatMap((i) => {
+          const x = '12 + ' + i + ' * pitch';
+          return [
+            cut('Outlet', round('port_d', 15), x, 31, 16),
+            cut('Outlet counterbore', round('port_d + 4', 5), x, 31, 26)
+          ];
+        })
+      );
+    }
     case 'parts-tray':
       return recipe(
         box('width', 'depth', 'height'),

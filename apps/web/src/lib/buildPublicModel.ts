@@ -1,12 +1,30 @@
-import { commandFactories as commands } from '@openzcad/command-system';
-import { createBodyFeatureIds } from '@openzcad/document-core';
-import type { UserId } from '@openzcad/shared';
+import {
+  CommandManager,
+  commandFactories as commands,
+  type AnyCommand
+} from '@openzcad/command-system';
+import {
+  attachDerivedState,
+  createBodyFeatureIds,
+  createCheckpoint
+} from '@openzcad/document-core';
+import {
+  solveAssembly,
+  type AssemblyFrame,
+  type UserId
+} from '@openzcad/shared';
+import {
+  assemblyRecipes,
+  type LibraryAssembly,
+  type LibraryPart
+} from './assemblyRecipes';
 import {
   DemoBuilder,
   buildBracket,
   buildFlange,
   buildHeatSink,
   params,
+  type DemoSeed,
   type ExactSyncFn
 } from './demos';
 import { modelRecipe } from './modelRecipes';
@@ -28,7 +46,7 @@ export async function buildPublicModel(
   for (const f of model.fields) {
     const value = values[f.key] ?? '';
     if (!validDimension(f, value)) throw new Error('Check the dimensions.');
-    dimensions[f.key] = Number(value);
+    if (!f.motion) dimensions[f.key] = Number(value);
   }
   const checked: ExactSyncFn = async (document) => {
     const derived = await sync(document);
@@ -56,37 +74,174 @@ export async function buildPublicModel(
       Object.fromEntries(model.fields.map((f) => [f.key, f.label]))
     )
   );
-  let stock = createBodyFeatureIds();
-  const { blank, features } = modelRecipe(model.slug);
-  b.stage('Create blank', 'Blank', [
-    commands.addPrimitive({ ids: stock, name: 'Blank', ...blank })
-  ]);
-  for (const { name, operation, shape, translation, rotationDeg } of features) {
-    const tool = createBodyFeatureIds();
-    const result = createBodyFeatureIds();
-    b.stage(name, name, [
-      commands.addPrimitive({ ids: tool, name: name + ' tool', ...shape }),
-      commands.transformBody({
-        name: 'Position tool',
-        targetBodyId: tool.bodyId,
-        translation,
-        rotationDeg
-      }),
-      commands.booleanBodies({
-        ids: result,
-        name,
-        operation,
-        targetBodyIds: [stock.bodyId, tool.bodyId]
-      })
-    ]);
-    stock = result;
+  if (model.category === 'Assemblies') {
+    buildAssembly(b, model, Number(values.position));
+  } else {
+    buildPart(
+      b,
+      { name: model.name, shape: modelRecipe(model.slug), color: '#e1a948' },
+      false
+    );
   }
-  b.stage('Finish part', 'Finished', [
-    commands.renameNode({ nodeId: stock.bodyNodeId, name: model.name }),
+  return b.finish(await checked(b.document));
+}
+
+function buildPart(
+  b: DemoBuilder,
+  part: Pick<LibraryPart, 'name' | 'shape' | 'color' | 'placement'>,
+  group: boolean
+) {
+  const { name, shape, color, placement } = part;
+  let stock = createBodyFeatureIds();
+  // A component makes one revision. Single parts keep their finer-grained stages.
+  const batch: AnyCommand[] = [];
+  function stage(label: string, steps: AnyCommand[]) {
+    if (group) batch.push(...steps);
+    else b.stage(label, label, steps);
+  }
+  if ('gearType' in shape) {
+    stage(name, [commands.gearBody({ ids: stock, name, ...shape })]);
+  } else {
+    stage('Create blank', [
+      commands.addPrimitive({ ids: stock, name: 'Blank', ...shape.blank })
+    ]);
+    for (const {
+      name,
+      operation,
+      shape: toolShape,
+      translation,
+      rotationDeg
+    } of shape.features) {
+      const tool = createBodyFeatureIds();
+      const result = createBodyFeatureIds();
+      stage(name, [
+        commands.addPrimitive({
+          ids: tool,
+          name: name + ' tool',
+          ...toolShape
+        }),
+        commands.transformBody({
+          name: 'Position tool',
+          targetBodyId: tool.bodyId,
+          translation,
+          rotationDeg
+        }),
+        commands.booleanBodies({
+          ids: result,
+          name,
+          operation,
+          targetBodyIds: [stock.bodyId, tool.bodyId]
+        })
+      ]);
+      stock = result;
+    }
+  }
+  if (placement)
+    batch.push(
+      commands.transformBody({
+        name: 'Place ' + name,
+        targetBodyId: stock.bodyId,
+        ...placement
+      })
+    );
+  b.stage(group ? name : 'Finish part', group ? name : 'Finished', [
+    ...batch,
+    commands.renameNode({ nodeId: stock.bodyNodeId, name }),
     commands.setNodeMetadata(
-      { nodeId: stock.bodyNodeId, metadata: { color: '#e1a948' } },
-      'Gold finish'
+      { nodeId: stock.bodyNodeId, metadata: { color } },
+      name + ' finish'
     )
   ]);
-  return b.finish(await checked(b.document));
+  return stock.bodyId;
+}
+
+function buildAssembly(
+  b: DemoBuilder,
+  model: LibraryAssembly,
+  position: number
+) {
+  const parts = assemblyRecipes[model.slug]();
+  const base = parts[0]!;
+  const motion = model.fields.find((f) => f.motion)!;
+  const components = parts.map((part) => ({
+    bodyId: buildPart(b, part, true),
+    componentId: part.id,
+    name: part.name,
+    grounded: part === base
+  }));
+  const steps: AnyCommand[] = [commands.addAssemblyComponents({ components })];
+  // The bodies are modelled in place. Matching joint frames preserve that
+  // placement at zero, including the tooth phase of the wheel.
+  for (const part of parts.slice(1)) {
+    const axis = part.motion?.axis ?? { x: 0, y: 0, z: 1 };
+    const frame: AssemblyFrame = {
+      origin: part.motion?.origin ?? { x: 0, y: 0, z: 0 },
+      zAxis: axis,
+      xAxis: axis.x ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 }
+    };
+    steps.push(
+      commands.addAssemblyJoint({
+        joint: {
+          id: part.id + '-joint',
+          name: part.name,
+          kind: part.motion?.kind ?? 'rigid',
+          parent: { componentId: part.parent ?? base.id, frame },
+          child: { componentId: part.id, frame },
+          values: part.motion ? [0] : [],
+          limits: part.motion
+            ? [
+                part.id === 'wheel'
+                  ? null
+                  : { min: motion.min, max: motion.max }
+              ]
+            : []
+        }
+      })
+    );
+  }
+  if (model.slug === 'spur-gear-drive') {
+    steps.push(
+      commands.addAssemblyCoupling({
+        coupling: {
+          id: 'reduction',
+          name: '2 to 1 reduction',
+          ratio: -0.5,
+          driver: { jointId: 'pinion-joint', dof: 0 },
+          driven: { jointId: 'wheel-joint', dof: 0 },
+          gears: { driver: 'pinion', driven: 'wheel' }
+        }
+      })
+    );
+  }
+  const jointId = parts.find((p) => p.motion)!.id + '-joint';
+  steps.push(
+    commands.setAssemblyPose({ values: { [jointId]: [position] } }),
+    commands.setAssemblyExplode({
+      offsets: Object.fromEntries(parts.map((p) => [p.id, p.explode]))
+    })
+  );
+  b.stage('Assemble mechanism', 'Assembled', steps);
+  const solved = solveAssembly(b.document.assembly!);
+  if (solved.unsolved.size || solved.values.get(jointId)?.[0] !== position)
+    throw new Error('Could not solve the assembly at this position.');
+}
+
+// Scrubbing a joint only changes the component transforms. Always branch
+// from the last solid build so slider events don't fill the undo history.
+export function movePublicAssembly(seed: DemoSeed, position: number): DemoSeed {
+  const source = seed.saveStates.at(-1)!;
+  const driver = source.assembly?.joints.find(
+    (joint) => joint.kind !== 'rigid'
+  );
+  if (!driver) throw new Error('Missing motion joint.');
+  if (driver.values[0] === position) return seed;
+  const manager = new CommandManager(source);
+  manager.execute(
+    commands.setAssemblyPose({ values: { [driver.id]: [position] } })
+  );
+  const posed = createCheckpoint(manager.document, 'Set position');
+  return {
+    document: attachDerivedState(posed, seed.document.derived),
+    saveStates: [...seed.saveStates, posed]
+  };
 }

@@ -96,7 +96,9 @@ describe('model library landing pages', () => {
         '<link rel="canonical" href="https://app.example' + path + '"'
       );
       expect(html).toContain(
-        '<meta property="og:image" content="https://app.example/models/mounting-bracket.webp"'
+        path === '/models'
+          ? '<meta property="og:image" content="https://app.example/models/spur-gear-drive.webp"'
+          : '<meta property="og:image" content="https://app.example/models/mounting-bracket.webp"'
       );
       expect(html).toContain(
         path === '/models'
