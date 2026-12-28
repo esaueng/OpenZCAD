@@ -19,7 +19,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await page.goto('/');
   await page.getByRole('link', { name: 'Model library' }).click();
   const images = page.locator('.model-grid img');
-  await expect(images).toHaveCount(45);
+  await expect(images).toHaveCount(48);
   // Exercise lazy loading right down to the last row.
   for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
   await images.evaluateAll((nodes) =>
@@ -38,7 +38,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await expect(page.getByRole('link', { name: /Adapter plate/ })).toBeVisible();
   await search.fill('tray');
   await page.getByRole('button', { name: 'Show all models' }).click();
-  await expect(images).toHaveCount(45);
+  await expect(images).toHaveCount(48);
   await page.getByRole('link', { name: /Parts tray/ }).click();
   await expect(
     page.getByRole('button', { name: 'STL', exact: true })
@@ -104,7 +104,7 @@ test('Printables links select the published solid for inspection, export and edi
     page.getByRole('button', { name, exact: true });
   await page.goto('/models');
   await button('Printables').click();
-  await expect(page.locator('.model-grid img')).toHaveCount(3);
+  await expect(page.locator('.model-grid img')).toHaveCount(6);
   await page.getByRole('searchbox').fill('Esau TPU');
   await expect(page.locator('.model-grid img')).toHaveCount(1);
   await page.getByRole('link', { name: /Walking Stick Foot/ }).click();
@@ -147,6 +147,44 @@ test('Printables links select the published solid for inspection, export and edi
   await button('Open in editor').click();
   await expectBodyCount(page, 1, 30000);
   expect(await savedModels(page)).toHaveLength(1);
+});
+
+test('the Esau Labs pages show the right revisions, fit notes and download names', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto('/models');
+  await page.getByRole('searchbox').fill('LV-H128');
+  await page.getByRole('link', { name: /DIY CORE One Filter/ }).click();
+  for (const [slug, file, notes] of [
+    ['diy-core-one-filter', 'core-one-lv-h128-mount-v7', /restricts airflow/],
+    ['easy-classic-clothes-pin', 'easy-clothes-pin-v3', /four perimeters/],
+    [
+      'security-camera-weather-shield',
+      'security-camera-weather-shield-v4',
+      /3.5 mm mounting hole/
+    ]
+  ] as const) {
+    await expect(page).toHaveURL(new RegExp('/models/' + slug + '$'));
+    await expect(page.getByText(notes)).toBeVisible();
+    await expect(
+      page.getByRole('link', { name: /Esau Labs on Printables/ })
+    ).toHaveAttribute('href', new RegExp('-' + slug + '$'));
+    await expect(
+      page.getByRole('button', { name: 'STEP', exact: true })
+    ).toBeEnabled({ timeout: 30000 });
+    const step = await download(page, 'STEP', file);
+    expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+    if (slug === 'diy-core-one-filter')
+      await page
+        .getByRole('link', { name: /Easy Classic Clothes Pin/ })
+        .click();
+    if (slug === 'easy-classic-clothes-pin')
+      await page
+        .getByRole('link', { name: /Security Camera Weather Shield/ })
+        .click();
+  }
 });
 
 test('a guest can share and export only the current valid dimensions', async ({

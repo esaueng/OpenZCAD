@@ -74,6 +74,62 @@ export const printablesModels = [
       file: 'walking-stick-foot-' + mm + 'mm',
       base: [0, 71, 143, 214, 280, 343][i]!
     }))
+  },
+  {
+    slug: 'diy-core-one-filter',
+    name: 'DIY CORE One Filter',
+    category: 'Printables',
+    description:
+      'A bracket for mounting an LV-H128 HEPA filter over the rear exhaust of a Prusa CORE One.',
+    fields: [] as ModelField[],
+    listing: 'https://www.printables.com/model/1190448-diy-core-one-filter',
+    photo: 'An LV-H128 filter in a white frame on the back of a Prusa CORE One',
+    color: '#f3ece0',
+    fit: 'The v7 frame measures 174 × 123.5 × 33 mm. Use four M3 × 6 mm screws and an LV-H128 filter. The original Prusa filter needs a different bracket.',
+    printing: 'PETG · 0.25 mm layers',
+    notes:
+      'Print without supports. The filter restricts airflow, so monitor chamber temperature and exhaust fan speed with the filter installed.',
+    files: [{ mm: null, file: 'core-one-lv-h128-mount-v7', base: -5 }]
+  },
+  {
+    slug: 'easy-classic-clothes-pin',
+    name: 'Easy Classic Clothes Pin',
+    category: 'Printables',
+    description:
+      'A one-piece clothespin with two flexible arms that grip fabric without a metal spring.',
+    fields: [] as ModelField[],
+    listing:
+      'https://www.printables.com/model/1227691-easy-classic-clothes-pin',
+    photo: 'An orange clothespin resting on folded towels in a laundry basket',
+    color: '#f38632',
+    fit: 'This 100 mm pin slides over the fabric and line. The round hole at the closed end lets you hang it up between uses.',
+    printing: 'PETG · 0.20 mm layers',
+    notes:
+      'Print the v3 pin flat with four perimeters. The published print takes about 33 minutes and uses 11 g of PETG.',
+    files: [{ mm: null, file: 'easy-clothes-pin-v3', base: 0 }]
+  },
+  {
+    slug: 'security-camera-weather-shield',
+    name: 'Security Camera Weather Shield',
+    category: 'Printables',
+    description:
+      'A curved rain hood for the UniFi G5 Dome that projects about 149 mm from the wall.',
+    fields: [] as ModelField[],
+    listing:
+      'https://www.printables.com/model/1537988-security-camera-weather-shield',
+    photo: 'A blue curved shield mounted above a wall-mounted dome camera',
+    color: '#5469dc',
+    fit: 'The v4 shield is about 108 mm wide and has a 3.5 mm mounting hole. For other cameras, check the dome clearance and field of view before mounting.',
+    printing: 'PETG · 0.25 mm layers',
+    notes:
+      'Enable a brim in your slicer to help the long edges stay on the bed. The published print uses about 46 g of PETG.',
+    files: [
+      {
+        mm: null,
+        file: 'security-camera-weather-shield-v4',
+        base: 49.445135193
+      }
+    ]
   }
 ] as const;
 

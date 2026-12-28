@@ -1,6 +1,6 @@
 Esau Labs | https://www.printables.com/@Esau/models
 
-The three cover images named below and the corresponding STEP designs in
+The six cover images named below and the corresponding STEP designs in
 this directory are by Esau Labs, licensed under CC BY-NC 4.0.
 https://creativecommons.org/licenses/by-nc/4.0/
 
@@ -15,6 +15,18 @@ https://www.printables.com/model/382084-apple-tv-4k-wall-mount
 Walking Stick Foot, 25 to 30 mm
 ../walking-stick-foot.webp and walking-stick-foot-*mm.step.gz
 https://www.printables.com/model/359908-walking-stick-foot
+
+DIY CORE One Filter, LV-H128 mount v7
+../diy-core-one-filter.webp and core-one-lv-h128-mount-v7.step.gz
+https://www.printables.com/model/1190448-diy-core-one-filter
+
+Easy Classic Clothes Pin, v3
+../easy-classic-clothes-pin.webp and easy-clothes-pin-v3.step.gz
+https://www.printables.com/model/1227691-easy-classic-clothes-pin
+
+Security Camera Weather Shield, v4
+../security-camera-weather-shield.webp and security-camera-weather-shield-v4.step.gz
+https://www.printables.com/model/1537988-security-camera-weather-shield
 
 Cover images are the published WebP previews. The STEP files have public
 attribution in place of local export metadata, normalized line endings and

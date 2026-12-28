@@ -497,6 +497,8 @@
 .print-more img {
   width: clamp(90px, 10vw, 120px);
   height: auto;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
   border-radius: var(--radius-md);
 }
 .print-more svg {

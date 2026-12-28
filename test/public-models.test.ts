@@ -141,13 +141,15 @@ describe('public library solids', () => {
           assertStorableDocument(part);
           expect(body.bbox.min.z).toBeCloseTo(0, 4);
           const width = body.bbox.max.x - body.bbox.min.x;
-          const expectedWidth =
-            model.slug === 'walking-stick-foot'
-              ? Number(values.size) + 15
-              : model.slug === 'hammer-holder-wall-mount'
-                ? Number(values.size) + 28
-                : 105;
-          expect(width).toBeCloseTo(expectedWidth, 4);
+          const widths = {
+            'walking-stick-foot': Number(values.size) + 15,
+            'hammer-holder-wall-mount': Number(values.size) + 28,
+            'apple-tv-4k-wall-mount': 105,
+            'diy-core-one-filter': 174,
+            'easy-classic-clothes-pin': 100,
+            'security-camera-weather-shield': 107.98113
+          };
+          expect(width).toBeCloseTo(widths[model.slug], 4);
           expect(await adapter.exportStl(part, [body.bodyId])).toContain(
             'facet normal'
           );
