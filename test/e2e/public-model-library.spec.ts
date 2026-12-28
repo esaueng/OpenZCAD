@@ -18,7 +18,9 @@ test('visitors can browse, search and filter models on a phone', async ({
   await page.goto('/');
   await page.getByRole('link', { name: 'Model library' }).click();
   const images = page.locator('.model-grid img');
-  await expect(images).toHaveCount(6);
+  await expect(images).toHaveCount(30);
+  // Exercise lazy loading right down to the last row.
+  for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
   await images.evaluateAll((nodes) =>
     Promise.all(nodes.map((node) => (node as HTMLImageElement).decode()))
   );
@@ -28,13 +30,14 @@ test('visitors can browse, search and filter models on a phone', async ({
       .evaluate((el) => el.scrollWidth <= el.clientWidth)
   ).toBe(true);
   await page.getByRole('button', { name: 'Mounting' }).click();
-  await expect(images).toHaveCount(2);
+  await expect(images).toHaveCount(6);
   const search = page.getByRole('searchbox');
-  await search.fill('plate');
+  await search.fill('adapter plate');
   await expect(images).toHaveCount(1);
+  await expect(page.getByRole('link', { name: /Adapter plate/ })).toBeVisible();
   await search.fill('tray');
   await page.getByRole('button', { name: 'Show all models' }).click();
-  await expect(images).toHaveCount(6);
+  await expect(images).toHaveCount(30);
   await page.getByRole('link', { name: /Parts tray/ }).click();
   await expect(
     page.getByRole('button', { name: 'STL', exact: true })
@@ -51,6 +54,29 @@ test('visitors can browse, search and filter models on a phone', async ({
   await expect(
     page.getByRole('link', { name: 'Model library' })
   ).toHaveAttribute('href', '/models');
+});
+
+test('a guest can find a new enclosure by its use and open a custom copy', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto('/models');
+  await page.getByRole('button', { name: 'Electronics' }).click();
+  await expect(page.locator('.model-grid img')).toHaveCount(4);
+  await page.getByRole('searchbox').fill('cable  BOX');
+  await expect(page.locator('.model-grid img')).toHaveCount(1);
+  await page.getByRole('link', { name: /Project box/ }).click();
+  await expect(page).toHaveURL(/\/models\/project-box$/);
+  await page
+    .getByRole('spinbutton', { name: 'Width', exact: true })
+    .fill('112.5');
+  await page.getByRole('spinbutton', { name: 'Port width' }).fill('25');
+  await page.getByRole('button', { name: 'Open in editor' }).click();
+  await expectBodyCount(page, 1, 30_000);
+  expect(await savedModels(page)).toMatchObject([
+    { width: '112.5', portWidth: '25' }
+  ]);
 });
 
 async function download(page: Page, format: 'STL' | 'STEP') {
@@ -119,12 +145,16 @@ function savedModels(page: Page) {
         request.onerror = () => reject(new Error('Cannot read local projects'));
       });
       return docs.map((doc) => {
-        const width = Object.values(doc.nodes).find(
-          (n) => n.kind === 'parameter' && n.name === 'width'
-        );
+        function parameter(name: string) {
+          const node = Object.values(doc.nodes).find(
+            (n) => n.kind === 'parameter' && n.name === name
+          );
+          return node?.kind === 'parameter' ? node.expression : null;
+        }
         return {
           id: doc.projectId,
-          width: width?.kind === 'parameter' ? width.expression : null
+          width: parameter('width'),
+          portWidth: parameter('port_w')
         };
       });
     } finally {

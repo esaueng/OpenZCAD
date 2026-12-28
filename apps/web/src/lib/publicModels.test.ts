@@ -28,7 +28,7 @@ describe('public model links', () => {
   it('never resolves private projects or carries unrelated keys into a link', () => {
     expect(modelAtPath('/models/project_01')).toBeUndefined();
     expect(modelAtPath('/models/spacer/more')).toBeUndefined();
-    const tray = publicModels[3];
+    const tray = modelAtPath('/models/parts-tray')!;
     const values = dimensionsFromSearch(
       tray,
       '?width=110.50&depth=65&project=private&share=x'
@@ -47,7 +47,7 @@ describe('public model links', () => {
   ])(
     'requires correction of an invalid or ambiguous hole count (%s)',
     (count) => {
-      const model = publicModels[1];
+      const model = modelAtPath('/models/pipe-flange')!;
       const values = dimensionsFromSearch(model, '?bolt_count=' + count);
       expect(values.bolt_count).toBe('');
       expect(values.bore_r).toBe('12');

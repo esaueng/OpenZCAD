@@ -9,6 +9,7 @@ import {
   params,
   type ExactSyncFn
 } from './demos';
+import { modelRecipe } from './modelRecipes';
 import {
   validDimension,
   type ModelValues,
@@ -56,96 +57,29 @@ export async function buildPublicModel(
     )
   );
   let stock = createBodyFeatureIds();
-  const body =
-    model.slug === 'spacer'
-      ? commands.addPrimitive({
-          ids: stock,
-          name: 'Sleeve',
-          primitiveKind: 'cylinder',
-          dimensions: { radius: 'outer_d / 2', height: 'height' }
-        })
-      : commands.addPrimitive({
-          ids: stock,
-          name: 'Blank',
-          primitiveKind: 'box',
-          dimensions: {
-            width: 'width',
-            height: 'depth',
-            depth: model.slug === 'parts-tray' ? 'height' : 'thickness'
-          }
-        });
-  b.stage('Create blank', 'Blank', [body]);
-
-  function cut(
-    name: string,
-    shape: 'box' | 'cylinder',
-    dimensions: Record<string, string>,
-    x: string | number,
-    y: string | number,
-    z: string | number
-  ) {
+  const { blank, features } = modelRecipe(model.slug);
+  b.stage('Create blank', 'Blank', [
+    commands.addPrimitive({ ids: stock, name: 'Blank', ...blank })
+  ]);
+  for (const { name, operation, shape, translation, rotationDeg } of features) {
     const tool = createBodyFeatureIds();
     const result = createBodyFeatureIds();
     b.stage(name, name, [
-      commands.addPrimitive({
-        ids: tool,
-        name: name + ' tool',
-        primitiveKind: shape,
-        dimensions
-      }),
+      commands.addPrimitive({ ids: tool, name: name + ' tool', ...shape }),
       commands.transformBody({
         name: 'Position tool',
         targetBodyId: tool.bodyId,
-        translation: { x, y, z }
+        translation,
+        rotationDeg
       }),
       commands.booleanBodies({
         ids: result,
         name,
-        operation: 'subtract',
+        operation,
         targetBodyIds: [stock.bodyId, tool.bodyId]
       })
     ]);
     stock = result;
-  }
-
-  switch (model.slug) {
-    case 'parts-tray':
-      cut(
-        'Tray pocket',
-        'box',
-        {
-          width: 'width - 2 * wall',
-          height: 'depth - 2 * wall',
-          depth: 'height'
-        },
-        'wall',
-        'wall',
-        'wall'
-      );
-      break;
-    case 'spacer':
-      cut(
-        'Through bore',
-        'cylinder',
-        { radius: 'bore_d / 2', height: 'height + 2' },
-        0,
-        0,
-        -1
-      );
-      break;
-    case 'adapter-plate':
-      for (const x of ['inset', 'width - inset']) {
-        for (const y of ['inset', 'depth - inset']) {
-          cut(
-            'Mounting hole',
-            'cylinder',
-            { radius: 'hole_d / 2', height: 'thickness + 2' },
-            x,
-            y,
-            -1
-          );
-        }
-      }
   }
   b.stage('Finish part', 'Finished', [
     commands.renameNode({ nodeId: stock.bodyNodeId, name: model.name }),

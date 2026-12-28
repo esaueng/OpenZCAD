@@ -34,14 +34,88 @@ export const publicModels = [
     ]
   },
   {
-    slug: 'pipe-flange',
-    name: 'Pipe flange',
-    category: 'Components',
-    description: 'Round flange with a raised hub and bolt circle.',
+    slug: 'phone-stand',
+    name: 'Phone stand',
+    category: 'Desk',
+    description:
+      'Angled phone slot with a solid base for a desk or nightstand.',
     fields: [
-      field('bore_r', 'Bore radius', 12, 4, 18),
-      field('bolt_r', 'Bolt hole radius', 3, 1, 5),
-      field('bolt_count', 'Bolt holes', 6, 3, 12, true)
+      field('width', 'Width', 76, 40, 160),
+      field('slot', 'Slot width', 13, 7, 22),
+      field('depth', 'Base depth', 65, 54, 100),
+      field('height', 'Base height', 28, 18, 36)
+    ]
+  },
+  {
+    slug: 'fan-mount',
+    name: 'Fan mount',
+    category: 'Electronics',
+    description: 'Square cooling fan frame with adjustable hole spacing.',
+    fields: [
+      field('pitch', 'Hole spacing', 105, 24, 160),
+      field('hole_d', 'Screw diameter', 4.5, 2, 6),
+      field('rim', 'Edge to hole center', 7.5, 5, 15),
+      field('thickness', 'Thickness', 4, 1, 12)
+    ]
+  },
+  {
+    slug: 'divided-tray',
+    name: 'Divided tray',
+    category: 'Storage',
+    description: 'Three equal bins for sorting screws, washers and nuts.',
+    fields: [
+      field('width', 'Total width', 150, 60, 300),
+      field('depth', 'Depth', 76, 30, 200),
+      field('height', 'Height', 32, 12, 80),
+      field('wall', 'Wall and floor thickness', 2, 1, 6)
+    ]
+  },
+  {
+    slug: 'wire-spool',
+    name: 'Wire spool',
+    category: 'Components',
+    description: 'Twin flanges and a hollow core for winding wire or cord.',
+    fields: [
+      field('core_d', 'Core diameter', 30, 16, 80),
+      field('bore_d', 'Axle diameter', 8, 3, 12),
+      field('length', 'Winding width', 35, 8, 100),
+      field('lip', 'Flange overhang', 15, 4, 35),
+      field('thickness', 'Flange thickness', 3, 1, 8)
+    ]
+  },
+  {
+    slug: 'drill-guide',
+    name: 'Drill guide',
+    category: 'Workshop',
+    description: 'Drilling jig with a fence that rests against a board edge.',
+    fields: [
+      field('offset', 'Hole center from fence', 24, 8, 90),
+      field('bore_d', 'Drill diameter', 6, 2, 12),
+      field('thickness', 'Guide thickness', 12, 6, 24),
+      field('fence', 'Fence drop', 18, 6, 40)
+    ]
+  },
+  {
+    slug: 'battery-holder',
+    name: 'Battery holder',
+    category: 'Storage',
+    description: 'Six wells sized for AA, AAA or larger cylindrical batteries.',
+    fields: [
+      field('cell_d', 'Well diameter', 15, 9, 28),
+      field('height', 'Rack height', 22, 10, 45),
+      field('wall', 'Wall and floor thickness', 2, 1, 6)
+    ]
+  },
+  {
+    slug: 'cable-tie-mount',
+    name: 'Cable tie mount',
+    category: 'Mounting',
+    description: 'Two screw holes and a raised bridge for a zip tie.',
+    fields: [
+      field('slot', 'Tie width clearance', 6, 3, 14),
+      field('gap', 'Tie thickness clearance', 2.5, 1, 6),
+      field('hole_d', 'Screw diameter', 4, 2, 6),
+      field('thickness', 'Base thickness', 3, 2, 8)
     ]
   },
   {
@@ -53,6 +127,93 @@ export const publicModels = [
       field('fin_h', 'Fin height', 22, 8, 50),
       field('fin_t', 'Fin thickness', 3, 1, 4),
       field('fin_count', 'Fins', 8, 3, 8, true)
+    ]
+  },
+  {
+    slug: 'project-box',
+    name: 'Project box',
+    category: 'Electronics',
+    description: 'Open electronics enclosure with a rectangular cable port.',
+    fields: [
+      field('width', 'Width', 90, 54, 220),
+      field('depth', 'Depth', 56, 25, 170),
+      field('height', 'Height', 36, 26, 120),
+      field('wall', 'Wall and floor thickness', 2.4, 1, 5),
+      field('port_w', 'Port width', 18, 6, 36),
+      field('port_h', 'Port height', 10, 5, 15)
+    ]
+  },
+  {
+    slug: 'drawer-pull',
+    name: 'Drawer pull',
+    category: 'Desk',
+    description: 'Bridge handle with two blind screw holes underneath.',
+    fields: [
+      field('pitch', 'Screw spacing', 96, 48, 220),
+      field('height', 'Overall height', 30, 24, 60),
+      field('width', 'Grip width', 16, 12, 32),
+      field('hole_d', 'Pilot diameter', 3, 1.5, 6)
+    ]
+  },
+  {
+    slug: 'pipe-flange',
+    name: 'Pipe flange',
+    category: 'Components',
+    description: 'Round flange with a raised hub and bolt circle.',
+    fields: [
+      field('bore_r', 'Bore radius', 12, 4, 18),
+      field('bolt_r', 'Bolt hole radius', 3, 1, 5),
+      field('bolt_count', 'Bolt holes', 6, 3, 12, true)
+    ]
+  },
+  {
+    slug: 'pipe-saddle',
+    name: 'Pipe saddle',
+    category: 'Mounting',
+    description: 'Half-round cradle for a tube with a bolt hole on each side.',
+    fields: [
+      field('pipe_d', 'Tube diameter', 32, 10, 90),
+      field('length', 'Cradle length', 24, 16, 80),
+      field('base', 'Base under pipe', 6, 3, 18),
+      field('hole_d', 'Bolt diameter', 5, 2, 8)
+    ]
+  },
+  {
+    slug: 'pcb-carrier',
+    name: 'PCB carrier',
+    category: 'Electronics',
+    description: 'Circuit board base with four drilled standoffs.',
+    fields: [
+      field('pitch_x', 'Horizontal spacing', 58, 16, 220),
+      field('pitch_y', 'Vertical spacing', 49, 16, 180),
+      field('height', 'Standoff height', 8, 3, 30),
+      field('hole_d', 'Hole diameter', 3.2, 1, 5),
+      field('base', 'Base thickness', 3, 1, 10)
+    ]
+  },
+  {
+    slug: 'cable-comb',
+    name: 'Cable comb',
+    category: 'Desk',
+    description:
+      'Five open slots keep charging cables spaced along a desk edge.',
+    fields: [
+      field('slot', 'Slot width', 5, 2, 12),
+      field('web', 'Space between slots', 4, 2, 12),
+      field('length', 'Slot length', 14, 6, 36),
+      field('thickness', 'Thickness', 10, 3, 24)
+    ]
+  },
+  {
+    slug: 'bench-dog',
+    name: 'Bench dog',
+    category: 'Workshop',
+    description: 'Round workbench peg with a flat stop on the head.',
+    fields: [
+      field('peg_d', 'Peg diameter', 19.8, 10, 32),
+      field('length', 'Peg length', 42, 12, 100),
+      field('height', 'Stop height', 12, 4, 30),
+      field('lip', 'Head overhang', 6, 3, 12)
     ]
   },
   {
@@ -68,14 +229,17 @@ export const publicModels = [
     ]
   },
   {
-    slug: 'spacer',
-    name: 'Spacer',
+    slug: 'flanged-bushing',
+    name: 'Flanged bushing',
     category: 'Components',
-    description: 'Cylindrical spacer with a through hole.',
+    description:
+      'Sleeve bearing with a shoulder to stop it sliding through a panel.',
     fields: [
-      field('outer_d', 'Outer diameter', 16, 12, 60),
-      field('bore_d', 'Bore diameter', 6, 1, 10),
-      field('height', 'Height', 20, 2, 100)
+      field('bore_d', 'Bore diameter', 8, 3, 40),
+      field('wall', 'Sleeve wall', 3, 1, 10),
+      field('length', 'Sleeve length', 15, 4, 60),
+      field('lip', 'Flange overhang', 5, 2, 15),
+      field('thickness', 'Flange thickness', 3, 1, 12)
     ]
   },
   {
@@ -89,6 +253,143 @@ export const publicModels = [
       field('thickness', 'Thickness', 5, 1, 25),
       field('inset', 'Hole inset', 10, 7, 16),
       field('hole_d', 'Hole diameter', 5, 1, 10)
+    ]
+  },
+  {
+    slug: 'vent-cover',
+    name: 'Vent cover',
+    category: 'Electronics',
+    description: 'Slotted ventilation grille with four corner screw holes.',
+    fields: [
+      field('width', 'Width', 96, 40, 240),
+      field('slot', 'Vent width', 4, 1.5, 10),
+      field('web', 'Rib width', 3, 1.5, 8),
+      field('thickness', 'Thickness', 3, 1, 12),
+      field('hole_d', 'Hole diameter', 4, 2, 6)
+    ]
+  },
+  {
+    slug: 'sanding-block',
+    name: 'Sanding block',
+    category: 'Workshop',
+    description: 'Flat hand sander with a finger groove along each side.',
+    fields: [
+      field('length', 'Length', 120, 50, 240),
+      field('width', 'Width', 65, 36, 120),
+      field('height', 'Height', 34, 26, 55),
+      field('groove_r', 'Grip radius', 9, 4, 11)
+    ]
+  },
+  {
+    slug: 'pen-cup',
+    name: 'Pen cup',
+    category: 'Storage',
+    description: 'Round desktop pot with an independently sized heavy base.',
+    fields: [
+      field('inner_d', 'Inside diameter', 72, 28, 140),
+      field('height', 'Overall height', 95, 40, 180),
+      field('wall', 'Wall thickness', 2.5, 1, 8),
+      field('base', 'Base thickness', 6, 2, 16)
+    ]
+  },
+  {
+    slug: 'keyhole-hanger',
+    name: 'Keyhole hanger',
+    category: 'Mounting',
+    description:
+      'Slotted hanger plate for a recessed screw head and two fixings.',
+    fields: [
+      field('head_d', 'Head clearance', 11, 9, 16),
+      field('slot', 'Shank clearance', 5, 2, 7),
+      field('hole_d', 'Fixing hole diameter', 3.5, 2, 6),
+      field('thickness', 'Thickness', 3, 1, 8)
+    ]
+  },
+  {
+    slug: 'duct-reducer',
+    name: 'Duct reducer',
+    category: 'Components',
+    description: 'Stepped hollow coupler for two sizes of air duct.',
+    fields: [
+      field('small_d', 'Small inside diameter', 50, 15, 150),
+      field('step_d', 'Diameter increase', 25, 6, 100),
+      field('length', 'Socket length per end', 32, 10, 90),
+      field('wall', 'Wall thickness', 3, 1, 5)
+    ]
+  },
+  {
+    slug: 'channel-bracket',
+    name: 'Channel bracket',
+    category: 'Mounting',
+    description: 'U-channel with a pair of mounting holes in the floor.',
+    fields: [
+      field('gap', 'Inside width', 24, 12, 90),
+      field('height', 'Side height above floor', 20, 5, 80),
+      field('length', 'Length', 70, 36, 240),
+      field('wall', 'Wall and floor thickness', 3, 1, 8),
+      field('hole_d', 'Hole diameter', 5, 2, 8)
+    ]
+  },
+  {
+    slug: 'thickness-gauge',
+    name: 'Thickness gauge',
+    category: 'Workshop',
+    description: 'Five stepped slots for comparing sheet or panel thickness.',
+    fields: [
+      field('start', 'Smallest slot', 2, 0.5, 10),
+      field('step_size', 'Slot increment', 1, 0.25, 3),
+      field('length', 'Slot depth', 16, 8, 38),
+      field('thickness', 'Gauge thickness', 5, 2, 15)
+    ]
+  },
+  {
+    slug: 'peg-rail',
+    name: 'Peg rail',
+    category: 'Storage',
+    description: 'Four round posts on a screw-mounted strip for keys or tools.',
+    fields: [
+      field('pitch', 'Peg spacing', 32, 18, 75),
+      field('peg_d', 'Peg diameter', 10, 4, 14),
+      field('height', 'Peg length', 24, 8, 65),
+      field('hole_d', 'Screw diameter', 4.5, 2, 7)
+    ]
+  },
+  {
+    slug: 'spacer',
+    name: 'Spacer',
+    category: 'Components',
+    description: 'Cylindrical spacer with a through hole.',
+    fields: [
+      field('outer_d', 'Outer diameter', 16, 12, 60),
+      field('bore_d', 'Bore diameter', 6, 1, 10),
+      field('height', 'Height', 20, 2, 100)
+    ]
+  },
+  {
+    slug: 'tube-plug',
+    name: 'Square tube plug',
+    category: 'Components',
+    description: 'End cap with a hollow square insert for a box section.',
+    fields: [
+      field('size', 'Insert outside width', 24, 12, 90),
+      field('length', 'Insert length', 14, 5, 50),
+      field('wall', 'Insert wall thickness', 2, 1, 4),
+      field('lip', 'Cap overhang', 2, 1, 10),
+      field('thickness', 'Cap thickness', 4, 1, 12)
+    ]
+  },
+  {
+    slug: 'headphone-hook',
+    name: 'Headphone hook',
+    category: 'Desk',
+    description: 'Wall hook with a raised lip and two screw holes in the back.',
+    fields: [
+      field('width', 'Hook width', 35, 16, 75),
+      field('gap', 'Clear reach', 48, 22, 100),
+      field('height', 'Back height', 62, 60, 120),
+      field('lip', 'Lip above arm', 14, 5, 24),
+      field('wall', 'Material thickness', 6, 3, 10),
+      field('hole_d', 'Screw diameter', 5, 2, 7)
     ]
   }
 ] as const;
