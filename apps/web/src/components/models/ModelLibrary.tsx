@@ -24,8 +24,9 @@ export interface LibraryHost {
 
 export default function ModelLibrary({
   path,
+  onBackToProjects,
   ...host
-}: LibraryHost & { path: string }) {
+}: LibraryHost & { path: string; onBackToProjects: () => void }) {
   const model = modelAtPath(path);
   const catalog = path === '/models';
   usePageTitle(
@@ -41,9 +42,13 @@ export default function ModelLibrary({
             OpenZCAD
           </a>
           {catalog ? (
-            <a href="/" className="model-link">
+            <button
+              type="button"
+              className="model-link"
+              onClick={onBackToProjects}
+            >
               Back to projects <ArrowRight size={17} />
-            </a>
+            </button>
           ) : (
             <a href="/models" className="model-link">
               <ArrowLeft size={16} />

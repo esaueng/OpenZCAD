@@ -20280,6 +20280,11 @@ export function App() {
     return null;
   }
 
+  function leaveModelLibrary() {
+    setModelPath(null);
+    window.history.replaceState(null, '', '/');
+  }
+
   async function openPublicModel({ document: part, saveStates }: DemoSeed) {
     const isCurrent = beginProjectNavigation();
     try {
@@ -20302,8 +20307,7 @@ export function App() {
       ]);
       setCloudAvailable(false);
       setWorkspaceMode('build');
-      setModelPath(null);
-      window.history.replaceState(null, '', '/');
+      leaveModelLibrary();
       setStatus(`Opened a copy of ${part.name} on this device.`);
     } finally {
       isCurrent.end();
@@ -43658,6 +43662,12 @@ export function App() {
           owner={session?.userId ?? localUserId}
           ready={startupState === 'ready'}
           onOpen={openPublicModel}
+          onBackToProjects={() => {
+            // Browsing keeps the previous editor. Choosing the shelf explicitly
+            // should also keep the shelf open on reload, as handleGoHome does.
+            clearActiveProject();
+            leaveModelLibrary();
+          }}
         />
         {settingsOverlay}
         {agentConnectOverlay}

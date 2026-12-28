@@ -171,3 +171,23 @@ test('opening the same recipe twice preserves both editable local projects', asy
   await page.reload();
   await expectBodyCount(page, 1, 30_000);
 });
+
+test('Back to projects shows the shelf even with a remembered editor', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.goto('/models/spacer');
+  await page.getByRole('button', { name: 'Open in editor' }).click();
+  await expectBodyCount(page, 1, 30_000);
+  const saved = await savedModels(page);
+  expect(saved).toHaveLength(1);
+
+  await page.goto('/models');
+  await page.getByText('Back to projects', { exact: true }).click();
+  await expect(page.getByLabel('Project name')).toBeVisible();
+  await expect(page.locator('.start-tile-project')).toContainText('Spacer');
+  expect(new URL(page.url()).pathname).toBe('/');
+  await page.reload();
+  await expect(page.locator('.start-tile-project')).toContainText('Spacer');
+  expect(await savedModels(page)).toEqual(saved);
+});
