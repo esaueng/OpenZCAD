@@ -1,3 +1,5 @@
+import { printablesModels } from './printablesModels';
+
 /** The public catalog is a closed list of recipes, never a lookup by project id. */
 export interface ModelField {
   key: string;
@@ -6,6 +8,7 @@ export interface ModelField {
   min: number;
   max: number;
   integer?: boolean;
+  choices?: readonly number[];
   /** Initial joint setting, kept on the assembly rather than a length parameter. */
   motion?: 'deg' | 'mm';
 }
@@ -33,6 +36,7 @@ function motion(
 // Bounds are independent: every combination must leave material around each
 // cut, avoid intersecting fins and preserve the picked finishing edges.
 export const publicModels = [
+  ...printablesModels,
   {
     slug: 'spur-gear-drive',
     name: 'Spur gear drive',
@@ -577,6 +581,7 @@ export function validDimension(field: ModelField, value: string): boolean {
     Number.isFinite(n) &&
     n >= field.min &&
     n <= field.max &&
+    (!field.choices || field.choices.includes(n)) &&
     (!field.integer || Number.isInteger(n))
   );
 }

@@ -97,7 +97,7 @@ describe('model library landing pages', () => {
       );
       expect(html).toContain(
         path === '/models'
-          ? '<meta property="og:image" content="https://app.example/models/spur-gear-drive.webp"'
+          ? '<meta property="og:image" content="https://app.example/models/hammer-holder-wall-mount.webp"'
           : '<meta property="og:image" content="https://app.example/models/mounting-bracket.webp"'
       );
       expect(html).toContain(
@@ -108,6 +108,22 @@ describe('model library landing pages', () => {
       expect(html).not.toMatch(/width=|unrelated/);
     }
   );
+  it('uses the original Esau Labs cover and a size-independent canonical link', async () => {
+    const url = 'https://app.example/models/walking-stick-foot';
+    const response = await serveAssetFallback(
+      new Request(url + '?size=28'),
+      assets
+    );
+    expect(response?.status).toBe(200);
+    const html = await response!.text();
+    expect(html).toContain('<link rel="canonical" href="' + url + '"');
+    expect(html).toContain(
+      '<meta property="og:image" content="' + url + '.webp"'
+    );
+    expect(html).toContain('By Esau Labs.');
+    expect(html).not.toContain('size=28');
+  });
+
   it.each(['GET', 'HEAD'])(
     'returns a real 404 for unknown models on %s',
     async (method) => {

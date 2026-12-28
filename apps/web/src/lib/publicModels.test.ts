@@ -17,7 +17,7 @@ describe('public model links', () => {
       expect(modelPath(model, defaults)).toBe('/models/' + model.slug);
       for (const field of model.fields) {
         expect(validDimension(field, String(field.initial))).toBe(true);
-        for (const n of [field.min, field.max]) {
+        for (const n of field.choices ?? [field.min, field.max]) {
           const values = { ...defaults, [field.key]: String(n) };
           const link = new URL(modelPath(model, values), 'https://example.org');
           expect(dimensionsFromSearch(model, link.search)).toEqual(values);
@@ -25,6 +25,18 @@ describe('public model links', () => {
       }
     }
   });
+  it('only accepts published sizes and ignores size on a fixed design', () => {
+    const holder = modelAtPath('/models/hammer-holder-wall-mount')!;
+    expect(dimensionsFromSearch(holder, '?size=41')).toEqual({ size: '' });
+    expect(dimensionsFromSearch(holder, '?size=36&size=46')).toEqual({
+      size: ''
+    });
+    const foot = modelAtPath('/models/walking-stick-foot')!;
+    expect(dimensionsFromSearch(foot, '?size=28.5')).toEqual({ size: '' });
+    const tv = modelAtPath('/models/apple-tv-4k-wall-mount')!;
+    expect(dimensionsFromSearch(tv, '?size=46')).toEqual({});
+  });
+
   it('never resolves private projects or carries unrelated keys into a link', () => {
     expect(modelAtPath('/models/project_01')).toBeUndefined();
     expect(modelAtPath('/models/spacer/more')).toBeUndefined();

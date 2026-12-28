@@ -19,7 +19,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await page.goto('/');
   await page.getByRole('link', { name: 'Model library' }).click();
   const images = page.locator('.model-grid img');
-  await expect(images).toHaveCount(42);
+  await expect(images).toHaveCount(45);
   // Exercise lazy loading right down to the last row.
   for (const image of await images.all()) await image.scrollIntoViewIfNeeded();
   await images.evaluateAll((nodes) =>
@@ -38,7 +38,7 @@ test('visitors can browse, search and filter models on a phone', async ({
   await expect(page.getByRole('link', { name: /Adapter plate/ })).toBeVisible();
   await search.fill('tray');
   await page.getByRole('button', { name: 'Show all models' }).click();
-  await expect(images).toHaveCount(42);
+  await expect(images).toHaveCount(45);
   await page.getByRole('link', { name: /Parts tray/ }).click();
   await expect(
     page.getByRole('button', { name: 'STL', exact: true })
@@ -92,6 +92,62 @@ async function download(
   expect(file.suggestedFilename()).toBe(stem + '.' + format.toLowerCase());
   return readFile(await file.path(), 'utf8');
 }
+
+test('Printables links select the published solid for inspection, export and editing', async ({
+  page,
+  context
+}) => {
+  await stubAnonymousApi(page);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 375, height: 812 });
+  const button = (name: string) =>
+    page.getByRole('button', { name, exact: true });
+  await page.goto('/models');
+  await button('Printables').click();
+  await expect(page.locator('.model-grid img')).toHaveCount(3);
+  await page.getByRole('searchbox').fill('Esau TPU');
+  await expect(page.locator('.model-grid img')).toHaveCount(1);
+  await page.getByRole('link', { name: /Walking Stick Foot/ }).click();
+  await expect(button('25 mm')).toHaveAttribute('aria-pressed', 'true');
+  await expect(
+    page.getByRole('link', { name: /Esau Labs on Printables/ })
+  ).toHaveAttribute(
+    'href',
+    'https://www.printables.com/model/359908-walking-stick-foot'
+  );
+  await page.getByRole('link', { name: /Apple TV 4K Wall Mount/ }).click();
+  await expect(button('STEP')).toBeEnabled({ timeout: 30000 });
+  await expect(page.getByText(/3rd-generation/)).toBeVisible();
+
+  const path = '/models/hammer-holder-wall-mount';
+  await page.goto(path + '?size=41');
+  await expect(page.getByText('Choose an available size.')).toBeVisible();
+  await expect(button('STEP')).toBeDisabled();
+  await expect(button('Copy link')).toBeDisabled();
+  await button('36 mm').click();
+  await button('3D view').click();
+  const canvas = page.locator('.print-stage canvas');
+  await expect(canvas).toBeVisible();
+  await canvas.press('ArrowRight');
+  await button('Reset view').click();
+  await button('46 mm').click();
+  await expect(button('STL')).toBeDisabled();
+  await expect(canvas).toBeVisible({ timeout: 30000 });
+  await button('Copy link').click();
+  await expect(page.getByText('Model link copied.')).toBeVisible();
+  const url = await page.evaluate(() => navigator.clipboard.readText());
+  expect(url).toBe(new URL(path + '?size=46', page.url()).href);
+  await page.goto(url);
+  await expect(button('46 mm')).toHaveAttribute('aria-pressed', 'true');
+  const stem = 'hammer-holder-46mm-v4';
+  const step = await download(page, 'STEP', stem);
+  expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  const mesh = await download(page, 'STL', stem);
+  expect(mesh).toContain('facet normal');
+  await button('Open in editor').click();
+  await expectBodyCount(page, 1, 30000);
+  expect(await savedModels(page)).toHaveLength(1);
+});
 
 test('a guest can share and export only the current valid dimensions', async ({
   page,

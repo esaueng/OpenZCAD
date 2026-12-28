@@ -1,0 +1,22 @@
+Esau Labs | https://www.printables.com/@Esau/models
+
+The three cover images named below and the corresponding STEP designs in
+this directory are by Esau Labs, licensed under CC BY-NC 4.0.
+https://creativecommons.org/licenses/by-nc/4.0/
+
+Hammer Holder Wall Mount, v4 (36, 46 and 56 mm)
+../hammer-holder-wall-mount.webp and hammer-holder-*mm-v4.step.gz
+https://www.printables.com/model/570326-hammer-holder-wall-mount
+
+Apple TV 4k Wall Mount, v2
+../apple-tv-4k-wall-mount.webp and apple-tv-4k-wall-mount-v2.step.gz
+https://www.printables.com/model/382084-apple-tv-4k-wall-mount
+
+Walking Stick Foot, 25 to 30 mm
+../walking-stick-foot.webp and walking-stick-foot-*mm.step.gz
+https://www.printables.com/model/359908-walking-stick-foot
+
+Cover images are the published WebP previews. The STEP files have public
+attribution in place of local export metadata, normalized line endings and
+gzip compression. Geometry is unchanged. OpenZCAD positions each part on
+the XY plane and generates fresh STEP and STL downloads.

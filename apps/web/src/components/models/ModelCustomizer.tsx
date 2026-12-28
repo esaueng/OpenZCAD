@@ -17,6 +17,8 @@ import { trackUsage } from '../../lib/analytics';
 import { saveCadTextFile } from '../../lib/desktopBridge';
 import { panelAssemblyView } from '../../lib/assembly/assemblyView';
 import { renderPartThumbnail } from '../../lib/partThumbnail';
+import PrintablesPage from './PrintablesPage';
+import { printFile } from '../../lib/printablesModels';
 import type { LibraryHost } from './ModelLibrary';
 
 type Build = { values: ModelValues; owner: string } & (
@@ -82,14 +84,16 @@ export default function ModelCustomizer({
   const current =
     built?.values === values && built.owner === owner ? built : null;
   const seed = current && 'seed' in current ? current.seed : null;
+  const print = model.category === 'Printables';
   const assembly = model.category === 'Assemblies';
   const components = seed?.document.assembly?.components;
   const selected = components?.find((part) => part.id === selectedId);
   const drawn =
     seed &&
-    preview?.seed === seed &&
-    preview.selectedId === selectedId &&
-    preview.exploded === exploded;
+    (print ||
+      (preview?.seed === seed &&
+        preview.selectedId === selectedId &&
+        preview.exploded === exploded));
   const error = current && 'error' in current ? current.error : '';
   useEffect(() => {
     if (invalid) return;
@@ -114,8 +118,15 @@ export default function ModelCustomizer({
     const { signal } = controller;
     const build = async () => {
       try {
-        const seed = await buildPublicModel(model, values, owner, (candidate) =>
-          worker.current.syncOnce(candidate, undefined, undefined, { signal })
+        const seed = await buildPublicModel(
+          model,
+          values,
+          owner,
+          (candidate) =>
+            worker.current.syncOnce(candidate, undefined, undefined, {
+              signal
+            }),
+          (path) => fetch(path, { signal })
         );
         if (signal.aborted) return;
         const bodies = Object.values(
@@ -156,7 +167,7 @@ export default function ModelCustomizer({
   // Switching views reuses the exact solids. Explode offsets are only drawn,
   // never applied to the saved document or sent to the exporter.
   useEffect(() => {
-    if (!seed) return;
+    if (!seed || print) return;
     let cancelled = false;
     void drawPreview(seed, selectedId, exploded).then(
       (image) => {
@@ -174,7 +185,7 @@ export default function ModelCustomizer({
     return () => {
       cancelled = true;
     };
-  }, [seed, selectedId, exploded, values, owner]);
+  }, [seed, selectedId, exploded, values, owner, print]);
 
   function edit(next: ModelValues) {
     setValues(next);
@@ -190,12 +201,18 @@ export default function ModelCustomizer({
         await navigator.clipboard.writeText(
           new URL(modelPath(model, values), location.origin).href
         );
-        setMessage('Link copied with these dimensions.');
+        setMessage(
+          print ? 'Model link copied.' : 'Link copied with these dimensions.'
+        );
       } else if (action === 'open') {
         await onOpen(seed);
       } else {
         const name =
-          model.slug + (selected ? '-' + selected.id : '') + '.' + action;
+          (print
+            ? printFile(model, values).file
+            : model.slug + (selected ? '-' + selected.id : '')) +
+          '.' +
+          action;
         const expected = selected ? 1 : (components?.length ?? 1);
         const result = await geometry.exportModel(
           action,
@@ -234,19 +251,91 @@ export default function ModelCustomizer({
     }
   }
   const disabled = !drawn || Boolean(pending);
+  function statusText() {
+    if (invalid) {
+      return print
+        ? 'Choose an available size.'
+        : 'Check ' + invalid.label.toLowerCase() + ' against the range above.';
+    }
+    if (error) return error;
+    if (print && !seed) return 'Loading the STEP file…';
+    if (pending === 'open') return 'Opening a copy…';
+    if (pending === 'copy') return 'Copying…';
+    if (pending) return 'Exporting…';
+    if (message) return message;
+    if (print) return 'Open a local copy to edit the imported solid.';
+    if (exploded) return 'Downloads use the assembled positions.';
+    return assembly
+      ? 'The editor opens a local copy of the whole assembly.'
+      : 'Opening the editor saves a new copy on this device.';
+  }
+  const copyButton = (
+    <button
+      type="button"
+      className="model-link"
+      onClick={() => void act('copy')}
+      disabled={disabled}
+    >
+      <Copy size={16} />
+      Copy link
+    </button>
+  );
+  const actions = (
+    <>
+      <div className="model-actions">
+        {(['stl', 'step'] as const).map((format) => (
+          <button
+            type="button"
+            disabled={disabled}
+            key={format}
+            onClick={() => void act(format)}
+          >
+            <Download size={16} />
+            {format.toUpperCase()}
+          </button>
+        ))}
+        <button
+          type="button"
+          disabled={disabled || !ready}
+          onClick={() => void act('open')}
+        >
+          Open in editor <ArrowRight size={16} />
+        </button>
+      </div>
+      <p role="status">{statusText()}</p>
+      {error && (
+        <button
+          type="button"
+          className="model-link"
+          onClick={() => {
+            source.current = null;
+            setBuilt(undefined);
+            setRetry((n) => n + 1);
+          }}
+        >
+          Try again
+        </button>
+      )}
+    </>
+  );
+  if (print)
+    return (
+      <PrintablesPage
+        model={model}
+        values={values}
+        seed={seed}
+        pending={!!pending}
+        loading={!invalid && !error && !seed}
+        edit={edit}
+        copyButton={copyButton}
+        actions={actions}
+      />
+    );
   return (
     <>
       <div className="model-heading">
         <h1>{model.name}</h1>
-        <button
-          type="button"
-          className="model-link"
-          onClick={() => void act('copy')}
-          disabled={disabled}
-        >
-          <Copy size={16} />
-          Copy link
-        </button>
+        {copyButton}
         <p>{model.description}</p>
       </div>
       <div className="model-detail">
@@ -379,58 +468,7 @@ export default function ModelCustomizer({
               </select>
             </label>
           )}
-          <div className="model-actions">
-            {(['stl', 'step'] as const).map((format) => (
-              <button
-                type="button"
-                disabled={disabled}
-                key={format}
-                onClick={() => void act(format)}
-              >
-                <Download size={16} />
-                {format.toUpperCase()}
-              </button>
-            ))}
-            <button
-              type="button"
-              disabled={disabled || !ready}
-              onClick={() => void act('open')}
-            >
-              Open in editor <ArrowRight size={16} />
-            </button>
-          </div>
-          <p role="status">
-            {invalid
-              ? 'Check ' +
-                invalid.label.toLowerCase() +
-                ' against the range above.'
-              : error ||
-                (pending
-                  ? pending === 'open'
-                    ? 'Opening a copy…'
-                    : pending === 'copy'
-                      ? 'Copying…'
-                      : 'Exporting…'
-                  : message ||
-                    (exploded
-                      ? 'Downloads use the assembled positions.'
-                      : assembly
-                        ? 'The editor opens a local copy of the whole assembly.'
-                        : 'Opening the editor saves a new copy on this device.'))}
-          </p>
-          {error && (
-            <button
-              type="button"
-              className="model-link"
-              onClick={() => {
-                source.current = null;
-                setBuilt(undefined);
-                setRetry((n) => n + 1);
-              }}
-            >
-              Try again
-            </button>
-          )}
+          {actions}
         </div>
       </div>
     </>

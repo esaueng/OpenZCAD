@@ -99,8 +99,11 @@ export async function serveAssetFallback(
   // URL parameters from a shared link go into the page preview.
   const title = (model?.name ?? 'Model library') + ' · OpenZCAD';
   const description =
-    (model?.description ?? 'Browse editable CAD models.') +
-    ' Change dimensions and export STL or STEP in your browser without an account.';
+    model?.category === 'Printables'
+      ? model.description +
+        ' By Esau Labs. Inspect the 3D model and download STL or STEP without an account.'
+      : (model?.description ?? 'Browse editable CAD models.') +
+        ' Change dimensions and export STL or STEP in your browser without an account.';
   const canonical = url.origin + (model ? modelPath(model) : '/models');
   const image =
     url.origin + '/models/' + (model ?? publicModels[0]).slug + '.webp';
