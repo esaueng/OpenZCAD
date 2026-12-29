@@ -9,9 +9,16 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { fromBase64Url, toBase64Url, toHex } from '@openzcad/crypto';
+import {
+  PLAINTEXT_CEILINGS,
+  fromBase64Url,
+  toBase64Url,
+  toHex
+} from '@openzcad/crypto';
+import { PROJECT_MEMBER_CAP } from '@openzcad/persistence';
 import { isE2eeMlsProposalStorageReady } from '@openzcad/cloudflare-adapters';
 import {
+  MAX_PROPOSAL_BYTES,
   prepareProposalSettlement,
   proposalErasureStatements
 } from '../apps/web/worker/e2eeProposals';
@@ -529,6 +536,10 @@ describe('a member leaves (slice 5-5)', { timeout: 60_000 }, () => {
             api: {
               ...api,
               propose: async (id, request) => {
+                // Twice over: room for a longer signature or label.
+                expect(
+                  fromBase64Url(request.message).length * 2
+                ).toBeLessThanOrEqual(MAX_PROPOSAL_BYTES);
                 held.push(() => api.propose!(id, request));
                 throw new Error('held');
               }
@@ -554,6 +565,36 @@ describe('a member leaves (slice 5-5)', { timeout: 60_000 }, () => {
       ).toEqual([OWNER]);
     }
   );
+
+  it('takes only departures small enough for one Commit to carry them all', async () => {
+    const { srv, projectId } = await sharedProject(
+      accounts(),
+      owner,
+      other,
+      'editor'
+    );
+    // Every member but the owner, as base64url in one 1 MiB key archive.
+    expect(
+      (PROJECT_MEMBER_CAP - 1) * Math.ceil((MAX_PROPOSAL_BYTES * 4) / 3)
+    ).toBeLessThan(PLAINTEXT_CEILINGS['key-archive'] / 4);
+    const answer = await srv.call(
+      'POST',
+      `/api/e2ee/projects/${projectId}/mls/proposals`,
+      {
+        user: OTHER,
+        body: {
+          kind: 'self-remove',
+          epoch: serverKeyEpoch(srv, projectId),
+          deviceId: 'other_laptop',
+          message: toBase64Url(new Uint8Array(MAX_PROPOSAL_BYTES + 3))
+        }
+      }
+    );
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: 'message is too long' });
+    expect(proposals(srv, projectId)).toEqual([]);
+    expect(mirrored(srv, projectId)).toHaveLength(1);
+  });
 
   it('resumes rejoin and rotation after a mixed set of 33 departures', async () => {
     const { srv, projectId, laptop, member } = await sharedProject(

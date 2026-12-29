@@ -65,8 +65,12 @@ import {
   type BatchResult
 } from './e2eeProjects';
 
-/** A SelfRemove PublicMessage is well under 1 KiB (judgment; leave room). */
-const MAX_PROPOSAL_BYTES = 16 * 1024;
+/**
+ * A SelfRemove PublicMessage is well under 1 KiB. A settling Commit's key
+ * archive carries every applied one, so a whole membership's departures
+ * must fit its 1 MiB plaintext beside the epoch's tree.
+ */
+export const MAX_PROPOSAL_BYTES = 2 * 1024;
 // Leaving consumes a membership. Adding one advances the epoch, so every
 // member at its start can have a pending proposal, in either outcome.
 const MAX_SETTLED = PROJECT_MEMBER_CAP;
