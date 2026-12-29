@@ -515,7 +515,7 @@ async function releaseMarked(now: number): Promise<void> {
   );
   if (deleted.length === 0) return;
   const { forgetProjectInteractionDiagnostics } =
-    await import('./interactionDiagnostics');
+    await import('./interactionDiagnosticsStore');
   if (!(await forgetProjectInteractionDiagnostics(new Set(deleted)))) return;
   await scopedTransaction([CLAIM_STORE], async (store) => {
     for (const projectId of deleted)

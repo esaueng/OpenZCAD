@@ -339,6 +339,19 @@ for (const { file, library } of launcherMarkerLeaks(
   });
 }
 
+// A second file means something the worker loads imports it back, which also
+// blinds the browser tests that patch the worker's file (font and translator
+// recovery).
+const geometryWorkers = rows.filter(({ file }) =>
+  /^assets\/geometryWorker-[\w-]+\.js$/.test(file)
+);
+if (geometryWorkers.length > 1) {
+  failures.push({
+    file: geometryWorkers.map(({ file }) => file).join(', '),
+    reason: 'The geometry worker must be emitted as one file'
+  });
+}
+
 const metadata = JSON.parse(
   readFileSync(join(DIST, 'build-meta.json'), 'utf8')
 );

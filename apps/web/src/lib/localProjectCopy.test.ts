@@ -16,7 +16,7 @@ import {
   projectBranchPoint,
   toUserId
 } from '@openzcad/shared';
-import { cacheCopySources } from './sourceBlobClaims';
+import { cacheCopySources } from './copySourceCache';
 import {
   loadLocalProject,
   loadSourceBlob,

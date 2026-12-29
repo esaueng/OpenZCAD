@@ -40,10 +40,8 @@ import {
   parseSaveProjectDocumentRequest
 } from '../apps/web/worker/validation';
 import { createProjectDiagnosticBundle } from '../apps/web/src/lib/projectDiagnostics';
-import {
-  cacheCopyPictures,
-  importSourceChecksums
-} from '../apps/web/src/lib/sourceBlobClaims';
+import { cacheCopyPictures } from '../apps/web/src/lib/copySourceCache';
+import { importSourceChecksums } from '../apps/web/src/lib/sourceBlobClaims';
 import {
   archiveLocalOnlyImportSources,
   listLocalOnlyImportSources
