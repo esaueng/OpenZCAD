@@ -451,11 +451,13 @@ export function databaseBefore(
   // Exercise an older optional feature schema with the current MLS trust
   // format's independent storage dependency present. Opt-in is explicit at
   // each fixture; missing-authority migration tests keep the exact old schema.
-  // Commits likewise need their device-signature column (0048).
+  // Commits likewise need their device-signature column (0048), and every
+  // new epoch its writer and size (0089).
   if (options.authority && number > 32) {
     for (const [file, from] of [
       ['0044_e2ee_project_authority.sql', 44],
-      ['0048_e2ee_commit_signatures.sql', 48]
+      ['0048_e2ee_commit_signatures.sql', 48],
+      ['0089_e2ee_history_storage.sql', 89]
     ] as const)
       if (number <= from) db.exec(readFileSync(new URL(file, dir), 'utf8'));
   }

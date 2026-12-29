@@ -117,6 +117,7 @@ REVIEWED_AFTER_0050 = frozenset({
     86,  # Live agent consents: MAC'd records inline as text. No object references.
     87,  # Comment resolver account id, its index and triggers. No object references.
     88,  # Assistant and live-agent consent generations: inline text. No object references.
+    89,  # Key archive writer and retained size, with their index. No object references.
 })
 
 

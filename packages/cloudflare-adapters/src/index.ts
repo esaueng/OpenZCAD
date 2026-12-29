@@ -1787,6 +1787,16 @@ export const isE2eeCommitSignatureStorageReady = cachedSchemaProbe(
   (row) => row?.ready === 1
 );
 
+/**
+ * Migration 0089: each key archive names its writer and the bytes its epoch
+ * keeps. New epochs are refused (503) until it exists.
+ */
+export const isE2eeHistoryStorageReady = cachedSchemaProbe(
+  `SELECT COUNT(*) AS ready FROM pragma_table_info('e2ee_key_archives')
+   WHERE name IN ('writer_user_id', 'stored_bytes')`,
+  (row) => row?.ready === 2
+);
+
 /** Migration 0044: account-authenticated MLS roots and membership state. */
 export const isE2eeProjectAuthorityStorageReady = cachedSchemaProbe(
   `SELECT COUNT(*) AS ready FROM pragma_table_info('e2ee_project_authority')

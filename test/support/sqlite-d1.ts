@@ -57,6 +57,8 @@ export interface SqliteD1Options {
   onResult?(sql: string, bytes: number): void;
   /** The result ceiling; {@link D1_MAX_RESULT_BYTES} unless set. */
   maxResultBytes?: number;
+  /** The database size D1 reports as `meta.size_after`; absent unless set. */
+  databaseBytes?(): number;
 }
 
 /**
@@ -121,7 +123,12 @@ export function sqliteD1(
         execute(sql, bindings, (prepared) => prepared.all(...bindings))
       ),
       success: true,
-      meta: { changes: 0 }
+      meta: {
+        changes: 0,
+        ...(options.databaseBytes
+          ? { size_after: options.databaseBytes() }
+          : {})
+      }
     });
     const run = () => {
       // D1 runs a row-returning statement through run() too and hands the

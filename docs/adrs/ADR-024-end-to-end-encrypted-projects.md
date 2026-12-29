@@ -6350,3 +6350,45 @@ and different-device freshness limits remain as documented by this ADR.
 The focused regression coverage is in `consentGeneration.test.ts`,
 `e2ee-consent-generations.test.ts`, the assistant and live-agent consent tests,
 relay tests, and the encrypted-assistant/live-agent browser scenarios.
+
+## Amendment 2026-12-30 — bounded encryption history
+
+Every accepted epoch keeps a key archive and its Commit in D1 for good. They
+sit outside the account's file storage allowance, so they have one of their
+own.
+
+- **Who pays.** Each archive row names the account that sent its epoch and
+  the bytes the epoch keeps: the archive, the Commit message, any growth of
+  the group's GroupInfo and 1 KiB for the small rows. An account's history is
+  the sum over the epochs it sent, in anyone's project. A member who fills
+  theirs leaves the owner's alone.
+- **The allowance** is a quarter of the plan's storage: 25 MiB on Free and
+  256 MiB on Premium. It does not reduce file storage. New encrypted projects
+  and Commits that add a person stop there with 413 `E2EE_HISTORY_QUOTA`.
+- **The reserve** is 8 MiB more, for every other Commit and for group resets.
+  A full account can still remove people and devices, leave, rotate and
+  rejoin. Past the reserve those are refused too, until a project is deleted
+  for good.
+- **The pause.** From 6 GB of D1's 10 GB per database, new encrypted projects
+  and added people answer 503 `E2EE_HISTORY_PAUSED`, and the Worker logs the
+  size with every epoch it is sent. D1 reports the size with each query, so the
+  check reads nothing extra.
+
+The Worker checks before it stores anything, and again in the statement that
+gates the epoch's batch. A refusal therefore stores nothing. The browser
+drops the refused Commit, so an invitation that does not fit is not sent
+again ahead of a removal that does.
+
+Migration 0089 adds the two columns and an index that answers the sum by
+itself. It counts existing epochs for their Commit's sender, or for the
+project's owner once that Commit is gone. An earlier Worker leaves the
+defaults, which count for nobody.
+
+An epoch written by one account holds the whole tree, so a large project
+costs each sender more per epoch. Seventeen members with one device each kept
+5 to 19 KB per epoch in the tests.
+
+**Departures.** One Commit settles every departure pending in its epoch, up
+to the member cap, and its archive carries each one. A stored SelfRemove is
+at most 2 KiB (they are about 190 bytes), so a whole membership's fit in one
+archive.

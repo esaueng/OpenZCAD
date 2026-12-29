@@ -146,7 +146,11 @@ import type {
   E2eeMlsRoleChange,
   E2eeWelcomeResponse
 } from '@openzcad/shared';
-import { E2EE_COMMIT_ROLE_FORBIDDEN } from '@openzcad/shared';
+import {
+  E2EE_COMMIT_ROLE_FORBIDDEN,
+  E2EE_HISTORY_PAUSED,
+  E2EE_HISTORY_QUOTA
+} from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
 import { retryAfterMs } from '../rateLimit';
 import {
@@ -2659,6 +2663,18 @@ async function submitPending(
         accepted: false,
         winner: (winner as E2eeMlsCommitRecord | undefined) ?? null
       };
+    }
+    // No room for this epoch (ADR-024, Amendment 2026-12-30): nothing was
+    // stored. Drop the Commit, so an invitation that does not fit is not
+    // sent again ahead of a removal that does.
+    if (
+      isApiError(error, E2EE_HISTORY_QUOTA) ||
+      isApiError(error, E2EE_HISTORY_PAUSED)
+    ) {
+      await (next.external
+        ? ctx.sessions.discardRejoin(ref)
+        : ctx.sessions.discardCommit(ref));
+      throw error;
     }
     // A Commit this account's role does not allow (ADR-024, Amendment
     // 2026-12-04) is refused however often it is sent: drop it, so no

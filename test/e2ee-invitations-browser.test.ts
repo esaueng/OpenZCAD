@@ -99,6 +99,13 @@ import { EncryptedProjectIntegrityError } from '../apps/web/src/lib/e2ee/encrypt
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { rememberExpectedProjectOwner } from '../apps/web/src/lib/e2ee/projectAuthority';
 import {
+  HISTORY_PAUSE_DATABASE_BYTES,
+  MIN_HISTORY_BYTES
+} from '../apps/web/worker/e2eeHistoryStorage';
+import { MAX_ACCOUNT_STORAGE_BYTES } from '@openzcad/shared';
+import { withDb } from './support/e2ee-races';
+import { sqliteD1 } from './support/sqlite-d1';
+import {
   OTHER,
   OWNER,
   count,
@@ -599,6 +606,46 @@ describe('the invitation flow in the browser (slice 5-3b)', () => {
     expect((await ownerDesktop.store.loadProject(projectId)).name).toBe(
       'Tablet edit'
     );
+  });
+
+  it('adds nobody while history is full or the database nearly is, keeps other changes going, then adds them', async () => {
+    const w = world();
+    // The Free allowance, which the Worker's sign-in keeps up to date.
+    w.srv.db.exec(
+      `UPDATE users SET project_storage_limit_bytes = ${MAX_ACCOUNT_STORAGE_BYTES}`
+    );
+    const { laptop, projectId, ownerCtx, inviteeCtx } = await invited(w);
+    await publishInvitationKeyPackages(inviteeCtx);
+    const history = w.srv.db.prepare(
+      'UPDATE e2ee_key_archives SET stored_bytes = ? WHERE project_id = ? AND key_epoch = 0'
+    );
+    history.run(MIN_HISTORY_BYTES, projectId);
+    const epoch = groupEpoch(w.srv, projectId);
+    const full = await syncInvitations(ownerCtx);
+    expect(full.added).toEqual([]);
+    expect(full.failed).toMatchObject([
+      { error: { status: 413, code: 'E2EE_HISTORY_QUOTA' } }
+    ]);
+    expect(memberRole(w.srv, projectId, OTHER)).toBeNull();
+    expect(groupEpoch(w.srv, projectId)).toBe(epoch);
+    // The Add is gone, so it is not sent again ahead of the next change.
+    await commitProjectGroup(laptop.groups, projectId);
+    expect(groupEpoch(w.srv, projectId)).toBe(epoch + 1);
+    expect(memberRole(w.srv, projectId, OTHER)).toBeNull();
+    history.run(1, projectId);
+    const paused = await withDb(
+      w.srv,
+      sqliteD1(w.srv.db, { databaseBytes: () => HISTORY_PAUSE_DATABASE_BYTES }),
+      () => syncInvitations(ownerCtx)
+    );
+    expect(paused.failed).toMatchObject([
+      { error: { status: 503, code: 'E2EE_HISTORY_PAUSED' } }
+    ]);
+    expect(groupEpoch(w.srv, projectId)).toBe(epoch + 1);
+    const added = await syncInvitations(ownerCtx);
+    expect(added.failed).toEqual([]);
+    expect(added.added).toHaveLength(1);
+    expect(memberRole(w.srv, projectId, OTHER)).toBe('editor');
   });
 
   it('adds a viewer who reads but whose browser never writes', async () => {

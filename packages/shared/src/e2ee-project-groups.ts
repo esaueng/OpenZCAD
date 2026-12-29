@@ -108,6 +108,18 @@ export type E2eeMlsCommitKind = 'commit' | 'external';
 export const E2EE_COMMIT_ROLE_FORBIDDEN = 'E2EE_COMMIT_ROLE_FORBIDDEN';
 
 /**
+ * 413: the account that sent this epoch has no room for more encryption
+ * history (ADR-024, Amendment 2026-12-30). Nothing was stored.
+ */
+export const E2EE_HISTORY_QUOTA = 'E2EE_HISTORY_QUOTA';
+
+/**
+ * 503: new encrypted projects and people are paused while the database is
+ * nearly full (ADR-024, Amendment 2026-12-30). Nothing was stored.
+ */
+export const E2EE_HISTORY_PAUSED = 'E2EE_HISTORY_PAUSED';
+
+/**
  * A Commit for `epoch` (the group's current epoch), with what the new epoch
  * (`epoch + 1`) needs: its GroupInfo, the project key and rejoin PSK under
  * the sender's account key, its key archive, and for an external Commit the

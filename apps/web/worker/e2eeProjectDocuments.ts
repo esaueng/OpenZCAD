@@ -120,6 +120,7 @@ import {
   type EncryptedProjectAccess
 } from './e2eeProjects';
 import { memberRotationFence } from './e2eeDeviceRemoval';
+import { admitHistory } from './e2eeHistoryStorage';
 import {
   epochWrapFence,
   refuseIfEpochWrapFenced,
@@ -1807,6 +1808,12 @@ async function createProject(
   }
   const stored = await storedCreate(ctx, projectId, version);
   if (stored) return stored;
+  const history = await admitHistory(
+    ctx.db,
+    ctx.userId,
+    { archive: archive.envelope, others: [groupInfo, groupInfo] },
+    true
+  );
   const copy = copyFrom
     ? await prepareCopy(
         ctx.db,
@@ -1863,8 +1870,8 @@ async function createProject(
   const listFence = deviceListUnchanged(ctx.userId, account);
   const wrapFence = epochWrapFence(ctx.userId, wraps);
   const createFence = {
-    sql: `${listFence.sql} AND ${wrapFence.sql}`,
-    binds: [...listFence.binds, ...wrapFence.binds]
+    sql: `${listFence.sql} AND ${wrapFence.sql} AND ${history.sql}`,
+    binds: [...listFence.binds, ...wrapFence.binds, ...history.binds]
   };
   const source = copy
     ? sourceFence(copy, ctx.userId)
@@ -1950,7 +1957,7 @@ async function createProject(
       ),
     insertLeaf(db, projectId, ctx.userId, deviceId, leaf, now),
     ...insertWraps(db, projectId, ctx.userId, wraps, now),
-    insertArchive(db, projectId, archive, now),
+    insertArchive(db, projectId, archive, history.writer, now),
     insertVersion(ctx, projectId, version, input, body, now, {
       sql: CHAINED,
       binds: []
@@ -2076,6 +2083,7 @@ async function createProject(
         ctx.blobs.ready
       );
     }
+    await history.explain();
     refuse(
       401,
       'E2EE_SESSION_REQUIRED',

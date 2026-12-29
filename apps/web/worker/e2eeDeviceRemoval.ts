@@ -97,6 +97,7 @@ import {
   wrapsField,
   type Authorization
 } from './e2eeProjects';
+import { admitHistory } from './e2eeHistoryStorage';
 import {
   epochWrapFence,
   refuseIfEpochWrapFenced,
@@ -967,6 +968,16 @@ async function resetGroup(
   // device.
   await requireEpochWrapKey(db, userId, deviceId, wraps);
   const archive = archiveField(body.archive, projectId, keyEpochBase, deviceId);
+  const history = await admitHistory(
+    db,
+    userId,
+    {
+      archive: archive.envelope,
+      others: [groupInfo, groupInfo, statement.text],
+      replaced: group.initial_group_info.length + group.group_info.length
+    },
+    false
+  );
   const now = new Date().toISOString();
   // A device removed meanwhile cannot hold the new group's first leaf.
   const signerList = deviceListUnchanged(userId, account);
@@ -982,7 +993,7 @@ async function resetGroup(
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
                        WHERE project_id = ? AND group_id = ? AND generation = ?
                          AND key_epoch_base = ? AND epoch = ?)
-           AND ${signerList.sql} AND ${wrapFence.sql}`
+           AND ${signerList.sql} AND ${wrapFence.sql} AND ${history.sql}`
       )
       .bind(
         projectId,
@@ -1003,7 +1014,8 @@ async function resetGroup(
         group.key_epoch_base,
         group.epoch,
         ...signerList.binds,
-        ...wrapFence.binds
+        ...wrapFence.binds,
+        ...history.binds
       ),
     // The trigger of migration 0036 allows exactly this move.
     db
@@ -1026,7 +1038,7 @@ async function resetGroup(
       ),
     insertLeaf(db, projectId, userId, deviceId, leaf, now),
     ...insertWraps(db, projectId, userId, wraps, now),
-    insertArchive(db, projectId, archive, now),
+    insertArchive(db, projectId, archive, history.writer, now),
     // The old group's epochs restart: its Commits go once the new group
     // stands. Its epoch records stay in the key archives.
     db
@@ -1052,6 +1064,7 @@ async function resetGroup(
         'The project’s encryption group moved on since this reset was signed. Reload and try again.'
       );
     }
+    await history.explain();
     refuse(
       401,
       'E2EE_SESSION_REQUIRED',
