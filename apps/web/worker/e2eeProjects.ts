@@ -1311,7 +1311,7 @@ async function submitCommit(
     userId,
     {
       archive: archive.envelope,
-      others: [message, groupInfo],
+      others: [message, groupInfo, ...(add?.welcomes ?? [])],
       replaced: group.group_info.length
     },
     add !== null
@@ -1434,8 +1434,10 @@ async function submitCommit(
     }
     // A departure stored while this Commit was in flight.
     await settlement.explain();
-    if (add) await add.explain();
+    // Before the two below, which always refuse: an Add's answer makes the
+    // owner's browser drop its KeyPackage claim, and this one is still good.
     await history.explain();
+    if (add) await add.explain();
     await membership.explain();
     refuse(
       401,

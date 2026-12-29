@@ -1,16 +1,17 @@
 -- L11. Who wrote each epoch's key archive, and the D1 bytes that epoch
--- retains: its archive, its Commit message, any growth of the group's
--- GroupInfo and a fixed amount for its small rows. The Worker bounds each
--- account's sum when it accepts an epoch. An older Worker leaves the
--- defaults, which count for nobody.
+-- retains: its archive, its Commit message, a Welcome per device it added,
+-- any growth of the group's GroupInfo and a fixed amount for its small
+-- rows. The Worker bounds each account's sum when it accepts an epoch. An
+-- older Worker leaves the defaults, which count for nobody.
 
 ALTER TABLE e2ee_key_archives ADD COLUMN writer_user_id TEXT;
 
 ALTER TABLE e2ee_key_archives ADD COLUMN stored_bytes INTEGER NOT NULL DEFAULT 0;
 
 -- Existing epochs count for the Commit's sender while its row remains, and
--- otherwise for the project's owner. The erasure fence of 0032 refuses
--- updates to an erasing owner's archives, which are about to be deleted.
+-- otherwise for the project's owner, without the few Welcomes and GroupInfos
+-- stored so far. The erasure fence of 0032 refuses updates to an erasing
+-- owner's archives, which are about to be deleted.
 UPDATE e2ee_key_archives SET
   writer_user_id = COALESCE(
     (SELECT c.sender_user_id FROM e2ee_mls_commits c

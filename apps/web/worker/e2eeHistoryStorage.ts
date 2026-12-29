@@ -35,7 +35,7 @@ export const HISTORY_PAUSE_DATABASE_BYTES = 6_000_000_000;
 /** What one epoch keeps, as the base64url text its rows hold. */
 export interface EpochTexts {
   readonly archive: string;
-  /** The Commit message, the GroupInfo and the like. */
+  /** The Commit message, the GroupInfo and each device's Welcome. */
   readonly others: readonly string[];
   /** Characters of stored text that `others` replaces. */
   readonly replaced?: number;

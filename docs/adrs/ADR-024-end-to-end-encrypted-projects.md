@@ -6358,8 +6358,9 @@ sit outside the account's file storage allowance, so they have one of their
 own.
 
 - **Who pays.** Each archive row names the account that sent its epoch and
-  the bytes the epoch keeps: the archive, the Commit message, any growth of
-  the group's GroupInfo and 1 KiB for the small rows. An account's history is
+  the bytes the epoch keeps: the archive, the Commit message, a Welcome for
+  each device it added, any growth of the group's GroupInfo and 1 KiB for the
+  small rows. An account's history is
   the sum over the epochs it sent, in anyone's project. A member who fills
   theirs leaves the owner's alone.
 - **The allowance** is a quarter of the plan's storage: 25 MiB on Free and

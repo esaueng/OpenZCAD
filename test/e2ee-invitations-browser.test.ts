@@ -103,7 +103,7 @@ import {
   MIN_HISTORY_BYTES
 } from '../apps/web/worker/e2eeHistoryStorage';
 import { MAX_ACCOUNT_STORAGE_BYTES } from '@openzcad/shared';
-import { withDb } from './support/e2ee-races';
+import { racingDb, withDb } from './support/e2ee-races';
 import { sqliteD1 } from './support/sqlite-d1';
 import {
   OTHER,
@@ -347,6 +347,13 @@ const groupEpoch = (srv: Server, projectId: string) =>
     'SELECT epoch FROM e2ee_project_groups WHERE project_id = ?',
     projectId
   )[0]!.epoch;
+
+const groupInfoLength = (srv: Server, projectId: string) =>
+  rows<{ n: number }>(
+    srv,
+    'SELECT length(group_info) AS n FROM e2ee_project_groups WHERE project_id = ?',
+    projectId
+  )[0]!.n;
 
 /**
  * The owner's encrypted project, an empty Commit in (history to verify),
@@ -642,10 +649,44 @@ describe('the invitation flow in the browser (slice 5-3b)', () => {
       { error: { status: 503, code: 'E2EE_HISTORY_PAUSED' } }
     ]);
     expect(groupEpoch(w.srv, projectId)).toBe(epoch + 1);
+    // Filled up only as the Add lands: the claim outlives that too.
+    const raced = await withDb(
+      w.srv,
+      racingDb(w.srv, 'INSERT INTO e2ee_mls_commits', () =>
+        history.run(MIN_HISTORY_BYTES, projectId)
+      ),
+      () => syncInvitations(ownerCtx)
+    );
+    expect(raced.failed).toMatchObject([
+      { error: { status: 413, code: 'E2EE_HISTORY_QUOTA' } }
+    ]);
+    expect(groupEpoch(w.srv, projectId)).toBe(epoch + 1);
+    history.run(1, projectId);
+    const infoBefore = groupInfoLength(w.srv, projectId);
     const added = await syncInvitations(ownerCtx);
     expect(added.failed).toEqual([]);
     expect(added.added).toHaveLength(1);
     expect(memberRole(w.srv, projectId, OTHER)).toBe('editor');
+    // The Add answers for the Welcome of each device it brought in.
+    const [kept] = rows<Record<'bytes' | 'texts' | 'welcomes', number>>(
+      w.srv,
+      `SELECT a.stored_bytes AS bytes,
+              length(a.envelope) + length(c.message) AS texts,
+              (SELECT SUM(length(welcome)) FROM e2ee_welcomes
+               WHERE project_id = a.project_id AND epoch = c.epoch) AS welcomes
+       FROM e2ee_key_archives a
+       JOIN e2ee_mls_commits c ON c.project_id = a.project_id AND c.epoch = a.key_epoch - 1
+       WHERE a.project_id = ? ORDER BY a.key_epoch DESC LIMIT 1`,
+      projectId
+    );
+    expect(kept!.welcomes).toBeGreaterThan(0);
+    expect(kept!.bytes).toBe(
+      1024 +
+        kept!.texts +
+        kept!.welcomes +
+        groupInfoLength(w.srv, projectId) -
+        infoBefore
+    );
   });
 
   it('adds a viewer who reads but whose browser never writes', async () => {
