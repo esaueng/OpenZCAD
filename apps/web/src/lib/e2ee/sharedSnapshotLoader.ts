@@ -34,9 +34,6 @@ import {
 } from '@openzcad/crypto';
 import {
   createE2eeShareLinksApi,
-  documentNodesWithHistory,
-  importedSourceReferenceOf,
-  referenceImagesWithHistory,
   SHARE_LINK_TOKEN_HEADER,
   type E2eeShareLinksApi,
   type ProjectDocument
@@ -61,6 +58,12 @@ import {
 import { openSharedSnapshot } from './sharedSnapshot';
 import { linkTakesComments, type LinkCommentsAccess } from './shareComments';
 import { frozenShareDocumentProblem } from '@openzcad/document-core';
+import {
+  holdSharedSources,
+  SharedStorageError,
+  type SharedFile
+} from '../sharedSourceHold';
+import { readSharedSourceBytes, whileOpening } from '../sharedSourceDownload';
 import { desktopFetch } from '../desktopBridge';
 
 /** Why a visitor's link did not open. */
@@ -76,6 +79,7 @@ export type SharedLinkRefusalReason =
   /** A content blob that does not match what the snapshot names. */
   | 'file-mismatch'
   /** An import whose file the owner keeps on their device only. */
+  | 'storage'
   | 'file-missing';
 
 export class SharedLinkRefusal extends Error {
@@ -100,6 +104,7 @@ export const SHARED_LINK_MESSAGES: Record<SharedLinkRefusalReason, string> = {
     "This shared model couldn't be verified, so it wasn't opened. Ask the owner to send the link again.",
   'file-mismatch':
     "A file in this shared model couldn't be verified, so it wasn't opened. Ask the owner to send the link again.",
+  storage: new SharedStorageError().message,
   'file-missing':
     'The owner needs to save the files this model uses to their account before this link can open.'
 };
@@ -179,6 +184,7 @@ export interface SharedSnapshotLoaderDeps {
   readonly putSourceBlob?: (bytes: Uint8Array<ArrayBuffer>) => Promise<unknown>;
   /** Download idle budget; tests make it short. */
   readonly idleMs?: number;
+  readonly navigation?: AbortSignal;
 }
 
 /**
@@ -199,50 +205,6 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
   ).join('');
 }
 
-/** The files a document uses: blob id, plaintext checksum and a name. */
-function documentFiles(document: ProjectDocument): {
-  artifactId: string;
-  checksum: string;
-  name: string;
-  logicalBytes: number | null;
-}[] {
-  const files = new Map<
-    string,
-    {
-      artifactId: string;
-      checksum: string;
-      name: string;
-      logicalBytes: number | null;
-    }
-  >();
-  for (const node of documentNodesWithHistory(document)) {
-    if (node?.kind !== 'feature') continue;
-    const ref = importedSourceReferenceOf(node.data);
-    const data = node.data as { artifactId?: unknown; sourceName?: unknown };
-    if (!ref || typeof data.artifactId !== 'string') continue;
-    if (files.has(ref.checksumSha256)) continue;
-    files.set(ref.checksumSha256, {
-      artifactId: data.artifactId,
-      checksum: ref.checksumSha256,
-      name: typeof data.sourceName === 'string' ? data.sourceName : 'a file',
-      logicalBytes: ref.logicalBytes
-    });
-  }
-  for (const image of referenceImagesWithHistory(document)) {
-    const checksum = image?.source?.checksumSha256;
-    if (typeof image?.artifactId !== 'string' || typeof checksum !== 'string')
-      continue;
-    if (files.has(checksum)) continue;
-    files.set(checksum, {
-      artifactId: image.artifactId,
-      checksum,
-      name: image.name,
-      logicalBytes: image.source.logicalBytes
-    });
-  }
-  return [...files.values()];
-}
-
 /** The most ciphertext a reference's blob can take (as for members). */
 function maxCiphertextBytes(reference: ContentBlobReference): number {
   return Math.ceil(reference.plaintextLength * 1.3) + 1024 * 1024;
@@ -255,23 +217,22 @@ function maxCiphertextBytes(reference: ContentBlobReference): number {
  */
 async function preloadSharedBlobs(
   token: string,
-  document: ProjectDocument,
+  files: readonly SharedFile[],
   blobs: readonly ContentBlobReference[],
   deps: Required<
     Pick<
       SharedSnapshotLoaderDeps,
-      'fetch' | 'decodeContentBlob' | 'loadSourceBlob' | 'putSourceBlob'
+      'fetch' | 'decodeContentBlob' | 'putSourceBlob'
     >
   > & { idleMs: number },
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  signal: AbortSignal
 ): Promise<void> {
-  const { readSharedSourceBytes } = await import('../sharedSourceDownload');
   const references = new Map(
     blobs.map((reference) => [reference.blobId, reference])
   );
-  for (const file of documentFiles(document)) {
-    if (!isCurrent()) return;
-    if (await deps.loadSourceBlob(file.checksum)) continue;
+  for (const file of files) {
+    if (signal.aborted || !isCurrent()) return;
     const reference = references.get(file.artifactId);
     if (!reference) {
       // A device-only file of the owner's, or a name the body does not
@@ -285,6 +246,11 @@ async function preloadSharedBlobs(
           : SHARED_LINK_MESSAGES['file-mismatch']
       );
     }
+    if (reference.plaintextLength !== file.logicalBytes)
+      throw new SharedLinkRefusal(
+        'file-mismatch',
+        SHARED_LINK_MESSAGES['file-mismatch']
+      );
     let plaintext: Uint8Array<ArrayBuffer>;
     try {
       const ciphertext = await readSharedSourceBytes(
@@ -293,20 +259,29 @@ async function preloadSharedBlobs(
         deps.fetch,
         maxCiphertextBytes(reference),
         deps.idleMs,
-        { [SHARE_LINK_TOKEN_HEADER]: token }
+        { [SHARE_LINK_TOKEN_HEADER]: token },
+        signal,
+        isCurrent
       );
       if (!ciphertext) throw new E2eeError('limit-exceeded', 'Too large');
+      if (signal.aborted || !isCurrent()) return;
       const result = await deps.decodeContentBlob({
         reference,
         envelope: ciphertext,
         output: 'chunks'
       });
+      if (signal.aborted || !isCurrent()) return;
       if (
         !('chunks' in result) ||
         result.byteLength !== reference.plaintextLength
       ) {
         throw new E2eeError('malformed', 'The file did not decode');
       }
+      if (
+        result.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0) !==
+        result.byteLength
+      )
+        throw new E2eeError('malformed', 'The file did not decode');
       plaintext = new Uint8Array(result.byteLength);
       let offset = 0;
       for (const chunk of result.chunks) {
@@ -323,8 +298,7 @@ async function preloadSharedBlobs(
       );
     }
     if (
-      (file.logicalBytes !== null &&
-        plaintext.byteLength !== file.logicalBytes) ||
+      plaintext.byteLength !== file.logicalBytes ||
       (await sha256Hex(plaintext)) !== file.checksum
     ) {
       throw new SharedLinkRefusal(
@@ -332,7 +306,7 @@ async function preloadSharedBlobs(
         SHARED_LINK_MESSAGES['file-mismatch']
       );
     }
-    if (!isCurrent()) return;
+    if (signal.aborted || !isCurrent()) return;
     await deps.putSourceBlob(plaintext);
   }
 }
@@ -360,7 +334,7 @@ export async function loadEncryptedSharedProject(
   const api = deps.api ?? createE2eeShareLinksApi(fetcher);
   // The decode worker, started on first use and stopped when done.
   const held: { decoder: E2eeDecoder | null } = { decoder: null };
-  let releaseSources: (() => void) | undefined;
+  let releaseSources: (() => Promise<void>) | undefined;
   const worker = (): E2eeDecoder => (held.decoder ??= createE2eeDecoder());
   try {
     const served = await api.shared(parts.token);
@@ -392,33 +366,38 @@ export async function loadEncryptedSharedProject(
       );
     }
     if (!isCurrent()) return null;
-    const store =
-      deps.loadSourceBlob && deps.putSourceBlob
-        ? null
-        : await import('../localProjectStore');
-    // Claimed before any is looked for, so none goes while the page shows it.
-    if (store)
-      releaseSources = await import('../sharedSourceHold').then(
-        ({ holdSharedSources }) => holdSharedSources(opened.document),
-        () => undefined
-      );
-    await preloadSharedBlobs(
-      parts.token,
+    const hold = await holdSharedSources(
       opened.document,
-      opened.body.blobs,
-      {
-        fetch: fetcher,
-        decodeContentBlob:
-          deps.decodeContentBlob ?? ((job) => worker().decodeContentBlob(job)),
-        loadSourceBlob:
-          deps.loadSourceBlob ??
-          ((checksum) => store!.loadSourceBlob(checksum)),
-        putSourceBlob:
-          deps.putSourceBlob ?? ((bytes) => store!.putSourceBlob(bytes)),
-        idleMs: deps.idleMs ?? 30_000
-      },
-      isCurrent
+      true,
+      deps.loadSourceBlob && deps.putSourceBlob
+        ? {
+            loadSourceBlob: deps.loadSourceBlob,
+            putSourceBlob: deps.putSourceBlob
+          }
+        : undefined
     );
+    releaseSources = hold.release;
+    const loaded = await whileOpening(isCurrent, deps.navigation, (signal) =>
+      preloadSharedBlobs(
+        parts.token,
+        hold.missing,
+        opened.body.blobs,
+        {
+          fetch: fetcher,
+          decodeContentBlob:
+            deps.decodeContentBlob ??
+            ((job) => worker().decodeContentBlob(job)),
+          putSourceBlob: hold.put,
+          idleMs: deps.idleMs ?? 30_000
+        },
+        isCurrent,
+        signal
+      )
+    );
+    if (!loaded) {
+      await hold.release();
+      return null;
+    }
     const takesComments = await linkTakesComments(
       served.metadata.commentGrant,
       {
@@ -428,6 +407,10 @@ export async function loadEncryptedSharedProject(
       },
       opened.verified.delegation.deviceKeys
     );
+    if (!isCurrent()) {
+      await hold.release();
+      return null;
+    }
     return {
       projectId: opened.verified.projectId,
       shareId: opened.verified.shareId,
@@ -445,10 +428,14 @@ export async function loadEncryptedSharedProject(
             schemaVersion: opened.verified.header.schemaVersion
           }
         : null,
-      ...(releaseSources ? { releaseSources } : {})
+      releaseSources: () => {
+        void hold.release();
+      }
     };
   } catch (error) {
-    releaseSources?.();
+    await releaseSources?.();
+    if (error instanceof SharedStorageError)
+      throw new SharedLinkRefusal('storage', error.message);
     throw error;
   } finally {
     held.decoder?.dispose();

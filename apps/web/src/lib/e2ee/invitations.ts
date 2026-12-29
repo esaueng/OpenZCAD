@@ -1344,7 +1344,8 @@ export async function addInvitedMember(
         'Confirm adding this person first: it signs who you share with, so every device of yours knows them.'
       );
     }
-    if (confirmed !== undefined) return;
+    await verifiedAcceptance(invitation, statement, current.list);
+    if (confirmed !== undefined) return current.list;
     const gate = addGate(
       await removedMembers(ctx),
       invitation.projectId,
@@ -1362,6 +1363,7 @@ export async function addInvitedMember(
         'Confirm adding this person in the project’s sharing settings.'
       );
     }
+    return current.list;
   };
   await authorize();
   let claimed = await ctx.store
@@ -1379,40 +1381,38 @@ export async function addInvitedMember(
     };
     await ctx.store.saveClaim(userId, claimed).catch(() => undefined);
   }
-  const { group } = await ctx.groups.api.group(invitation.projectId);
-  const keyPackages: InviteeKeyPackage[] = [];
-  try {
-    for (const record of claimed.keyPackages) {
-      keyPackages.push(
-        await checkedKeyPackage(
-          ctx,
-          record,
-          invitation,
-          person.list,
-          group.epoch
-        )
-      );
-    }
-  } catch (error) {
-    // Refused KeyPackages are never added: the invitee publishes new ones.
-    await ctx.store
-      .dropClaim(userId, invitation.invitationId)
-      .catch(() => undefined);
-    throw error;
-  }
+  const { keyPackages: records } = claimed;
   let state: ProjectGroupState;
   try {
     state = await addInvitee(
       ctx.groups,
       invitation.projectId,
-      {
-        invitationId: invitation.invitationId,
-        userId: invitee,
-        role: statement.role,
-        list: person.list,
-        keyPackages
-      },
-      { authorize }
+      async (epoch) => {
+        // Bind the entire claim to the same signed list as the acceptance,
+        // including when a lost epoch forces the Commit to be rebuilt.
+        const list = await authorize();
+        const keyPackages: InviteeKeyPackage[] = [];
+        try {
+          for (const record of records) {
+            keyPackages.push(
+              await checkedKeyPackage(ctx, record, invitation, list, epoch)
+            );
+          }
+        } catch (error) {
+          // Refused KeyPackages are never added: the invitee publishes new ones.
+          await ctx.store
+            .dropClaim(userId, invitation.invitationId)
+            .catch(() => undefined);
+          throw error;
+        }
+        return {
+          invitationId: invitation.invitationId,
+          userId: invitee,
+          role: statement.role,
+          list,
+          keyPackages
+        };
+      }
     );
   } catch (error) {
     // A claim the Worker no longer matches (the invitee republished, or the

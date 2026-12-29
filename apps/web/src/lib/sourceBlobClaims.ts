@@ -145,6 +145,10 @@ export interface SourceBlobClaim {
   view?: true;
   /** The bytes were not on this device until that view fetched them. */
   fetched?: true;
+  /** A missing source reserved for a preview, or still held by another preview. */
+  previewBytes?: number;
+  /** The unique lock was acquired before this claim was published. */
+  lockedView?: true;
 }
 
 /** The Web Lock a shared view holds: this, then its claim id. */

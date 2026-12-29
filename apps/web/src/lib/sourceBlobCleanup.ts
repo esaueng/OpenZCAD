@@ -24,6 +24,8 @@ import {
   type SourceBlobClaim
 } from './sourceBlobClaims';
 import {
+  previewChargeKey,
+  type PreviewCharge,
   LOCAL_PROJECT_ALIAS_STORE as ALIAS_STORE,
   LOCAL_PROJECT_BLOB_STORE as BLOB_STORE,
   LOCAL_PROJECT_CHECKPOINT_STORE as CHECKPOINT_STORE,
@@ -81,7 +83,11 @@ interface SweepRecord {
 }
 
 type ClaimStoreRecord =
-  SourceBlobClaimRecord | ReleaseRecord | DeletedProjectRecord | SweepRecord;
+  | SourceBlobClaimRecord
+  | ReleaseRecord
+  | DeletedProjectRecord
+  | SweepRecord
+  | PreviewCharge;
 
 function isClaim(record: ClaimStoreRecord): record is SourceBlobClaimRecord {
   return 'checksumSha256' in record;
@@ -188,7 +194,8 @@ async function openViews(): Promise<ReadonlySet<string> | null> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
   if (!locks) return null;
   try {
-    const { held = [] } = await locks.query();
+    const { held } = await locks.query();
+    if (!Array.isArray(held)) return null;
     return new Set(
       held.flatMap(({ name }) =>
         name?.startsWith(SOURCE_VIEW_LOCK_PREFIX)
@@ -202,12 +209,14 @@ async function openViews(): Promise<ReadonlySet<string> | null> {
 }
 
 interface ClaimScope {
+  closedViews?: ReadonlySet<string>;
   ownClaimId: string | null;
   now: number;
   views: ReadonlySet<string> | null;
 }
 
 function claimLapsed(claim: SourceBlobClaim, scope: ClaimScope): boolean {
+  if (claim.view && scope.closedViews?.has(claim.claimId)) return true;
   if (!sourceBlobClaimExpired(claim, scope.now)) return false;
   if (!claim.view) return true;
   return scope.views
@@ -283,6 +292,10 @@ function release(
       );
 
     for (const checksum of checksums) {
+      // A claim alone only defers the proof. A successful document scan
+      // establishes either adoption or deletion in this same transaction.
+      if (!claimed.has(checksum))
+        await settled(claims.delete(previewChargeKey(checksum)));
       // Named by a project again: no longer due. Held only by a claim, it
       // stays due until the claim lets go.
       if (!claimed.has(checksum) && !released.has(checksum))
@@ -295,6 +308,66 @@ function release(
     }
     return released;
   });
+}
+
+/**
+ * Marks due every preview charge that no claim or due release accounts for. A
+ * tab running a build that predates charges drops a closed view's claim, and
+ * its bytes unless a project adopted them, and leaves the charge behind. The
+ * charge is lifted only by the proof in {@link release}, never here.
+ */
+function markStrandedCharges(now: number): Promise<boolean> {
+  return scopedTransaction([CLAIM_STORE], async (store) => {
+    const claims = store(CLAIM_STORE);
+    const accounted = new Set<string>();
+    const charged: string[] = [];
+    await forEachRecord<ClaimStoreRecord>(claims, (record) => {
+      if (isClaim(record)) accounted.add(record.checksumSha256);
+      else if ('releases' in record) {
+        if (record.due) accounted.add(record.releases);
+      } else if ('previewChecksum' in record)
+        charged.push(record.previewChecksum);
+    });
+    const stranded = charged.filter((checksum) => !accounted.has(checksum));
+    for (const checksum of stranded)
+      await settled(claims.put(releaseRecord(checksum, true, now)));
+    return stranded.length > 0;
+  });
+}
+
+/**
+ * End an explicit hold, or reclaim abandoned previews under quota pressure.
+ * Snapshot claims BEFORE querying locks. A new view created after the query
+ * cannot be mistaken for a closed one, and lockless views retain their TTL.
+ * A failed proof leaves the durable release intent for a later pass.
+ */
+export async function releaseSharedViews(claimId?: string): Promise<boolean> {
+  const records = claimId ? [] : await readClaimStore();
+  const candidates = records.filter(isClaim);
+  const views = await openViews();
+  const now = Date.now();
+  const scope = { ownClaimId: null, now, views };
+  const closedViews = new Set(
+    claimId
+      ? [claimId]
+      : candidates.flatMap((claim) =>
+          claim.view &&
+          ((claim.lockedView && views && !views.has(claim.claimId)) ||
+            claimLapsed(claim, scope))
+            ? [claim.claimId]
+            : []
+        )
+  );
+  if (closedViews.size) await release([], { ...scope, closedViews });
+  const stranded = !claimId && (await markStrandedCharges(now));
+  if (
+    !closedViews.size &&
+    !stranded &&
+    !records.some((record) => 'releases' in record && record.due)
+  )
+    return false;
+  await releaseMarked(now);
+  return true;
 }
 
 /** Refused-import cleanup: one checksum, asked about by one import run. */

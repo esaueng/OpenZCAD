@@ -10,7 +10,15 @@
  * 2026-11-25 ADR-024 amendment neither is a condition for joining: trust
  * on first use, with a changed identity blocking.
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import {
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi
+} from 'vitest';
 import {
   EnvelopeKey,
   decodeKeyArchiveBody,
@@ -774,6 +782,99 @@ describe('the invitation flow in the browser (slice 5-3b)', () => {
       6
     );
   });
+
+  it.each([
+    ['other_laptop', 'acceptance-invalid', false],
+    ['other_desktop', 'key-package-invalid', false],
+    ['other_tablet', null, false],
+    ['other_desktop', 'key-package-invalid', true],
+    ['other_tablet', null, true],
+    ['other_desktop', 'server-mismatch', false]
+  ] as const)(
+    'checks the signed list learned after claiming when %s is revoked (refusal %s, retry %s)',
+    async (revoked, refusal, retry) => {
+      const original = other;
+      onTestFinished(() => {
+        other = original;
+      });
+      other = await makeAccount(OTHER, [
+        'other_laptop',
+        'other_desktop',
+        'other_tablet'
+      ]);
+      const w = world();
+      const { projectId, ownerCtx, inviteeCtx } = await invited(w);
+      verify(w, OTHER, OWNER);
+      await publishInvitationKeyPackages(inviteeCtx);
+      await publishInvitationKeyPackages(
+        invitationsOf(
+          w,
+          emailDevice(w, other, 'other_desktop', { members: [owner] })
+        )
+      );
+      const [pending] = await projectInvitations(ownerCtx, projectId);
+      // Only the contact lookup learns the signed update. The project
+      // directory and the service accepting the Commit still see the old list.
+      const old = other.list;
+      await other.revoke(world().srv.db, revoked);
+      const current = other.list;
+      // Conversely, a contact answer cannot replace newer directory history.
+      const staleContact = refusal === 'server-mismatch';
+      other.list = staleContact ? current : old;
+      const commit = vi.spyOn(ownerCtx.groups.sessions, 'commit');
+      const welcomeEpochs: number[] = [];
+      const start = groupEpoch(w.srv, projectId);
+      const submit = ownerCtx.groups.api.submitCommit;
+      ownerCtx.groups.api.submitCommit = async (id, request) => {
+        if (request.add) welcomeEpochs.push(request.epoch);
+        if (retry && welcomeEpochs.length === 1) {
+          // A sibling wins the epoch after the laptop built its Add. The
+          // Worker rejects the stale Commit and the laptop processes the join.
+          const desktop = emailDevice(w, owner, 'owner_desktop', {
+            members: [other]
+          });
+          await joinProjectGroup(desktop.groups, id);
+          expect(groupEpoch(w.srv, id)).toBe(start + 1);
+        }
+        return submit(id, request);
+      };
+      const ctx = {
+        ...ownerCtx,
+        people: {
+          ...ownerCtx.people,
+          inspect: async (id: string) => ({
+            ...personOf(w, OWNER, id)!,
+            list:
+              !staleContact &&
+              (!retry || welcomeEpochs.length > 0) &&
+              (await ownerCtx.store.claim(OWNER, pending!.record.invitationId))
+                ? current
+                : old
+          })
+        }
+      };
+      const add = addInvitedMember(ctx, pending!.record);
+      if (refusal) {
+        const result = await add.catch((error: unknown) => error);
+        // Only a pre-update attempt may have reached MLS or the service.
+        expect(welcomeEpochs).toEqual(retry ? [start] : []);
+        expect(groupEpoch(w.srv, projectId)).toBe(retry ? start + 1 : start);
+        expect(commit).toHaveBeenCalledTimes(retry ? 1 : 0);
+        expect(result).toMatchObject({ code: refusal });
+      } else {
+        await add;
+        expect(welcomeEpochs).toEqual(retry ? [start, start + 1] : [start]);
+        expect(groupEpoch(w.srv, projectId)).toBe(
+          retry ? start + 2 : start + 1
+        );
+        const directory = commit.mock.calls.at(-1)![1];
+        expect(directory.lists.filter((list) => list.userId === OTHER)).toEqual(
+          [current]
+        );
+        expect(memberRole(w.srv, projectId, OTHER)).toBe('editor');
+      }
+    }
+  );
 
   it('refuses a KeyPackage whose leaf is not the invitee’s, adding nothing', async () => {
     const w = world();

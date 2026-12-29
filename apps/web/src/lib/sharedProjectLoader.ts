@@ -11,13 +11,26 @@ type SharedProject = NonNullable<
  */
 export async function loadSharedProject(
   token: string,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  navigation?: AbortSignal
 ): Promise<(SharedProject & { releaseSources?: () => void }) | null> {
   const shared = await fetchSharedProject(token);
-  if (!shared || !isCurrent()) return shared;
+  if (!shared || !isCurrent()) return null;
   const releaseSources = await preloadSharedImportSources(
     shared.document,
-    token
+    token,
+    fetch,
+    isCurrent,
+    navigation
   );
-  return { ...shared, releaseSources };
+  if (!isCurrent() || navigation?.aborted) {
+    await releaseSources();
+    return null;
+  }
+  return {
+    ...shared,
+    releaseSources: () => {
+      void releaseSources();
+    }
+  };
 }

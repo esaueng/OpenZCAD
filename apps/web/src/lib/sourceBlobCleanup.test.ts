@@ -673,8 +673,9 @@ describe('sources a shared link brought', () => {
   async function open(document: ProjectDocument, source: Uint8Array) {
     vi.resetModules();
     const { holdSharedSources } = await import('./sharedSourceHold');
-    await holdSharedSources(document);
-    return putSourceBlob(source as Uint8Array<ArrayBuffer>);
+    const hold = await holdSharedSources(document);
+    await hold.put(source as Uint8Array<ArrayBuffer>);
+    return sharedRef;
   }
   const source = bytesOf('decrypted for a visitor');
   let shared: ProjectDocument;
@@ -696,6 +697,223 @@ describe('sources a shared link brought', () => {
     shared = importing('proj-shared', sharedRef);
   });
 
+  it('keeps a failed cleanup charged until a successful proof', async () => {
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const hold = await holdSharedSources(shared);
+    await hold.put(source);
+    await scopedTransaction('readwrite', ['projects'], async (store) => {
+      store('projects').put({ projectId: 'damaged', nodes: null });
+    });
+    await hold.release();
+    expect(await hasSourceBlob(checksum)).toBe(true);
+    const large = importing('large', {
+      ...sharedRef,
+      checksumSha256: 'f'.repeat(64),
+      logicalBytes: 128 * 1024 * 1024
+    });
+    await expect(holdSharedSources(large)).rejects.toThrow(/space/);
+    await scopedTransaction('readwrite', ['projects'], async (store) => {
+      store('projects').delete('damaged');
+    });
+    await (await holdSharedSources(large)).release();
+    expect(await hasSourceBlob(checksum)).toBe(false);
+  });
+
+  it.each(['deleted', 'adopted'] as const)(
+    'lifts the charge of a source an earlier build %s',
+    async (kind) => {
+      stubHeldLocks();
+      const { holdSharedSources } = await import('./sharedSourceHold');
+      await (await holdSharedSources(shared)).put(source);
+      if (kind === 'adopted')
+        await saveLocalProject(importing('proj-copy', sharedRef));
+      // What a tab without charges leaves once it has swept the closed view:
+      // it knows the claim, the release and the bytes, not the charge.
+      await scopedTransaction(
+        'readwrite',
+        [CLAIMS, 'sourceBlobs'],
+        async (store) => {
+          const keys = store(CLAIMS).getAllKeys() as IDBRequest<string[]>;
+          for (const key of await settled(keys))
+            if (key.startsWith(checksum)) store(CLAIMS).delete(key);
+          if (kind === 'deleted') store('sourceBlobs').delete(checksum);
+        }
+      );
+      expect(await claimKeys()).toContain(`preview-bytes:${checksum}`);
+
+      const large = importing('large', {
+        ...sharedRef,
+        checksumSha256: 'f'.repeat(64),
+        logicalBytes: 128 * 1024 * 1024
+      });
+      await (await holdSharedSources(large)).release();
+
+      expect(await claimKeys()).not.toContain(`preview-bytes:${checksum}`);
+      expect(await hasSourceBlob(checksum)).toBe(kind === 'adopted');
+    }
+  );
+
+  it('keeps charging a source whose shared view is still open', async () => {
+    stubHeldLocks();
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const hold = await holdSharedSources(shared);
+    await hold.put(source);
+    const large = importing('large', {
+      ...sharedRef,
+      checksumSha256: 'f'.repeat(64),
+      logicalBytes: 128 * 1024 * 1024
+    });
+    await expect(holdSharedSources(large)).rejects.toThrow(/space/);
+    expect(await hasSourceBlob(checksum)).toBe(true);
+    expect(await claimKeys()).toContain(`preview-bytes:${checksum}`);
+    await hold.release();
+    await (await holdSharedSources(large)).release();
+  });
+
+  it('rechecks stale estimates across lockless preview commits', async () => {
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const quota = 512 * 1024 * 1024;
+    let room = source.length + 20;
+    const waits: (() => void)[] = [];
+    let pause = false;
+    vi.stubGlobal('navigator', {
+      storage: {
+        estimate: async () => {
+          const usage = quota / 2 - room;
+          if (pause) await new Promise<void>((resolve) => waits.push(resolve));
+          return { quota, usage };
+        }
+      }
+    });
+    const first = await holdSharedSources(shared);
+    pause = true;
+    const pending = Promise.allSettled(
+      ['a', 'b'].map((id) =>
+        holdSharedSources(
+          importing(id, {
+            ...sharedRef,
+            checksumSha256: id.repeat(64),
+            logicalBytes: 20
+          })
+        )
+      )
+    );
+    await vi.waitFor(() => expect(waits).toHaveLength(2));
+    pause = false;
+    await first.put(source);
+    room = 20;
+    waits.forEach((resume) => resume());
+    const results = await pending;
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    for (const result of results)
+      if (result.status === 'fulfilled') await result.value.release();
+    await first.release();
+  });
+
+  it('does not spend one measured allowance twice on concurrent lockless puts', async () => {
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const other = new Uint8Array(source).fill(1);
+    const { sha256Hex } = await import('./localProjectStore');
+    const secondRef = { ...sharedRef, checksumSha256: await sha256Hex(other) };
+    const first = await holdSharedSources(shared);
+    const second = await holdSharedSources(importing('second', secondRef));
+    // Both puts see room for exactly one file. After the first commits
+    // there is no room left, so the other must take a new measurement.
+    const quota = 512 * 1024 * 1024;
+    const waits: (() => void)[] = [];
+    vi.stubGlobal('navigator', {
+      storage: {
+        estimate: async () => {
+          if (waits.length >= 2) return { quota, usage: quota / 2 };
+          await new Promise<void>((resolve) => waits.push(resolve));
+          return { quota, usage: quota / 2 - source.length };
+        }
+      }
+    });
+    const pending = Promise.allSettled([first.put(source), second.put(other)]);
+    await vi.waitFor(() => expect(waits).toHaveLength(2));
+    waits.forEach((resume) => resume());
+    expect(
+      (await pending).filter((result) => result.status === 'fulfilled')
+    ).toHaveLength(1);
+    expect(
+      (
+        await Promise.all([
+          hasSourceBlob(checksum),
+          hasSourceBlob(secondRef.checksumSha256)
+        ])
+      ).filter(Boolean)
+    ).toHaveLength(1);
+    await first.release();
+    await second.release();
+  });
+
+  it('retains the bytes until the last active preview leaves', async () => {
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const first = await holdSharedSources(shared);
+    await first.put(source);
+    const second = await holdSharedSources(shared);
+    expect(second.missing).toEqual([]);
+    await first.release();
+    expect(await hasSourceBlob(checksum)).toBe(true);
+    await second.release();
+    expect(await hasSourceBlob(checksum)).toBe(false);
+  });
+
+  it.each(['saved', 'checkpoint', 'concurrent write'] as const)(
+    'keeps a source adopted during the open (%s)',
+    async (kind) => {
+      const { holdSharedSources } = await import('./sharedSourceHold');
+      const hold = await holdSharedSources(shared);
+      if (kind === 'concurrent write') await putSourceBlob(source);
+      await hold.put(source);
+      if (kind === 'saved')
+        await saveLocalProject(importing('proj-copy', sharedRef));
+      if (kind === 'checkpoint')
+        await saveState('proj-copy', importing('proj-copy', sharedRef));
+      await hold.release();
+      expect(await hasSourceBlob(checksum)).toBe(true);
+    }
+  );
+
+  it('reserves outstanding downloads across tabs even without Web Locks', async () => {
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const quota = 512 * 1024 * 1024;
+    vi.stubGlobal('navigator', {
+      storage: {
+        estimate: async () => ({ quota, usage: quota / 2 - source.length })
+      }
+    });
+    const first = await holdSharedSources(shared);
+    const same = await holdSharedSources(shared);
+    const other = importing('other', {
+      ...sharedRef,
+      checksumSha256: 'a'.repeat(64)
+    });
+    await expect(holdSharedSources(other)).rejects.toThrow(/space/);
+    await first.release();
+    await same.release();
+    await (await holdSharedSources(other)).release();
+  });
+
+  it('reclaims a vanished page on quota retry without touching a live one', async () => {
+    const { withQuotaRelief } = await import('./stepTranslationEviction');
+    const held = stubHeldLocks();
+    const { holdSharedSources } = await import('./sharedSourceHold');
+    const hold = await holdSharedSources(shared);
+    await hold.put(source);
+    const retry = () =>
+      withQuotaRelief(
+        vi
+          .fn<() => Promise<boolean>>()
+          .mockRejectedValueOnce(new DOMException('full', 'QuotaExceededError'))
+          .mockImplementation(() => hasSourceBlob(checksum))
+      );
+    expect(await retry()).toBe(true);
+    held.clear();
+    expect(await retry()).toBe(false);
+  });
+
   it('stay while the page is open and go the day after it closes', async () => {
     const held: string[] = [];
     stubLocks(held);
@@ -711,7 +929,7 @@ describe('sources a shared link brought', () => {
     held.length = 0;
     await sweepOrphanedSources(now + 32 * 24 * HOUR);
     expect(await hasSourceBlob(checksum)).toBe(false);
-    expect(await claimKeys()).toEqual(['source-sweep']);
+    expect(await claimKeys()).toEqual(['preview-generation', 'source-sweep']);
   });
 
   it('go the day after the workspace leaves the link, page still open', async () => {
@@ -720,16 +938,16 @@ describe('sources a shared link brought', () => {
       [...held].filter((name) => name.startsWith(SOURCE_VIEW_LOCK_PREFIX))
         .length;
     const { holdSharedSources } = await import('./sharedSourceHold');
-    const leaveFirst = await holdSharedSources(shared);
-    await putSourceBlob(source);
+    const { release: leaveFirst, put } = await holdSharedSources(shared);
+    await put(source);
     const other = importing(
       'proj-other',
       await putSourceBlob(bytesOf('another link'))
     );
-    const leaveOther = await holdSharedSources(other);
+    const { release: leaveOther } = await holdSharedSources(other);
     expect(views()).toBe(2);
 
-    leaveFirst();
+    await leaveFirst();
     await vi.waitFor(() => expect(views()).toBe(1));
     const now = Date.now();
     await sweepOrphanedSources(now + 25 * HOUR);
@@ -738,7 +956,7 @@ describe('sources a shared link brought', () => {
     await sweepOrphanedSources(now + 30 * 24 * HOUR);
     const [ref] = importSourceChecksums(other);
     expect(await hasSourceBlob(ref!)).toBe(true);
-    leaveOther();
+    await leaveOther();
     await vi.waitFor(() => expect(views()).toBe(0));
   });
 
@@ -774,7 +992,7 @@ describe('sources a shared link brought', () => {
       ).rejects.toThrow('not in local storage');
       expect(save).not.toHaveBeenCalled();
       expect(fetched).not.toHaveBeenCalled();
-      expect(await claimKeys()).toEqual(['source-sweep']);
+      expect(await claimKeys()).toEqual(['preview-generation', 'source-sweep']);
     }
   );
 

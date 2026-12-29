@@ -51,6 +51,16 @@ import type {
 import { KERNEL_BUILD } from './kernelBuild';
 import { STEP_TRANSLATION_DATABASE_NAME } from './stepTranslationEviction';
 
+import {
+  browserStorageEstimate,
+  originRoom,
+  type StorageEstimateLike
+} from './storageHeadroom';
+export {
+  stepTranslationQuotaHeadroom,
+  MIN_STEP_TRANSLATION_QUOTA_HEADROOM_BYTES,
+  type StorageEstimateLike
+} from './storageHeadroom';
 export { STEP_TRANSLATION_DATABASE_NAME };
 const DATABASE_VERSION = 1;
 /** Small rows: what eviction and matching read without the document bytes. */
@@ -68,61 +78,6 @@ export const MAX_STEP_TRANSLATIONS = 16;
  * barely shrinks is stored as is and restores without decoding.
  */
 const MIN_COMPRESSION_SAVING = 0.1;
-/** The least origin quota a translation write leaves free for project data. */
-export const MIN_STEP_TRANSLATION_QUOTA_HEADROOM_BYTES = 256 * 1024 * 1024;
-/** ...or this share of the quota, when that is more. */
-const QUOTA_HEADROOM_FRACTION = 0.2;
-
-/** Free origin quota a translation write must leave for project data. */
-export function stepTranslationQuotaHeadroom(quota: number): number {
-  return Math.max(
-    MIN_STEP_TRANSLATION_QUOTA_HEADROOM_BYTES,
-    quota * QUOTA_HEADROOM_FRACTION
-  );
-}
-
-export interface StorageEstimateLike {
-  usage?: number;
-  quota?: number;
-}
-
-function browserStorageEstimate(): Promise<StorageEstimateLike | undefined> {
-  const storage =
-    typeof navigator === 'undefined'
-      ? undefined
-      : (navigator as { storage?: StorageManager }).storage;
-  return typeof storage?.estimate === 'function'
-    ? storage.estimate()
-    : Promise.resolve(undefined);
-}
-
-/**
- * Bytes this write may add to the origin before it eats into the headroom
- * (negative: the origin is already inside it). Infinite when the browser
- * gives no estimate, as before the bound existed.
- */
-async function originRoom(
-  estimate: () => Promise<StorageEstimateLike | undefined>
-): Promise<number> {
-  let measured: StorageEstimateLike | undefined;
-  try {
-    measured = await estimate();
-  } catch {
-    return Infinity;
-  }
-  const quota = measured?.quota;
-  const usage = measured?.usage;
-  if (
-    typeof quota !== 'number' ||
-    typeof usage !== 'number' ||
-    !Number.isFinite(quota) ||
-    !Number.isFinite(usage) ||
-    quota <= 0
-  )
-    return Infinity;
-  return quota - stepTranslationQuotaHeadroom(quota) - usage;
-}
-
 export interface StepTranslationIndexRecord {
   key: string;
   identity: string;

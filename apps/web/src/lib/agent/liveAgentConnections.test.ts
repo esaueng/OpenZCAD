@@ -29,7 +29,7 @@ function host(
 }
 
 /** A session that answers every request with `{"id":…,"result":{}}`. */
-function sessions() {
+function sessions(wait?: Promise<void>) {
   const made: { scope: AgentScope; received: string[]; closed: boolean }[] = [];
   const createSession = vi.fn(
     async ({
@@ -49,6 +49,7 @@ function sessions() {
           close() {},
           async receive(message: string) {
             record.received.push(message);
+            if (wait) await wait;
             const { id } = JSON.parse(message) as { id: number };
             send(JSON.stringify({ jsonrpc: '2.0', id, result: {} }));
           }
@@ -84,6 +85,136 @@ const toolsList = JSON.stringify({
   jsonrpc: '2.0',
   id: 2,
   method: 'tools/list'
+});
+
+describe('live agent message admission', () => {
+  async function connected(first = toolsList) {
+    let resume!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const relay = fakeRelayModule();
+    const { made, createSession } = sessions(wait);
+    const manager = new LiveAgentConnections({
+      loadRelay: async () => relay,
+      createSession,
+      report: vi.fn()
+    });
+    const id = await manager.open({
+      path: 'link',
+      slotId: SLOT,
+      secret: pairingSecret()
+    });
+    manager.approve(id, 'read', { id: 'p1', name: 'P', consent: false });
+    await manager.release(id, host());
+    const fake = relay.relays[0]!;
+    const running = fake.agentSends(first);
+    await Promise.resolve();
+    expect(made[0]!.received).toEqual([first]);
+    return { manager, id, fake, running, resume, session: made[0]! };
+  }
+
+  it('serializes a burst and reuses capacity after completion', async () => {
+    const { fake, running, resume, session } = await connected(initialize);
+    const next = fake.agentSends(toolsList);
+    await Promise.resolve();
+    expect(session.received).toEqual([initialize]);
+    resume();
+    await Promise.all([running, next]);
+    for (let i = 0; i < MAX_HELD_AGENT_MESSAGES; i++)
+      await fake.agentSends(toolsList);
+    expect(session.received.slice(0, 2)).toEqual([initialize, toolsList]);
+    expect(fake.sent).toHaveLength(MAX_HELD_AGENT_MESSAGES + 2);
+  });
+
+  it('counts the active call and discards the backlog on overload', async () => {
+    const { fake, running, resume, session } = await connected();
+    const pending = Array.from({ length: MAX_HELD_AGENT_MESSAGES - 1 }, () =>
+      fake.agentSends(toolsList)
+    );
+    expect(fake.closedByTab()).toBe(false);
+    pending.push(fake.agentSends(''));
+    expect(fake.closedByTab()).toBe(true);
+    await Promise.all(pending);
+    resume();
+    await running;
+    expect(session.received).toHaveLength(1);
+    expect(fake.sent).toEqual([]);
+  });
+
+  it('charges raw text including surrogate pairs and JSON escapes until completion', async () => {
+    const message =
+      String.raw`{"id":3,"method":"tools\u002flist","params":{"label":"🔧"}}`.padEnd(
+        1024 * 1024
+      );
+    const { fake, running, resume, session } = await connected(message);
+    const pending = Array.from({ length: 3 }, () => fake.agentSends(message));
+    expect(fake.closedByTab()).toBe(false);
+    pending.push(fake.agentSends(' '));
+    expect(fake.closedByTab()).toBe(true);
+    await Promise.all(pending);
+    resume();
+    await running;
+    expect(session.received).toHaveLength(1);
+  });
+
+  it.each(['link', 'code'] as const)(
+    'keeps an overloaded %s connection ended during buffered delivery',
+    async (path) => {
+      const { manager, relay, createSession } = setup();
+      const open = relay.openRelayAgentPipe;
+      relay.openRelayAgentPipe = async (input) => {
+        const pipe = await open(input);
+        const deliver = () => {
+          for (let i = 0; i <= MAX_HELD_AGENT_MESSAGES; i++)
+            void relay.relays[0]!.agentSends(toolsList);
+        };
+        return {
+          ...pipe,
+          serve(server) {
+            pipe.serve(server);
+            if (path === 'link') deliver();
+          },
+          confirm() {
+            pipe.confirm();
+            deliver();
+          }
+        };
+      };
+      const id = await manager.open({
+        path,
+        slotId: SLOT,
+        secret: path === 'link' ? pairingSecret() : null
+      });
+      if (path === 'code') manager.confirmComparison(id);
+      expect(manager.list()[0]?.phase).toBe('ended');
+      expect(relay.relays[0]!.closedByTab()).toBe(true);
+      expect(createSession).not.toHaveBeenCalled();
+    }
+  );
+
+  it('ends on a single oversized message before dispatch', async () => {
+    const { fake, running, resume, session } = await connected();
+    resume();
+    await running;
+    await fake.agentSends(' '.repeat(4 * 1024 * 1024 + 1));
+    expect(fake.closedByTab()).toBe(true);
+    expect(session.received).toHaveLength(1);
+  });
+
+  it('drops waiting messages on disconnect while the running call finishes separately', async () => {
+    const { fake, manager, id, running, resume, session } = await connected();
+    const finished = vi.fn();
+    void running.then(finished);
+    const dropped = fake.agentSends(toolsList);
+    manager.disconnect(id);
+    await dropped;
+    expect(finished).not.toHaveBeenCalled();
+    resume();
+    await running;
+    expect(session.received).toHaveLength(1);
+    expect(fake.sent).toEqual([]);
+  });
 });
 
 describe('LiveAgentConnections', () => {
