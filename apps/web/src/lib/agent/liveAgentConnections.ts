@@ -53,8 +53,10 @@ export interface LiveAgentConnectionView {
   readonly message: string | null;
 }
 
-/** Messages held before approval; more ends the connection. */
+/** Per connection, including messages awaiting approval and the active call. */
 export const MAX_HELD_AGENT_MESSAGES = 32;
+/** Same UTF-16 storage budget as the relay's pre-confirmation buffer. */
+const MAX_HELD_AGENT_BYTES = 8 * 1024 * 1024;
 /** The longest client name shown. */
 const MAX_CLIENT_NAME = 64;
 
@@ -69,8 +71,8 @@ interface Connection {
   relay: RelayAgentPipe | null;
   session: LiveAgentSession | null;
   held: Held[];
-  /** Messages are passed to the session in order, one at a time. */
-  queue: Promise<void>;
+  heldBytes: number;
+  running: boolean;
   /** An encrypted project's consent, verified again while in use. */
   consent: ConsentHold | null;
   /** The workspace the session acts through, once it was released. */
@@ -215,7 +217,8 @@ export class LiveAgentConnections {
       relay: null,
       session: null,
       held: [],
-      queue: Promise.resolve(),
+      heldBytes: 0,
+      running: false,
       consent: null,
       host: null
     };
@@ -244,6 +247,7 @@ export class LiveAgentConnections {
       }
       connection.relay = relay;
       relay.serve(this.gate(connection));
+      if (ended(connection)) return id;
       void relay.clientInfo?.then(
         (info) => {
           const name = cleanClientName(info?.name);
@@ -275,7 +279,8 @@ export class LiveAgentConnections {
       relay: null,
       session: null,
       held: [],
-      queue: Promise.resolve(),
+      heldBytes: 0,
+      running: false,
       consent: null,
       host: null
     });
@@ -306,52 +311,81 @@ export class LiveAgentConnections {
       close: () => this.disconnect(connection.view.id),
       receive: (message) => {
         if (connection.view.phase === 'ended') return Promise.resolve();
-        if (connection.session) return this.forward(connection, message);
-        const name = initializeClientName(message);
-        if (name && connection.view.clientName === null)
-          this.set(connection, { clientName: name });
-        if (connection.held.length >= MAX_HELD_AGENT_MESSAGES) {
+        const bytes = message.length * 2;
+        if (
+          connection.held.length + Number(connection.running) >=
+            MAX_HELD_AGENT_MESSAGES ||
+          connection.heldBytes + bytes > MAX_HELD_AGENT_BYTES
+        ) {
           this.finish(
             connection,
-            'The agent sent too many messages before it was approved.'
+            connection.session
+              ? relayClosedMessage('overloaded')
+              : 'The agent sent too many messages before it was approved.'
           );
           return Promise.resolve();
         }
-        return new Promise<void>((done) => {
+        const received = new Promise<void>((done) => {
+          connection.heldBytes += bytes;
           connection.held.push({ message, done });
         });
+        if (connection.session) {
+          if (connection.held.length === 1 && !connection.running)
+            queueMicrotask(() => void this.drain(connection));
+        } else if (connection.view.clientName === null) {
+          const name = initializeClientName(message);
+          if (name) this.set(connection, { clientName: name });
+        }
+        return received;
       }
     };
   }
 
-  private forward(connection: Connection, message: string): Promise<void> {
-    const run = connection.queue.then(async () => {
-      if (!connection.session || connection.view.phase === 'ended') return;
-      // Any message on an encrypted project runs only while its consent
-      // still verifies: a revocation on another device ends it here. Not
-      // only a tools/call by its raw text: JSON can spell a method many ways.
-      const consent = connection.consent;
-      if (
-        consent &&
-        (this.options.now ?? Date.now)() - consent.verifiedAt >=
-          LIVE_AGENT_CONSENT_RECHECK_MS
-      ) {
-        const permitted = await consent.check().catch(() => false);
-        if (!permitted) {
-          this.finish(connection, CONSENT_WITHDRAWN);
-          return;
-        }
-        consent.verifiedAt = (this.options.now ?? Date.now)();
+  private async drain(connection: Connection): Promise<void> {
+    if (connection.running) return;
+    while (connection.held.length) {
+      const { message, done } = connection.held.shift()!;
+      connection.running = true;
+      try {
+        await this.forward(connection, message);
+      } catch {
+        // AgentPipe.receive never rejects. End the session on unexpected failure.
+        this.finish(connection, relayClosedMessage('error'));
+      } finally {
+        connection.running = false;
+        connection.heldBytes -= message.length * 2;
+        done();
       }
-      const session = connection.session;
-      if (!session || ended(connection)) return;
-      // The project may have been encrypted under this session, by another
-      // device say, before any render or effect here heard of it.
-      if (this.endWithoutConsent(connection)) return;
-      await session.pipe.receive(message);
-    });
-    connection.queue = run.catch(() => undefined);
-    return run;
+    }
+  }
+
+  private async forward(
+    connection: Connection,
+    message: string
+  ): Promise<void> {
+    if (!connection.session || connection.view.phase === 'ended') return;
+    // Any message on an encrypted project runs only while its consent
+    // still verifies: a revocation on another device ends it here. Not
+    // only a tools/call by its raw text: JSON can spell a method many ways.
+    const consent = connection.consent;
+    if (
+      consent &&
+      (this.options.now ?? Date.now)() - consent.verifiedAt >=
+        LIVE_AGENT_CONSENT_RECHECK_MS
+    ) {
+      const permitted = await consent.check().catch(() => false);
+      if (!permitted) {
+        this.finish(connection, CONSENT_WITHDRAWN);
+        return;
+      }
+      consent.verifiedAt = (this.options.now ?? Date.now)();
+    }
+    const session = connection.session;
+    if (!session || ended(connection)) return;
+    // The project may have been encrypted under this session, by another
+    // device say, before any render or effect here heard of it.
+    if (this.endWithoutConsent(connection)) return;
+    await session.pipe.receive(message);
   }
 
   /**
@@ -371,6 +405,7 @@ export class LiveAgentConnections {
     const connection = this.connections.get(id);
     if (!connection?.relay || connection.view.phase !== 'comparing') return;
     connection.relay.confirm();
+    if (ended(connection)) return;
     this.set(connection, { phase: 'approving' });
   }
 
@@ -453,10 +488,9 @@ export class LiveAgentConnections {
     }
     connection.session = session;
     if (this.endWithoutConsent(connection)) return;
+    if (connection.held.length)
+      queueMicrotask(() => void this.drain(connection));
     this.set(connection, { phase: 'connected' });
-    const held = connection.held.splice(0);
-    for (const { message, done } of held)
-      void this.forward(connection, message).finally(done);
   }
 
   /**
@@ -586,7 +620,10 @@ export class LiveAgentConnections {
     connection.session?.close();
     connection.relay?.pipe.close();
     connection.abort.abort();
-    for (const { done } of connection.held.splice(0)) done();
+    for (const held of connection.held.splice(0)) {
+      connection.heldBytes -= held.message.length * 2;
+      held.done();
+    }
     this.set(connection, { phase: 'ended', message, waiting: false });
   }
 }

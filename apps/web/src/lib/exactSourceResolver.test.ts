@@ -20,6 +20,7 @@ import {
   loadSourceBlob,
   putSourceBlob,
   saveLocalProject,
+  sha256Hex,
   scopedTransaction,
   settled
 } from './localProjectStore';
@@ -81,6 +82,238 @@ async function sharedImport(artifactId: string): Promise<{
 }
 
 describe('anonymous shared STEP source preload', () => {
+  async function pair() {
+    const first = await sharedImport('artifact_first');
+    const second = new TextEncoder().encode('another source');
+    const document = importStepBody(first.document, {
+      name: 'Second',
+      sourceName: 'second.step',
+      artifactId: 'artifact_second',
+      stepSourceRef: {
+        marker: 'openzcad-source-ref',
+        version: 1,
+        hashAlgorithm: 'sha256',
+        checksumSha256: await sha256Hex(second),
+        logicalBytes: second.byteLength
+      }
+    }).document;
+    return { ...first, document, second };
+  }
+
+  it('leaves room for saves before downloading any part of a shared model', async () => {
+    const { document, source, second } = await pair();
+    const quota = 512 * 1024 * 1024;
+    vi.stubGlobal('navigator', {
+      storage: {
+        estimate: async () => ({
+          quota,
+          usage: quota / 2 - source.length - second.length + 1
+        })
+      }
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(source))
+      .mockResolvedValueOnce(new Response(second));
+    await expect(
+      preloadSharedImportSources(document, 'token', fetcher)
+    ).rejects.toThrow(/space/);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('releases an earlier source if the next download fails', async () => {
+    const { document, source, checksumSha256 } = await pair();
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(source))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await expect(
+      preloadSharedImportSources(document, 'token', fetcher)
+    ).rejects.toThrow(/unavailable/);
+    expect(await loadSourceBlob(checksumSha256)).toBeNull();
+  });
+
+  it('rolls back an earlier source when a later write and its quota retry fail', async () => {
+    const { document, source, second, checksumSha256 } = await pair();
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(source))
+      .mockResolvedValueOnce(new Response(second));
+    const put = IDBObjectStore.prototype.put;
+    let writes = 0;
+    const spy = vi
+      .spyOn(IDBObjectStore.prototype, 'put')
+      .mockImplementation(function (
+        this: IDBObjectStore,
+        ...args: Parameters<IDBObjectStore['put']>
+      ) {
+        if (this.name === 'sourceBlobs' && ++writes > 1)
+          throw new DOMException('Full', 'QuotaExceededError');
+        return put.apply(this, args);
+      });
+    try {
+      await expect(
+        preloadSharedImportSources(document, 'token', fetcher)
+      ).rejects.toMatchObject({ name: 'QuotaExceededError' });
+      expect(writes).toBe(3);
+      expect(await loadSourceBlob(checksumSha256)).toBeNull();
+      expect(await loadSourceBlob(await sha256Hex(second))).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('cancels a pending source stream and releases earlier writes on navigation', async () => {
+    const { document, source, checksumSha256 } = await pair();
+    let current = true;
+    const cancel = vi.fn();
+    let finish!: () => void;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1]));
+        finish = () => controller.close();
+      },
+      cancel
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(source))
+      .mockResolvedValueOnce(new Response(body));
+    const pending = preloadSharedImportSources(
+      document,
+      'token',
+      fetcher,
+      () => current
+    );
+    try {
+      await vi.waitFor(() => expect(body.locked).toBe(true));
+      expect(await loadSourceBlob(checksumSha256)).toEqual(source);
+      current = false;
+      await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+      expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+      await pending;
+      expect(await loadSourceBlob(checksumSha256)).toBeNull();
+    } finally {
+      if (!cancel.mock.calls.length) finish();
+      await pending.catch(() => undefined);
+    }
+  });
+
+  it('fences a late put after navigation releases its reservation', async () => {
+    const { document, source, checksumSha256 } =
+      await sharedImport('artifact_first');
+    const navigation = new AbortController();
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const estimate = vi
+      .fn(async () => ({ quota: 1024 ** 3, usage: 0 }))
+      .mockImplementationOnce(async () => ({ quota: 1024 ** 3, usage: 0 }))
+      .mockImplementationOnce(async () => {
+        await gate;
+        return { quota: 1024 ** 3, usage: 0 };
+      });
+    vi.stubGlobal('navigator', { storage: { estimate } });
+    const pending = preloadSharedImportSources(
+      document,
+      'token',
+      async () => new Response(source),
+      () => true,
+      navigation.signal
+    );
+    await vi.waitFor(() => expect(estimate).toHaveBeenCalledTimes(2));
+    navigation.abort();
+    await pending;
+    resume();
+    const claims = await scopedTransaction(
+      'readonly',
+      ['sourceBlobClaims'],
+      (store) => settled(store('sourceBlobClaims').getAllKeys())
+    );
+    expect(
+      claims.some((key) => typeof key === 'string' && key.includes(':view:'))
+    ).toBe(false);
+    expect(await loadSourceBlob(checksumSha256)).toBeNull();
+  });
+
+  it('stops a cancelled open and releases only its new bytes', async () => {
+    const { document, source, second, checksumSha256 } = await pair();
+    let current = true;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(source))
+      .mockImplementationOnce(async () => {
+        expect(await loadSourceBlob(checksumSha256)).toEqual(source);
+        current = false;
+        return new Response(second);
+      });
+    await preloadSharedImportSources(document, 'token', fetcher, () => current);
+    expect(await loadSourceBlob(checksumSha256)).toBeNull();
+    expect(await loadSourceBlob(await sha256Hex(second))).toBeNull();
+  });
+
+  it('counts a duplicate once and keeps an already stored source on close', async () => {
+    const { document, source, second, checksumSha256 } = await pair();
+    const ref = await putSourceBlob(second);
+    const duplicate = importStepBody(document, {
+      name: 'Another instance',
+      sourceName: 'another.step',
+      artifactId: 'artifact_again',
+      stepSourceRef: { ...ref, checksumSha256, logicalBytes: source.length }
+    }).document;
+    const quota = 512 * 1024 * 1024;
+    vi.stubGlobal('navigator', {
+      storage: {
+        estimate: async () => ({
+          quota,
+          usage: quota / 2 - source.length
+        })
+      }
+    });
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(source));
+    const close = await preloadSharedImportSources(duplicate, 'token', fetcher);
+    expect(fetcher).toHaveBeenCalledOnce();
+    await close();
+    expect(await loadSourceBlob(checksumSha256)).toBeNull();
+    expect(await loadSourceBlob(ref.checksumSha256)).toEqual(second);
+  });
+
+  it('keeps a bounded fallback when the browser cannot estimate storage', async () => {
+    vi.stubGlobal('navigator', {
+      storage: {
+        estimate: async () => {
+          throw new Error('Unavailable');
+        }
+      }
+    });
+    const { document, source } = await sharedImport('artifact_first');
+    const large = importStepBody(document, {
+      name: 'Large',
+      sourceName: 'large.step',
+      artifactId: 'artifact_large',
+      stepSourceRef: {
+        marker: 'openzcad-source-ref',
+        version: 1,
+        hashAlgorithm: 'sha256',
+        checksumSha256: 'f'.repeat(64),
+        logicalBytes: 128 * 1024 * 1024
+      }
+    }).document;
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(source));
+    await expect(
+      preloadSharedImportSources(large, 'token', fetcher)
+    ).rejects.toThrow(/space/);
+    expect(fetcher).not.toHaveBeenCalled();
+    const close = await preloadSharedImportSources(document, 'token', fetcher);
+    expect(fetcher).toHaveBeenCalledOnce();
+    await close();
+  });
+
   it('fetches by share token and verifies source bytes before caching them', async () => {
     const { document, source, checksumSha256 } =
       await sharedImport('artifact_source');
@@ -369,8 +602,9 @@ describe('anonymous shared source download budget', () => {
       try {
         await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
         await vi.advanceTimersByTimeAsync(SOURCE_DOWNLOAD_IDLE_MS + 1);
-        expect(outcome).toBe('rejected');
         expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+        await pending; // The abort also unwinds the IndexedDB hold.
+        expect(outcome).toBe('rejected');
         expect(await loadSourceBlob(checksumSha256)).toBeNull();
         // A fetch that ignores abort can still resolve after the open failed.
         releaseHeaders?.();
@@ -457,9 +691,9 @@ describe('anonymous shared source download budget', () => {
     await vi.advanceTimersByTimeAsync(SOURCE_DOWNLOAD_IDLE_MS - 1_000);
     push!();
     await vi.advanceTimersByTimeAsync(1_001);
-    expect(outcome).toBe('rejected');
-    await pending;
     expect(cancel).toHaveBeenCalledOnce();
+    await pending;
+    expect(outcome).toBe('rejected');
     expect(await loadSourceBlob(checksumSha256)).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });

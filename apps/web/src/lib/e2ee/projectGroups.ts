@@ -3954,7 +3954,22 @@ function withInvitee(
   invitee: InviteeAddition | undefined
 ): DirectoryInput {
   if (!invitee) return directory;
-  const listed = directory.lists.some((list) => list.userId === invitee.userId);
+  // A returning member can already have a directory entry. Supersede
+  // it only with the same signed history or an extension of it.
+  const listed = directory.lists.find((list) => list.userId === invitee.userId);
+  if (listed) {
+    const prior = invitee.list.entries[listed.head.sequence];
+    if (
+      !prior ||
+      !sameBytes(prior.hash, listed.headHash) ||
+      !sameBytes(listed.identityKeyHash, invitee.list.identityKeyHash)
+    ) {
+      throw new ProjectGroupError(
+        'server-mismatch',
+        'The invitee’s device list disagrees with the project directory.'
+      );
+    }
+  }
   const cutoffs = new Map(directory.revocationCutoffs ?? []);
   const devices = new Map(cutoffs.get(invitee.userId) ?? []);
   for (const revoked of revokedDevices(invitee.list)) {
@@ -3962,7 +3977,10 @@ function withInvitee(
   }
   cutoffs.set(invitee.userId, devices);
   return {
-    lists: listed ? directory.lists : [...directory.lists, invitee.list],
+    lists: [
+      ...directory.lists.filter((list) => list.userId !== invitee.userId),
+      invitee.list
+    ],
     certifications: [
       ...directory.certifications,
       ...invitee.keyPackages.map((entry): LeafCertification => ({
@@ -4009,33 +4027,30 @@ function addRequest(
 export function addInvitee(
   ctx: ProjectGroupContext,
   projectId: string,
-  invitee: InviteeAddition,
-  options: {
-    /**
-     * Runs on every attempt after catching up, just before the Add is
-     * built: a throw stops the Add. The caller's last word on whether the
-     * invitee may still be added, after this device processed whatever
-     * Commits came in (a removal of that invitee by another device of the
-     * owner included, recorded by `onMembersRemoved` before this runs).
-     */
-    readonly authorize?: () => Promise<void>;
-  } = {}
+  // After catch-up (including removals), authorize and certify the
+  // recipients for this attempt. A refusal stops the Add before MLS.
+  authorize: (epoch: number) => Promise<InviteeAddition>
 ): Promise<ProjectGroupState> {
-  if (invitee.list.userId !== invitee.userId) {
-    return Promise.reject(
-      new ProjectGroupError(
+  return commitLoop(ctx, projectId, async (status, group) => {
+    if (status.epoch === null) {
+      throw new ProjectGroupError(
+        'no-session',
+        'This device has no project group epoch for the invitation.'
+      );
+    }
+    const invitee = await authorize(status.epoch);
+    if (invitee.list.userId !== invitee.userId) {
+      throw new ProjectGroupError(
         'server-mismatch',
         'The invitee’s device list is another account’s.'
-      )
-    );
-  }
-  if (invitee.keyPackages.length === 0) {
-    return Promise.reject(
-      new ProjectGroupError('key-missing', 'The invitee has no KeyPackage.')
-    );
-  }
-  return commitLoop(ctx, projectId, async (status, group) => {
-    await options.authorize?.();
+      );
+    }
+    if (invitee.keyPackages.length === 0) {
+      throw new ProjectGroupError(
+        'key-missing',
+        'The invitee has no KeyPackage.'
+      );
+    }
     const rotation = await rotationRequest(ctx, projectId, status, group);
     const request: CommitRequest = {
       add: invitee.keyPackages.map((entry) => entry.keyPackage),

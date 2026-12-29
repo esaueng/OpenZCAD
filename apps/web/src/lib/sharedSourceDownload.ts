@@ -5,24 +5,33 @@ export async function readSharedSourceBytes(
   fetcher: typeof fetch,
   maxBytes: number,
   idleMs: number,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+  isCurrent: () => boolean = () => true
 ): Promise<Uint8Array<ArrayBuffer> | null> {
+  signal?.throwIfAborted();
   const controller = new AbortController();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let idle: ReturnType<typeof setTimeout> | undefined;
   const stalled = new Error(
     `The shared source file for "${sourceName}" stopped downloading. Try opening this link again.`
   );
+  const cancel = () => {
+    controller.abort();
+    void reader?.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
   let progressed!: () => void;
   const expired = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(stalled), {
+      once: true
+    });
     progressed = () => {
       if (controller.signal.aborted) return;
       clearTimeout(idle);
       idle = setTimeout(() => {
         // Abort alone cannot release a transport that ignores its signal.
-        reject(stalled);
-        controller.abort();
-        void reader?.cancel().catch(() => undefined);
+        cancel();
       }, idleMs);
     };
     progressed();
@@ -56,6 +65,8 @@ export async function readSharedSourceBytes(
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (!isCurrent()) cancel();
+        if (controller.signal.aborted) throw stalled;
         if (done) break;
         if (value.byteLength > 0) progressed();
         totalBytes += value.byteLength;
@@ -80,6 +91,38 @@ export async function readSharedSourceBytes(
   try {
     return await Promise.race([download, expired]);
   } finally {
+    signal?.removeEventListener('abort', cancel);
     clearTimeout(idle);
+  }
+}
+
+/** Navigation aborts the transport and stops waiting even for a decoder,
+ * storage operation or transport that cannot itself be interrupted. The
+ * caller releases its hold; late inserts must still prove that claim. */
+export async function whileOpening(
+  isCurrent: () => boolean,
+  navigation: AbortSignal | undefined,
+  open: (signal: AbortSignal) => Promise<void>
+): Promise<boolean> {
+  if (!isCurrent() || navigation?.aborted) return false;
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  navigation?.addEventListener('abort', cancel, { once: true });
+  // The navigation generation can change before the effect unmounts.
+  const watch = setInterval(() => {
+    if (!isCurrent()) cancel();
+  }, 100);
+  const cancelled = new Promise<void>((resolve) =>
+    controller.signal.addEventListener('abort', () => resolve(), { once: true })
+  );
+  try {
+    await Promise.race([cancelled, open(controller.signal)]);
+    return !controller.signal.aborted && isCurrent();
+  } catch (error) {
+    if (controller.signal.aborted || !isCurrent()) return false;
+    throw error;
+  } finally {
+    clearInterval(watch);
+    navigation?.removeEventListener('abort', cancel);
   }
 }

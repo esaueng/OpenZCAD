@@ -31,6 +31,10 @@ import { withQuotaRelief } from './stepTranslationEviction';
 import { retireKernelSession } from './kernelSessionStore';
 import { demoWorkingProjectId } from './demoDefinitions';
 import {
+  PREVIEW_GENERATION,
+  StalePreviewEstimate,
+  previewChargeKey,
+  type PreviewCharge,
   LOCAL_PROJECT_ALIAS_STORE,
   LOCAL_PROJECT_BLOB_STORE,
   LOCAL_PROJECT_CHECKPOINT_STORE,
@@ -787,6 +791,8 @@ export async function putSourceBlobIfAbsent(
   source: Blob | Uint8Array<ArrayBuffer>,
   options: {
     claimId?: string;
+    /** Existing shared view reservation. Only the actual inserter owns cleanup. */
+    view?: { claimId: string; generation: string | undefined };
     /** The project the claim is for ({@link SourceBlobClaim.projectId}). */
     projectId?: string;
     /** Read progress, for a caller with somewhere to show it. */
@@ -834,6 +840,31 @@ export async function putSourceBlobIfAbsent(
         const blobs = store(BLOB_STORE_NAME);
         if ((await settled(blobs.count(checksumSha256))) > 0) {
           return false;
+        }
+        if (options.view !== undefined) {
+          const claims = store(CLAIM_STORE_NAME);
+          const key = sourceBlobClaimKey(checksumSha256, options.view.claimId);
+          const claim = (await settled(claims.get(key))) as
+            SourceBlobClaimRecord | undefined;
+          if (!claim?.view || claim.previewBytes !== bytes.byteLength)
+            throw new Error(
+              'The shared source reservation is no longer valid.'
+            );
+          const last = (await settled(claims.get(PREVIEW_GENERATION))) as
+            { generation: string } | undefined;
+          if (last?.generation !== options.view.generation)
+            throw new StalePreviewEstimate();
+          claims.put({
+            claimKey: PREVIEW_GENERATION,
+            generation: crypto.randomUUID()
+          });
+          // Outlive the view until the project/claim proof commits.
+          claims.put({
+            claimKey: previewChargeKey(checksumSha256),
+            previewChecksum: checksumSha256,
+            previewBytes: bytes.byteLength
+          } satisfies PreviewCharge);
+          await settled(claims.put({ ...claim, fetched: true }));
         }
         await settled(blobs.put(record));
         return true;

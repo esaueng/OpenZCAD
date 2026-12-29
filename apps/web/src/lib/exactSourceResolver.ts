@@ -24,7 +24,7 @@ import {
   sharedImportSourcePath,
   shareTokenHeaders
 } from './projectShareClient';
-import { readSharedSourceBytes } from './sharedSourceDownload';
+import { readSharedSourceBytes, whileOpening } from './sharedSourceDownload';
 
 /**
  * Bytes a cloud artifact download may stream before the rebuild gives up on
@@ -104,66 +104,54 @@ async function readResponseBytes(
 export async function preloadSharedImportSources(
   document: ProjectDocument,
   token: string,
-  fetcher: typeof fetch = fetch
-): Promise<() => void> {
-  // Claimed before any is looked for, so none goes while the page shows it.
-  const release = await import('./sharedSourceHold').then(
-    ({ holdSharedSources }) => holdSharedSources(document),
-    () => () => undefined
-  );
+  fetcher: typeof fetch = fetch,
+  isCurrent: () => boolean = () => true,
+  navigation?: AbortSignal
+): Promise<() => Promise<void>> {
+  const { holdSharedSources } = await import('./sharedSourceHold');
+  const hold = await holdSharedSources(document, false);
   try {
-    await preloadShared(document, token, fetcher);
-    return release;
+    const opened = await whileOpening(isCurrent, navigation, async (signal) => {
+      for (const {
+        name: sourceName,
+        artifactId,
+        checksum,
+        logicalBytes
+      } of hold.missing) {
+        if (signal.aborted || !isCurrent()) break;
+        if (artifactId.startsWith('artifact_local_')) {
+          throw new Error(
+            `The owner needs to save the source file for "${sourceName}" to their account before this link can open.`
+          );
+        }
+        const bytes = await readSharedSourceBytes(
+          sharedImportSourcePath(artifactId),
+          sourceName,
+          fetcher,
+          Math.min(logicalBytes, MAX_ARTIFACT_DOWNLOAD_BYTES),
+          SOURCE_DOWNLOAD_IDLE_MS,
+          shareTokenHeaders(token),
+          signal,
+          isCurrent
+        );
+        if (
+          !bytes ||
+          bytes.byteLength !== logicalBytes ||
+          (await sha256Hex(bytes)) !== checksum
+        ) {
+          throw new Error(
+            `The shared source file for "${sourceName}" failed its integrity check.`
+          );
+        }
+        if (signal.aborted || !isCurrent()) break;
+        await hold.put(bytes);
+      }
+    });
+    if (!opened) await hold.release();
+    return hold.release;
   } catch (error) {
-    release();
+    await hold.release();
     throw error;
-  }
-}
-
-async function preloadShared(
-  document: ProjectDocument,
-  token: string,
-  fetcher: typeof fetch
-): Promise<void> {
-  const seen = new Set<string>();
-  for (const node of documentNodesWithHistory(document)) {
-    if (node.kind !== 'feature') {
-      continue;
-    }
-    const ref = importedSourceReferenceOf(node.data);
-    if (!ref) {
-      continue;
-    }
-    if (seen.has(ref.checksumSha256)) continue;
-    seen.add(ref.checksumSha256);
-    if (await loadSourceBlob(ref.checksumSha256)) continue;
-    const { sourceName, artifactId } = node.data as {
-      sourceName: string;
-      artifactId: string;
-    };
-    if (artifactId.startsWith('artifact_local_')) {
-      throw new Error(
-        `The owner needs to save the source file for "${sourceName}" to their account before this link can open.`
-      );
-    }
-    const bytes = await readSharedSourceBytes(
-      sharedImportSourcePath(artifactId),
-      sourceName,
-      fetcher,
-      MAX_ARTIFACT_DOWNLOAD_BYTES,
-      SOURCE_DOWNLOAD_IDLE_MS,
-      shareTokenHeaders(token)
-    );
-    if (
-      !bytes ||
-      bytes.byteLength !== ref.logicalBytes ||
-      (await sha256Hex(bytes)) !== ref.checksumSha256
-    ) {
-      throw new Error(
-        `The shared source file for "${sourceName}" failed its integrity check.`
-      );
-    }
-    await putSourceBlob(bytes);
   }
 }
 

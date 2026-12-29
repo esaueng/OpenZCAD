@@ -349,6 +349,128 @@ describe('opening a link (slice 5-11)', { timeout: 120_000 }, () => {
     expect(srv.bucket.get).toHaveBeenCalledTimes(bucketReads);
   });
 
+  it('checks decoded storage before requesting an encrypted source and verifies actual chunk lengths', async () => {
+    const { srv, laptop, projectId, step } = await sharedWithImport();
+    const created = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const quota = 512 * 1024 * 1024;
+    vi.stubGlobal('navigator', {
+      storage: {
+        estimate: async () => ({ quota, usage: quota / 2 - step.length + 1 })
+      }
+    });
+    try {
+      const browser = visitor(srv);
+      await refused(browser.open(created.url), 'storage');
+      expect(browser.requests).toEqual(['/api/e2ee/share']);
+      expect(browser.sources.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const damaged = visitor(srv, {
+      decodeContentBlob: async () => ({
+        type: 'content-blob',
+        chunks: [step.slice(1)],
+        byteLength: step.length
+      })
+    });
+    await refused(damaged.open(created.url), 'file-mismatch');
+    expect(damaged.sources.size).toBe(0);
+  });
+
+  it.each(['stream', 'decode'] as const)(
+    'cancels encrypted source %s before a late result can persist',
+    async (stage) => {
+      const { srv, laptop, projectId, step } = await sharedWithImport();
+      const created = await createShareLink(
+        laptop.shareLinks,
+        projectId,
+        'view'
+      );
+      const navigation = new AbortController();
+      const cancel = vi.fn();
+      const putSourceBlob = vi.fn(async () => undefined);
+      let started = false;
+      let resume!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const pending = loadEncryptedSharedProject(
+        shareLinkFromHash(new URL(created.url).hash)!,
+        () => true,
+        {
+          navigation: navigation.signal,
+          loadSourceBlob: async () => null,
+          putSourceBlob,
+          fetch: visitorFetch(srv, async (path, response) => {
+            if (stage !== 'stream' || !path.includes('/blobs/'))
+              return response;
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.enqueue(new Uint8Array([1]));
+                  started = true;
+                },
+                cancel
+              })
+            );
+          }),
+          decodeProjectEnvelope: (job) =>
+            decodeProjectEnvelopeJob({ type: 'project-envelope', ...job }),
+          decodeContentBlob: async () => {
+            started = true;
+            await gate;
+            return {
+              type: 'content-blob',
+              chunks: [step],
+              byteLength: step.length
+            };
+          }
+        }
+      );
+      try {
+        await vi.waitFor(() => expect(started).toBe(true), { timeout: 5000 });
+        navigation.abort();
+        expect(await pending).toBeNull();
+        if (stage === 'stream') expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        resume();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(putSourceBlob).not.toHaveBeenCalled();
+    }
+  );
+
+  it('releases a decrypted source on leaving the visitor page', async () => {
+    const { srv, laptop, projectId, step } = await sharedWithImport();
+    const created = await createShareLink(laptop.shareLinks, projectId, 'view');
+    const { IDBFactory, IDBKeyRange } =
+      await import('../apps/web/node_modules/fake-indexeddb');
+    const { loadSourceBlob } =
+      await import('../apps/web/src/lib/localProjectStore');
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    try {
+      const opened = await loadEncryptedSharedProject(
+        shareLinkFromHash(new URL(created.url).hash)!,
+        () => true,
+        {
+          fetch: visitorFetch(srv),
+          decodeProjectEnvelope: (job) =>
+            decodeProjectEnvelopeJob({ type: 'project-envelope', ...job }),
+          decodeContentBlob: (job) =>
+            decodeContentBlobJob({ type: 'content-blob', ...job })
+        }
+      );
+      expect(await loadSourceBlob(sha256(step))).toEqual(step);
+      opened!.releaseSources!();
+      await vi.waitFor(async () =>
+        expect(await loadSourceBlob(sha256(step))).toBeNull()
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('opens a valid view-only and tweak link, with the statement’s mode and the owner’s file', async () => {
     const { srv, laptop, projectId, step, blobId, name } =
       await sharedWithImport();

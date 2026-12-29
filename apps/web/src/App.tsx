@@ -20616,6 +20616,7 @@ export function App() {
       });
       return;
     }
+    const sourceAbort = new AbortController();
     let cancelled = false;
     const navigation = fragmentNavigationRef.current;
     const isCurrent = () =>
@@ -20653,7 +20654,8 @@ export function App() {
           describeFailure = (error) => loader.sharedLinkRefusalMessage(error);
           const opened = await loader.loadEncryptedSharedProject(
             pendingShareToken,
-            isCurrent
+            isCurrent,
+            { navigation: sourceAbort.signal }
           );
           releaseSources = opened?.releaseSources;
           shared = opened && {
@@ -20669,7 +20671,8 @@ export function App() {
           if (!isCurrent()) return;
           const plaintext = await loadSharedProject(
             pendingShareToken,
-            isCurrent
+            isCurrent,
+            sourceAbort.signal
           );
           releaseSources = plaintext?.releaseSources;
           shared = plaintext && {
@@ -20792,6 +20795,7 @@ export function App() {
     })();
     return () => {
       cancelled = true;
+      sourceAbort.abort();
       endPause();
     };
   }, [

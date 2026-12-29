@@ -68,8 +68,11 @@ export async function withQuotaRelief<T>(write: () => Promise<T>): Promise<T> {
   try {
     return await write();
   } catch (error) {
-    if (!isQuotaExceededError(error) || !(await releaseStepTranslations()))
-      throw error;
+    if (!isQuotaExceededError(error)) throw error;
+    const released = await import('./sourceBlobCleanup')
+      .then(({ releaseSharedViews }) => releaseSharedViews())
+      .catch(() => undefined);
+    if (!(await releaseStepTranslations()) && !released) throw error;
     return write();
   }
 }
