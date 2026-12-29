@@ -1946,8 +1946,8 @@ export const isE2eeAssistantConsentStorageReady = cachedSchemaProbe(
   `SELECT COUNT(*) AS ready FROM pragma_table_info('e2ee_assistant_consents')
    WHERE name IN ('user_id', 'project_id', 'allowed', 'copy_version', 'route',
                   'record', 'record_mac', 'sequence', 'updated_at',
-                  'revoked_at')`,
-  (row) => row?.ready === 10
+                  'revoked_at', 'consent_generation', 'previous_consent_generation')`,
+  (row) => row?.ready === 12
 );
 
 /**
@@ -1959,8 +1959,8 @@ export const isE2eeLiveAgentConsentStorageReady = cachedSchemaProbe(
   `SELECT COUNT(*) AS ready FROM pragma_table_info('e2ee_live_agent_consents')
    WHERE name IN ('user_id', 'project_id', 'allowed', 'copy_version', 'route',
                   'record', 'record_mac', 'sequence', 'updated_at',
-                  'revoked_at')`,
-  (row) => row?.ready === 10
+                  'revoked_at', 'consent_generation', 'previous_consent_generation')`,
+  (row) => row?.ready === 12
 );
 
 /** The tables migration 0038 adds, children before the invitations. */

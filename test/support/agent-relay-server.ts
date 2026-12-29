@@ -186,7 +186,9 @@ export async function startAgentRelayServer(options: {
 
   async function upgrade(request: IncomingMessage, tcp: Socket, head: Buffer) {
     const path = request.url ?? '/';
-    const match = /^\/api\/agent-relay\/slots\/([^/]+)\/(shim|tab)$/.exec(path);
+    const match = /^\/api\/agent-relay\/slots\/([^/]+)\/(shim|tab)$/.exec(
+      new URL(path, options.appOrigin).pathname
+    );
     const headers: Record<string, string> = {
       upgrade: 'websocket',
       'cf-connecting-ip': '127.0.0.1'

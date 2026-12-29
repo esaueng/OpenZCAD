@@ -234,9 +234,29 @@ class SnapshotTests(unittest.TestCase):
             db.executescript(path.read_text())
         db.execute('CREATE TABLE d1_migrations(name TEXT)')
         db.executemany('INSERT INTO d1_migrations VALUES (?)', [(path.name,) for path in paths])
+        db.execute("INSERT INTO users(id,created_at) VALUES ('o','now')")
+        db.execute("""INSERT INTO projects(id,user_id,name,document_json,updated_at,storage_format)
+                      VALUES ('p','o','p','opaque','now',2)""")
+        consents = ('e2ee_assistant_consents', 'e2ee_live_agent_consents')
+        for table in consents:
+            db.execute(f"INSERT INTO {table} VALUES ('o','p',0,1,'route','record',?,1,'now','now','new','old')",
+                       ('m' * 43,))
+        db.commit()
         loaded = load_sql('\n'.join(db.iterdump()).encode())
         self.addCleanup(loaded.close)
         self.assertEqual(len(required_objects(loaded)[0]), len(paths))
+        for table in consents:
+            with self.subTest(table=table):
+                query = f'SELECT * FROM {table}'
+                rows = db.execute(query).fetchall()
+                self.assertEqual(len(rows), 1)
+                self.assertEqual([tuple(row) for row in loaded.execute(query)], rows)
+                db.execute('SAVEPOINT omitted')
+                db.execute(f'DROP TABLE {table}')
+                with self.assertRaisesRegex(SnapshotError, 'missing required storage tables'):
+                    required_objects(db)
+                db.execute('ROLLBACK TO omitted')
+                db.execute('RELEASE omitted')
 
 
 if __name__ == '__main__':

@@ -52,6 +52,7 @@ export interface OpenRelayAgentPipeInput {
   secret: Uint8Array | null;
   /** Aborting it closes the channel (or stops the claim). */
   signal: AbortSignal;
+  canSend?: () => boolean;
 }
 
 /** The self-reported client from the agent's first `initialize`. */
@@ -250,6 +251,7 @@ export async function connectRelayAgentPipe(
   };
 
   const channel = new EncryptedChannel(session, link, {
+    ...(input.canSend ? { canSend: input.canSend } : {}),
     message(text) {
       if (firstMessage) {
         firstMessage = false;

@@ -70,7 +70,7 @@ describe('account record writes', () => {
     expect([...bytes.subarray(-32)]).toEqual([...value.accountKeyCommitment]);
     // A record code other than settings (1) or preferences (2) is refused.
     const altered = bytes.slice();
-    altered[4 + 1 + 'user_1'.length] = 3;
+    altered[4 + 1 + 'user_1'.length] = 5;
     expect(() => decodeAccountRecordWrite(altered)).toThrow(E2eeError);
     // Trailing bytes are refused.
     expect(() => decodeAccountRecordWrite(Uint8Array.of(...bytes, 0))).toThrow(

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateEncryptionKeyPair } from '@openzcad/crypto';
 import {
   decodeAssistantConsent,
@@ -25,6 +25,14 @@ import {
 import { E2eeApiError } from './e2eeApi';
 import { lockAccount, rememberUnlockedAccount } from './unlockedKeys';
 
+import { withLockManager } from '../../test/fakeLockManager';
+vi.mock('./accountRecordSigning', () => ({
+  signAccountRecordWrite: async () => ({ statement: 'test', signature: 'test' })
+}));
+beforeEach(() => {
+  localStorage.clear();
+  withLockManager();
+});
 /**
  * #2618: consents are MAC'd under the account key, which every device or
  * passkey removal, recovery-key replacement and the post-quantum switch
@@ -56,7 +64,12 @@ function memoryApi(): AssistantConsentApi & {
     ) {
       const decoded = decodeAssistantConsent(fromBase64Url(request.record));
       const current = api.rows.get(projectId);
-      if (current && current.sequence >= decoded.sequence) {
+      if (
+        current &&
+        decodeAssistantConsent(fromBase64Url(current.record))
+          .consentGeneration === decoded.consentGeneration &&
+        current.sequence >= decoded.sequence
+      ) {
         throw new E2eeApiError(409, 'stale');
       }
       api.saves += 1;
@@ -123,113 +136,114 @@ async function forge(
 }
 
 describe('assistant consents across an account-key rotation', () => {
-  it('stays valid: the rotating page MACs each consent again under the new key', async () => {
+  it('asks again after rotation and authenticates a new Stop before a fresh Allow', async () => {
+    const api = memoryApi();
+    const pins = memoryConsentPins();
+    const old = device(api, K1, { pins });
+    await saveAssistantConsent(
+      old,
+      PROJECT,
+      { allowed: true, route: ROUTE },
+      0
+    );
+    await saveAssistantConsent(
+      old,
+      PROJECT,
+      { allowed: true, route: ROUTE },
+      0
+    );
+    const first = decodeAssistantConsent(
+      fromBase64Url(api.rows.get(PROJECT)!.record)
+    );
+    expect(
+      await resealConsentsAfterRotation(device(api, K2, { pins }), K1.slice())
+    ).toBe(true);
+    expect(api.saves).toBe(2);
+    expect(
+      await loadAssistantConsent(device(api, K2, { pins }), PROJECT)
+    ).toMatchObject({ kind: 'refused' });
+    const renewed = await saveAssistantConsent(
+      device(api, K2, { pins }),
+      PROJECT,
+      { allowed: true, route: ROUTE },
+      2
+    );
+    expect(renewed).toMatchObject({
+      kind: 'verified',
+      allowed: false,
+      sequence: 1
+    });
+    if (renewed.kind !== 'verified') throw new Error('Expected renewed Stop');
+    expect(renewed.consentGeneration).not.toBe(first.consentGeneration);
+    expect(
+      await saveAssistantConsent(
+        device(api, K2, { pins }),
+        PROJECT,
+        { allowed: true, route: ROUTE },
+        1
+      )
+    ).toMatchObject({ allowed: true, sequence: 2 });
+  });
+
+  it('never implicitly re-MACs an old-key record even when this device remembers it', async () => {
     const api = memoryApi();
     const pins = memoryConsentPins();
     await saveAssistantConsent(
       device(api, K1, { pins }),
       PROJECT,
-      { allowed: true, route: ROUTE },
+      { allowed: false, route: '' },
       0
     );
-    // A removal (or the post-quantum switch) replaces K₁ with K₂ on this
-    // page, which still holds K₁ a moment.
+    const row = api.rows.get(PROJECT)!;
+    await pins.remember!(USER, PROJECT, row.sequence, row.record);
     expect(
-      await resealConsentsAfterRotation(device(api, K2, { pins }), K1.slice())
-    ).toBe(true);
-    expect(api.rows.get(PROJECT)?.sequence).toBe(2);
-    // Every device, even one that never saw K₁'s record, verifies it.
-    const fresh = await loadAssistantConsent(device(api, K2), PROJECT);
-    expect(fresh).toMatchObject({
-      kind: 'verified',
-      allowed: true,
-      route: ROUTE,
-      sequence: 2
-    });
+      await loadAssistantConsent(
+        device(api, K2, { pins, older: [K1] }),
+        PROJECT
+      )
+    ).toMatchObject({ kind: 'refused' });
+    expect(api.saves).toBe(1);
+    expect(api.rows.get(PROJECT)).toEqual(row);
   });
 
-  it('lets a device that missed the reseal use the record it last verified, and MACs it again', async () => {
+  it('refuses newer records forged under a replaced key, including the page previous key', async () => {
     const api = memoryApi();
-    const laptop = memoryConsentPins();
+    const pins = memoryConsentPins();
     await saveAssistantConsent(
-      device(api, K1, { pins: laptop }),
-      PROJECT,
-      { allowed: true, route: ROUTE },
-      0
-    );
-    // The rotation's reseal never ran; the laptop now holds K₂.
-    const state = await loadAssistantConsent(
-      device(api, K2, { pins: laptop, older: [K1] }),
-      PROJECT
-    );
-    expect(state).toMatchObject({ kind: 'verified', allowed: true });
-    expect(api.rows.get(PROJECT)?.sequence).toBe(2);
-    expect(await loadAssistantConsent(device(api, K2), PROJECT)).toMatchObject({
-      kind: 'verified',
-      sequence: 2
-    });
-  });
-
-  it('refuses a consent MAC’d under a replaced key at a newer sequence', async () => {
-    const api = memoryApi();
-    const laptop = memoryConsentPins();
-    await saveAssistantConsent(
-      device(api, K1, { pins: laptop }),
+      device(api, K1, { pins }),
       PROJECT,
       { allowed: false, route: '' },
       0
     );
-    // A removed device still holding K₁ allows the project for its own
-    // route at the next sequence.
     await forge(api, K1, 2);
     for (const ctx of [
-      device(api, K2, { pins: laptop, older: [K1] }),
-      device(api, K2, { older: [K1] })
+      device(api, K2, { pins, older: [K1] }),
+      device(api, K2, { older: [K1] }),
+      { ...device(api, K2, { pins }), previousKey: K1 }
     ]) {
       expect(await loadAssistantConsent(ctx, PROJECT)).toMatchObject({
         kind: 'refused',
         reason: 'unverified'
       });
+      expect(await resealConsentsAfterRotation(ctx, K1.slice())).toBe(true);
     }
-    // Nothing was MAC'd again on its behalf.
     expect(api.saves).toBe(2);
-  });
-
-  it('carries over with the page’s previous key only the record it last verified (#2618 review)', async () => {
-    const api = memoryApi();
-    const laptop = memoryConsentPins();
-    await saveAssistantConsent(
-      device(api, K1, { pins: laptop }),
-      PROJECT,
-      { allowed: false, route: '' },
-      0
-    );
-    // Before this page sees the rotation, a removed device MACs an Allow
-    // for its own route under K₁, past this device's pin.
-    await forge(api, K1, 2);
-    // The page still held K₁ until now; that key vouches for nothing new.
     expect(
-      await resealConsentsAfterRotation(
-        device(api, K2, { pins: laptop, older: [K1] }),
-        K1.slice()
+      await saveAssistantConsent(
+        device(api, K2, { pins }),
+        PROJECT,
+        { allowed: true, route: ROUTE },
+        2
       )
-    ).toBe(true);
-    expect(api.saves).toBe(2);
+    ).toMatchObject({ allowed: false, sequence: 1 });
     expect(
-      await loadAssistantConsent(device(api, K2, { pins: laptop }), PROJECT)
-    ).toMatchObject({ kind: 'refused', reason: 'unverified' });
-    // Choosing again writes a fresh consent under K₂: no device is stuck.
-    const fresh = await saveAssistantConsent(
-      device(api, K2, { pins: laptop }),
-      PROJECT,
-      { allowed: true, route: ROUTE },
-      2
-    );
-    expect(fresh).toMatchObject({
-      kind: 'verified',
-      route: ROUTE,
-      sequence: 3
-    });
+      await saveAssistantConsent(
+        device(api, K2, { pins }),
+        PROJECT,
+        { allowed: true, route: ROUTE },
+        1
+      )
+    ).toMatchObject({ allowed: true, sequence: 2 });
   });
 
   it('refuses a save whose context outlived a rotation, and never MACs under zeros (#2618 review)', async () => {
@@ -284,7 +298,7 @@ describe('assistant consents across an account-key rotation', () => {
           { allowed: false, route: '' },
           1
         )
-      ).toMatchObject({ kind: 'verified', allowed: false, sequence: 2 });
+      ).toMatchObject({ kind: 'verified', allowed: false, sequence: 1 });
     } finally {
       lockAccount(userId);
     }
@@ -304,7 +318,15 @@ describe('assistant consents across an account-key rotation', () => {
     await pending.catch(() => undefined);
     expect(await loadAssistantConsent(device(api, K1), PROJECT)).toMatchObject({
       kind: 'verified',
-      allowed: true
+      allowed: false
     });
+    expect(
+      await saveAssistantConsent(
+        device(api, K1),
+        PROJECT,
+        { allowed: true, route: ROUTE },
+        1
+      )
+    ).toMatchObject({ allowed: true, sequence: 2 });
   });
 });

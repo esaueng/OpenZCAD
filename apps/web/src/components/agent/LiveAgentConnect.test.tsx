@@ -27,6 +27,7 @@ import {
 const mocks = vi.hoisted(() => ({
   relay: null as ReturnType<typeof fakeRelayModule> | null,
   sessions: [] as { scope: AgentScope; received: string[]; closed: boolean }[],
+  current: vi.fn(() => true),
   check: vi.fn(),
   allow: vi.fn()
 }));
@@ -74,6 +75,7 @@ vi.mock('../../lib/agent/liveAgentSession', () => ({
 
 vi.mock('../../lib/agent/liveAgentConsent', () => ({
   checkLiveAgentConsent: mocks.check,
+  holdLiveAgentGrant: () => mocks.current,
   allowLiveAgentConsent: mocks.allow
 }));
 
@@ -111,6 +113,7 @@ beforeEach(() => {
   mocks.relay = fakeRelayModule();
   mocks.sessions.length = 0;
   mocks.check.mockReset();
+  mocks.current.mockReset().mockReturnValue(true);
   mocks.allow.mockReset();
 });
 
@@ -330,6 +333,37 @@ describe('LiveAgentConnect', () => {
       expect(mocks.sessions).toEqual([]);
     });
   });
+
+  it.each(['local', 'storage'])(
+    'ends an idle session on a %s grant change',
+    async (source) => {
+      mocks.check.mockResolvedValue({ kind: 'allowed' });
+      render(
+        <LiveAgentConnect
+          {...props({ project: { id: 'p1', name: 'Secret', encrypted: true } })}
+        />
+      );
+      const card = await openCard();
+      await userEvent
+        .setup()
+        .click(within(card).getByRole('button', { name: 'Approve' }));
+      await vi.waitFor(() => expect(mocks.sessions).toHaveLength(1));
+      mocks.current.mockReturnValue(false);
+      act(() => {
+        window.dispatchEvent(
+          source === 'storage'
+            ? new StorageEvent('storage', {
+                key: 'openzcad:e2ee-live-agent-floor:v1:u1:p1:2',
+                newValue: '1'
+              })
+            : new Event('openzcad:live-agent-grant-changed')
+        );
+      });
+      expect(mocks.sessions[0]?.closed).toBe(true);
+      expect(mocks.relay!.relays[0]!.closedByTab()).toBe(true);
+      expect(mocks.check).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('a Revoke of the agent’s consent in this tab ends the session', async () => {
     const user = userEvent.setup();

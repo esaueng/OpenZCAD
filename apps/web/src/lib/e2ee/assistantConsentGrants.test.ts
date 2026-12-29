@@ -1,3 +1,19 @@
+import { readConsentGeneration } from './consentGenerationState';
+import {
+  seedConsentGeneration,
+  TEST_CONSENT_GENERATION
+} from '../../test/consentGeneration';
+import { withLockManager } from '../../test/fakeLockManager';
+import {
+  encodeAssistantConsent,
+  macAssistantConsent,
+  toBase64Url
+} from '@openzcad/crypto';
+import {
+  createAssistantConsentApi,
+  localStorageConsentPins,
+  verifyListedConsent
+} from './assistantConsent';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   ASSISTANT_ALLOW_PENDING_PREFIX,
@@ -22,7 +38,7 @@ function storage() {
     [ASSISTANT_STOP_PREFIX + 'u:p', 'g'.repeat(36)]
   ]);
   const faults = { write: false, read: false, remove: false };
-  return {
+  const store = {
     faults,
     values,
     get length() {
@@ -44,11 +60,83 @@ function storage() {
       values.delete(key);
     }
   };
+  seedConsentGeneration(
+    'assistant',
+    'u',
+    'p',
+    RECORD.sequence,
+    'test-record',
+    true,
+    store
+  );
+  return store;
 }
 
-beforeEach(() => resetAssistantGrantMemoryForTests());
+beforeEach(() => {
+  withLockManager();
+  resetAssistantGrantMemoryForTests();
+});
 
 describe('this device’s assistant grants', () => {
+  it('a verified Stop at the granted sequence ends the grant without replacing the pin', async () => {
+    const store = storage();
+    const ctx = {
+      userId: 'u',
+      accountKey: new Uint8Array(32).fill(7),
+      api: createAssistantConsentApi(),
+      pins: localStorageConsentPins(store)
+    };
+    const row = async (allowed: boolean, sequence = RECORD.sequence) => {
+      const choice = {
+        ...RECORD,
+        userId: 'u',
+        projectId: 'p',
+        sequence,
+        consentGeneration: TEST_CONSENT_GENERATION,
+        previousConsentGeneration: 'legacy',
+        allowed,
+        route: allowed ? RECORD.route : ''
+      };
+      const bytes = encodeAssistantConsent(choice);
+      return {
+        ...choice,
+        record: toBase64Url(bytes),
+        recordMac: toBase64Url(
+          await macAssistantConsent(ctx.accountKey, bytes)
+        ),
+        updatedAt: 'now',
+        revokedAt: null
+      };
+    };
+    const allow = await row(true);
+    seedConsentGeneration(
+      'assistant',
+      'u',
+      'p',
+      RECORD.sequence,
+      allow.record,
+      true,
+      store
+    );
+    await verifyListedConsent(ctx, allow);
+    const grant = completeAssistantAllow(
+      beginAssistantAllow('u', 'p', store)!,
+      RECORD,
+      store
+    )!;
+    const send = { ...RECORD, userId: 'u', projectId: 'p', grant: grant.id };
+    expect(assistantGrantCurrent(send, store)).toBe(true);
+    const conflict = await verifyListedConsent(ctx, await row(false));
+    expect.soft(assistantGrantCurrent(send, store)).toBe(false);
+    expect(conflict.kind).toBe('refused');
+    expect(readConsentGeneration('assistant', 'u', 'p', store)?.record).toBe(
+      allow.record
+    );
+    await verifyListedConsent(ctx, allow);
+    resetAssistantGrantMemoryForTests();
+    expect(assistantGrantCurrent(send, store)).toBe(false);
+  });
+
   it('grants only the Allow clicked last, and only if no Stop came after it', () => {
     const store = storage();
     const first = beginAssistantAllow('u', 'p', store)!;
@@ -78,6 +166,15 @@ describe('this device’s assistant grants', () => {
     const ticket = beginAssistantAllow('u', 'p', store)!;
     withdrawAssistantAllow(ticket, store);
     expect(completeAssistantAllow(ticket, RECORD, store)).toBeNull();
+    seedConsentGeneration(
+      'assistant',
+      'u',
+      'q',
+      RECORD.sequence,
+      'test-record',
+      true,
+      store
+    );
     expect(prepareAssistantGrant('u', 'q', store)).toBe(true);
     const other = beginAssistantAllow('u', 'q', store)!;
     const grant = completeAssistantAllow(other, RECORD, store)!;
@@ -130,7 +227,7 @@ describe('this device’s assistant grants', () => {
       getItem: (key: string) => shared.getItem(key),
       removeItem: (key: string) => shared.removeItem(key),
       setItem(key: string, value: string) {
-        if (key === 'openzcad:e2ee-assistant-grant:v1:u:p') {
+        if (key === 'openzcad:e2ee-assistant-grant:v2:u:p') {
           shared.setItem(`${ASSISTANT_STOP_PREFIX}u:p`, 'x'.repeat(36));
           shared.removeItem(`${ASSISTANT_ALLOW_PENDING_PREFIX}u:p`);
           shared.removeItem(`${ASSISTANT_GRANT_PREFIX}u:p`);
@@ -239,13 +336,13 @@ describe('this device’s assistant grants', () => {
     expect(beginAssistantAllow('u', 'unprepared', store)).toBeNull();
     expect(prepareAssistantGrant('u', 'unprepared', store)).toBe(true);
     const ticket = beginAssistantAllow('u', 'unprepared', store)!;
-    expect(completeAssistantAllow(ticket, RECORD, store)).not.toBeNull();
+    expect(completeAssistantAllow(ticket, RECORD, store)).toBeNull();
   });
 
   it('reads a malformed grant as none', () => {
     const store = storage();
     store.values.set(
-      'openzcad:e2ee-assistant-grant:v1:u:p',
+      'openzcad:e2ee-assistant-grant:v2:u:p',
       JSON.stringify({
         sequence: 0,
         route: '',
@@ -255,7 +352,7 @@ describe('this device’s assistant grants', () => {
       })
     );
     expect(assistantGrant('u', 'p', store)).toBeNull();
-    store.values.set('openzcad:e2ee-assistant-grant:v1:u:p', '{');
+    store.values.set('openzcad:e2ee-assistant-grant:v2:u:p', '{');
     expect(assistantGrant('u', 'p', store)).toBeNull();
   });
 });

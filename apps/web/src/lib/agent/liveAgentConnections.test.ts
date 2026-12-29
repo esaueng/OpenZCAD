@@ -450,7 +450,10 @@ describe('an encrypted project’s consent while connected', () => {
     params: { name: 'get_document', arguments: {} }
   });
 
-  async function consentSession(check: () => Promise<boolean>) {
+  async function consentSession(
+    check: () => Promise<boolean>,
+    current = () => true
+  ) {
     const relay = fakeRelayModule();
     const { made, createSession } = sessions();
     let now = 0;
@@ -470,7 +473,7 @@ describe('an encrypted project’s consent while connected', () => {
     // Approved with consent, it cannot start without the recurring check.
     await manager.release(id, host());
     expect(createSession).not.toHaveBeenCalled();
-    await manager.release(id, host(), { check });
+    await manager.release(id, host(), { check, current });
     return {
       manager,
       made,
@@ -480,6 +483,60 @@ describe('an encrypted project’s consent while connected', () => {
       }
     };
   }
+
+  it.each(['overload', 'withdraw'] as const)(
+    'charges a pending authorization and drops its backlog on %s',
+    async (reason) => {
+      let resume!: (allowed: boolean) => void;
+      const authorization = new Promise<boolean>((resolve) => {
+        resume = resolve;
+      });
+      const check = vi.fn(() => authorization);
+      let granted = true;
+      const { manager, made, fake, advance } = await consentSession(
+        check,
+        () => granted
+      );
+      advance(LIVE_AGENT_CONSENT_RECHECK_MS);
+      const active = fake.agentSends(call);
+      const completed = vi.fn();
+      void active.then(completed);
+      await Promise.resolve();
+      expect(check).toHaveBeenCalledTimes(1);
+      const waiting = Array.from({ length: MAX_HELD_AGENT_MESSAGES - 1 }, () =>
+        fake.agentSends(toolsList)
+      );
+      expect(fake.closedByTab()).toBe(false);
+      if (reason === 'withdraw') {
+        granted = false;
+        manager.grantsChanged();
+      } else {
+        waiting.push(fake.agentSends(toolsList));
+      }
+      expect(fake.closedByTab()).toBe(true);
+      await Promise.all(waiting);
+      expect(completed).not.toHaveBeenCalled();
+      resume(true);
+      await active;
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(made[0]?.received).toEqual([]);
+      expect(fake.sent).toEqual([]);
+      expect(manager.list()[0]?.phase).toBe('ended');
+    }
+  );
+
+  it('checks the current grant before each message even inside the recheck interval', async () => {
+    let granted = true;
+    const { made, fake } = await consentSession(
+      async () => true,
+      () => granted
+    );
+    await fake.agentSends(call);
+    granted = false;
+    await fake.agentSends(call);
+    expect(made[0]?.received).toHaveLength(1);
+    expect(made[0]?.closed).toBe(true);
+  });
 
   it('verifies again before a later tool call, and ends once it no longer does', async () => {
     let permitted = true;
@@ -566,7 +623,10 @@ describe('an encrypted project’s consent while connected', () => {
       revoke(manager);
       expect(manager.list()[0]?.phase).toBe('ended');
       // An Allow that lands afterwards starts nothing.
-      await manager.release(id, host(), { check: async () => true });
+      await manager.release(id, host(), {
+        check: async () => true,
+        current: () => true
+      });
       expect(createSession).not.toHaveBeenCalled();
     }
   });
@@ -736,7 +796,10 @@ describe('a plaintext project encrypted while an agent is connected', () => {
     await manager.release(id, encrypted);
     expect(createSession).not.toHaveBeenCalled();
     expect(manager.list()[0]?.phase).toBe('consenting');
-    await manager.release(id, encrypted, { check: async () => true });
+    await manager.release(id, encrypted, {
+      check: async () => true,
+      current: () => true
+    });
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(manager.list()[0]?.phase).toBe('connected');
     // It holds consent now, so being encrypted does not end it.

@@ -142,19 +142,53 @@ test('a settled encrypted project sends only while this device has consent', asy
   expect(proposals).toEqual([]);
   expect(consentRow(server)).toBeUndefined();
 
+  const path = '**/api/e2ee/assistant-consents/' + projectId;
+  const saved = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PUT' &&
+      response.url().endsWith('/assistant-consents/' + projectId)
+  );
   await dialog.getByRole('button', { name: 'Allow for this project' }).click();
+  const stopped = (await (await saved).json()) as {
+    consent: { sequence: number; allowed: boolean };
+  };
+  expect(stopped.consent).toMatchObject({ sequence: 1, allowed: false });
+  expect(proposals).toEqual([]);
+  await expect(dialog).toBeVisible();
+  const granted = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'PUT' &&
+      response.url().endsWith('/assistant-consents/' + projectId)
+  );
+  await dialog.getByRole('button', { name: 'Allow for this project' }).click();
+  const prior = (await (await granted).json()) as {
+    consent: { sequence: number };
+  };
+  expect(prior.consent.sequence).toBe(2);
   await expect.poll(() => proposals.length).toBe(1);
   expect(proposals[0]).toMatchObject({ digest: { projectId } });
   await expect
     .poll(() => consentRow(server))
-    .toEqual({ allowed: 1, sequence: 1, revoked: 0 });
+    .toEqual({ allowed: 1, sequence: 2, revoked: 0 });
 
   await page
     .getByRole('button', { name: 'Stop the assistant reading this project' })
     .click();
   await expect
     .poll(() => consentRow(server))
-    .toEqual({ allowed: 0, sequence: 2, revoked: 1 });
+    .toEqual({ allowed: 0, sequence: 3, revoked: 1 });
+  // The account now says Stop. Show the old genuine Allow to a profile
+  // with no device consent state left, including the former Stop.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (
+        key.startsWith('openzcad:e2ee-assistant-') ||
+        key.startsWith('openzcad:consent-')
+      )
+        localStorage.removeItem(key);
+    }
+  });
+  await page.route(path, (route) => route.fulfill({ json: prior }));
   await askAssistant(page, 'How wide is the block?');
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Not now' }).click();

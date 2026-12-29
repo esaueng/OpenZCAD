@@ -51,11 +51,17 @@ export const ACCOUNT_RECORD_WRITE_VERSION_1 = 1;
 const MAGIC = Uint8Array.of(0x4f, 0x5a, 0x55); // "OZU"
 
 /** Which stored account record a write replaces. */
-export type AccountRecordWriteTarget = 'settings' | 'project-preferences';
+export type AccountRecordWriteTarget =
+  | 'settings'
+  | 'project-preferences'
+  | 'assistant-consent'
+  | 'live-agent-consent';
 
 const TARGET_CODES: Readonly<Record<AccountRecordWriteTarget, number>> = {
   settings: 1,
-  'project-preferences': 2
+  'project-preferences': 2,
+  'assistant-consent': 3,
+  'live-agent-consent': 4
 };
 
 export interface AccountRecordWrite {

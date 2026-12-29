@@ -39,6 +39,7 @@ export interface RelayAgentPipeModule {
     slotId: string;
     secret: Uint8Array | null;
     signal: AbortSignal;
+    canSend?: () => boolean;
   }): Promise<RelayAgentPipe>;
   /** What the user typed as a connect code: the slot id, or null. */
   parseAgentConnectCode(text: string): string | null;

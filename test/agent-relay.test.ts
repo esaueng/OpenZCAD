@@ -84,6 +84,7 @@ function claimHeaders(
 ): Record<string, string> {
   return {
     'x-openzcad-agent-relay-account': account,
+    'x-openzcad-consent-protocol': '2',
     'x-openzcad-agent-relay-limits': JSON.stringify(limits),
     ...(credential
       ? { 'x-openzcad-agent-relay-credential': JSON.stringify(credential) }
@@ -1583,5 +1584,83 @@ describe('agent relay durable refunds', () => {
     expect(
       [...context.values.keys()].filter((key) => key.startsWith('refund:'))
     ).toEqual(['refund:refund-c']);
+  });
+});
+
+describe('consent protocol upgrade fences', () => {
+  it.each(['shim', 'tab'] as const)(
+    'refuses existing old %s sockets after hibernation',
+    async (from) => {
+      const relays = new RelayNamespaces();
+      const slot = slotId(120);
+      const { shim, tab } = await pair(relays, slot);
+      const context = relays.relayContexts.get(slot)!;
+      const row = context.values.get('slot') as Record<string, unknown>;
+      delete row.consentProtocol;
+      relays.hibernate(slot);
+      await deliver(relays, slot, from === 'shim' ? shim : tab, frame(31));
+      expect(shim.frames()).toEqual([]);
+      expect(tab.frames()).toEqual([]);
+      expect(shim.closed?.code).toBe(AGENT_RELAY_CLOSE.protocol);
+    }
+  );
+  it.each(['shim', 'tab'] as const)(
+    'does not forward stale in-flight %s work after the final durable read',
+    async (from) => {
+      const relays = new RelayNamespaces();
+      const slot = slotId(122);
+      const { shim, tab } = await pair(relays, slot);
+      const context = relays.relayContexts.get(slot)!;
+      const { storage } = context.context as {
+        storage: { get(key: string): Promise<unknown> };
+      };
+      const get = storage.get.bind(storage);
+      let entered!: () => void, release!: () => void;
+      const reading = new Promise<void>((r) => {
+        entered = r;
+      });
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      storage.get = async (key) => {
+        if (key === 'slot') {
+          entered();
+          await held;
+        }
+        return get(key);
+      };
+      const inFlight = deliver(
+        relays,
+        slot,
+        from === 'shim' ? shim : tab,
+        frame(31)
+      );
+      await reading;
+      delete (context.values.get('slot') as Record<string, unknown>)
+        .consentProtocol;
+      release();
+      await inFlight;
+      expect(shim.frames()).toEqual([]);
+      expect(tab.frames()).toEqual([]);
+      expect(shim.closed?.code).toBe(AGENT_RELAY_CLOSE.protocol);
+    }
+  );
+
+  it('fails closed on a durable protocol lookup error', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(121);
+    const { shim, tab } = await pair(relays, slot);
+    const context = relays.relayContexts.get(slot)!;
+    const { storage } = context.context as {
+      storage: { get(key: string): Promise<unknown> };
+    };
+    const get = storage.get.bind(storage);
+    storage.get = (key) =>
+      key === 'slot'
+        ? Promise.reject(new Error('synthetic lookup failure'))
+        : get(key);
+    await deliver(relays, slot, tab, frame(31));
+    expect(shim.frames()).toEqual([]);
+    expect(tab.closed).not.toBeNull();
   });
 });

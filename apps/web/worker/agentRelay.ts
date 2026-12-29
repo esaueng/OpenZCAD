@@ -229,6 +229,12 @@ export async function claimAgentRelaySlot(
 ): Promise<Response> {
   const disabled = relayDisabled(env);
   if (disabled) return disabled;
+  if (new URL(request.url).searchParams.get('consentProtocol') !== '2')
+    return refusal(
+      409,
+      'E2EE_CONSENT_UPGRADE_REQUIRED',
+      'Reload OpenZCAD before connecting an agent.'
+    );
   if (!isUpgrade(request)) {
     return refusal(426, 'UPGRADE_REQUIRED', 'Claim the slot as a WebSocket.');
   }
@@ -240,6 +246,7 @@ export async function claimAgentRelaySlot(
   return env.AGENT_RELAY!.getByName(slot).fetch(
     slotRequest('tab', slot, {
       [ACCOUNT_HEADER]: session.userId,
+      'x-openzcad-consent-protocol': '2',
       [LIMITS_HEADER]: JSON.stringify(limits),
       ...(credential ? { [CREDENTIAL_HEADER]: JSON.stringify(credential) } : {})
     })
@@ -293,6 +300,7 @@ interface SlotRecord {
   expiresAt: number;
   /** While paired: the claiming account. */
   accountId?: string;
+  consentProtocol?: 2;
   /** Once ended: when the tombstone is deleted. */
   deleteAt?: number;
 }
@@ -664,6 +672,12 @@ export class AgentRelay extends DurableObject {
     if (!accountId || !limits) {
       return refusal(401, 'AUTH_REQUIRED', 'Sign in to connect an agent.');
     }
+    if (request.headers.get('x-openzcad-consent-protocol') !== '2')
+      return refusal(
+        409,
+        'E2EE_CONSENT_UPGRADE_REQUIRED',
+        'Reload OpenZCAD before connecting an agent.'
+      );
     const credential = parseCredential(request.headers.get(CREDENTIAL_HEADER));
     const unavailable = () =>
       refusal(
@@ -745,6 +759,7 @@ export class AgentRelay extends DurableObject {
         v: 1,
         slot: current.slot,
         state: 'paired',
+        consentProtocol: 2,
         openedAt: current.openedAt,
         expiresAt: current.expiresAt,
         accountId
@@ -861,7 +876,11 @@ export class AgentRelay extends DurableObject {
   /** Sends `frame` to the other end unchanged, charging the account. */
   private async forward(from: Role, frame: ArrayBuffer): Promise<void> {
     const record = await this.load();
-    if (record?.state !== 'paired' || !record.accountId) {
+    if (
+      record?.state !== 'paired' ||
+      !record.accountId ||
+      record.consentProtocol !== 2
+    ) {
       // Nothing crosses before a tab has claimed the slot.
       await this.end('not-paired', AGENT_RELAY_CLOSE.protocol);
       return;
@@ -938,6 +957,18 @@ export class AgentRelay extends DurableObject {
         await this.end('budget-exhausted', AGENT_RELAY_CLOSE.budgetExhausted);
         return;
       }
+    }
+    // Durable re-read after all asynchronous reservations. A hibernated old
+    // socket and in-flight work from a retired protocol cannot forward either
+    // direction, even if the object's earlier cached row was paired.
+    const latest = await this.relayContext.storage.get<SlotRecord>('slot');
+    if (
+      latest?.state !== 'paired' ||
+      latest.consentProtocol !== 2 ||
+      latest.accountId !== record.accountId
+    ) {
+      await this.end('client-upgrade-required', AGENT_RELAY_CLOSE.protocol);
+      return;
     }
     const target = this.socket(to);
     if (!target) {

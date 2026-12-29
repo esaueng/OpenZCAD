@@ -188,6 +188,37 @@ describe('assistant consent records (ADR-024 Phase 6, 6-1)', () => {
     ).toSatisfy(authenticationFailed);
   });
 
+  it('requires string generation identifiers in version 2 records', () => {
+    const value = {
+      ...consent,
+      consentGeneration: 'a'.repeat(32),
+      previousConsentGeneration: 'legacy'
+    };
+    expect(decodeAssistantConsent(encodeAssistantConsent(value))).toEqual(
+      value
+    );
+    for (const field of [
+      'consentGeneration',
+      'previousConsentGeneration'
+    ] as const) {
+      const malformed = { ...value, [field]: [value[field]] };
+      expect
+        .soft(() =>
+          encodeAssistantConsent(
+            malformed as unknown as Parameters<typeof encodeAssistantConsent>[0]
+          )
+        )
+        .toThrow();
+      const wire = JSON.parse(
+        new TextDecoder().decode(encodeAssistantConsent(value))
+      ) as Record<string, unknown>;
+      wire[field] = [value[field]];
+      expect
+        .soft(() => decodeAssistantConsent(utf8(JSON.stringify(wire))))
+        .toThrow();
+    }
+  });
+
   it('refuses non-canonical, unknown and malformed records', () => {
     for (const text of [
       // A space after the opening brace (one edit, by position).
@@ -210,7 +241,7 @@ describe('assistant consent records (ADR-024 Phase 6, 6-1)', () => {
       expect(() => decodeAssistantConsent(utf8(text)), text).toThrow();
     }
     expect(() =>
-      decodeAssistantConsent(utf8(RECORD.replace('"v":1', '"v":2')))
+      decodeAssistantConsent(utf8(RECORD.replace('"v":1', '"v":3')))
     ).toThrow(/version/);
     expect(() =>
       decodeAssistantConsent(

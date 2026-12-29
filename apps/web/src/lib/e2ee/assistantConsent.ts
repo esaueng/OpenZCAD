@@ -26,6 +26,7 @@
  * allowing or revoking one leaves the other as it was.
  */
 import {
+  accountKeyCommitment,
   encodeAssistantConsent,
   encodeLiveAgentConsent,
   fromBase64Url,
@@ -38,6 +39,7 @@ import {
 import { attachSendCheck } from '../sendChecks';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
+  CONSENT_SEQUENCE_CEILING,
   LIVE_AGENT_CONSENT_COPY_VERSION,
   LIVE_AGENT_CONSENT_ROUTE,
   LIVE_AGENT_CONSENTS_ROUTE,
@@ -49,16 +51,36 @@ import {
   type E2eeSaveAssistantConsentRequest
 } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
-import {
-  raiseAssistantConsentFloor,
-  type GrantStorage
-} from './assistantConsentGrants';
+import { type GrantStorage } from './assistantConsentGrants';
 import { E2eeApiError } from './e2eeApi';
 import { unlockedAccount } from './unlockedKeys';
 import {
   LiveAgentLocksUnavailableError,
   liveAgentConsentStops
 } from '../agent/liveAgentConsentStops';
+
+import {
+  consentFence,
+  consentScope,
+  consentStorage,
+  invalidateConsentGeneration,
+  observeConsentGeneration,
+  readConsentGeneration,
+  storeConsentGeneration,
+  withConsentState
+} from './consentGenerationState';
+import {
+  consentMarkerBank,
+  consentMarkersHealthy,
+  consentMinimumPermits,
+  initializeConsentMarkers,
+  publishConsentMinimum,
+  removeRetiredConsentMarkers
+} from './consentFloorMarkers';
+import {
+  signAccountRecordWrite,
+  type AccountRecordWriteSigner
+} from './accountRecordSigning';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -73,7 +95,6 @@ const RECORDS = {
     copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
     pin: 'openzcad:e2ee-assistant-consent-pin:v1:',
     seen: 'openzcad:e2ee-assistant-consent-seen:v1:',
-    strictPins: false,
     unverified:
       'The account’s copy of your assistant choice for this project did not verify with your keys, so it is not trusted and nothing is sent.',
     rollback:
@@ -86,13 +107,6 @@ const RECORDS = {
     copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
     pin: 'openzcad:e2ee-live-agent-consent-pin:v1:',
     seen: 'openzcad:e2ee-live-agent-consent-seen:v1:',
-    /**
-     * The pin as it stands once the record verified, not as the read began
-     * (another tab may have pinned a newer one meanwhile), and at the
-     * pinned sequence only the record this device verified: two devices
-     * can sign opposite choices from one floor, and the server holds both.
-     */
-    strictPins: true,
     unverified:
       'The account’s copy of your local agent choice for this project did not verify with your keys, so it is not trusted and nothing is sent.',
     rollback:
@@ -175,6 +189,7 @@ export function createLiveAgentConsentApi(
 
 /** The highest consent sequence this device accepted, per account and project. */
 export interface ConsentPinStore {
+  readonly storage?: GrantStorage | null;
   read(userId: string, projectId: string): Promise<number | null>;
   write(userId: string, projectId: string, sequence: number): Promise<void>;
   /**
@@ -232,6 +247,7 @@ export function localStorageConsentPins(
   const SEEN_KEY = (userId: string, projectId: string) =>
     `${RECORDS[kind].seen}${userId}:${projectId}`;
   return {
+    storage,
     async read(userId, projectId) {
       try {
         const value = Number(
@@ -243,11 +259,6 @@ export function localStorageConsentPins(
       }
     },
     async write(userId, projectId, sequence) {
-      // The send gate's floor (`assistantConsentGrants.ts`): one key per
-      // verified record, so no tab's write lowers it, unlike this pin's
-      // read-then-write below, which serves only rollback detection.
-      if (kind === 'assistant')
-        raiseAssistantConsentFloor(userId, projectId, sequence, storage);
       try {
         const current = await this.read(userId, projectId);
         // A pin only moves forward, whichever tab writes it.
@@ -270,14 +281,8 @@ export function localStorageConsentPins(
         const current = parseSeen(
           storage?.getItem(SEEN_KEY(userId, projectId))
         );
-        // A live agent's record: the first one remembered at a sequence
-        // stays, so a rival record signed from the same floor never
-        // replaces it (`strictPins`).
-        if (
-          current === null ||
-          sequence > current.sequence ||
-          (sequence === current.sequence && !RECORDS[kind].strictPins)
-        ) {
+        // The first record remembered at a sequence stays.
+        if (current === null || sequence > current.sequence) {
           storage?.setItem(
             SEEN_KEY(userId, projectId),
             JSON.stringify({ sequence, record })
@@ -294,7 +299,7 @@ export function memoryConsentPins(
   kind: ConsentRecordKind = 'assistant'
 ): ConsentPinStore {
   const SEEN_KEY = (userId: string, projectId: string) =>
-    `${RECORDS.assistant.seen}${userId}:${projectId}`;
+    `${RECORDS[kind].seen}${userId}:${projectId}`;
   const pins = new Map<string, number>();
   const seen = new Map<string, { sequence: number; record: string }>();
   return {
@@ -309,17 +314,14 @@ export function memoryConsentPins(
     remember: async (userId, projectId, sequence, record) => {
       const key = SEEN_KEY(userId, projectId);
       const current = seen.get(key);
-      if (
-        !current ||
-        sequence > current.sequence ||
-        (sequence === current.sequence && !RECORDS[kind].strictPins)
-      )
+      if (!current || sequence > current.sequence)
         seen.set(key, { sequence, record });
     }
   };
 }
 
 export interface AssistantConsentContext {
+  readonly signWrite?: AccountRecordWriteSigner;
   readonly userId: string;
   /** The unlocked account key; never sent anywhere. */
   readonly accountKey: Uint8Array;
@@ -367,6 +369,7 @@ export type AssistantConsentState =
   | { readonly kind: 'none'; readonly floor: number }
   | {
       readonly kind: 'verified';
+      readonly consentGeneration?: string;
       readonly allowed: boolean;
       readonly copyVersion: number;
       readonly route: string;
@@ -450,10 +453,9 @@ async function verify(
    */
   writes = true
 ): Promise<AssistantConsentState> {
-  const floor = Math.max(
-    pinned ?? 0,
-    Number.isSafeInteger(stored.sequence) ? stored.sequence : 0
-  );
+  const floor = pinned ?? 0;
+  void requireCurrentKey;
+  void writes;
   let opened: OpenedConsent;
   let underOlderKey: boolean;
   try {
@@ -463,6 +465,20 @@ async function verify(
       stored
     ));
   } catch {
+    if (
+      readConsentGeneration(
+        ctx.kind ?? 'assistant',
+        ctx.userId,
+        projectId,
+        ctx.pins.storage ?? consentStorage()
+      )
+    )
+      invalidateConsentGeneration(
+        ctx.kind ?? 'assistant',
+        ctx.userId,
+        projectId,
+        ctx.pins.storage ?? consentStorage()
+      );
     return {
       kind: 'refused',
       reason: 'unverified',
@@ -470,104 +486,70 @@ async function verify(
       floor
     };
   }
-  // Only the MAC'd record counts; the Worker's columns must agree with it.
   if (
     opened.userId !== ctx.userId ||
     opened.projectId !== projectId ||
-    opened.sequence !== stored.sequence ||
-    opened.allowed !== stored.allowed
+    opened.sequence > CONSENT_SEQUENCE_CEILING
   ) {
     return {
       kind: 'refused',
       reason: 'unverified',
       message: recordsOf(ctx).unverified,
-      floor: Math.max(floor, opened.sequence)
+      floor: 0
     };
   }
-  if (pinned !== null && opened.sequence < pinned) {
+  if (!opened.consentGeneration) {
     return {
       kind: 'refused',
       reason: 'rollback',
-      message: recordsOf(ctx).rollback,
-      floor
+      message:
+        'Renew this permission to upgrade access on this browser. Your previous Stop remains in effect.',
+      floor: 0
     };
   }
-  const strict = recordsOf(ctx).strictPins;
-  /**
-   * A live agent's record against what this device holds now: no pin above
-   * it, and no other record remembered at or above its sequence. Asked
-   * before it is pinned and again before it is answered, since another tab
-   * may pin or remember a newer one at any await in between.
-   */
-  const overtaken = async (): Promise<AssistantConsentState | null> => {
-    if (!strict) return null;
-    // The remembered record, the pin, then the record again. A
-    // verification writes the pin, then the record: one landing between
-    // the reads shows in the pin, or, when its pin write failed (storage
-    // full), in the second record read.
-    const first = await ctx.pins.seen?.(ctx.userId, projectId);
-    const now = await ctx.pins.read(ctx.userId, projectId);
-    const last = await ctx.pins.seen?.(ctx.userId, projectId);
-    const newer = (
-      seen: { sequence: number; record: string } | null | undefined
-    ) =>
-      !!seen &&
-      (seen.sequence > opened.sequence ||
-        (seen.sequence === opened.sequence && seen.record !== stored.record));
-    return (now !== null && opened.sequence < now) ||
-      newer(first) ||
-      newer(last)
-      ? {
-          kind: 'refused',
-          reason: 'rollback',
-          message: recordsOf(ctx).rollback,
-          floor: Math.max(
-            floor,
-            now ?? 0,
-            first?.sequence ?? 0,
-            last?.sequence ?? 0
-          )
-        }
-      : null;
-  };
-  const before = await overtaken();
-  if (before) return before;
-  if (writes) await ctx.pins.write(ctx.userId, projectId, opened.sequence);
-  const verified: AssistantConsentState = {
-    kind: 'verified',
-    allowed: opened.allowed,
-    copyVersion: opened.copyVersion,
-    route: opened.route,
-    sequence: opened.sequence,
-    updatedAt: stored.updatedAt
-  };
-  if (!writes) return (await overtaken()) ?? verified;
-  if (!underOlderKey) {
-    await ctx.pins.remember?.(
+  if (underOlderKey) {
+    invalidateConsentGeneration(
+      ctx.kind ?? 'assistant',
       ctx.userId,
       projectId,
-      opened.sequence,
-      stored.record
+      ctx.pins.storage ?? consentStorage()
     );
-    return (await overtaken()) ?? verified;
+    return {
+      kind: 'refused',
+      reason: 'unverified',
+      message: 'Your encryption keys changed. Renew this permission.',
+      floor: 0
+    };
   }
-  // Verified under a replaced key: MAC the same choice under the current
-  // one now. A write that fails (offline, the project gone) keeps the
-  // verified answer, and the next load tries again.
-  try {
-    const remaced = await writeConsent(ctx, projectId, {
-      allowed: opened.allowed,
-      copyVersion: opened.copyVersion,
-      route: opened.route,
-      sequence: Math.max(opened.sequence, pinned ?? 0) + 1
-    });
-    if (remaced.kind === 'verified') return remaced;
-    if (requireCurrentKey) throw new Error('The consent was not MAC’d again.');
-    return (await overtaken()) ?? verified;
-  } catch (error) {
-    if (requireCurrentKey) throw error;
-    return (await overtaken()) ?? verified;
+  const accepted = await observeConsentGeneration(
+    ctx.kind ?? 'assistant',
+    ctx.userId,
+    projectId,
+    { ...opened, consentGeneration: opened.consentGeneration },
+    stored.record,
+    ctx.pins.storage ?? consentStorage()
+  );
+  if (
+    !accepted ||
+    opened.sequence !== stored.sequence ||
+    opened.allowed !== stored.allowed
+  ) {
+    return {
+      kind: 'refused',
+      reason: 'rollback',
+      message: 'This permission changed or needs renewal. Nothing is sent.',
+      floor: 0
+    };
   }
+  return {
+    kind: 'verified',
+    allowed: opened.allowed,
+    route: opened.route,
+    copyVersion: opened.copyVersion,
+    sequence: opened.sequence,
+    consentGeneration: opened.consentGeneration,
+    updatedAt: stored.updatedAt
+  };
 }
 
 function keyChanged(): E2eeApiError {
@@ -641,10 +623,8 @@ export async function verifyListedConsent(
   ctx: AssistantConsentContext,
   stored: E2eeAssistantConsentRecord,
   /**
-   * False: write nothing, not the pin, the remembered record or the re-MAC
-   * of a record under a replaced key. The live agent's list only reads, so
-   * it never waits on the consent lock its writes take, nor writes outside
-   * it.
+   * False: publish only the grant floor. The live agent’s list defers
+   * pinning, remembering and re-MAC to the consent lock.
    */
   writes = true
 ): Promise<AssistantConsentState> {
@@ -671,63 +651,255 @@ export async function saveAssistantConsent(
   choice: { allowed: boolean; route: string },
   floor: number
 ): Promise<AssistantConsentState> {
-  return withOwnedKey(ctx, async (ctx) => {
-    const pinned = await ctx.pins.read(ctx.userId, projectId);
-    return writeConsent(ctx, projectId, {
-      allowed: choice.allowed,
-      copyVersion: recordsOf(ctx).copyVersion,
-      route: choice.allowed ? choice.route : '',
-      sequence: Math.max(pinned ?? 0, floor) + 1
-    });
-  });
+  void floor;
+  return withOwnedKey(ctx, async (owned) =>
+    saveGenerationChoice(owned, projectId, choice)
+  );
 }
 
-/** MACs and stores one record under `ctx.accountKey`, which the caller owns. */
-async function writeConsent(
+async function signedConsent(ctx: AssistantConsentContext, record: Uint8Array) {
+  const mac = await recordsOf(ctx).mac(ctx.accountKey, record);
+  return {
+    record: toBase64Url(record),
+    recordMac: toBase64Url(mac),
+    recordSignature: await (ctx.signWrite ?? signAccountRecordWrite)({
+      userId: ctx.userId,
+      record:
+        ctx.kind === 'live-agent' ? 'live-agent-consent' : 'assistant-consent',
+      content: record,
+      mac,
+      expectedRevision: 0,
+      accountKeyCommitment: await accountKeyCommitment(ctx.accountKey)
+    })
+  };
+}
+
+const CONSENT_GENERATION = /^[a-f0-9]{32}$/;
+
+/**
+ * The generation a renewal must name as the one it replaces. The Worker
+ * compares it with its own column, which leads here: a row that an older
+ * Worker wrote after migration 0088 (a rollback, or a request in flight)
+ * holds a version 1 record under the generation it had before. The record's
+ * own field serves an answer without the column. Neither is authenticated,
+ * and a wrong one is only refused: the new record is always a Stop.
+ */
+function storedConsentGeneration(
+  remote: E2eeAssistantConsentRecord | null
+): string {
+  if (!remote) return 'legacy';
+  if (remote.consentGeneration !== undefined)
+    return CONSENT_GENERATION.test(remote.consentGeneration)
+      ? remote.consentGeneration
+      : 'legacy';
+  const raw = JSON.parse(
+    new TextDecoder().decode(fromBase64Url(remote.record))
+  ) as { consentGeneration?: unknown } | null;
+  const generation = raw?.consentGeneration;
+  return typeof generation === 'string' && CONSENT_GENERATION.test(generation)
+    ? generation
+    : 'legacy';
+}
+
+/** Every upgrade/recovery starts with an explicit authenticated Stop. A later
+ * click is required for Allow. No legacy floor/pin/seen/grant key is removed. */
+async function saveGenerationChoice(
   ctx: AssistantConsentContext,
   projectId: string,
-  choice: {
-    allowed: boolean;
-    copyVersion: number;
-    route: string;
-    sequence: number;
-  }
+  choice: { allowed: boolean; route: string }
 ): Promise<AssistantConsentState> {
-  const { encode, mac: macRecord } = recordsOf(ctx);
-  const record = encode({
-    userId: ctx.userId,
-    projectId,
-    allowed: choice.allowed,
-    copyVersion: choice.copyVersion,
-    route: choice.route,
-    sequence: choice.sequence
-  });
-  const mac = await macRecord(ctx.accountKey, record);
-  const { consent } = await ctx.api.save(projectId, {
-    record: toBase64Url(record),
-    recordMac: toBase64Url(mac)
-  });
-  if (!consent || consent.record !== toBase64Url(record)) {
-    throw new E2eeApiError(
-      502,
-      'The account did not store this choice as sent. Try again.'
-    );
+  const kind = ctx.kind ?? 'assistant';
+  const storage = ctx.pins.storage ?? consentStorage();
+  if (!storage) throw new Error('Browser storage is unavailable.');
+  const { consent: remote } = await ctx.api.load(projectId);
+  let local = readConsentGeneration(kind, ctx.userId, projectId, storage);
+  let current: OpenedConsent | null = null;
+  if (remote) {
+    try {
+      current = await recordsOf(ctx).open(
+        ctx.accountKey,
+        fromBase64Url(remote.record),
+        fromBase64Url(remote.recordMac)
+      );
+    } catch {
+      /* An authenticated Stop may replace a damaged row. */
+    }
+    if (
+      current &&
+      (current.userId !== ctx.userId || current.projectId !== projectId)
+    )
+      throw new Error('The permission names another project.');
   }
-  // The record just written is under the current key: no replaced key and
-  // no second re-MAC on its way back.
-  const current: AssistantConsentContext = {
+  if (current && current.sequence > CONSENT_SEQUENCE_CEILING) current = null;
+  if (
+    current?.consentGeneration &&
+    current.consentGeneration === local?.consentGeneration &&
+    !local.pending &&
+    consentMarkersHealthy(
+      storage,
+      consentScope(kind, ctx.userId, projectId),
+      local.consentGeneration
+    )
+  ) {
+    await observeConsentGeneration(
+      kind,
+      ctx.userId,
+      projectId,
+      { ...current, consentGeneration: current.consentGeneration },
+      remote!.record,
+      storage
+    );
+    local = readConsentGeneration(kind, ctx.userId, projectId, storage);
+  }
+  const renew =
+    !local ||
+    local.pending ||
+    !current?.consentGeneration ||
+    current.consentGeneration !== local.consentGeneration ||
+    local.sequence >= CONSENT_SEQUENCE_CEILING ||
+    local.conflict ||
+    consentFence(kind, ctx.userId, projectId, storage) !== local.fence ||
+    !consentMinimumPermits(
+      storage,
+      consentScope(kind, ctx.userId, projectId),
+      local.consentGeneration,
+      Math.min(local.sequence + 1, CONSENT_SEQUENCE_CEILING)
+    );
+  if (renew) {
+    const pending = await withConsentState(
+      kind,
+      ctx.userId,
+      projectId,
+      async () => {
+        const now = readConsentGeneration(kind, ctx.userId, projectId, storage);
+        // The Worker takes a renewal only from the generation its row holds.
+        const previousConsentGeneration = storedConsentGeneration(remote);
+        if (
+          now?.pending &&
+          // Its answer may have been lost: the same Stop is safe to send.
+          (now.previousConsentGeneration === previousConsentGeneration ||
+            (current !== null && remote?.record === now.pending.record))
+        )
+          return now;
+        // Another device's renewal replaced the one a pending Stop names, so
+        // that Stop can never be stored. A new one takes its place here.
+        let consentGeneration: string;
+        do {
+          consentGeneration = Array.from(
+            crypto.getRandomValues(new Uint8Array(16)),
+            (b) => b.toString(16).padStart(2, '0')
+          ).join('');
+        } while (
+          now &&
+          consentMarkerBank(consentGeneration) ===
+            consentMarkerBank(now.consentGeneration)
+        );
+        const record = recordsOf(ctx).encode({
+          userId: ctx.userId,
+          projectId,
+          allowed: false,
+          route: '',
+          copyVersion: recordsOf(ctx).copyVersion,
+          sequence: 1,
+          consentGeneration,
+          previousConsentGeneration
+        });
+        const request = await signedConsent(ctx, record);
+        const fence = invalidateConsentGeneration(
+          kind,
+          ctx.userId,
+          projectId,
+          storage
+        );
+        initializeConsentMarkers(
+          storage,
+          consentScope(kind, ctx.userId, projectId),
+          consentGeneration
+        );
+        const state = {
+          consentGeneration,
+          previousConsentGeneration,
+          sequence: 0,
+          minimum: 2,
+          record: '',
+          conflict: false,
+          fence,
+          pending: { record: request.record, recordMac: request.recordMac }
+        };
+        storeConsentGeneration(kind, ctx.userId, projectId, state, storage);
+        return state;
+      }
+    );
+    const bytes = fromBase64Url(pending.pending!.record);
+    const request = await signedConsent(ctx, bytes);
+    const { consent } = await ctx.api.save(projectId, request);
+    if (
+      !consent ||
+      consent.record !== request.record ||
+      consent.recordMac !== request.recordMac
+    )
+      throw new Error('The renewal was not stored. Try again.');
+    await withConsentState(kind, ctx.userId, projectId, () => {
+      const now = readConsentGeneration(kind, ctx.userId, projectId, storage);
+      if (now?.pending?.record !== request.record)
+        throw new Error('The permission changed during renewal.');
+      let markersFailed = false;
+      try {
+        publishConsentMinimum(
+          storage,
+          consentScope(kind, ctx.userId, projectId),
+          now.consentGeneration,
+          2
+        );
+      } catch {
+        markersFailed = true;
+      }
+      const { pending: discarded, ...settled } = now;
+      void discarded;
+      storeConsentGeneration(
+        kind,
+        ctx.userId,
+        projectId,
+        {
+          ...settled,
+          conflict: settled.conflict || markersFailed,
+          sequence: Math.max(1, settled.sequence),
+          record: settled.sequence > 1 ? settled.record : request.record
+        },
+        storage
+      );
+      removeRetiredConsentMarkers(
+        storage,
+        consentScope(kind, ctx.userId, projectId),
+        settled.previousConsentGeneration
+      );
+      if (markersFailed)
+        throw new Error(
+          'Access is stopped. Free browser storage and renew this permission again.'
+        );
+    });
+    return verify(ctx, projectId, consent, null);
+  }
+  if (!local || !current) throw new Error('Renew this project permission.');
+  const record = recordsOf(ctx).encode({
     userId: ctx.userId,
-    accountKey: ctx.accountKey,
-    api: ctx.api,
-    pins: ctx.pins,
-    ...(ctx.kind ? { kind: ctx.kind } : {})
-  };
-  return verify(
-    current,
     projectId,
-    consent,
-    await ctx.pins.read(ctx.userId, projectId)
-  );
+    ...choice,
+    route: choice.allowed ? choice.route : '',
+    copyVersion: recordsOf(ctx).copyVersion,
+    sequence: Math.max(local.sequence, current.sequence) + 1,
+    consentGeneration: local.consentGeneration,
+    previousConsentGeneration: local.previousConsentGeneration
+  });
+  const request = await signedConsent(ctx, record);
+  const { consent } = await ctx.api.save(projectId, request);
+  if (
+    !consent ||
+    consent.record !== request.record ||
+    consent.recordMac !== request.recordMac
+  )
+    throw new Error('The permission was not stored. Try again.');
+  return verify(ctx, projectId, consent, null);
 }
 
 /**
@@ -790,6 +962,7 @@ export function consentPermits(
 ): boolean {
   return (
     state?.kind === 'verified' &&
+    !!state.consentGeneration &&
     state.allowed &&
     state.copyVersion === ASSISTANT_CONSENT_COPY_VERSION &&
     state.route === route
@@ -806,6 +979,7 @@ export function liveAgentConsentPermits(
 ): boolean {
   return (
     state?.kind === 'verified' &&
+    !!state.consentGeneration &&
     state.allowed &&
     state.copyVersion === LIVE_AGENT_CONSENT_COPY_VERSION &&
     state.route === LIVE_AGENT_CONSENT_ROUTE

@@ -7,7 +7,10 @@ import {
   LIVE_AGENT_CONSENT_FINALITY,
   LIVE_AGENT_CONSENT_TRANSIT
 } from '../lib/agent/liveAgentConsentCopy';
-import type { E2eeAssistantConsentRecord } from '@openzcad/shared';
+import {
+  CONSENT_SEQUENCE_CEILING,
+  type E2eeAssistantConsentRecord
+} from '@openzcad/shared';
 import {
   LiveAgentLocksUnavailableError,
   liveAgentConsentStops
@@ -28,7 +31,11 @@ import {
   type ConsentPinStore,
   type ConsentRecordKind
 } from '../lib/e2ee/assistantConsent';
-import { stopAssistantGrant } from '../lib/e2ee/assistantConsentGrants';
+import { liveAgentGrant } from '../lib/agent/liveAgentGrants';
+import {
+  assistantGrant,
+  stopAssistantGrant
+} from '../lib/e2ee/assistantConsentGrants';
 import { E2eeApiError } from '../lib/e2ee/e2eeApi';
 import { verifyShelfEntries } from '../lib/e2ee/progressiveShelf';
 import { isRateLimitError } from '../lib/rateLimit';
@@ -71,7 +78,7 @@ const KINDS = {
     staleCode: 'E2EE_ASSISTANT_CONSENT_STALE',
     group: 'Assistant access',
     title: 'Encrypted projects the assistant may read',
-    hint: 'It asks first, one project at a time.',
+    hint: 'It asks once per project on each device. Revoke on each device you can reach. Other devices stop when they next read the choice.',
     transit: ASSISTANT_CONSENT_TRANSIT,
     finality: ASSISTANT_CONSENT_FINALITY,
     allowedHint: (route: string) => `Allowed · ${routeWords(route)}.`,
@@ -111,7 +118,7 @@ const KINDS = {
     staleCode: 'E2EE_LIVE_AGENT_CONSENT_STALE',
     group: 'Local agent access',
     title: 'Encrypted projects a local agent may read',
-    hint: 'You approve every connection. Permission is asked once per project and kept until you revoke it.',
+    hint: 'You approve every connection. Permission is asked once per project on each device. Revoke on each device you can reach. Other devices stop when they next read the choice.',
     transit: LIVE_AGENT_CONSENT_TRANSIT,
     finality: LIVE_AGENT_CONSENT_FINALITY,
     allowedHint: () => 'Allowed for a local agent you connect.',
@@ -242,7 +249,12 @@ export function AssistantAccessSettings({
       );
     const send = async (): Promise<AssistantConsentState> => {
       try {
-        return await saveRevocation(consentFloor(entry.state));
+        const floor = consentFloor(entry.state);
+        return await saveRevocation(
+          floor >= CONSENT_SEQUENCE_CEILING
+            ? consentFloor(await loadAssistantConsent(ctx, entry.projectId))
+            : floor
+        );
       } catch (caught) {
         if (
           !(caught instanceof E2eeApiError) ||
@@ -251,9 +263,7 @@ export function AssistantAccessSettings({
           throw caught;
         }
         const latest = await loadAssistantConsent(ctx, entry.projectId);
-        return saveRevocation(
-          Math.max(consentFloor(entry.state), consentFloor(latest))
-        );
+        return saveRevocation(consentFloor(latest));
       }
     };
     // This device stops first, before anything is awaited, and stays
@@ -279,6 +289,22 @@ export function AssistantAccessSettings({
     }
   };
 
+  const permission = ({ projectId, state }: Listed) => {
+    if (state.kind !== 'verified') return undefined;
+    if (kind === 'live-agent') {
+      return liveAgentGrant(userId, projectId, state.sequence) &&
+        !liveAgentConsentStops().stopped(userId, projectId)
+        ? copy.allowedHint(state.route)
+        : 'Allowed on another device';
+    }
+    const grant = assistantGrant(userId, projectId);
+    return grant &&
+      grant.sequence === state.sequence &&
+      grant.route === state.route &&
+      grant.copyVersion === state.copyVersion
+      ? copy.allowedHint(state.route)
+      : 'Allowed on another device';
+  };
   const allowed = listed.filter(
     (entry) => entry.state.kind === 'verified' && entry.state.allowed
   );
@@ -307,7 +333,7 @@ export function AssistantAccessSettings({
         <SettingRow
           key={entry.projectId}
           title={names.get(entry.projectId) ?? entry.projectId}
-          hint={copy.allowedHint(entry.route)}
+          hint={permission(entry)}
           details={{ summary: 'More', body: copy.finality }}
         >
           <button

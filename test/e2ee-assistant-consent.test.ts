@@ -7,6 +7,8 @@ import {
 } from '@openzcad/document-core';
 import {
   encodeAssistantConsent,
+  encodeLiveAgentConsent,
+  macLiveAgentConsent,
   macAssistantConsent,
   toBase64Url
 } from '@openzcad/crypto';
@@ -14,15 +16,101 @@ import {
   BUILT_IN_ASSISTANT_CONSENT_VERSION,
   ASSISTANT_CONSENT_COPY_VERSION,
   CONSENTED_ASSISTANT_PROPOSAL_PATH,
-  assistantConsentVersion,
+  assistantConsentVersion as rawAssistantConsentVersion,
   DEFAULT_APP_SETTINGS,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   ENCRYPTED_PROJECT_ASSISTANT_UNAVAILABLE_CODE,
   assistantConsentRoute,
   toUserId
 } from '@openzcad/shared';
+import {
+  seedRecordSigner,
+  signRecordWrite,
+  headCommitment
+} from './support/account-record-writes';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
+const GENERATION = '1'.repeat(32);
+const choiceSequence = (sequence: number) =>
+  sequence < 0x7fffffff ? sequence + 1 : sequence;
+const assistantConsentVersion = (
+  value: Parameters<typeof rawAssistantConsentVersion>[0]
+) =>
+  rawAssistantConsentVersion({
+    ...value,
+    sequence: choiceSequence(value.sequence),
+    consentGeneration: GENERATION
+  });
+const consentFixtures = new Map<
+  string,
+  {
+    db: ReturnType<typeof migratedDatabase>;
+    signers: Map<string, Awaited<ReturnType<typeof seedRecordSigner>>>;
+    call: (
+      method: string,
+      path: string,
+      options: { body?: unknown; user?: string }
+    ) => Promise<Response>;
+  }
+>();
+async function signedConsentBody(
+  projectId: string,
+  userId: string,
+  kind: 'assistant' | 'live-agent',
+  record: Uint8Array,
+  recordMac: Uint8Array
+) {
+  const fixture = consentFixtures.get(projectId)!;
+  const path = `/api/e2ee/${kind === 'assistant' ? 'assistant' : 'live-agent'}-consents/${projectId}`;
+  const signer = fixture.signers.get(userId)!;
+  const signed = async (bytes: Uint8Array, mac: Uint8Array) => ({
+    record: toBase64Url(bytes),
+    recordMac: toBase64Url(mac),
+    recordSignature: await signRecordWrite(signer, {
+      userId,
+      record: kind === 'assistant' ? 'assistant-consent' : 'live-agent-consent',
+      content: bytes,
+      mac,
+      expectedRevision: 0,
+      accountKeyCommitment: headCommitment(fixture.db, userId)
+    })
+  });
+  const table =
+    kind === 'assistant'
+      ? 'e2ee_assistant_consents'
+      : 'e2ee_live_agent_consents';
+  if (
+    fixture.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+      .get(table) &&
+    !fixture.db
+      .prepare(`SELECT 1 FROM ${table} WHERE user_id=? AND project_id=?`)
+      .get(userId, projectId)
+  ) {
+    const bytes = (
+      kind === 'assistant' ? encodeAssistantConsent : encodeLiveAgentConsent
+    )({
+      userId,
+      projectId,
+      allowed: false,
+      route: '',
+      copyVersion: 1,
+      sequence: 1,
+      consentGeneration: GENERATION,
+      previousConsentGeneration: 'legacy'
+    });
+    await fixture.call('PUT', path, {
+      user: userId,
+      body: await signed(
+        bytes,
+        await (
+          kind === 'assistant' ? macAssistantConsent : macLiveAgentConsent
+        )(ACCOUNT_KEY, bytes)
+      )
+    });
+  }
+  return signed(record, recordMac);
+}
 /** The Worker's development identity, a member, and a stranger. */
 const OWNER = toUserId('user_beta_dev');
 const MEMBER = toUserId('user_member');
@@ -125,6 +213,14 @@ async function seed(
       env as never
     );
   };
+  const signers = new Map<
+    string,
+    Awaited<ReturnType<typeof seedRecordSigner>>
+  >();
+  for (const id of [OWNER, MEMBER, STRANGER])
+    signers.set(id, await seedRecordSigner(db, id));
+  for (const id of [encrypted.projectId, plaintext.projectId])
+    consentFixtures.set(id, { db, signers, call });
   return {
     db,
     env,
@@ -193,12 +289,17 @@ async function consentBody(
     allowed,
     copyVersion,
     route: allowed ? route : '',
-    sequence
+    sequence: choiceSequence(sequence),
+    consentGeneration: GENERATION,
+    previousConsentGeneration: 'legacy'
   });
-  return {
-    record: toBase64Url(record),
-    recordMac: toBase64Url(await macAssistantConsent(ACCOUNT_KEY, record))
-  };
+  return signedConsentBody(
+    projectId,
+    userId,
+    'assistant',
+    record,
+    await macAssistantConsent(ACCOUNT_KEY, record)
+  );
 }
 
 const codeOf = async (response: Response) =>
@@ -500,7 +601,7 @@ describe('assistant consent on encrypted projects (ADR-024 6-1)', () => {
     );
     expect(stored.status).toBe(200);
     expect(await stored.json()).toMatchObject({
-      consent: { projectId, allowed: true, sequence: 1, revokedAt: null }
+      consent: { projectId, allowed: true, sequence: 2, revokedAt: null }
     });
     // The client cannot opt out: the Worker decides from the consent.
     const sent = await call('POST', CONSENTED_ASSISTANT_PROPOSAL_PATH, {
@@ -529,7 +630,7 @@ describe('assistant consent on encrypted projects (ADR-024 6-1)', () => {
           'SELECT allowed, sequence, revoked_at IS NOT NULL AS revoked FROM e2ee_assistant_consents'
         )
         .get()
-    ).toEqual({ allowed: 0, sequence: 2, revoked: 1 });
+    ).toEqual({ allowed: 0, sequence: 3, revoked: 1 });
     const after = await call('POST', '/api/assistant/proposals', {
       body: proposal(projectId)
     });
@@ -548,7 +649,7 @@ describe('assistant consent on encrypted projects (ADR-024 6-1)', () => {
     expect(replay.status).toBe(409);
     expect(await replay.json()).toMatchObject({
       code: 'E2EE_ASSISTANT_CONSENT_STALE',
-      consent: { allowed: false, sequence: 2 }
+      consent: { allowed: false, sequence: 3 }
     });
     expect(
       (
@@ -579,7 +680,7 @@ describe('assistant consent on encrypted projects (ADR-024 6-1)', () => {
     expect(lateAllow.status).toBe(409);
     expect(await lateAllow.json()).toMatchObject({
       code: 'E2EE_ASSISTANT_CONSENT_STALE',
-      consent: { allowed: false, sequence: 2 }
+      consent: { allowed: false, sequence: 3 }
     });
 
     // The Allow landed first: the Stop's first try is stale, and its retry
@@ -595,7 +696,7 @@ describe('assistant consent on encrypted projects (ADR-024 6-1)', () => {
     );
     expect(retried.status).toBe(200);
     expect(await retried.json()).toMatchObject({
-      consent: { allowed: false, sequence: 4 }
+      consent: { allowed: false, sequence: 5 }
     });
     const after = await call('POST', '/api/assistant/proposals', {
       body: proposal(projectId)

@@ -308,7 +308,7 @@ describe('relay close codes and slot ids', () => {
       `wss://zcad.app/api/agent-relay/slots/${text}/shim`
     );
     expect(relaySlotUrl('http://127.0.0.1:9', text, 'tab')).toBe(
-      `ws://127.0.0.1:9/api/agent-relay/slots/${text}/tab`
+      `ws://127.0.0.1:9/api/agent-relay/slots/${text}/tab?consentProtocol=2`
     );
   });
 });
@@ -1077,46 +1077,52 @@ describe('relay link bounds', { timeout: 60_000 }, () => {
     expect(socket.closedWith).toBe(1000);
   });
 
-  it('sends nothing a send was still sealing when the channel closed', async () => {
-    const socket = handSocket();
-    const sent: Uint8Array[] = [];
-    socket.send = ((bytes: Uint8Array) => {
-      sent.push(bytes);
-    }) as typeof socket.send;
-    const link = new RelayLink(socket);
-    socket.emit('open', {});
-    let release: ((frame: Uint8Array<ArrayBuffer>) => void) | null = null;
-    const session = {
-      role: 'tab',
-      comparisonCode: '',
-      comparisonHash: () => new Uint8Array(32),
-      ended: false,
-      seal: () =>
-        new Promise<Uint8Array<ArrayBuffer>>((resolve) => {
-          release = resolve;
-        }),
-      close: async () => new Uint8Array([9]),
-      open: async () => ({ kind: 'close' }) as const,
-      transportEnded: async () => undefined
-    } satisfies AgentChannelSession;
-    const ends: string[] = [];
-    const channel = new EncryptedChannel(session, link, {
-      message: () => undefined,
-      end: (reason) => ends.push(reason)
-    });
-    // A tool result is being sealed when the app ends the channel (a
-    // consent revoked on this device).
-    const sending = channel.send('{"jsonrpc":"2.0","id":1,"result":{}}');
-    await vi.waitFor(() => expect(release).not.toBeNull());
-    const closing = channel.close('closed');
-    release!(new Uint8Array([1, 2, 3]));
-    await expect(sending).resolves.toBe(false);
-    await closing;
-    // Neither the result nor a close the peer could not open left.
-    expect(sent).toEqual([]);
-    expect(socket.closedWith).toBe(1000);
-    expect(ends).toEqual(['closed']);
-  });
+  it.each(['close', 'withdraw'])(
+    'drops a pending seal on %s',
+    async (action) => {
+      const socket = handSocket();
+      const sent: Uint8Array[] = [];
+      socket.send = ((bytes: Uint8Array) => {
+        sent.push(bytes);
+      }) as typeof socket.send;
+      const link = new RelayLink(socket);
+      socket.emit('open', {});
+      let release: ((frame: Uint8Array<ArrayBuffer>) => void) | null = null;
+      const session = {
+        role: 'tab',
+        comparisonCode: '',
+        comparisonHash: () => new Uint8Array(32),
+        ended: false,
+        seal: () =>
+          new Promise<Uint8Array<ArrayBuffer>>((resolve) => {
+            release = resolve;
+          }),
+        close: async () => new Uint8Array([9]),
+        open: async () => ({ kind: 'close' }) as const,
+        transportEnded: async () => undefined
+      } satisfies AgentChannelSession;
+      const ends: string[] = [];
+      let permitted = true;
+      const channel = new EncryptedChannel(session, link, {
+        canSend: () => permitted,
+        message: () => undefined,
+        end: (reason) => ends.push(reason)
+      });
+      // A tool result is being sealed when the app ends the channel (a
+      // consent revoked on this device).
+      const sending = channel.send('{"jsonrpc":"2.0","id":1,"result":{}}');
+      await vi.waitFor(() => expect(release).not.toBeNull());
+      if (action === 'withdraw') permitted = false;
+      const closing = action === 'close' ? channel.close('closed') : undefined;
+      release!(new Uint8Array([1, 2, 3]));
+      await expect(sending).resolves.toBe(false);
+      await closing;
+      // Neither the result nor a close the peer could not open left.
+      expect(sent).toEqual([]);
+      await vi.waitFor(() => expect(socket.closedWith).toBe(1000));
+      expect(ends).toEqual(['closed']);
+    }
+  );
 
   it('closes on a frame larger than the protocol allows', async () => {
     const socket = handSocket();

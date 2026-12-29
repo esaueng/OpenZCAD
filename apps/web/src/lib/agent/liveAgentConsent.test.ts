@@ -3,8 +3,8 @@ import { createAgentApi } from '@openzcad/agent-api';
 import {
   decodeAssistantConsent,
   decodeLiveAgentConsent,
-  encodeAssistantConsent,
-  encodeLiveAgentConsent,
+  encodeAssistantConsent as rawEncodeAssistantConsent,
+  encodeLiveAgentConsent as rawEncodeLiveAgentConsent,
   fromBase64Url,
   macAssistantConsent,
   macLiveAgentConsent,
@@ -21,6 +21,7 @@ import { lockAccount, rememberUnlockedAccount } from '../e2ee/unlockedKeys';
 import {
   allowLiveAgentConsent,
   checkLiveAgentConsent,
+  holdLiveAgentGrant,
   type LiveAgentConsentDeps
 } from './liveAgentConsent';
 import {
@@ -41,6 +42,30 @@ import {
 } from './liveAgentConsentStops';
 import { FakeLockManager, withLockManager } from '../../test/fakeLockManager';
 
+import {
+  seedConsentGeneration,
+  TEST_CONSENT_GENERATION
+} from '../../test/consentGeneration';
+import {
+  observeConsentGeneration,
+  readConsentGeneration
+} from '../e2ee/consentGenerationState';
+const encodeAssistantConsent = (
+  value: Parameters<typeof rawEncodeAssistantConsent>[0]
+) =>
+  rawEncodeAssistantConsent({
+    ...value,
+    consentGeneration: TEST_CONSENT_GENERATION,
+    previousConsentGeneration: 'legacy'
+  });
+const encodeLiveAgentConsent = (
+  value: Parameters<typeof rawEncodeLiveAgentConsent>[0]
+) =>
+  rawEncodeLiveAgentConsent({
+    ...value,
+    consentGeneration: TEST_CONSENT_GENERATION,
+    previousConsentGeneration: 'legacy'
+  });
 const USER = 'user-1';
 const PROJECT = 'project-1';
 const ASSISTANT_ROUTE = 'v2|deployment|openrouter|model|abc';
@@ -52,10 +77,47 @@ const ACCOUNT_KEY = new Uint8Array(32).fill(5);
  */
 function store(decode: (bytes: Uint8Array) => { allowed: boolean }) {
   const rows = new Map<string, E2eeAssistantConsentRecord>();
+  const kind = decode === decodeAssistantConsent ? 'assistant' : 'live-agent';
+  const bytes = (
+    kind === 'assistant' ? encodeAssistantConsent : encodeLiveAgentConsent
+  )({
+    userId: USER,
+    projectId: PROJECT,
+    sequence: 1,
+    allowed: false,
+    route: '',
+    copyVersion: 1
+  });
+  if (!readConsentGeneration(kind, USER, PROJECT))
+    seedConsentGeneration(kind, USER, PROJECT, 1, toBase64Url(bytes), false);
+  const initial = (async () => {
+    const recordMac = toBase64Url(
+      await (kind === 'assistant' ? macAssistantConsent : macLiveAgentConsent)(
+        ACCOUNT_KEY,
+        bytes
+      )
+    );
+    if (!rows.has(PROJECT))
+      rows.set(PROJECT, {
+        projectId: PROJECT,
+        record: toBase64Url(bytes),
+        recordMac,
+        allowed: false,
+        copyVersion: 1,
+        route: '',
+        sequence: 1,
+        updatedAt: 'now',
+        revokedAt: 'now'
+      });
+  })();
   const api: consentModule.AssistantConsentApi = {
     list: async () => ({ consents: [...rows.values()] }),
-    load: async (projectId) => ({ consent: rows.get(projectId) ?? null }),
+    load: async (projectId) => {
+      await initial;
+      return { consent: rows.get(projectId) ?? null };
+    },
     save: async (projectId, request) => {
+      await initial;
       const decoded = decode(fromBase64Url(request.record)) as ReturnType<
         typeof decodeAssistantConsent
       >;
@@ -85,12 +147,14 @@ function account() {
   const assistantCtx: consentModule.AssistantConsentContext = {
     userId: USER,
     accountKey: ACCOUNT_KEY,
+    signWrite: async () => ({ statement: 'test', signature: 'test' }),
     api: assistant.api,
     pins: consentModule.memoryConsentPins()
   };
   const agentCtx: consentModule.AssistantConsentContext = {
     userId: USER,
     accountKey: ACCOUNT_KEY,
+    signWrite: async () => ({ statement: 'test', signature: 'test' }),
     api: agent.api,
     pins: consentModule.memoryConsentPins('live-agent'),
     kind: 'live-agent'
@@ -125,11 +189,236 @@ afterEach(() => {
 });
 
 describe('the live agent consent', () => {
+  it('asks on a fresh browser even after Settings verified a remote Allow', async () => {
+    const { deps, agent, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const row = agent.rows.get(PROJECT)!;
+    localStorage.clear();
+    resetLiveAgentConsentStopsForTests();
+    const fresh = {
+      ...agentCtx,
+      pins: consentModule.memoryConsentPins('live-agent')
+    };
+    const here = { context: () => fresh };
+    await consentModule.verifyListedConsent(fresh, row, false);
+    expect(await checkLiveAgentConsent(USER, PROJECT, here)).toEqual({
+      kind: 'ask',
+      floor: 0
+    });
+    const save = vi.spyOn(agent.api, 'save');
+    expect(await allowLiveAgentConsent(USER, PROJECT, 1, here)).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await allowLiveAgentConsent(USER, PROJECT, 1, here)).toBe(true);
+    resetLiveAgentConsentStopsForTests();
+    expect(await checkLiveAgentConsent(USER, PROJECT, here)).toEqual({
+      kind: 'allowed'
+    });
+  });
+
+  it('a Settings revocation fences a check waiting on the consent lock before the pin lands', async () => {
+    const { deps, agent, agentCtx } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const remote = account();
+    const remoteCtx = {
+      ...remote.agentCtx,
+      pins: consentModule.localStorageConsentPins(sessionStorage, 'live-agent')
+    };
+    await consentModule.saveAssistantConsent(
+      remoteCtx,
+      PROJECT,
+      { allowed: false, route: '' },
+      1
+    );
+    const stop = remote.agent.rows.get(PROJECT)!;
+    sessionStorage.clear();
+    let queued!: ReturnType<typeof checkLiveAgentConsent>;
+    await liveAgentConsentStops().check(USER, PROJECT, async () => {
+      queued = checkLiveAgentConsent(USER, PROJECT, deps);
+      await consentModule.verifyListedConsent(agentCtx, stop, false);
+      expect(
+        readConsentGeneration('live-agent', USER, PROJECT)?.minimum
+      ).toBeGreaterThan(1);
+      expect(agent.rows.get(PROJECT)?.allowed).toBe(true);
+    });
+    expect(await queued).toMatchObject({ kind: 'ask' });
+    resetLiveAgentConsentStopsForTests();
+    expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toMatchObject({
+      kind: 'ask'
+    });
+  });
+
+  it.each(['assistant', 'live-agent'] as const)(
+    '%s reads the latest signed sequence and renews genuine exhaustion',
+    async (kind) => {
+      const { assistantCtx, agentCtx, assistant, agent } = account();
+      const ctx = kind === 'assistant' ? assistantCtx : agentCtx;
+      const store = kind === 'assistant' ? assistant : agent;
+      const choice = {
+        allowed: true,
+        route: kind === 'assistant' ? ASSISTANT_ROUTE : LIVE_AGENT_CONSENT_ROUTE
+      };
+      await consentModule.saveAssistantConsent(ctx, PROJECT, choice, 0);
+      const encode =
+        kind === 'assistant' ? encodeAssistantConsent : encodeLiveAgentConsent;
+      const mac =
+        kind === 'assistant' ? macAssistantConsent : macLiveAgentConsent;
+      const bytes = encode({
+        userId: USER,
+        projectId: PROJECT,
+        sequence: 0x7fffffff,
+        allowed: false,
+        route: '',
+        copyVersion: 1
+      });
+      store.rows.set(PROJECT, {
+        ...store.rows.get(PROJECT)!,
+        allowed: false,
+        sequence: 0x7fffffff,
+        record: toBase64Url(bytes),
+        recordMac: toBase64Url(await mac(ACCOUNT_KEY, bytes))
+      });
+      await consentModule.loadAssistantConsent(ctx, PROJECT);
+      expect(
+        await consentModule.saveAssistantConsent(ctx, PROJECT, choice, 0)
+      ).toMatchObject({ allowed: false, sequence: 1 });
+      expect(
+        await consentModule.saveAssistantConsent(
+          ctx,
+          PROJECT,
+          choice,
+          0x7fffffff
+        )
+      ).toMatchObject({ allowed: true, sequence: 2 });
+    }
+  );
+
+  it('a conflicting Stop ends the exact live grant, including across reload and unsigned column mismatch', async () => {
+    const { agentCtx, deps, agent } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const held = holdLiveAgentGrant(USER, PROJECT);
+    expect(held()).toBe(true);
+    const allow = agent.rows.get(PROJECT)!;
+    const stop = encodeLiveAgentConsent({
+      userId: USER,
+      projectId: PROJECT,
+      sequence: 1,
+      allowed: false,
+      route: '',
+      copyVersion: 1
+    });
+    const record = {
+      ...allow,
+      record: toBase64Url(stop),
+      recordMac: toBase64Url(await macLiveAgentConsent(ACCOUNT_KEY, stop))
+    };
+    expect(
+      await consentModule.verifyListedConsent(agentCtx, record, false)
+    ).toMatchObject({ kind: 'refused' });
+    expect(held()).toBe(false);
+    expect(
+      await consentModule.verifyListedConsent(agentCtx, {
+        ...record,
+        allowed: false,
+        route: ''
+      })
+    ).toMatchObject({ kind: 'refused', reason: 'rollback' });
+    expect(readConsentGeneration('live-agent', USER, PROJECT)?.record).toBe(
+      allow.record
+    );
+    resetLiveAgentConsentStopsForTests();
+    expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toMatchObject({
+      kind: 'ask'
+    });
+    expect(await allowLiveAgentConsent(USER, PROJECT, 1, deps)).toBe(true);
+    expect(held()).toBe(false);
+    expect(holdLiveAgentGrant(USER, PROJECT)()).toBe(true);
+  });
+
+  it('refreshes the connect card after an unverified ceiling row disappears', async () => {
+    const { agent, deps } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    agent.rows.set(PROJECT, {
+      ...agent.rows.get(PROJECT)!,
+      sequence: 0x7fffffff,
+      recordMac: 'bad'
+    });
+    const check = await checkLiveAgentConsent(USER, PROJECT, deps);
+    if (check.kind !== 'ask') throw new Error('Expected consent prompt');
+    agent.rows.clear();
+    expect(await allowLiveAgentConsent(USER, PROJECT, check.floor, deps)).toBe(
+      false
+    );
+    expect(await allowLiveAgentConsent(USER, PROJECT, check.floor, deps)).toBe(
+      true
+    );
+    expect(agent.rows.get(PROJECT)?.sequence).toBe(2);
+  });
+
+  it('asks again after a re-MAC under a new key', async () => {
+    const { agentCtx, deps } = account();
+    await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+    const rotated = {
+      ...agentCtx,
+      accountKey: new Uint8Array(32).fill(4),
+      previousKey: ACCOUNT_KEY
+    };
+    expect(
+      await checkLiveAgentConsent(USER, PROJECT, { context: () => rotated })
+    ).toMatchObject({ kind: 'ask' });
+  });
+
+  it('a Settings-only ceiling floor blocks grants but never sets the signing sequence', async () => {
+    const { agentCtx, agent, deps } = account();
+    const choice = {
+      userId: USER,
+      projectId: PROJECT,
+      allowed: false,
+      sequence: 0x7fffffff,
+      route: '',
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION
+    };
+    const bytes = encodeLiveAgentConsent(choice);
+    const listed = {
+      ...choice,
+      record: toBase64Url(bytes),
+      recordMac: toBase64Url(await macLiveAgentConsent(ACCOUNT_KEY, bytes)),
+      updatedAt: '',
+      revokedAt: ''
+    };
+    await consentModule.verifyListedConsent(agentCtx, listed, false);
+    expect(await agentCtx.pins.read(USER, PROJECT)).toBeNull();
+    expect(await allowLiveAgentConsent(USER, PROJECT, 0, deps)).toBe(false);
+    expect(agent.rows.get(PROJECT)?.sequence).toBe(1);
+    expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toMatchObject({
+      kind: 'ask'
+    });
+  });
+
+  it('does not admit an Allow when grant storage refuses the write', async () => {
+    const { deps } = account();
+    const write = localStorage.setItem.bind(localStorage);
+    const spy = vi
+      .spyOn(window.localStorage, 'setItem')
+      .mockImplementation((key, value) => {
+        if (key.startsWith('openzcad:e2ee-live-agent-grant:'))
+          throw new DOMException('full', 'QuotaExceededError');
+        write(key, value);
+      });
+    try {
+      expect(await allowLiveAgentConsent(USER, PROJECT, 0, deps)).toBe(false);
+      expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toMatchObject({
+        kind: 'ask'
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('asks until allowed, then verifies its own record under the account key', async () => {
     const { deps, agent, assistant } = account();
     await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
       kind: 'ask',
-      floor: 0
+      floor: 1
     });
     await expect(allowLiveAgentConsent(USER, PROJECT, 0, deps)).resolves.toBe(
       true
@@ -139,13 +428,13 @@ describe('the live agent consent', () => {
       allowed: true,
       route: LIVE_AGENT_CONSENT_ROUTE,
       copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
-      sequence: 1
+      sequence: 2
     });
     // A record of its own kind, in its own store.
     expect(decodeLiveAgentConsent(fromBase64Url(row.record)).projectId).toBe(
       PROJECT
     );
-    expect(assistant.rows.size).toBe(0);
+    expect(assistant.rows.get(PROJECT)?.allowed).toBe(false);
     await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
       kind: 'allowed'
     });
@@ -266,7 +555,12 @@ describe('the live agent consent', () => {
 
     // The genuine record back, after this device saw nothing newer: fine.
     agent.rows.set(PROJECT, genuine);
-    await expect(checkLiveAgentConsent(USER, PROJECT, deps)).resolves.toEqual({
+    await expect(
+      checkLiveAgentConsent(USER, PROJECT, deps)
+    ).resolves.toMatchObject({ kind: 'ask' });
+    expect(await allowLiveAgentConsent(USER, PROJECT, 2, deps)).toBe(false);
+    expect(await allowLiveAgentConsent(USER, PROJECT, 1, deps)).toBe(true);
+    expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toEqual({
       kind: 'allowed'
     });
     // An allowed record older than one this device saw: a rollback.
@@ -304,7 +598,7 @@ describe('the live agent consent', () => {
     await failedRevoke();
     await expect(
       checkLiveAgentConsent(USER, PROJECT, deps)
-    ).resolves.toMatchObject({ kind: 'ask', floor: 1 });
+    ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
     await expect(allowLiveAgentConsent(USER, PROJECT, 1, deps)).resolves.toBe(
       true
     );
@@ -337,35 +631,34 @@ describe('the live agent consent', () => {
     ).resolves.toMatchObject({ kind: 'ask' });
   });
 
-  it('refuses a read that a newer pin overtook while it was in flight', async () => {
-    const { deps, agent, agentCtx } = account();
+  it('refuses a read overtaken by a verified Stop while the response was in flight', async () => {
+    const { deps, agent } = account();
     await allowLiveAgentConsent(USER, PROJECT, 0, deps);
     const allowance = agent.rows.get(PROJECT)!;
-    let land!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      land = resolve;
+    let release!: () => void;
+    const waiting = new Promise<void>((r) => {
+      release = r;
     });
-    const read = agentCtx.pins.read.bind(agentCtx.pins);
-    let pinRead!: () => void;
-    const pinWasRead = new Promise<void>((resolve) => {
-      pinRead = resolve;
-    });
-    agentCtx.pins.read = async (...args) => {
-      const pin = await read(...args);
-      pinRead();
-      return pin;
-    };
     agent.api.load = async () => {
-      await gate;
+      await waiting;
       return { consent: allowance };
     };
     const checking = checkLiveAgentConsent(USER, PROJECT, deps);
-    // The read has its pin (1) and waits for the account's answer.
-    await pinWasRead;
-    // Another tab read a revocation at sequence 2 and pinned it.
-    await agentCtx.pins.write(USER, PROJECT, 2);
-    land();
-    await expect(checking).resolves.toMatchObject({ kind: 'ask', floor: 2 });
+    const generation = readConsentGeneration(
+      'live-agent',
+      USER,
+      PROJECT
+    )!.consentGeneration;
+    await observeConsentGeneration(
+      'live-agent',
+      USER,
+      PROJECT,
+      { consentGeneration: generation, sequence: 3, allowed: false },
+      'verified-stop-3'
+    );
+    release();
+    expect(await checking).toMatchObject({ kind: 'ask' });
+    expect(holdLiveAgentGrant(USER, PROJECT)()).toBe(false);
   });
 
   it('refuses another record at the sequence this device verified', async () => {
@@ -378,7 +671,7 @@ describe('the live agent consent', () => {
       { allowed: false, route: '' },
       1
     );
-    expect(revoked).toMatchObject({ kind: 'verified', sequence: 2 });
+    expect(revoked).toMatchObject({ kind: 'verified', sequence: 3 });
     // Another device signed an Allow from the same floor; the server serves
     // that losing record at the same sequence.
     const rival = encodeLiveAgentConsent({
@@ -387,7 +680,7 @@ describe('the live agent consent', () => {
       allowed: true,
       copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
       route: LIVE_AGENT_CONSENT_ROUTE,
-      sequence: 2
+      sequence: 3
     });
     agent.rows.set(PROJECT, {
       ...agent.rows.get(PROJECT)!,
@@ -402,91 +695,97 @@ describe('the live agent consent', () => {
     ).resolves.toMatchObject({ kind: 'ask' });
   });
 
-  it('refuses an allowance once this device remembers a newer record, even mid-read', async () => {
-    const { deps, agent, agentCtx } = account();
+  it('refuses an allowance below the current generation pin and remembered Stop', async () => {
+    const { deps } = account();
     await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-    const allowance = agent.rows.get(PROJECT)!;
-    // Another tab verified a revocation at sequence 2 after this read took
-    // its pin (1): the pin lags, the remembered record does not.
-    agentCtx.pins.read = async () => 1;
-    agentCtx.pins.seen = async () => ({ sequence: 2, record: 'revocation' });
-    await expect(
-      checkLiveAgentConsent(USER, PROJECT, deps)
-    ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
-    // And one remembered only after the first look, before the answer.
-    let looks = 0;
-    agentCtx.pins.seen = async () =>
-      ++looks === 1
-        ? { sequence: 1, record: allowance.record }
-        : { sequence: 1, record: 'revocation' };
-    await expect(
-      checkLiveAgentConsent(USER, PROJECT, deps)
-    ).resolves.toMatchObject({ kind: 'ask' });
+    const generation = readConsentGeneration(
+      'live-agent',
+      USER,
+      PROJECT
+    )!.consentGeneration;
+    await observeConsentGeneration(
+      'live-agent',
+      USER,
+      PROJECT,
+      { consentGeneration: generation, sequence: 3, allowed: false },
+      'verified-stop-3'
+    );
+    expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toMatchObject({
+      kind: 'ask'
+    });
+    expect(readConsentGeneration('live-agent', USER, PROJECT)).toMatchObject({
+      sequence: 3,
+      minimum: 4,
+      record: 'verified-stop-3'
+    });
   });
 
-  it('a verification landing between its last two reads still wins', async () => {
-    const { deps, agentCtx } = account();
+  it('a Stop published during the final state write wins before its transaction runs', async () => {
+    const { deps } = account();
     await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-    // Another verification in this tab pins a revocation at sequence 2
-    // right after this check's first read of the final look, before it
-    // remembers the record.
-    const base = agentCtx.pins;
-    let remembered = false;
-    let injected = false;
-    const after = async <T>(value: Promise<T>): Promise<T> => {
-      const result = await value;
-      if (remembered && !injected) {
-        injected = true;
-        await base.write(USER, PROJECT, 2);
+    const state = readConsentGeneration('live-agent', USER, PROJECT)!;
+    const set = localStorage.setItem.bind(localStorage);
+    let stopping: Promise<boolean> | undefined;
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(function (
+      this: Storage,
+      key,
+      value
+    ) {
+      set(key, value);
+      if (!stopping && key.startsWith('openzcad:consent-state:')) {
+        stopping = observeConsentGeneration(
+          'live-agent',
+          USER,
+          PROJECT,
+          {
+            consentGeneration: state.consentGeneration,
+            sequence: 3,
+            allowed: false
+          },
+          'verified-stop-3'
+        );
       }
-      return result;
-    };
-    const pins: consentModule.ConsentPinStore = {
-      read: (...args) => after(base.read(...args)),
-      write: (...args) => base.write(...args),
-      seen: (...args) => after(base.seen!(...args)),
-      remember: async (...args) => {
-        await base.remember!(...args);
-        remembered = true;
-      }
-    };
-    await expect(
-      checkLiveAgentConsent(USER, PROJECT, {
-        context: () => ({ ...agentCtx, pins })
-      })
-    ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
+    });
+    expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toMatchObject({
+      kind: 'ask'
+    });
+    spy.mockRestore();
+    await stopping;
+    expect(holdLiveAgentGrant(USER, PROJECT)()).toBe(false);
   });
 
-  it('a verification whose pin write failed still wins when its record lands between the reads', async () => {
-    const { deps, agentCtx } = account();
+  it('a failed state write cannot erase the already published Stop minimum', async () => {
+    const { deps } = account();
     await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-    // Storage is full: another verification's pin write (to 2) is lost,
-    // but its shorter revocation record is remembered, right after this
-    // check's first look at the remembered record in its final look.
-    const base = agentCtx.pins;
-    let remembered = false;
-    let injected = false;
-    const pins: consentModule.ConsentPinStore = {
-      read: (...args) => base.read(...args),
-      write: (...args) => base.write(...args),
-      seen: async (...args) => {
-        const result = await base.seen!(...args);
-        if (remembered && !injected) {
-          injected = true;
-          await base.remember!(USER, PROJECT, 2, 'revocation');
-        }
-        return result;
-      },
-      remember: async (...args) => {
-        await base.remember!(...args);
-        remembered = true;
-      }
-    };
+    const state = readConsentGeneration('live-agent', USER, PROJECT)!;
+    const set = localStorage.setItem.bind(localStorage);
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(function (
+      this: Storage,
+      key,
+      value
+    ) {
+      if (key.startsWith('openzcad:consent-state:'))
+        throw new Error('synthetic quota');
+      set(key, value);
+    });
     await expect(
-      checkLiveAgentConsent(USER, PROJECT, {
-        context: () => ({ ...agentCtx, pins })
-      })
-    ).resolves.toMatchObject({ kind: 'ask', floor: 2 });
+      observeConsentGeneration(
+        'live-agent',
+        USER,
+        PROJECT,
+        {
+          consentGeneration: state.consentGeneration,
+          sequence: 3,
+          allowed: false
+        },
+        'verified-stop-3'
+      )
+    ).rejects.toThrow('synthetic quota');
+    spy.mockRestore();
+    expect(holdLiveAgentGrant(USER, PROJECT)()).toBe(false);
+    expect(await checkLiveAgentConsent(USER, PROJECT, deps)).toMatchObject({
+      kind: 'ask'
+    });
   });
 
   it('keeps the first record remembered at a sequence', async () => {
@@ -497,12 +796,12 @@ describe('the live agent consent', () => {
       sequence: 2,
       record: 'revocation'
     });
-    // The assistant's pins are unchanged: the later one at a sequence wins.
+    // Both kinds retain the first record at this sequence.
     const assistantPins = consentModule.memoryConsentPins();
     await assistantPins.remember!(USER, PROJECT, 2, 'a');
     await assistantPins.remember!(USER, PROJECT, 2, 'b');
     await expect(assistantPins.seen!(USER, PROJECT)).resolves.toMatchObject({
-      record: 'b'
+      record: 'a'
     });
   });
 
@@ -551,66 +850,30 @@ describe('the live agent consent', () => {
     };
     await expect(
       consentModule.loadAssistantConsent(ctx, PROJECT)
-    ).resolves.toMatchObject({ kind: 'refused', reason: 'rollback' });
+    ).resolves.toMatchObject({ kind: 'refused', reason: 'unverified' });
   });
 
-  it('a read-only verification never MACs a record under a replaced key again', async () => {
-    const { agent, agentCtx } = account();
-    const oldKey = new Uint8Array(32).fill(4);
-    const record = encodeLiveAgentConsent({
-      userId: USER,
-      projectId: PROJECT,
-      allowed: true,
-      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
-      route: LIVE_AGENT_CONSENT_ROUTE,
-      sequence: 1
-    });
-    const stored: E2eeAssistantConsentRecord = {
-      projectId: PROJECT,
-      record: toBase64Url(record),
-      recordMac: toBase64Url(await macLiveAgentConsent(oldKey, record)),
-      allowed: true,
-      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
-      route: LIVE_AGENT_CONSENT_ROUTE,
-      sequence: 1,
-      updatedAt: 'x',
-      revokedAt: null
-    };
-    agent.rows.set(PROJECT, stored);
-    // This device verified it before the rotation.
-    await agentCtx.pins.write(USER, PROJECT, 1);
-    await agentCtx.pins.remember?.(USER, PROJECT, 1, stored.record);
-    const save = vi.fn(agent.api.save);
-    const ctx = {
-      ...agentCtx,
-      previousKey: oldKey,
-      api: { ...agent.api, save }
-    };
-    await expect(
-      consentModule.verifyListedConsent(ctx, stored, false)
-    ).resolves.toMatchObject({ kind: 'verified', allowed: true, sequence: 1 });
-    expect(save).not.toHaveBeenCalled();
-    // The default still MACs it again, as the assistant's list does.
-    await expect(
-      consentModule.verifyListedConsent(ctx, stored)
-    ).resolves.toMatchObject({ kind: 'verified', sequence: 2 });
-    expect(save).toHaveBeenCalledTimes(1);
-  });
-
-  it('a read-only verification writes no pin and remembers no record', async () => {
-    const { deps, agent, agentCtx } = account();
+  it('a read-only verification refuses a replaced key and leaves all legacy pins untouched', async () => {
+    const { agentCtx, agent, deps } = account();
     await allowLiveAgentConsent(USER, PROJECT, 0, deps);
-    const stored = agent.rows.get(PROJECT)!;
-    const fresh = consentModule.memoryConsentPins('live-agent');
-    const ctx = { ...agentCtx, pins: fresh };
-    await expect(
-      consentModule.verifyListedConsent(ctx, stored, false)
-    ).resolves.toMatchObject({ kind: 'verified', allowed: true, sequence: 1 });
-    await expect(fresh.read(USER, PROJECT)).resolves.toBeNull();
-    await expect(fresh.seen!(USER, PROJECT)).resolves.toBeNull();
-    // The default pins it and remembers it, as the assistant's list does.
-    await consentModule.verifyListedConsent(ctx, stored);
-    await expect(fresh.read(USER, PROJECT)).resolves.toBe(1);
+    const save = vi.spyOn(agent.api, 'save');
+    const pins = consentModule.memoryConsentPins('live-agent');
+    await pins.write(USER, PROJECT, 9);
+    const rotated = {
+      ...agentCtx,
+      pins,
+      accountKey: new Uint8Array(32).fill(4),
+      previousKey: ACCOUNT_KEY
+    };
+    expect(
+      await consentModule.verifyListedConsent(
+        rotated,
+        agent.rows.get(PROJECT)!,
+        false
+      )
+    ).toMatchObject({ kind: 'refused' });
+    expect(save).not.toHaveBeenCalled();
+    expect(await pins.read(USER, PROJECT)).toBe(9);
   });
 
   describe('across two tabs sharing storage and locks (finding A)', () => {
@@ -1261,9 +1524,9 @@ describe('the live agent consent', () => {
       await tab.revoke(USER, PROJECT, () => Promise.resolve());
       expect(localStorage.getItem(pendingKey)).not.toBeNull();
       expect(localStorage.getItem(stopKey)).not.toBeNull();
-      // Space frees for the room an Allow keeps, and no more: the Allow is
-      // a new choice, and it works.
-      capacity = quota(0).used() + roomKey.length + LIVE_AGENT_ROOM_LENGTH;
+      // The Stop was tested at the exact quota above. Free room for the
+      // new protocol's committed state, floor markers and grant as well.
+      capacity = quota(0).used() + 32 * 1024;
       await expect(
         allowLiveAgentConsent(USER, PROJECT, 0, { ...deps, stops: tab })
       ).resolves.toBe(true);

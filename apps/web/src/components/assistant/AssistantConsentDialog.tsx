@@ -93,9 +93,9 @@ export function AssistantConsentDialog({
           )}
         </p>
         <p>
-          {ASSISTANT_CONSENT_FINALITY} This choice is for you, on this project
-          only; you can stop it from the assistant, the project’s properties or
-          Settings › Encryption.
+          {ASSISTANT_CONSENT_FINALITY} This choice applies to this project on
+          this device. You can stop it from the assistant, the project’s
+          properties or Settings › Encryption.
         </p>
         {error ? (
           <p className="assistant-consent-error" role="alert">

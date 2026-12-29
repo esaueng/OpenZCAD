@@ -134,14 +134,17 @@ function tabRequest(
   token: string | null = TOKEN,
   headers: Record<string, string> = {}
 ): Request {
-  return new Request(`${ORIGIN}/api/agent-relay/slots/${slot}/tab`, {
-    headers: {
-      upgrade: 'websocket',
-      origin: ORIGIN,
-      ...(token ? { cookie: `__Host-openzcad_session=${token}` } : {}),
-      ...headers
+  return new Request(
+    `${ORIGIN}/api/agent-relay/slots/${slot}/tab?consentProtocol=2`,
+    {
+      headers: {
+        upgrade: 'websocket',
+        origin: ORIGIN,
+        ...(token ? { cookie: `__Host-openzcad_session=${token}` } : {}),
+        ...headers
+      }
     }
-  });
+  );
 }
 
 async function code(response: Response): Promise<string> {
@@ -261,6 +264,19 @@ describe('agent relay routes', () => {
     expect(crossSite.status).toBe(403);
     // The slot is still there for the real tab.
     expect((await worker.fetch(tabRequest(slotId(5)), env)).status).toBe(101);
+  });
+
+  it('refuses an old cached client claim and leaves the slot available for an upgraded client', async () => {
+    const { env } = harness();
+    const slot = slotId(225);
+    await worker.fetch(shimRequest(slot), env);
+    const current = tabRequest(slot);
+    const old = new Request(
+      current.url.replace('?consentProtocol=2', ''),
+      current
+    );
+    expect((await worker.fetch(old, env)).status).toBe(409);
+    expect((await worker.fetch(tabRequest(slot), env)).status).toBe(101);
   });
 
   it('passes each tier its D5 limits and the session credential', async () => {
