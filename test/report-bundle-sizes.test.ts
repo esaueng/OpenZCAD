@@ -152,6 +152,25 @@ describe('report-bundle-sizes --check', () => {
     return entry.maxBytes;
   }
 
+  it('fails a geometry worker emitted as two files, and passes one', () => {
+    const split = runCheck({
+      'assets/geometryWorker-Abc12345.js': 1,
+      'assets/geometryWorker-Def67890-aBcDeFgHiJkL.js': 1
+    });
+    expect(split.report.failures).toEqual([
+      expect.objectContaining({
+        reason: 'The geometry worker must be emitted as one file'
+      })
+    ]);
+    expect(split.status).toBe(1);
+
+    const one = runCheck({
+      'assets/geometryWorker-Def67890-aBcDeFgHiJkL.js': 1
+    });
+    expect(one.report.failures).toEqual([]);
+    expect(one.status).toBe(0);
+  });
+
   it('fails three-*.js over its listed limit while under the default', () => {
     const probe = runCheck({});
     const limit = threeLimit(probe.report);

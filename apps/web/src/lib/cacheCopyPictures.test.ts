@@ -22,7 +22,7 @@ const resolver = vi.hoisted(() => ({
 }));
 vi.mock('./exactSourceResolver', () => resolver);
 
-const { cacheCopyPictures } = await import('./sourceBlobClaims');
+const { cacheCopyPictures } = await import('./copySourceCache');
 
 const sum = 'a'.repeat(64);
 

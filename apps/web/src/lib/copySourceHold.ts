@@ -15,9 +15,8 @@ import {
   sha256Hex
 } from './localProjectStore';
 import { LOCAL_PROJECT_CLAIM_STORE as CLAIM_STORE } from './localProjectSchema';
+import { cacheCopyPictures, cacheCopySources } from './copySourceCache';
 import {
-  cacheCopyPictures,
-  cacheCopySources,
   importSourceChecksums,
   type SourceBlobClaim
 } from './sourceBlobClaims';
