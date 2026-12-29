@@ -6351,7 +6351,7 @@ The focused regression coverage is in `consentGeneration.test.ts`,
 `e2ee-consent-generations.test.ts`, the assistant and live-agent consent tests,
 relay tests, and the encrypted-assistant/live-agent browser scenarios.
 
-## Amendment 2026-12-30 — bounded encryption history
+## Amendment 2026-12-29 — bounded encryption history
 
 Every accepted epoch keeps a key archive and its Commit in D1 for good. They
 sit outside the account's file storage allowance, so they have one of their

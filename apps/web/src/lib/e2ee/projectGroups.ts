@@ -2664,7 +2664,7 @@ async function submitPending(
         winner: (winner as E2eeMlsCommitRecord | undefined) ?? null
       };
     }
-    // No room for this epoch (ADR-024, Amendment 2026-12-30): nothing was
+    // No room for this epoch (ADR-024, bounded history): nothing was
     // stored. Drop the Commit, so an invitation that does not fit is not
     // sent again ahead of a removal that does.
     if (

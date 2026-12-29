@@ -1,6 +1,6 @@
 /**
- * The encryption history an account may keep (ADR-024, Amendment
- * 2026-12-30; roadmap L11; migration 0089): real client modules and the
+ * The encryption history an account may keep (ADR-024, bounded
+ * history amendment; roadmap L11; migration 0089): real client modules and the
  * in-process MLS engine against the real Worker over SQLite.
  */
 import { readFileSync } from 'node:fs';

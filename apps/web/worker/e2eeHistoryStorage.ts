@@ -1,6 +1,6 @@
 /**
  * How much encryption history an account may keep in D1 (ADR-024,
- * Amendment 2026-12-30). Every accepted epoch keeps a key archive and its
+ * bounded history amendment). Every accepted epoch keeps a key archive and its
  * Commit for good, outside the account's file storage allowance. Each
  * account answers for the epochs it wrote, in any project, so a member
  * cannot use up the owner's room.
