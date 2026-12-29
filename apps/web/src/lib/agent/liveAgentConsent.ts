@@ -10,6 +10,12 @@
  * replaces it (`liveAgentConsentStops.ts`).
  */
 import { LIVE_AGENT_CONSENT_ROUTE } from '@openzcad/shared';
+import {
+  beginLiveAgentGrant,
+  grantLiveAgent,
+  liveAgentGrant,
+  liveAgentSequenceCurrent
+} from './liveAgentGrants';
 import type * as ConsentModule from '../e2ee/assistantConsent';
 import {
   LIVE_AGENT_STORAGE_UNAVAILABLE,
@@ -95,7 +101,9 @@ export async function checkLiveAgentConsent(
       // Revoked or revoking on this device: asked again whatever the
       // account says, until an Allow here replaces it (the Revoke's write
       // may not have landed).
-      return opened.module.liveAgentConsentPermits(state) &&
+      return state.kind === 'verified' &&
+        opened.module.liveAgentConsentPermits(state) &&
+        liveAgentGrant(userId, projectId, state.sequence) !== null &&
         !stops.stopped(userId, projectId)
         ? { kind: 'allowed' }
         : { kind: 'ask', floor: opened.module.consentFloor(state) };
@@ -125,17 +133,49 @@ export async function allowLiveAgentConsent(
   floor: number,
   deps: LiveAgentConsentDeps = {}
 ): Promise<boolean> {
+  void floor;
   const stops = deps.stops ?? liveAgentConsentStops();
   // `allow` takes the stop state before anything is awaited.
   return stops.allow(userId, projectId, async () => {
     const opened = await context(userId, deps);
     if (!opened) throw new Error(LOCKED);
-    const state = await opened.module.saveAssistantConsent(
+    const click = beginLiveAgentGrant(userId, projectId);
+    if (!click) throw new Error(LIVE_AGENT_STORAGE_UNAVAILABLE);
+    // A first answer or verified Stop needs no extra round trip. Recheck
+    // a possible adoption under the lock, and refresh an exhausted cached
+    // row before refusing (it may have disappeared since the card opened).
+    // Always refresh. A card's cached floor never chooses a signing input.
+    const latest = await opened.module.loadAssistantConsent(
       opened.ctx,
-      projectId,
-      { allowed: true, route: LIVE_AGENT_CONSENT_ROUTE },
-      floor
+      projectId
     );
-    return opened.module.liveAgentConsentPermits(state);
+    const state =
+      latest?.kind === 'verified' &&
+      opened.module.liveAgentConsentPermits(latest) &&
+      liveAgentSequenceCurrent(userId, projectId, latest.sequence)
+        ? latest
+        : await opened.module.saveAssistantConsent(
+            opened.ctx,
+            projectId,
+            { allowed: true, route: LIVE_AGENT_CONSENT_ROUTE },
+            latest ? opened.module.consentFloor(latest) : floor
+          );
+    return (
+      state.kind === 'verified' &&
+      opened.module.liveAgentConsentPermits(state) &&
+      grantLiveAgent(userId, projectId, state.sequence, click)
+    );
   });
+}
+
+/** Capture once, then check synchronously even before a storage event arrives. */
+export function holdLiveAgentGrant(
+  userId: string,
+  projectId: string
+): () => boolean {
+  const id = liveAgentGrant(userId, projectId);
+  return () =>
+    id !== null &&
+    liveAgentGrant(userId, projectId) === id &&
+    !liveAgentConsentStops().stopped(userId, projectId);
 }

@@ -1,3 +1,13 @@
+import {
+  encodeLiveAgentConsent,
+  macLiveAgentConsent,
+  toBase64Url
+} from '@openzcad/crypto';
+import {
+  LIVE_AGENT_CONSENT_COPY_VERSION,
+  LIVE_AGENT_CONSENT_ROUTE
+} from '@openzcad/shared';
+import { unlockedAccount } from '../../apps/web/src/lib/e2ee/unlockedKeys';
 import type { Page } from '@playwright/test';
 import { withEncryptedProjectInfo } from '../../apps/web/worker/e2eeProjectDocuments';
 import { d1Database } from '../d1-sqlite';
@@ -233,105 +243,182 @@ async function listing(server: E2eeServer) {
   });
 }
 
-test(
-  'an encrypted project sends the agent nothing when its consent is refused',
-  { tag: '@ci-smoke' },
-  async ({ page, context }) => {
-    test.setTimeout(150_000);
-    await stubApi(page);
-    await installRelay(page);
-    const server = createE2eeServer({ projectsEnabled: true });
-    await installE2eeServer(context, server);
-    await page.route('**/api/projects', async (route) => {
-      if (route.request().method() !== 'GET') {
-        return route.fulfill({
+for (const replay of [false, true])
+  test(
+    replay
+      ? 'an account Allow still asks on a fresh browser before listing any tools'
+      : 'an encrypted project sends the agent nothing when its consent is refused',
+    { tag: '@ci-smoke' },
+    async ({ page, context }) => {
+      test.setTimeout(150_000);
+      await stubApi(page);
+      await installRelay(page);
+      const server = createE2eeServer({ projectsEnabled: true });
+      await installE2eeServer(context, server);
+      await page.route('**/api/projects', async (route) => {
+        if (route.request().method() !== 'GET') {
+          return route.fulfill({
+            status: 409,
+            json: {
+              error: 'Plaintext projects are refused for this account.',
+              code: 'ENCRYPTED_PROJECTS_REQUIRED'
+            }
+          });
+        }
+        return route.fulfill({ json: await listing(server) });
+      });
+      await page.route(/\/api\/projects\/proj_[^/]+(\/.*)?$/, (route) =>
+        route.fulfill({
           status: 409,
           json: {
-            error: 'Plaintext projects are refused for this account.',
-            code: 'ENCRYPTED_PROJECTS_REQUIRED'
+            error: 'This project is end-to-end encrypted.',
+            code: 'PROJECT_FORMAT_UNSUPPORTED'
           }
-        });
+        })
+      );
+
+      await page.goto('/');
+      await seedE2eeDevice(page, server);
+      const settings = await openEncryptionSettings(page);
+      const toggle = settings.getByRole('checkbox', {
+        name: 'Encrypt new projects'
+      });
+      await expect(toggle).toBeEnabled();
+      await toggle.click();
+      await expect(toggle).toBeChecked();
+      await page.keyboard.press('Escape');
+      await expect(settings).toHaveCount(0);
+      await page.getByLabel('Project name').fill('Secret bracket');
+      await page.getByRole('button', { name: 'New project' }).click();
+      await createPrimitiveInPlace(page, 'box');
+      await expect(
+        page.getByRole('status', { name: 'Saved', exact: true })
+      ).toBeVisible({ timeout: 30_000 });
+
+      if (replay) {
+        const { id: projectId } = server.db
+          .prepare('SELECT id FROM projects')
+          .get() as { id: string };
+        const choice = {
+          userId: E2E_USER_ID,
+          projectId,
+          allowed: true,
+          sequence: 1,
+          copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+          route: LIVE_AGENT_CONSENT_ROUTE
+        };
+        const bytes = encodeLiveAgentConsent(choice);
+        const mac = await macLiveAgentConsent(
+          unlockedAccount(E2E_USER_ID)!.accountKey,
+          bytes
+        );
+        await page.route(
+          '**/api/e2ee/live-agent-consents/' + projectId,
+          (route) =>
+            route.fulfill({
+              json: {
+                consent: {
+                  ...choice,
+                  record: toBase64Url(bytes),
+                  recordMac: toBase64Url(mac),
+                  updatedAt: new Date().toISOString(),
+                  revokedAt: null
+                }
+              }
+            })
+        );
       }
-      return route.fulfill({ json: await listing(server) });
-    });
-    await page.route(/\/api\/projects\/proj_[^/]+(\/.*)?$/, (route) =>
-      route.fulfill({
-        status: 409,
-        json: {
-          error: 'This project is end-to-end encrypted.',
-          code: 'PROJECT_FORMAT_UNSUPPORTED'
-        }
-      })
-    );
 
-    await page.goto('/');
-    await seedE2eeDevice(page, server);
-    const settings = await openEncryptionSettings(page);
-    const toggle = settings.getByRole('checkbox', {
-      name: 'Encrypt new projects'
-    });
-    await expect(toggle).toBeEnabled();
-    await toggle.click();
-    await expect(toggle).toBeChecked();
-    await page.keyboard.press('Escape');
-    await expect(settings).toHaveCount(0);
-    await page.getByLabel('Project name').fill('Secret bracket');
-    await page.getByRole('button', { name: 'New project' }).click();
-    await createPrimitiveInPlace(page, 'box');
-    await expect(
-      page.getByRole('status', { name: 'Saved', exact: true })
-    ).toBeVisible({ timeout: 30_000 });
-
-    // The fallback: the Agent menu's connect code, then the comparison.
-    await promptField(page).fill('Connect an agent with a code');
-    await page
-      .getByRole('option')
-      .filter({ hasText: /^Connect an agent with a code/ })
-      .first()
-      .click();
-    const form = page.getByRole('dialog', {
-      name: 'Connect an agent with a code'
-    });
-    await form.getByLabel('Connect code').fill(CONNECT_CODE);
-    await form.getByRole('button', { name: 'Connect' }).click();
-    const card = page.getByRole('dialog', { name: 'Connect an agent' });
-    await expect(card.getByLabel('Comparison code')).toHaveText(
-      '11111 22222 33333 44444 55555 66666 77777 88888'
-    );
-    await expect(card.getByRole('button', { name: 'Approve' })).toHaveCount(0);
-    await card.getByRole('button', { name: 'Codes match' }).click();
-    expect(await relay(page)).toMatchObject({
-      input: { slotId: CONNECT_CODE, secretBytes: null },
-      confirmed: true,
-      sent: 0
-    });
-    // The agent's first message waits, unanswered, for the user.
-    void page.evaluate(() =>
-      window.__agentRelayTest!.relays[0]!.server!.receive(
-        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
-      )
-    );
-    await card.getByRole('button', { name: 'Approve' }).click();
-
-    const consent = page.getByRole('dialog', {
-      name: 'Let a local agent read this encrypted project?'
-    });
-    await expect(consent).toBeVisible();
-    await expect(consent).toContainText('A picture of the view');
-    await expect(consent).toContainText('cannot be recalled');
-    await consent.getByRole('button', { name: 'Don’t allow' }).click();
-    await expect(consent).toHaveCount(0);
-
-    expect(await relay(page)).toMatchObject({ sent: 0, closed: true });
-    // Neither consent was written: the agent's, nor the assistant's.
-    expect(
-      server.db
-        .prepare(
-          `SELECT (SELECT COUNT(*) FROM e2ee_live_agent_consents)
-                + (SELECT COUNT(*) FROM e2ee_assistant_consents) AS n`
+      // The fallback: the Agent menu's connect code, then the comparison.
+      await promptField(page).fill('Connect an agent with a code');
+      await page
+        .getByRole('option')
+        .filter({ hasText: /^Connect an agent with a code/ })
+        .first()
+        .click();
+      const form = page.getByRole('dialog', {
+        name: 'Connect an agent with a code'
+      });
+      await form.getByLabel('Connect code').fill(CONNECT_CODE);
+      await form.getByRole('button', { name: 'Connect' }).click();
+      const card = page.getByRole('dialog', { name: 'Connect an agent' });
+      await expect(card.getByLabel('Comparison code')).toHaveText(
+        '11111 22222 33333 44444 55555 66666 77777 88888'
+      );
+      await expect(card.getByRole('button', { name: 'Approve' })).toHaveCount(
+        0
+      );
+      await card.getByRole('button', { name: 'Codes match' }).click();
+      expect(await relay(page)).toMatchObject({
+        input: { slotId: CONNECT_CODE, secretBytes: null },
+        confirmed: true,
+        sent: 0
+      });
+      // The agent's first message waits, unanswered, for the user.
+      void page.evaluate(() =>
+        window.__agentRelayTest!.relays[0]!.server!.receive(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
         )
-        .get()
-    ).toEqual({ n: 0 });
-    await expect(page.locator('.live-agent-pill')).toHaveCount(0);
-  }
-);
+      );
+      await card.getByRole('button', { name: 'Approve' }).click();
+
+      const consent = page.getByRole('dialog', {
+        name: 'Let a local agent read this encrypted project?'
+      });
+      await expect(consent).toBeVisible();
+      await expect(consent).toContainText('A picture of the view');
+      await expect(consent).toContainText('cannot be recalled');
+      if (replay) {
+        expect(await relay(page)).toMatchObject({ sent: 0 });
+        await consent
+          .getByRole('button', { name: 'Allow for this project' })
+          .click();
+        // A replayed response cannot settle our signed renewal or release
+        // the already queued tool request.
+        await expect(consent).toContainText('The renewal was not stored');
+        expect(await relay(page)).toMatchObject({ sent: 0 });
+        expect(
+          server.db
+            .prepare('SELECT COUNT(*) AS n FROM e2ee_live_agent_consents')
+            .get()
+        ).toEqual({ n: 0 });
+        await page.unroute(
+          '**/api/e2ee/live-agent-consents/' +
+            (
+              server.db.prepare('SELECT id FROM projects').get() as {
+                id: string;
+              }
+            ).id
+        );
+        await consent
+          .getByRole('button', { name: 'Allow for this project' })
+          .click();
+        await expect(consent).toContainText('Access remains stopped');
+        expect(await relay(page)).toMatchObject({ sent: 0 });
+        await consent
+          .getByRole('button', { name: 'Allow for this project' })
+          .click();
+        await expect.poll(async () => (await relay(page))?.sent).toBe(1);
+        expect(
+          server.db
+            .prepare('SELECT allowed,sequence FROM e2ee_live_agent_consents')
+            .get()
+        ).toEqual({ allowed: 1, sequence: 2 });
+        return;
+      }
+      await consent.getByRole('button', { name: 'Don’t allow' }).click();
+      await expect(consent).toHaveCount(0);
+
+      expect(await relay(page)).toMatchObject({ sent: 0, closed: true });
+      // Neither consent was written: the agent's, nor the assistant's.
+      expect(
+        server.db
+          .prepare(
+            `SELECT (SELECT COUNT(*) FROM e2ee_live_agent_consents)
+                + (SELECT COUNT(*) FROM e2ee_assistant_consents) AS n`
+          )
+          .get()
+      ).toEqual({ n: 0 });
+      await expect(page.locator('.live-agent-pill')).toHaveCount(0);
+    }
+  );

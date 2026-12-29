@@ -8,7 +8,11 @@
  * allowed the assistant (plan default M6).
  */
 
+import type { E2eeSignedStatementRecord } from './index';
 import { sha256HexSync } from './sha256-sync';
+
+/** Both consent kinds rise strictly up to the sealed-record reset ceiling. */
+export const CONSENT_SEQUENCE_CEILING = 0x7fffffff;
 
 /**
  * The consent copy's version. Bump it whenever the list of what an
@@ -111,6 +115,7 @@ export function assistantConsentRoute(
 /** One stored consent, as the Worker returns it to its owner. */
 export interface E2eeAssistantConsentRecord {
   projectId: string;
+  consentGeneration?: string;
   record: string;
   recordMac: string;
   allowed: boolean;
@@ -128,14 +133,19 @@ export const CONSENTED_ASSISTANT_PROPOSAL_PATH =
 
 export type AssistantConsentVersion = Pick<
   E2eeAssistantConsentRecord,
-  'route' | 'sequence' | 'copyVersion'
+  'route' | 'sequence' | 'copyVersion' | 'consentGeneration'
 >;
 
 /** Identifies the verified account consent behind an encrypted request. */
 export function assistantConsentVersion(
   consent: AssistantConsentVersion
 ): string {
-  return JSON.stringify([consent.route, consent.sequence, consent.copyVersion]);
+  return JSON.stringify([
+    consent.route,
+    consent.sequence,
+    consent.copyVersion,
+    ...(consent.consentGeneration ? [consent.consentGeneration] : [])
+  ]);
 }
 
 export interface E2eeAssistantConsentResponse {
@@ -147,6 +157,7 @@ export interface E2eeAssistantConsentListResponse {
 }
 
 export interface E2eeSaveAssistantConsentRequest {
+  recordSignature?: E2eeSignedStatementRecord;
   record: string;
   recordMac: string;
 }

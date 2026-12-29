@@ -116,6 +116,7 @@ REVIEWED_AFTER_0050 = frozenset({
     85,  # Encrypted blob uploader, live blob IDs and sweep cursors. No new R2 keys.
     86,  # Live agent consents: MAC'd records inline as text. No object references.
     87,  # Comment resolver account id, its index and triggers. No object references.
+    88,  # Assistant and live-agent consent generations: inline text. No object references.
 })
 
 
@@ -215,6 +216,8 @@ def required_objects(db):
         required.update({'e2ee_content_blobs', 'e2ee_version_blobs'})
     if version >= 40:
         required.add('e2ee_share_snapshots')
+    if version >= 88:
+        required.update({'e2ee_assistant_consents', 'e2ee_live_agent_consents'})
     if required - tables:
         raise SnapshotError('SQL export is missing required storage tables.')
     for table in tables:

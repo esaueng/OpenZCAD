@@ -33,6 +33,7 @@ import {
 } from '@openzcad/crypto';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
+  CONSENT_SEQUENCE_CEILING,
   type LIVE_AGENT_CONSENTS_ROUTE as SHARED_LIVE_AGENT_CONSENTS_ROUTE,
   type AssistantConsentVersion,
   type E2eeAssistantConsentListResponse,
@@ -45,6 +46,7 @@ import {
   isE2eeLiveAgentConsentStorageReady,
   projectSharingPreferenceEnabledSql
 } from '@openzcad/cloudflare-adapters';
+import { admitAccountRecordWrite } from './accountRecordWrites';
 
 export {
   isE2eeAssistantConsentStorageReady,
@@ -111,6 +113,8 @@ export function isLiveAgentConsentPath(pathname: string): boolean {
 
 interface ConsentRow {
   project_id: string;
+  consent_generation: string;
+  previous_consent_generation: string;
   allowed: number;
   copy_version: number;
   route: string;
@@ -121,7 +125,7 @@ interface ConsentRow {
   revoked_at: string | null;
 }
 
-const COLUMNS = `project_id, allowed, copy_version, route, record, record_mac,
+const COLUMNS = `consent_generation, previous_consent_generation, project_id, allowed, copy_version, route, record, record_mac,
   sequence, updated_at, revoked_at`;
 
 function respond(data: unknown, status = 200): Response {
@@ -138,6 +142,7 @@ function refusal(status: number, code: string, message: string): Response {
 function recordOf(row: ConsentRow): E2eeAssistantConsentRecord {
   return {
     projectId: row.project_id,
+    consentGeneration: row.consent_generation,
     record: row.record,
     recordMac: row.record_mac,
     allowed: row.allowed === 1,
@@ -240,9 +245,9 @@ export function liveAssistantConsentRead(
 ): D1PreparedStatement {
   return db
     .prepare(
-      `SELECT route, sequence, copy_version AS copyVersion FROM e2ee_assistant_consents
+      `SELECT route, sequence, copy_version AS copyVersion, consent_generation AS consentGeneration FROM e2ee_assistant_consents
        WHERE user_id = ? AND project_id = ? AND allowed = 1
-         AND revoked_at IS NULL AND copy_version >= ?`
+         AND revoked_at IS NULL AND consent_generation != 'legacy' AND copy_version >= ?`
     )
     .bind(userId, projectId, ASSISTANT_CONSENT_COPY_VERSION);
 }
@@ -401,6 +406,9 @@ async function handleConsentRequest(
   } catch {
     return refusal(400, 'E2EE_REQUEST_INVALID', store.invalid);
   }
+  if (decoded.sequence > CONSENT_SEQUENCE_CEILING) {
+    return refusal(400, 'E2EE_REQUEST_INVALID', store.invalid);
+  }
   if (decoded.userId !== userId || decoded.projectId !== projectId) {
     return refusal(
       400,
@@ -411,6 +419,49 @@ async function handleConsentRequest(
   if (!(await accessibleEncryptedProject(db, userId, projectId))) {
     return refusal(404, 'PROJECT_NOT_FOUND', 'Project not found.');
   }
+  if (!decoded.consentGeneration || !decoded.previousConsentGeneration) {
+    return refusal(
+      409,
+      'E2EE_CONSENT_UPGRADE_REQUIRED',
+      'Reload OpenZCAD and renew this permission.'
+    );
+  }
+  const admission = await admitAccountRecordWrite(
+    db,
+    userId,
+    input.recordSignature,
+    {
+      record:
+        store.table === 'e2ee_assistant_consents'
+          ? 'assistant-consent'
+          : 'live-agent-consent',
+      content: recordBytes,
+      mac,
+      expectedRevision: 0
+    }
+  );
+  if ('refusal' in admission)
+    return refusal(
+      admission.refusal.status,
+      admission.refusal.code,
+      admission.refusal.message
+    );
+  const prior = await storedRow(db, store, userId, projectId);
+  const same = prior?.consent_generation === decoded.consentGeneration;
+  const transition =
+    !decoded.allowed &&
+    decoded.sequence === 1 &&
+    decoded.previousConsentGeneration ===
+      (prior?.consent_generation ?? 'legacy');
+  if (!same && !transition) return refusal(409, store.staleCode, store.stale);
+  if (
+    prior &&
+    !decoded.allowed &&
+    decoded.sequence === 1 &&
+    prior.record === input.record &&
+    prior.record_mac === input.recordMac
+  )
+    return respond({ consent: recordOf(prior) });
   const now = new Date().toISOString();
   // One statement: the session/erasure predicate admits the write and the
   // upsert's own WHERE refuses a sequence that does not move forward. A
@@ -418,10 +469,12 @@ async function handleConsentRequest(
   const written = await db
     .prepare(
       `INSERT INTO ${store.table}
-         (user_id, project_id, allowed, copy_version, route, record,
+         (consent_generation, previous_consent_generation, user_id, project_id, allowed, copy_version, route, record,
           record_mac, sequence, updated_at, revoked_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${authorization.sql}
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (${authorization.sql}) AND (${admission.fence.sql})
        ON CONFLICT(user_id, project_id) DO UPDATE SET
+         consent_generation = excluded.consent_generation,
+         previous_consent_generation = excluded.previous_consent_generation,
          allowed = excluded.allowed,
          copy_version = excluded.copy_version,
          route = excluded.route,
@@ -430,9 +483,16 @@ async function handleConsentRequest(
          sequence = excluded.sequence,
          updated_at = excluded.updated_at,
          revoked_at = excluded.revoked_at
-       WHERE excluded.sequence > ${store.table}.sequence`
+       WHERE (excluded.consent_generation = ${store.table}.consent_generation
+         AND excluded.previous_consent_generation = ${store.table}.previous_consent_generation
+         AND excluded.sequence > ${store.table}.sequence)
+         OR (excluded.consent_generation != ${store.table}.consent_generation
+         AND excluded.previous_consent_generation = ${store.table}.consent_generation
+         AND excluded.sequence = 1 AND excluded.allowed = 0)`
     )
     .bind(
+      decoded.consentGeneration,
+      decoded.previousConsentGeneration,
       userId,
       projectId,
       decoded.allowed ? 1 : 0,
@@ -443,7 +503,8 @@ async function handleConsentRequest(
       decoded.sequence,
       now,
       decoded.allowed ? null : now,
-      ...authorization.binds
+      ...authorization.binds,
+      ...admission.fence.binds
     )
     .run();
   const row = await storedRow(db, store, userId, projectId);

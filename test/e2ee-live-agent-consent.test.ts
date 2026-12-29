@@ -27,14 +27,100 @@ import {
   LIVE_AGENT_CONSENT_COPY_VERSION,
   LIVE_AGENT_CONSENT_ROUTE,
   LIVE_AGENT_CONSENTS_ROUTE,
-  assistantConsentVersion,
+  assistantConsentVersion as rawAssistantConsentVersion,
   DEFAULT_APP_SETTINGS,
   ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
   assistantConsentRoute,
   toUserId
 } from '@openzcad/shared';
+import {
+  seedRecordSigner,
+  signRecordWrite,
+  headCommitment
+} from './support/account-record-writes';
 import { migratedDatabase, sqliteD1 } from './support/sqlite-d1';
 
+const GENERATION = '1'.repeat(32);
+const choiceSequence = (sequence: number) =>
+  sequence < 0x7fffffff ? sequence + 1 : sequence;
+const assistantConsentVersion = (
+  value: Parameters<typeof rawAssistantConsentVersion>[0]
+) =>
+  rawAssistantConsentVersion({
+    ...value,
+    sequence: choiceSequence(value.sequence),
+    consentGeneration: GENERATION
+  });
+const consentFixtures = new Map<
+  string,
+  {
+    db: ReturnType<typeof migratedDatabase>;
+    signers: Map<string, Awaited<ReturnType<typeof seedRecordSigner>>>;
+    call: (
+      method: string,
+      path: string,
+      options: { body?: unknown; user?: string }
+    ) => Promise<Response>;
+  }
+>();
+async function signedConsentBody(
+  projectId: string,
+  userId: string,
+  kind: 'assistant' | 'live-agent',
+  record: Uint8Array,
+  recordMac: Uint8Array
+) {
+  const fixture = consentFixtures.get(projectId)!;
+  const path = `/api/e2ee/${kind === 'assistant' ? 'assistant' : 'live-agent'}-consents/${projectId}`;
+  const signer = fixture.signers.get(userId)!;
+  const signed = async (bytes: Uint8Array, mac: Uint8Array) => ({
+    record: toBase64Url(bytes),
+    recordMac: toBase64Url(mac),
+    recordSignature: await signRecordWrite(signer, {
+      userId,
+      record: kind === 'assistant' ? 'assistant-consent' : 'live-agent-consent',
+      content: bytes,
+      mac,
+      expectedRevision: 0,
+      accountKeyCommitment: headCommitment(fixture.db, userId)
+    })
+  });
+  const table =
+    kind === 'assistant'
+      ? 'e2ee_assistant_consents'
+      : 'e2ee_live_agent_consents';
+  if (
+    fixture.db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?")
+      .get(table) &&
+    !fixture.db
+      .prepare(`SELECT 1 FROM ${table} WHERE user_id=? AND project_id=?`)
+      .get(userId, projectId)
+  ) {
+    const bytes = (
+      kind === 'assistant' ? encodeAssistantConsent : encodeLiveAgentConsent
+    )({
+      userId,
+      projectId,
+      allowed: false,
+      route: '',
+      copyVersion: 1,
+      sequence: 1,
+      consentGeneration: GENERATION,
+      previousConsentGeneration: 'legacy'
+    });
+    await fixture.call('PUT', path, {
+      user: userId,
+      body: await signed(
+        bytes,
+        await (
+          kind === 'assistant' ? macAssistantConsent : macLiveAgentConsent
+        )(ACCOUNT_KEY, bytes)
+      )
+    });
+  }
+  return signed(record, recordMac);
+}
 const OWNER = toUserId('user_beta_dev');
 const MEMBER = toUserId('user_member');
 const STRANGER = toUserId('user_stranger');
@@ -141,6 +227,14 @@ async function seed(
       env as never
     );
   };
+  const signers = new Map<
+    string,
+    Awaited<ReturnType<typeof seedRecordSigner>>
+  >();
+  for (const id of [OWNER, MEMBER, STRANGER])
+    signers.set(id, await seedRecordSigner(db, id));
+  for (const id of [encrypted.projectId, plaintext.projectId])
+    consentFixtures.set(id, { db, signers, call });
   return {
     db,
     env,
@@ -199,12 +293,17 @@ async function assistantBody(
     allowed,
     copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
     route: allowed ? ASSISTANT_ROUTE : '',
-    sequence
+    sequence: choiceSequence(sequence),
+    consentGeneration: GENERATION,
+    previousConsentGeneration: 'legacy'
   });
-  return {
-    record: toBase64Url(record),
-    recordMac: toBase64Url(await macAssistantConsent(ACCOUNT_KEY, record))
-  };
+  return signedConsentBody(
+    projectId,
+    String(OWNER),
+    'assistant',
+    record,
+    await macAssistantConsent(ACCOUNT_KEY, record)
+  );
 }
 
 async function agentBody(
@@ -218,12 +317,17 @@ async function agentBody(
     allowed,
     copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
     route: allowed ? LIVE_AGENT_CONSENT_ROUTE : '',
-    sequence
+    sequence: choiceSequence(sequence),
+    consentGeneration: GENERATION,
+    previousConsentGeneration: 'legacy'
   });
-  return {
-    record: toBase64Url(record),
-    recordMac: toBase64Url(await macLiveAgentConsent(ACCOUNT_KEY, record))
-  };
+  return signedConsentBody(
+    projectId,
+    userId,
+    'live-agent',
+    record,
+    await macLiveAgentConsent(ACCOUNT_KEY, record)
+  );
 }
 
 const codeOf = async (response: Response) =>
@@ -349,14 +453,14 @@ describe('live agent consent on encrypted projects (L21 B5)', () => {
         projectId,
         allowed: true,
         route: LIVE_AGENT_CONSENT_ROUTE,
-        sequence: 1
+        sequence: 2
       }
     });
     // The assistant's record is unchanged and still honoured.
     expect(
       (await (await call('GET', assistantPath)).json()) as unknown
     ).toMatchObject({
-      consent: { allowed: true, route: ASSISTANT_ROUTE, sequence: 1 }
+      consent: { allowed: true, route: ASSISTANT_ROUTE, sequence: 2 }
     });
     expect(await assistantSends(1)).toBe(200);
 
@@ -386,7 +490,7 @@ describe('live agent consent on encrypted projects (L21 B5)', () => {
     expect(
       (await (await call('GET', agentPath)).json()) as unknown
     ).toMatchObject({
-      consent: { allowed: true, sequence: 3, revokedAt: null }
+      consent: { allowed: true, sequence: 4, revokedAt: null }
     });
     expect(
       db
@@ -396,8 +500,28 @@ describe('live agent consent on encrypted projects (L21 B5)', () => {
              (SELECT sequence FROM e2ee_live_agent_consents) AS agent`
         )
         .get()
-    ).toEqual({ assistant: 2, agent: 3 });
+    ).toEqual({ assistant: 3, agent: 4 });
     expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
+  it('accepts rising choices through the common ceiling for both kinds', async () => {
+    const { call, projectId } = await seed(FLAGS_ON);
+    for (const [path, body] of [
+      [LIVE_AGENT_CONSENTS_ROUTE, agentBody],
+      ['/api/e2ee/assistant-consents', assistantBody]
+    ] as const) {
+      const put = async (n: number) =>
+        (
+          await call('PUT', path + '/' + projectId, {
+            body: await body(projectId, n)
+          })
+        ).status;
+      expect(await put(2 ** 31)).toBe(400);
+      expect(await put(100_000)).toBe(200);
+      expect(await put(2 ** 31 - 1)).toBe(200);
+      expect(await put(2 ** 31 - 1)).toBe(409);
+      expect(await put(2 ** 31)).toBe(400);
+    }
   });
 
   it('stores only its own kind, for the caller’s own project, moving forward', async () => {
@@ -458,7 +582,7 @@ describe('live agent consent on encrypted projects (L21 B5)', () => {
     expect(replay.status).toBe(409);
     expect(await replay.json()).toMatchObject({
       code: 'E2EE_LIVE_AGENT_CONSENT_STALE',
-      consent: { allowed: false, sequence: 2 }
+      consent: { allowed: false, sequence: 3 }
     });
     // Its list is its own; no members listing.
     const mine = (await (
@@ -469,7 +593,7 @@ describe('live agent consent on encrypted projects (L21 B5)', () => {
       (await (
         await call('GET', '/api/e2ee/assistant-consents')
       ).json()) as unknown
-    ).toEqual({ consents: [] });
+    ).toMatchObject({ consents: [{ allowed: false, sequence: 1 }] });
     expect((await call('GET', `${agentPath}/members`)).status).toBe(404);
   });
 

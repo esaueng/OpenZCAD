@@ -921,9 +921,9 @@ library is encrypted do not (amendment 2026-11-14, shelf state).
 ### AI assistant
 
 The assistant cannot work on ciphertext. On an encrypted project it asks once
-per project, stating exactly what leaves the device (the compact model digest,
-the active selection, and any attached drawings or images) before the first
-request.
+per project on each device, stating exactly what leaves the device (the
+compact model digest, the active selection, and any attached drawings or
+images) before the first request.
 
 Phase 6 (slice 6-1) found the request carries more than that list: the
 prompt, up to 12 earlier conversation turns, the digest (the project id,
@@ -939,7 +939,11 @@ was sent cannot be recalled. Consent is per user and per project, in a record
 MAC'd under the account key and pinned by sequence in each browser, so a
 server-forged consent never makes a browser send; the Worker keeps a live row
 as defence in depth. It is asked again when the copy version or the provider
-route changes.
+route changes. A device needs its own Allow for the exact verified record.
+A local agent needs a separate grant on each device and approval for every
+connection. Both ask again after a newer record is verified, including a
+successful re-MAC after key rotation. Revoking stops this device immediately.
+Other devices stop when they verify the revocation.
 
 Consent copy version 2 (D06 slice E) adds the drawing sheet an ask from Draw
 is made on: its name, scale and views, the model edges each view draws with
@@ -1015,7 +1019,7 @@ plaintext reaches only the user's machine; the Worker relays ciphertext.
 | Question                           | Decision                                                                                                                                                               |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Opt-in or every project?           | Opt-in per account during the beta, then on by default, then the plaintext path is removed.                                                                            |
-| Assistant on encrypted projects?   | Ask once per project, stating what leaves the device.                                                                                                                  |
+| Assistant on encrypted projects?   | Ask once per project on each device, stating what leaves the device.                                                                                                   |
 | Encrypt project names?             | Yes; invitation emails no longer name the project.                                                                                                                     |
 | Unrecoverable accounts?            | Accepted. There is no server-held escrow key. A user who loses every unlock method loses their cloud projects; local copies remain.                                    |
 | Turn encryption off again?         | Only during the beta, and not while a project is shared. After default-on, the exit is `.openzcad` export plus cloud deletion, which needs no plaintext server path.   |
@@ -5479,8 +5483,8 @@ This narrows `csf_4113490f`. It does not close it.
 
 - **DECIDED (owner, 2026-12-06), issue #2746: candidate 3, the
   per-device consent rule, is accepted** ("once per project on each
-  device"), with the substitute for #2746's line described below. Not yet
-  implemented; the slices are under
+  device"), with the substitute for #2746's line described below.
+  Implemented for both kinds without optional grant carry, as described under
   [Implementation outline](#implementation-outline). It also goes to the
   L11 outside reviewer. The owner decided on 2026-12-05 to fix this for
   both consent kinds together: the built-in assistant's and the local
@@ -5489,10 +5493,8 @@ This narrows `csf_4113490f`. It does not close it.
   check on consent writes (an upper bound at the sequence ceiling) and
   client changes for both kinds. It changes the settled decision "Assistant on
   encrypted projects? Ask once per project" to "once per project on each
-  device", and applies that to local agents too. The assistant already
-  asks on each device; see below. The "AI assistant" section and the
-  settled-decision row change with slice 4, once the local agent's
-  behaviour ships.
+  device", and applies that to local agents too. The threat analysis below
+  describes behavior before this change.
 - **No consent row is near the sequence ceiling (owner-authorized count,
   2026-12-06).** One aggregate read of `e2ee_assistant_consents` per
   database: beta held 8 rows, highest sequence 2; stable held 1 row,
@@ -6243,3 +6245,108 @@ had their access to encrypted projects back (#3343 closed two of the ways).
 - A tab that stores its copy replaces an edit another tab left unsaved, other
   than a sharing "off". The edit is lost if that tab was closed.
 - A list, such as the hidden relation glyphs, is one field.
+
+## Amendment 2026-12-29 — authenticated consent renewal
+
+The owner approved authenticated recovery of exhausted consent records and an
+interruption for renewed per-device consent. This supersedes the terminal
+lockout and operator row-deletion recovery policy in the 2026-12-06 amendment.
+The common sequence ceiling remains C = 2³¹ − 1 for both consent kinds.
+
+A version 2 consent carries `consentGeneration` and
+`previousConsentGeneration` after its existing fields. These are consent
+namespace identifiers, independent of MLS group generations and epochs. A
+new generation has a fresh random 128-bit identifier. Its first record must
+be Stop at sequence 1, naming the generation it replaces, or `legacy` for a
+version 1 row. The next explicit Allow is a separate user action. A recovery
+never grants access, including recovery from a genuine Stop at C.
+
+Each write carries the existing account-record write statement and a listed
+device signature. The statement's targets are `assistant-consent` (OZU code 3) and `live-agent-consent` (code 4). Its content hash binds the canonical
+record and MAC, its expected revision is zero, and its account-key commitment
+must match the current certified device list. Existing classical and hybrid
+signature rules apply. Session authorization alone cannot advance a consent.
+The browser still authenticates the record MAC. The service cannot manufacture
+an Allow that the account key verifies.
+
+Migration 0088 adds the two generation columns to each consent table. Existing
+rows remain `legacy`. Within a generation the sequence rises strictly. A
+change of generation requires a Stop at sequence 1 whose predecessor matches
+the current row, with the same session and device-list fences as its write.
+An exactly matching generation-start Stop can be retried after an uncertain
+network outcome. A stale generation cannot replace the current one. This
+migration does not change the project-document schema.
+
+### Local retirement and grant checks
+
+The upgraded client never authorizes a version 1 record or grant. It leaves
+all legacy floor keys, pins, remembered conflicting records and Stops intact.
+It does not enumerate or copy them. Explicit authenticated retirement starts
+a new namespace with access stopped. This retains the effect of every old
+minimum, including a floor-only C or C+1, until the user grants fresh access
+in the new namespace. A fresh browser also renews before it can grant access.
+Account reads alone cannot create a per-device grant.
+
+One bounded state value per account, project and consent kind holds the exact
+current generation, sequence, minimum, first remembered record, conflict flag
+and pending renewal. Web Locks serialize its replacements. Settings publishes
+a verified minimum before waiting for this lock. Allow at n requires at least
+n, and Stop at n requires at least n+1. Above-C records are refused before
+publishing a minimum.
+
+The synchronous grant check additionally uses immutable prefix markers. Each
+of 32 binary-prefix levels has 64 buckets. Collisions only refuse access.
+They can require renewal earlier than C. Two reusable banks bound retained
+markers to 4096 keys plus two health keys per consent scope across repeated
+renewals and interrupted cleanup. The next generation uses the bank opposite
+the still-live one. Only an already retired bank is initialized. Stale writers
+only add the constant marker value, so a paused writer can conservatively
+block a reused bank and cannot erase its current minimum. Keys are addressed
+directly. Authorization never scans mutable storage indexes or prunes a live
+bank. Total origin use also includes the number of consent scopes and retained
+legacy state. Renewal count does not grow the new representation indefinitely.
+
+A failed marker or health write blocks grants. An unknown network outcome
+retains the exact pending Stop for retry after reload. The retry sends that
+Stop while the account still holds the generation it names, or already holds
+that Stop under the current account key. After another device's renewal or a
+key change that Stop can never be stored, so a new one takes its place. A
+renewal names the generation the service returns with the row, not the one in
+its record: an earlier Worker, after a rollback or with a request in flight,
+writes a version 1 record into a row that keeps its generation. If an exactly
+matching Stop acknowledgement is received and local marker persistence then
+fails, the client settles that acknowledged Stop as blocked while retaining
+every minimum and conflict. A later explicit renewal can retire it after
+storage works again. No failure clears a live minimum or turns a Stop into an
+Allow.
+
+Grants bind the committed record, generation, invalidation fence and local
+click. A verified Stop invalidates old clicks synchronously. Higher pending
+minima cannot be overwritten by lower observations. A conflicting record at
+the remembered sequence stays blocked until explicit renewal. Key rotation
+also asks again. Automatic grant carry or re-MAC carry is not implemented.
+The assistant's request version includes the consent generation. Live-agent
+incoming dispatch and outgoing post-seal checks retain the exact grant held
+when the session was released.
+
+### Version compatibility and limits
+
+The updated Worker refuses legacy consent writes and honors only generated
+consents for encrypted assistant requests. Its dispatch recheck includes the
+generation. Updated relay claims require consent protocol 2. The relay's
+Durable Object also refuses old paired slots in either direction, including
+a durable re-read after asynchronous work and immediately before forwarding.
+Lookup failure forwards nothing. An old cached or restored client must reload
+to use these updated service paths.
+
+These server checks are additional deployment defenses. They cannot impose
+updated client logic on old JavaScript through an actively malicious old
+server, control client-local paths that never cross the updated gates, or
+recall data already disclosed. Users must reload old clients to obtain the
+client repair. The new client's legacy retirement requires no origin-wide
+inventory claim or consistent enumeration of old storage. Server withholding
+and different-device freshness limits remain as documented by this ADR.
+
+The focused regression coverage is in `consentGeneration.test.ts`,
+`e2ee-consent-generations.test.ts`, the assistant and live-agent consent tests,
+relay tests, and the encrypted-assistant/live-agent browser scenarios.

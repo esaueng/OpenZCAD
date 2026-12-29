@@ -34,7 +34,7 @@ import { desktopFetch } from './desktopBridge';
 import { uploadTransport } from './e2ee/encryptedContentBlobs';
 import { localStorageEncryptedProjectPins } from './e2ee/encryptedProjectPins';
 import {
-  ASSISTANT_CONSENT_FLOOR_PREFIX,
+  raiseAssistantConsentFloor,
   ASSISTANT_GRANT_PREFIX,
   beginAssistantAllow,
   prepareAssistantGrant,
@@ -65,6 +65,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
  * The encryption config says closed: an object without `enabled` is not an
  * answer, and would refuse a plaintext create.
  */
+import { seedConsentGeneration } from '../test/consentGeneration';
 const network = vi.fn(
   async (input: RequestInfo | URL, _init?: RequestInit) =>
     new Response(
@@ -665,6 +666,7 @@ describe('an assistant request', () => {
 
   /** An Allow clicked on this device, for the record at `sequence`. */
   function grantHere(projectId: string, sequence = 1): AssistantSendConsent {
+    seedConsentGeneration('assistant', 'user_ctx', projectId, sequence);
     expect(prepareAssistantGrant('user_ctx', projectId)).toBe(true);
     const ticket = beginAssistantAllow('user_ctx', projectId);
     const grant = ticket
@@ -792,10 +794,7 @@ describe('an assistant request', () => {
     const consent = grantHere(projectId);
     desktop((command) => {
       if (command === 'desktop_prepare_access') {
-        window.localStorage.setItem(
-          `${ASSISTANT_CONSENT_FLOOR_PREFIX}user_ctx:${projectId}:2`,
-          '1'
-        );
+        raiseAssistantConsentFloor('user_ctx', projectId, 2);
       }
     });
     await expect(

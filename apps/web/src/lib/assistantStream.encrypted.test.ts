@@ -30,6 +30,7 @@ vi.mock('./desktopBridge', async (importOriginal) => ({
   desktopFetch
 }));
 
+import { seedConsentGeneration } from '../test/consentGeneration';
 const USER = 'user_stream';
 const ROUTE = 'v2|deployment|openrouter|test-model|digest';
 
@@ -55,6 +56,7 @@ function grantHere(
   projectId: string,
   sequence = 1
 ): AssistantSendConsent {
+  seedConsentGeneration('assistant', USER, projectId, sequence);
   expect(modules.prepareAssistantGrant(USER, projectId)).toBe(true);
   const ticket = modules.beginAssistantAllow(USER, projectId);
   const grant = ticket

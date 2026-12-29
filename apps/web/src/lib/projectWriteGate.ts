@@ -104,6 +104,7 @@ export interface AssistantSendConsent {
   readonly route: string;
   readonly copyVersion: number;
   readonly grant: string;
+  readonly consentGeneration?: string;
 }
 
 /**

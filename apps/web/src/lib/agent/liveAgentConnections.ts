@@ -83,6 +83,8 @@ interface Connection {
 export interface LiveAgentConsentCheck {
   /** Reads and verifies the record again; true while it still permits. */
   check(): Promise<boolean>;
+  /** Synchronous check of the exact grant held at release. */
+  current(): boolean;
 }
 
 interface ConsentHold extends LiveAgentConsentCheck {
@@ -239,6 +241,8 @@ export class LiveAgentConnections {
       const relay = await module.openRelayAgentPipe({
         slotId: input.slotId,
         secret: input.secret,
+        canSend: () =>
+          !ended(connection) && !this.endWithoutConsent(connection),
         signal: connection.abort.signal
       });
       if (connection.abort.signal.aborted) {
@@ -389,12 +393,16 @@ export class LiveAgentConnections {
   }
 
   /**
-   * Ends a session that started without consent once its project requires
-   * it, read from the workspace at call time. Connecting again asks.
+   * End a session whose grant expired or whose project now needs consent.
    */
   private endWithoutConsent(connection: Connection): boolean {
     const { host, view } = connection;
-    if (connection.consent || !host || !view.projectId) return false;
+    if (connection.consent) {
+      if (connection.consent.current()) return false;
+      this.finish(connection, CONSENT_WITHDRAWN);
+      return true;
+    }
+    if (!host || !view.projectId) return false;
     if (!host.consentRequired(view.projectId)) return false;
     this.finish(connection, CONSENT_NEEDED);
     return true;
@@ -465,9 +473,11 @@ export class LiveAgentConnections {
       view.phase === 'consenting' && consent
         ? {
             check: consent.check,
+            current: consent.current,
             verifiedAt: (this.options.now ?? Date.now)()
           }
         : null;
+    if (this.endWithoutConsent(connection)) return;
     const relay = connection.relay;
     const session = await (this.options.createSession ?? defaultCreateSession)({
       host,
@@ -559,6 +569,14 @@ export class LiveAgentConnections {
   closeAll(message = relayClosedMessage('disconnected')): void {
     for (const connection of this.connections.values())
       this.finish(connection, message);
+  }
+
+  /** A local verification or another tab changed a grant or its floor. */
+  grantsChanged(): void {
+    for (const connection of this.connections.values()) {
+      if (!ended(connection) && connection.consent)
+        this.endWithoutConsent(connection);
+    }
   }
 
   /**

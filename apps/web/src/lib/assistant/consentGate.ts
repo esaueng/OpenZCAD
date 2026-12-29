@@ -25,6 +25,7 @@ import type * as ConsentModule from '../e2ee/assistantConsent';
 import type { AssistantConsentState } from '../e2ee/assistantConsent';
 import {
   assistantGrant,
+  assistantSequenceCurrent,
   assistantConsentFloorUnstored,
   beginAssistantAllow,
   completeAssistantAllow,
@@ -293,7 +294,8 @@ export function useAssistantConsentGate(
             sequence: grant.sequence,
             route: grant.route,
             copyVersion: grant.copyVersion,
-            grant: grant.id
+            grant: grant.id,
+            consentGeneration: grant.consentGeneration
           }
         };
       }
@@ -314,18 +316,6 @@ export function useAssistantConsentGate(
     setStatus(next);
     statusRef.current = next;
   }, []);
-
-  /** What a new record must exceed: what this page and the account know. */
-  const floorOf = useCallback(
-    (module: Module, latest: AssistantConsentState) => {
-      const known = statusRef.current;
-      return Math.max(
-        known.kind === 'ready' ? module.consentFloor(known.state) : 0,
-        module.consentFloor(latest)
-      );
-    },
-    []
-  );
 
   const allow = useCallback(
     async (route: string): Promise<boolean> => {
@@ -352,18 +342,29 @@ export function useAssistantConsentGate(
         // The account already holds this account's verified Allow for this
         // route and copy (made on another device): this click grants that
         // record here rather than writing another.
-        const adopted = module.consentPermits(latest, route);
+        const adopted =
+          latest.kind === 'verified' &&
+          module.consentPermits(latest, route) &&
+          assistantSequenceCurrent(userId, projectId, latest.sequence);
         const state = adopted
           ? latest
           : await module.saveAssistantConsent(
               ctx,
               projectId,
               { allowed: true, route },
-              floorOf(module, latest)
+              module.consentFloor(latest)
             );
         if (state.kind !== 'verified' || !module.consentPermits(state, route)) {
           withdrawAssistantAllow(ticket);
           show(current, state);
+          if (
+            state.kind === 'verified' &&
+            !state.allowed &&
+            state.consentGeneration
+          )
+            setError(
+              'Permission renewed with access stopped. Review the choice and select Allow again to grant access.'
+            );
           return false;
         }
         // After the last await, synchronously: granted only if no Stop (or
@@ -415,7 +416,7 @@ export function useAssistantConsentGate(
         return false;
       }
     },
-    [floorOf, projectId, show, userId]
+    [projectId, show, userId]
   );
 
   const stop = useCallback(async (): Promise<boolean> => {
@@ -441,7 +442,7 @@ export function useAssistantConsentGate(
           projectId,
           { allowed: false, route: '' },
           // A record the account holds that this device has not read yet.
-          floorOf(module, await module.loadAssistantConsent(ctx, projectId))
+          module.consentFloor(await module.loadAssistantConsent(ctx, projectId))
         );
       let state: AssistantConsentState;
       try {
@@ -472,7 +473,7 @@ export function useAssistantConsentGate(
       }
       return false;
     }
-  }, [floorOf, projectId, show, userId]);
+  }, [projectId, show, userId]);
 
   return useMemo(
     () =>

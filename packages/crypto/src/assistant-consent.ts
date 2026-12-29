@@ -40,6 +40,9 @@ export interface AssistantConsent {
   readonly route: string;
   /** Strictly increases with every write, per user and project. */
   readonly sequence: number;
+  /** Version 2 consent namespace, independent of MLS generations. */
+  readonly consentGeneration?: string;
+  readonly previousConsentGeneration?: string;
 }
 
 function validId(value: unknown): value is string {
@@ -111,7 +114,14 @@ export function consentRecordFunctions(
       typeof record.allowed !== 'boolean' ||
       !validInteger(record.copyVersion, 0xffff) ||
       !validRoute(record.route, record.allowed) ||
-      !validInteger(record.sequence, 0xffffffff)
+      !validInteger(record.sequence, 0xffffffff) ||
+      (record.consentGeneration !== undefined &&
+        (typeof record.consentGeneration !== 'string' ||
+          typeof record.previousConsentGeneration !== 'string' ||
+          !/^[a-f0-9]{32}$/.test(record.consentGeneration) ||
+          !/^(legacy|[a-f0-9]{32})$/.test(record.previousConsentGeneration))) ||
+      (record.consentGeneration === undefined &&
+        record.previousConsentGeneration !== undefined)
     ) {
       throw new E2eeError(
         'invalid-argument',
@@ -120,14 +130,20 @@ export function consentRecordFunctions(
     }
     return utf8(
       JSON.stringify({
-        v: ASSISTANT_CONSENT_VERSION_1,
+        v: record.consentGeneration ? 2 : ASSISTANT_CONSENT_VERSION_1,
         kind: spec.kind,
         userId: record.userId,
         projectId: record.projectId,
         allowed: record.allowed,
         copyVersion: record.copyVersion,
         route: record.route,
-        sequence: record.sequence
+        sequence: record.sequence,
+        ...(record.consentGeneration
+          ? {
+              consentGeneration: record.consentGeneration,
+              previousConsentGeneration: record.previousConsentGeneration
+            }
+          : {})
       })
     );
   }
@@ -157,7 +173,7 @@ export function consentRecordFunctions(
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new E2eeError('malformed', `${spec.noun} is malformed`);
     }
-    if (value.v !== ASSISTANT_CONSENT_VERSION_1) {
+    if (value.v !== ASSISTANT_CONSENT_VERSION_1 && value.v !== 2) {
       throw new E2eeError(
         'unsupported-version',
         `${spec.noun} has a version this build does not know`
@@ -174,7 +190,14 @@ export function consentRecordFunctions(
         allowed: value.allowed as boolean,
         copyVersion: value.copyVersion as number,
         route: value.route as string,
-        sequence: value.sequence as number
+        sequence: value.sequence as number,
+        ...(value.v === 2
+          ? {
+              consentGeneration: value.consentGeneration as string,
+              previousConsentGeneration:
+                value.previousConsentGeneration as string
+            }
+          : {})
       };
       if (!equalBytes(encode(record), bytes)) throw new Error();
     } catch {

@@ -67,15 +67,14 @@ export function LiveAgentConsentDialog({
         </ul>
         <p>{LIVE_AGENT_CONSENT_TRANSIT}</p>
         <p>
-          {LIVE_AGENT_CONSENT_FINALITY} This choice is for you, on this project
-          only.
+          {LIVE_AGENT_CONSENT_FINALITY} This choice applies to this project on
+          this device.
         </p>
         <MoreText summary="Details">
-          Your choice is remembered: a local agent you connect to this project
-          later can read it too, once you approve that connection. It is
-          separate from the assistant’s access, which stays as it is. To stop
-          local agents, revoke this under Settings › Encryption › Local agent
-          access.
+          A local agent you connect to this project on this device later can
+          read it too, once you approve that connection. It is separate from the
+          assistant’s access, which stays as it is. To stop local agents, revoke
+          this under Settings › Encryption › Local agent access.
         </MoreText>
         {error ? (
           <p className="assistant-consent-error" role="alert">

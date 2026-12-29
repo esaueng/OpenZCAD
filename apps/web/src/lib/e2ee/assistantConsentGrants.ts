@@ -29,6 +29,13 @@
  * Keyed by account and project. Free of crypto imports (as the pins are),
  * because `api.ts` checks grants synchronously at the send.
  */
+import {
+  consentFence,
+  consentStamp,
+  consentScope,
+  readConsentGeneration
+} from './consentGenerationState';
+import { publishConsentMinimum } from './consentFloorMarkers';
 import type { AssistantSendConsent } from '../projectWriteGate';
 
 export type GrantStorage = Pick<
@@ -37,15 +44,15 @@ export type GrantStorage = Pick<
 >;
 
 /** `<prefix><userId>:<projectId>` = the grant, as JSON. */
-export const ASSISTANT_GRANT_PREFIX = 'openzcad:e2ee-assistant-grant:v1:';
+export const ASSISTANT_GRANT_PREFIX = 'openzcad:e2ee-assistant-grant:v2:';
 /** `<prefix><userId>:<projectId>` = the id of the Allow in flight. */
 export const ASSISTANT_ALLOW_PENDING_PREFIX =
-  'openzcad:e2ee-assistant-allow:v1:';
+  'openzcad:e2ee-assistant-allow:v2:';
 /** `<prefix><userId>:<projectId>` = the project's stop generation. */
-export const ASSISTANT_STOP_PREFIX = 'openzcad:e2ee-assistant-stop:v1:';
+export const ASSISTANT_STOP_PREFIX = 'openzcad:e2ee-assistant-stop:v2:';
 /**
- * `<prefix><userId>:<projectId>:<sequence>` = a consent record this device
- * verified (`raiseAssistantConsentFloor`). The highest is the floor.
+ * `<prefix><userId>:<projectId>:<minimum>` records a minimum usable
+ * sequence. The highest wins, including across tabs.
  */
 export const ASSISTANT_CONSENT_FLOOR_PREFIX =
   'openzcad:e2ee-assistant-consent-floor:v1:';
@@ -58,6 +65,8 @@ export interface AssistantGrant {
   readonly id: string;
   /** The stop generation it was made under. */
   readonly stop: string;
+  readonly consentGeneration: string;
+  readonly permission: string;
 }
 
 /** An Allow in flight, from its click until it completes or is withdrawn. */
@@ -67,6 +76,7 @@ export interface AssistantAllowTicket {
   readonly id: string;
   /** The stop generation when it was clicked. */
   readonly stop: string;
+  readonly fence: string | null;
 }
 
 const scope = (userId: string, projectId: string) => `${userId}:${projectId}`;
@@ -114,6 +124,7 @@ function parseGrant(raw: string | null): AssistantGrant | null {
     Number.isSafeInteger(grant.copyVersion) &&
     typeof grant.id === 'string' &&
     grant.id.length > 0 &&
+    typeof grant.permission === 'string' &&
     typeof grant.stop === 'string' &&
     grant.stop.length > 0
     ? {
@@ -121,18 +132,21 @@ function parseGrant(raw: string | null): AssistantGrant | null {
         route: grant.route,
         copyVersion: grant.copyVersion,
         id: grant.id,
-        stop: grant.stop
+        stop: grant.stop,
+        consentGeneration: (JSON.parse(grant.permission) as string[])[0]!,
+        permission: grant.permission
       }
     : null;
 }
 
 /** The project's floor keys and their sequences. Throws if unreadable. */
-function floorKeys(
+export function floorKeys(
   storage: GrantStorage,
   userId: string,
-  projectId: string
+  projectId: string,
+  namespace = ASSISTANT_CONSENT_FLOOR_PREFIX
 ): { key: string; sequence: number }[] {
-  const prefix = `${ASSISTANT_CONSENT_FLOOR_PREFIX}${scope(userId, projectId)}:`;
+  const prefix = `${namespace}${scope(userId, projectId)}:`;
   const keys: { key: string; sequence: number }[] = [];
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
@@ -190,8 +204,8 @@ export function assistantConsentFloorUnstored(
 }
 
 /**
- * Records that this device verified the account's record at `sequence`
- * for the project: a grant of an older record is no longer current, in
+ * Records the minimum grant sequence (Allow n, Stop n + 1) for the
+ * project. A grant of an older record is no longer current in
  * any tab. Called for every verified record (`assistantConsent.ts`).
  * Writes a key of its own, so it never lowers what another tab wrote.
  * Where it cannot be written, invalidates the generation and holds
@@ -204,6 +218,20 @@ export function raiseAssistantConsentFloor(
   storage: GrantStorage | null = defaultStorage()
 ): void {
   if (!Number.isSafeInteger(sequence) || sequence < 1) return;
+  const active = readConsentGeneration('assistant', userId, projectId, storage);
+  if (active && storage) {
+    try {
+      publishConsentMinimum(
+        storage,
+        consentScope('assistant', userId, projectId),
+        active.consentGeneration,
+        sequence
+      );
+    } catch {
+      stopAssistantGrant(userId, projectId, storage);
+    }
+    return;
+  }
   const key = scope(userId, projectId);
   const own = `${ASSISTANT_CONSENT_FLOOR_PREFIX}${key}:${sequence}`;
   let saved = false;
@@ -236,6 +264,17 @@ export function raiseAssistantConsentFloor(
   }
 }
 
+export function assistantSequenceCurrent(
+  userId: string,
+  projectId: string,
+  sequence: number,
+  storage = defaultStorage()
+): boolean {
+  return (
+    consentStamp('assistant', userId, projectId, sequence, storage) !== null
+  );
+}
+
 /**
  * This device's grant for the project, or null: none was made, a Stop
  * removed or outdated it (here or in another tab), this device has since
@@ -251,12 +290,15 @@ export function assistantGrant(
   try {
     const grant = parseGrant(storage.getItem(ASSISTANT_GRANT_PREFIX + key));
     if (!grant) return null;
-    const floor = Math.max(
-      floorsHere.get(key) ?? 0,
-      ...floorKeys(storage, userId, projectId).map((entry) => entry.sequence)
-    );
-    return grant.sequence >= floor &&
-      storage.getItem(ASSISTANT_STOP_PREFIX + key) === grant.stop
+    return assistantSequenceCurrent(
+      userId,
+      projectId,
+      grant.sequence,
+      storage
+    ) &&
+      storage.getItem(ASSISTANT_STOP_PREFIX + key) === grant.stop &&
+      consentStamp('assistant', userId, projectId, grant.sequence, storage) ===
+        grant.permission
       ? grant
       : null;
   } catch {
@@ -302,7 +344,13 @@ export function beginAssistantAllow(
     if (!stop) return null;
     storage.setItem(pendingKey, id);
     return storage.getItem(pendingKey) === id
-      ? { userId, projectId, id, stop }
+      ? {
+          userId,
+          projectId,
+          id,
+          stop,
+          fence: consentFence('assistant', userId, projectId, storage)
+        }
       : null;
   } catch {
     return null;
@@ -327,13 +375,28 @@ export function completeAssistantAllow(
     storage.getItem(pendingKey) === ticket.id &&
     storage.getItem(stopKey) === ticket.stop;
   try {
-    if (!unstopped()) return null;
+    if (
+      !unstopped() ||
+      ticket.fence !==
+        consentFence('assistant', ticket.userId, ticket.projectId, storage)
+    )
+      return null;
+    const permission = consentStamp(
+      'assistant',
+      ticket.userId,
+      ticket.projectId,
+      record.sequence,
+      storage
+    );
+    if (!permission) return null;
     const grant: AssistantGrant = {
       sequence: record.sequence,
       route: record.route,
       copyVersion: record.copyVersion,
       id: ticket.id,
-      stop: ticket.stop
+      stop: ticket.stop,
+      consentGeneration: (JSON.parse(permission) as string[])[0]!,
+      permission
     };
     const value = JSON.stringify(grant);
     storage.setItem(ASSISTANT_GRANT_PREFIX + key, value);
@@ -350,7 +413,10 @@ export function completeAssistantAllow(
     }
     storage.removeItem(pendingKey);
     stoppedHere.delete(key);
-    return grant;
+    return assistantGrant(ticket.userId, ticket.projectId, storage)?.id ===
+      grant.id
+      ? grant
+      : null;
   } catch {
     return null;
   }
@@ -405,7 +471,8 @@ export function isAssistantGrantKey(key: string | null): boolean {
     key.startsWith(ASSISTANT_GRANT_PREFIX) ||
     key.startsWith(ASSISTANT_ALLOW_PENDING_PREFIX) ||
     key.startsWith(ASSISTANT_STOP_PREFIX) ||
-    key.startsWith(ASSISTANT_CONSENT_FLOOR_PREFIX)
+    key.startsWith(ASSISTANT_CONSENT_FLOOR_PREFIX) ||
+    key.startsWith('openzcad:consent-')
   );
 }
 

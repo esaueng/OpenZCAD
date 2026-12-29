@@ -41,6 +41,15 @@ import {
 } from '../../lib/assistant/encryptedProject';
 import { AssistantPanel, ASSISTANT_CONSENT_NOT_GIVEN } from './AssistantPanel';
 
+import { readConsentGeneration } from '../../lib/e2ee/consentGenerationState';
+import {
+  seedConsentGeneration,
+  TEST_CONSENT_GENERATION
+} from '../../test/consentGeneration';
+import { withLockManager } from '../../test/fakeLockManager';
+vi.mock('../../lib/e2ee/accountRecordSigning', () => ({
+  signAccountRecordWrite: async () => ({ statement: 'test', signature: 'test' })
+}));
 const USER = 'user_a';
 const doc = createProjectDocument('Secret bracket', toUserId(USER));
 const ENCRYPTED = { projectId: doc.projectId, storageFormat: 2 } as const;
@@ -69,17 +78,55 @@ const REPLY = `data: ${JSON.stringify({
 function consentServer() {
   const rows = new Map<string, E2eeAssistantConsentRecord>();
   let unavailable = false;
+  async function ensure(projectId: string) {
+    if (rows.has(projectId)) return;
+    const bytes = encodeAssistantConsent({
+      userId: USER,
+      projectId,
+      sequence: 1,
+      allowed: false,
+      route: '',
+      copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
+      consentGeneration: TEST_CONSENT_GENERATION,
+      previousConsentGeneration: 'legacy'
+    });
+    seedConsentGeneration(
+      'assistant',
+      USER,
+      projectId,
+      1,
+      toBase64Url(bytes),
+      false
+    );
+    rows.set(projectId, {
+      projectId,
+      record: toBase64Url(bytes),
+      recordMac: toBase64Url(await macAssistantConsent(ACCOUNT_KEY, bytes)),
+      allowed: false,
+      route: '',
+      sequence: 1,
+      copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
+      updatedAt: 'now',
+      revokedAt: 'now'
+    });
+  }
   const api: consentModule.AssistantConsentApi = {
     list: async () => ({ consents: [...rows.values()] }),
     load: async (projectId) => {
       if (unavailable) throw new E2eeApiError(503, 'Not yet.');
+      await ensure(projectId);
       return { consent: rows.get(projectId) ?? null };
     },
     save: async (projectId, request) => {
       if (unavailable) throw new E2eeApiError(503, 'Not yet.');
       const decoded = decodeAssistantConsent(fromBase64Url(request.record));
       const current = rows.get(projectId);
-      if (current && current.sequence >= decoded.sequence) {
+      if (
+        current &&
+        decodeAssistantConsent(fromBase64Url(current.record))
+          .consentGeneration === decoded.consentGeneration &&
+        current.sequence >= decoded.sequence
+      ) {
         throw new E2eeApiError(409, 'stale');
       }
       const row: E2eeAssistantConsentRecord = {
@@ -119,7 +166,9 @@ function consentServer() {
         allowed: true,
         copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
         route: ROUTE,
-        sequence
+        sequence,
+        consentGeneration: TEST_CONSENT_GENERATION,
+        previousConsentGeneration: 'legacy'
       });
       rows.set(projectId, {
         projectId,
@@ -162,7 +211,8 @@ function Harness({
       userId,
       accountKey: ACCOUNT_KEY,
       api: server.api,
-      pins
+      pins,
+      signWrite: async () => ({ statement: 'test', signature: 'test' })
     })
   });
   return (
@@ -189,6 +239,7 @@ let hold: Promise<void> | null;
 
 beforeEach(() => {
   window.localStorage.clear();
+  withLockManager();
   resetAssistantGrantMemoryForTests();
   proposals = [];
   hold = null;
@@ -262,6 +313,13 @@ describe('assistant consent on an encrypted project (ADR-024 6-1)', () => {
     expect(proposals).toHaveLength(0);
     await user.click(
       within(dialog).getByRole('button', { name: 'Allow for this project' })
+    );
+    expect(proposals).toHaveLength(0);
+    expect(
+      await screen.findByText(/Permission renewed with access stopped/)
+    ).toBeTruthy();
+    await user.click(
+      await screen.findByRole('button', { name: 'Allow for this project' })
     );
     await waitFor(() => expect(proposals).toHaveLength(1));
     expect(server.rows.get(doc.projectId)?.route).toBe(
@@ -360,7 +418,7 @@ describe('assistant consent on an encrypted project (ADR-024 6-1)', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Not now' }));
     expect(await screen.findByText(ASSISTANT_CONSENT_NOT_GIVEN)).toBeTruthy();
     expect(proposals).toEqual([]);
-    expect(server.rows.size).toBe(0);
+    expect(server.rows.get(doc.projectId)?.allowed).toBe(false);
 
     await ask(rerender, props, 2);
     await user.click(
@@ -389,7 +447,9 @@ describe('assistant consent on an encrypted project (ADR-024 6-1)', () => {
       allowed: true,
       copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
       route: ROUTE,
-      sequence: 1
+      sequence: 2,
+      consentGeneration: TEST_CONSENT_GENERATION,
+      previousConsentGeneration: 'legacy'
     });
     expect(await screen.findByText('Allowed for this project')).toBeTruthy();
 
@@ -432,13 +492,15 @@ describe('assistant consent on an encrypted project (ADR-024 6-1)', () => {
     await waitFor(() =>
       expect(server.rows.get(doc.projectId)).toMatchObject({
         allowed: false,
-        sequence: 2
+        sequence: 3
       })
     );
     // The pin rises once the stored revocation verifies, just after the
     // server row: wait for it rather than racing it.
-    await waitFor(async () =>
-      expect(await pins.read(USER, doc.projectId)).toBe(2)
+    await waitFor(() =>
+      expect(
+        readConsentGeneration('assistant', USER, doc.projectId)?.sequence
+      ).toBe(3)
     );
     expect(screen.queryByText('Allowed for this project')).toBeNull();
 
@@ -478,9 +540,16 @@ describe('assistant consent on an encrypted project (ADR-024 6-1)', () => {
     await user.click(
       await screen.findByRole('button', { name: 'Allow for this project' })
     );
+    expect(proposals).toHaveLength(0);
+    expect(
+      await screen.findByText(/Permission renewed with access stopped/)
+    ).toBeTruthy();
+    await user.click(
+      await screen.findByRole('button', { name: 'Allow for this project' })
+    );
     await waitFor(() => expect(proposals).toHaveLength(1));
     const allowedRow = server.rows.get(doc.projectId)!;
-    expect(allowedRow.sequence).toBe(6);
+    expect(allowedRow.sequence).toBe(2);
     await user.click(
       screen.getByRole('button', {
         name: 'Stop the assistant reading this project'
@@ -491,6 +560,48 @@ describe('assistant consent on an encrypted project (ADR-024 6-1)', () => {
     );
     server.rows.set(doc.projectId, allowedRow);
     await ask(rerender, props, 3);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(proposals).toHaveLength(1);
+  });
+
+  it('asks again after Settings sees a conflicting Stop, even if the Allow returns', async () => {
+    const server = consentServer();
+    const pins = consentModule.localStorageConsentPins();
+    const props = { server, pins, project: ENCRYPTED };
+    const { rerender } = render(<Harness {...props} />);
+    await ask(rerender, props, 1);
+    await userEvent
+      .setup()
+      .click(
+        await screen.findByRole('button', { name: 'Allow for this project' })
+      );
+    await waitFor(() => expect(proposals).toHaveLength(1));
+    const allow = server.rows.get(doc.projectId)!;
+    const stop = encodeAssistantConsent({
+      userId: USER,
+      projectId: doc.projectId,
+      sequence: allow.sequence,
+      allowed: false,
+      route: '',
+      copyVersion: allow.copyVersion,
+      consentGeneration: decodeAssistantConsent(fromBase64Url(allow.record))
+        .consentGeneration,
+      previousConsentGeneration: 'legacy'
+    });
+    const listed = {
+      ...allow,
+      allowed: false,
+      route: '',
+      record: toBase64Url(stop),
+      recordMac: toBase64Url(await macAssistantConsent(ACCOUNT_KEY, stop))
+    };
+    expect(
+      await consentModule.verifyListedConsent(
+        { userId: USER, accountKey: ACCOUNT_KEY, api: server.api, pins },
+        listed
+      )
+    ).toMatchObject({ kind: 'refused' });
+    await ask(rerender, props, 2);
     expect(await screen.findByRole('dialog')).toBeTruthy();
     expect(proposals).toHaveLength(1);
   });
@@ -613,7 +724,7 @@ describe('assistant consent on a pinned, settled encrypted project', () => {
       document.projectId
     );
     expect(assistantGrant(USER, document.projectId)).toMatchObject({
-      sequence: 1,
+      sequence: 2,
       route: ROUTE,
       copyVersion: ASSISTANT_CONSENT_COPY_VERSION
     });
@@ -655,8 +766,8 @@ describe('assistant consent on a pinned, settled encrypted project', () => {
     );
     await waitFor(() => expect(proposals).toHaveLength(1));
     expect(save).not.toHaveBeenCalled();
-    expect(server.rows.get(document.projectId)?.sequence).toBe(1);
-    expect(assistantGrant(USER, document.projectId)?.sequence).toBe(1);
+    expect(server.rows.get(document.projectId)?.sequence).toBe(2);
+    expect(assistantGrant(USER, document.projectId)?.sequence).toBe(2);
   });
 
   it.each([
@@ -725,7 +836,7 @@ describe('assistant consent on a pinned, settled encrypted project', () => {
       await waitFor(() =>
         expect(server.rows.get(document.projectId)).toMatchObject({
           allowed: false,
-          sequence: 2
+          sequence: 3
         })
       );
       expect(proposals).toEqual([]);

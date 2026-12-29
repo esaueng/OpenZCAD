@@ -23,7 +23,8 @@ import {
 } from '../../lib/agent/liveAgentConnections';
 import {
   allowLiveAgentConsent,
-  checkLiveAgentConsent
+  checkLiveAgentConsent,
+  holdLiveAgentGrant
 } from '../../lib/agent/liveAgentConsent';
 import type { LiveAgentHost } from '../../lib/agent/liveAgentWorkspace';
 import { latestLiveAgentHost } from '../../lib/agent/inProcessAgentPipe';
@@ -32,6 +33,10 @@ import {
   LIVE_AGENT_CONSENT_STOPPED_EVENT,
   isLiveAgentStop
 } from '../../lib/agent/liveAgentConsentStops';
+import {
+  LIVE_AGENT_GRANT_CHANGED,
+  isLiveAgentGrantKey
+} from '../../lib/agent/liveAgentGrants';
 import { useModalFocus } from '../../lib/useModalFocus';
 import { LiveAgentConsentDialog } from './LiveAgentConsentDialog';
 
@@ -161,7 +166,9 @@ export function LiveAgentConnect({
         typeof detail?.projectId === 'string' ? detail.projectId : null
       );
     };
+    const changed = () => liveAgentConnections.grantsChanged();
     const storage = (event: StorageEvent) => {
+      if (isLiveAgentGrantKey(event.key)) changed();
       // Storage cleared (`key` null): verify again. An Allow's value there
       // is not a Revoke; a Revoke's flag in the room key is one.
       if (event.key === null) liveAgentConnections.consentStopped(null);
@@ -172,9 +179,11 @@ export function LiveAgentConnect({
         });
     };
     window.addEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
+    window.addEventListener(LIVE_AGENT_GRANT_CHANGED, changed);
     window.addEventListener('storage', storage);
     return () => {
       window.removeEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
+      window.removeEventListener(LIVE_AGENT_GRANT_CHANGED, changed);
       window.removeEventListener('storage', storage);
     };
   }, []);
@@ -417,6 +426,7 @@ function ConnectCodeDialog({ requestId }: { requestId: number }) {
 /** The session's recurring check that its consent still verifies. */
 function consentCheck(userId: string, projectId: string) {
   return {
+    current: holdLiveAgentGrant(userId, projectId),
     check: async () =>
       (await checkLiveAgentConsent(userId, projectId)).kind === 'allowed'
   };
@@ -484,7 +494,8 @@ function ConnectCard({
             else
               setConsent({
                 ...consent,
-                error: 'The account did not store this choice. Try again.'
+                error:
+                  'Access remains stopped. If this permission was renewed, review it and select Allow again. Otherwise try again.'
               });
           } catch (error) {
             setConsent({

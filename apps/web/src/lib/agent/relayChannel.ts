@@ -160,7 +160,7 @@ export function relaySlotUrl(
     throw new Error('The relay origin must be an http(s) origin.');
   if (!RELAY_SLOT_ID.test(slotId)) throw new Error('Not a relay slot id.');
   const scheme = url.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${scheme}//${url.host}/api/agent-relay/slots/${slotId}/${role}`;
+  return `${scheme}//${url.host}/api/agent-relay/slots/${slotId}/${role}${role === 'tab' ? '?consentProtocol=2' : ''}`;
 }
 
 // --- The socket ---------------------------------------------------------------
@@ -352,6 +352,8 @@ export class RelayLink {
 // --- The channel --------------------------------------------------------------
 
 export interface ChannelHandlers {
+  /** Bound by the tab to its current permission, evaluated after sealing. */
+  canSend?(): boolean;
   /** One decrypted message from the peer, in order. */
   message(text: string): void;
   /** Called once when the channel ends, for any reason. */
@@ -430,8 +432,12 @@ export class EncryptedChannel {
         const frame = await this.session.seal(payload);
         // Ended while it sealed (a Disconnect, a consent revoked): it never
         // leaves, whatever was already under way.
-        if (this.finished) {
+        if (
+          this.finished ||
+          (this.handlers.canSend && !this.handlers.canSend())
+        ) {
           this.dropped = true;
+          void this.close('closed');
           return false;
         }
         return this.link.send(frame);

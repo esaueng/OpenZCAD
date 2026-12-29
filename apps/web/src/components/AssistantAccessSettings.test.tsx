@@ -1,11 +1,11 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   decodeAssistantConsent,
   decodeLiveAgentConsent,
-  encodeAssistantConsent,
-  encodeLiveAgentConsent,
+  encodeAssistantConsent as rawEncodeAssistantConsent,
+  encodeLiveAgentConsent as rawEncodeLiveAgentConsent,
   fromBase64Url,
   macAssistantConsent,
   macLiveAgentConsent,
@@ -34,6 +34,33 @@ import { withLockManager } from '../test/fakeLockManager';
 import { AssistantAccessSettings, routeWords } from './AssistantAccessSettings';
 import { AssistantConsentSummary } from './assistant/AssistantConsentSummary';
 
+import {
+  readConsentGeneration,
+  withConsentState
+} from '../lib/e2ee/consentGenerationState';
+import {
+  seedConsentGeneration,
+  TEST_CONSENT_GENERATION
+} from '../test/consentGeneration';
+vi.mock('../lib/e2ee/accountRecordSigning', () => ({
+  signAccountRecordWrite: async () => ({ statement: 'test', signature: 'test' })
+}));
+const encodeAssistantConsent = (
+  value: Parameters<typeof rawEncodeAssistantConsent>[0]
+) =>
+  rawEncodeAssistantConsent({
+    ...value,
+    consentGeneration: TEST_CONSENT_GENERATION,
+    previousConsentGeneration: 'legacy'
+  });
+const encodeLiveAgentConsent = (
+  value: Parameters<typeof rawEncodeLiveAgentConsent>[0]
+) =>
+  rawEncodeLiveAgentConsent({
+    ...value,
+    consentGeneration: TEST_CONSENT_GENERATION,
+    previousConsentGeneration: 'legacy'
+  });
 const USER = 'user_alice';
 const ACCOUNT_KEY = new Uint8Array(32).fill(5);
 const ASSISTANT_STATUS = {
@@ -63,6 +90,8 @@ describe('routeWords', () => {
 });
 
 function unlock() {
+  withLockManager();
+  resetLiveAgentConsentStopsForTests();
   rememberUnlockedAccount(USER, {
     generation: 1,
     commitment: '00',
@@ -71,7 +100,24 @@ function unlock() {
   });
 }
 
-afterEach(() => lockAccount(USER));
+beforeEach(() => {
+  withLockManager();
+  resetLiveAgentConsentStopsForTests();
+});
+
+afterEach(async () => {
+  // Drain deferred Settings verification before resetting this synthetic profile.
+  lockAccount(USER);
+  await liveAgentConsentStops()
+    .check(USER, 'proj_a', async () => undefined)
+    .catch(() => undefined);
+  await withConsentState('live-agent', USER, 'proj_a', () => undefined).catch(
+    () => undefined
+  );
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  resetLiveAgentConsentStopsForTests();
+});
 
 async function row(
   projectId: string,
@@ -87,6 +133,14 @@ async function row(
     route: allowed ? ROUTE : '',
     sequence
   });
+  seedConsentGeneration(
+    'assistant',
+    USER,
+    projectId,
+    sequence,
+    toBase64Url(record),
+    allowed
+  );
   return {
     projectId,
     record: toBase64Url(record),
@@ -180,6 +234,7 @@ describe('Settings › Encryption › Assistant access (ADR-024 6-1)', () => {
       />
     );
     expect(await screen.findByText('Secret bracket')).toBeTruthy();
+    expect(screen.getByText('Allowed on another device')).toBeTruthy();
     expect(screen.getByText(/did not verify with your keys/)).toBeTruthy();
     expect(loadName.mock.calls).toEqual([['proj_a'], ['proj_b']]);
     await user.click(
@@ -260,6 +315,30 @@ describe('Settings › Encryption › Assistant access (ADR-024 6-1)', () => {
     );
     expect(api.save).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('refreshes an exhausted cached choice before revoking', async () => {
+    unlock();
+    const { api, rows } = fakeApi([
+      await row('proj_a', 0x7fffffff, true, new Uint8Array(32).fill(9))
+    ]);
+    render(
+      <AssistantAccessSettings
+        userId={USER}
+        unlocked
+        api={api}
+        pins={memoryConsentPins()}
+        loadProjectName={loadProjectName}
+      />
+    );
+    const revoke = await screen.findByRole('button', {
+      name: 'Revoke assistant access to Secret bracket'
+    });
+    rows.delete('proj_a');
+    await userEvent.setup().click(revoke);
+    await waitFor(() =>
+      expect(rows.get('proj_a')).toMatchObject({ allowed: false, sequence: 1 })
+    );
   });
 
   it('shows nothing when the account cannot store consent', async () => {
@@ -384,6 +463,14 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
       route: LIVE_AGENT_CONSENT_ROUTE,
       sequence
     });
+    seedConsentGeneration(
+      'live-agent',
+      USER,
+      projectId,
+      sequence,
+      toBase64Url(record),
+      true
+    );
     return {
       projectId,
       record: toBase64Url(record),
@@ -434,9 +521,7 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
       );
       expect(await screen.findByText('Local agent access')).toBeTruthy();
       // The group shows once the list is read; its rows once verified.
-      expect(
-        await screen.findByText('Allowed for a local agent you connect.')
-      ).toBeTruthy();
+      expect(await screen.findByText('Allowed on another device')).toBeTruthy();
       await user.click(
         await screen.findByRole('button', {
           name: 'Revoke local agent access to Secret bracket'
@@ -464,7 +549,7 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
     }
   });
 
-  it('pins a verified record under the consent lock when it is free', async () => {
+  it('commits the new generation minimum without changing legacy pins', async () => {
     unlock();
     const locks = withLockManager();
     resetLiveAgentConsentStopsForTests();
@@ -510,16 +595,18 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
       );
       // A later replay of the older allowance is then a rollback here.
       await waitFor(async () =>
-        expect(await pins.read(USER, 'proj_a')).toBe(3)
+        expect(
+          readConsentGeneration('live-agent', USER, 'proj_a')?.minimum
+        ).toBe(4)
       );
-      expect(heldWhileWriting).toBe(true);
+      expect(heldWhileWriting).toBeNull();
+      expect(await pins.read(USER, 'proj_a')).toBe(1);
     } finally {
-      vi.unstubAllGlobals();
-      resetLiveAgentConsentStopsForTests();
+      // Deferred verification is drained by afterEach before global cleanup.
     }
   });
 
-  it('lists the agent’s records at once while the lock is held, and pins them once it frees', async () => {
+  it('lists and commits a verified minimum while the legacy consent coordinator is occupied', async () => {
     unlock();
     const locks = withLockManager();
     resetLiveAgentConsentStopsForTests();
@@ -546,28 +633,31 @@ describe('Settings › Encryption › Local agent access (L21 B5)', () => {
         />
       );
       // The list shows (Revoke included) while the Allow holds the lock,
-      // and writes nothing: no re-MAC outside the lock.
-      expect(
-        await screen.findByText('Allowed for a local agent you connect.')
-      ).toBeTruthy();
+      // and publishes only the grant minimum, with no re-MAC outside the lock.
+      expect(await screen.findByText('Allowed on another device')).toBeTruthy();
       expect(
         await screen.findByRole('button', {
           name: 'Revoke local agent access to Secret bracket'
         })
       ).toBeTruthy();
       expect(agent.api.save).not.toHaveBeenCalled();
-      // Its writes wait for the lock, behind the Allow, and then land.
+      expect(readConsentGeneration('live-agent', USER, 'proj_a')).toMatchObject(
+        { sequence: 2, minimum: 2 }
+      );
+      // Its pin writes wait for the lock, behind the Allow, and then land.
       expect(
         locks.pendingCount(`openzcad:live-agent-consent:v1:${USER}:proj_a`)
       ).toBe(1);
       expect(await pins.read(USER, 'proj_a')).toBeNull();
       release();
       await waitFor(async () =>
-        expect(await pins.read(USER, 'proj_a')).toBe(2)
+        expect(
+          readConsentGeneration('live-agent', USER, 'proj_a')?.sequence
+        ).toBe(2)
       );
     } finally {
-      vi.unstubAllGlobals();
-      resetLiveAgentConsentStopsForTests();
+      release();
+      // Deferred verification is drained by afterEach before global cleanup.
     }
   });
 });
