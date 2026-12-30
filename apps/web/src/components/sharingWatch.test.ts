@@ -206,16 +206,32 @@ describe('the open sharing dialog, as passes end', () => {
     expect(confirmRow()).not.toBeInTheDocument();
   });
 
-  it('shows a slow read though passes go on ending, and never an older one after it', async () => {
+  it('shows a slow read though passes go on ending, then reads once more', async () => {
     list.mockResolvedValue([standing('waiting-for-keys')]);
     open();
     expect(await screen.findByText(/^Waiting for keys/)).toBeVisible();
-    for (let i = 0; i < 3; i += 1) await passEnds();
-    await act(async () => reads[1]!([standing('confirm-add')]));
+    await passEnds();
+    act(pass);
+    act(pass);
+    await act(async () => reads[0]!([standing('confirm-add')]));
     expect(confirmRow()).toBeVisible();
-    await act(async () => reads[0]!([standing('waiting-for-keys')]));
+    // Never two at once, so no older answer can follow a newer one.
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => reads[1]!([]));
+    expect(confirmRow()).not.toBeInTheDocument();
+    expect(reads).toHaveLength(2);
+  });
+
+  it('goes on after a read that fails', async () => {
+    list.mockResolvedValue([standing('confirm-add')]);
+    open();
+    expect(await screen.findByRole('group')).toBeVisible();
+    projectInvitations.mockRejectedValueOnce(new Error('Offline.'));
+    act(pass);
+    await waitFor(() => expect(projectInvitations).toHaveBeenCalledOnce());
     expect(confirmRow()).toBeVisible();
-    await act(async () => reads[2]!([]));
+    await passEnds();
+    await act(async () => reads[0]!([]));
     expect(confirmRow()).not.toBeInTheDocument();
   });
 

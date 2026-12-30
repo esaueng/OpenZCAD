@@ -1794,13 +1794,13 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
         hidden: true
       });
 
-    // The older of two answers comes last.
+    // News that comes during a read waits for it, and has the last word.
     delayNext();
     act(() => watched!.heard(async () => [standing('waiting-for-keys')]));
     await act(async () =>
       watched!.heard(async () => [standing('confirm-new')])
     );
-    expect(confirmRow()).toBeVisible();
+    expect(confirmRow()).not.toBeInTheDocument();
     await act(async () => late(none));
     expect(confirmRow()).toBeVisible();
 
