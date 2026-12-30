@@ -38,6 +38,26 @@ const SAMPLES: { [Kind in OperationKind]: OperationOf<Kind> } = {
     parameterNames: [],
     analysis: null
   },
+  bind_dimension: {
+    kind: 'bind_dimension',
+    dimension: 'd3',
+    name: 'hole_diameter',
+    value: null,
+    source: {
+      key: 'k',
+      scope: { bodyIds: ['body_1'], analysis: null },
+      label: 'Diameter of 4 equal through holes',
+      value: 5.5,
+      unit: 'mm',
+      count: 4
+    }
+  },
+  set_sketch_relation: {
+    kind: 'set_sketch_relation',
+    sketchId: toSketchId('sketch_1'),
+    constraintId: null,
+    relation: measured({ constraintKind: 'distance' })
+  },
   set_parameter: { kind: 'set_parameter', name: 'wall', expression: '2.4' },
   rename_parameter: {
     kind: 'rename_parameter',
@@ -424,6 +444,12 @@ describe('patch operation descriptions', () => {
   it('reads the measured-edit and parameter kinds the way a reviewer would', () => {
     expect(describeOperation(SAMPLES.use_edit_candidate)).toBe(
       'Measured parameter controls on Plate, at their current values'
+    );
+    expect(describeOperation(SAMPLES.bind_dimension)).toBe(
+      'hole_diameter = 5.5 mm — Diameter of 4 equal through holes'
+    );
+    expect(describeOperation({ ...SAMPLES.bind_dimension, value: '6' })).toBe(
+      'hole_diameter = 6 (was 5.5 mm) — Diameter of 4 equal through holes'
     );
     expect(describeOperation(SAMPLES.rename_parameter)).toBe(
       'Rename parameter wall to wall_t'

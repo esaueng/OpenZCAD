@@ -12,6 +12,7 @@ import {
   isReadOnlyRecognizedImportedFeature
 } from '@openzcad/shared';
 import type {
+  SketchConstraintData,
   SketchObjectData,
   AxisId,
   BodyId,
@@ -70,6 +71,40 @@ export {
   type EditCandidate,
   type EditCandidateCatalog
 } from './edit-candidates';
+import {
+  checkedDimensionBindings,
+  type CadBindDimensionOperation
+} from './part-dimensions';
+export {
+  checkedDimensionBindings,
+  createPartDimensionMenu,
+  dimensionBindingSource,
+  expandDimensionBindings,
+  MAX_PART_DIMENSIONS,
+  PART_DIMENSION_ASPECTS,
+  type CadBindDimensionOperation,
+  type DimensionBindingSource,
+  type PartDimension,
+  type PartDimensionAspect,
+  type PartDimensionMenu,
+  type PartDimensionScope
+} from './part-dimensions';
+export {
+  answersParameterizeQuestion,
+  continuesParameterizeRequest,
+  createWholePartProposal,
+  MAX_UNASKED_PARAMETERS,
+  PARAMETERIZE_ASPECT_QUESTION,
+  PARAMETERIZE_EXTENT_QUESTION,
+  PARAMETERIZE_PART_QUESTION,
+  pickedOptions,
+  planParameterize,
+  proposalForDimensions,
+  readParameterizeRequest,
+  toggledOption,
+  type ParameterizePlan,
+  type ParameterizeRequest
+} from './parameterize-request';
 export {
   createGrowingHolderProposal,
   growingHolderProposalTarget,
@@ -303,6 +338,17 @@ export type CadPatchOperation =
       targetBodyId: string;
       parameterNames: Array<{ key: string; name: string }>;
       analysis: EditAnalysisRequest | null;
+    }
+  | CadBindDimensionOperation
+  | {
+      /**
+       * App-compiled only: writes the value of one sketch relation, or adds
+       * the driving dimension a drawn rectangle's side did not have.
+       */
+      kind: 'set_sketch_relation';
+      sketchId: SketchId;
+      constraintId: string | null;
+      relation: SketchConstraintData;
     }
   | {
       kind: 'set_parameter';
@@ -2736,6 +2782,31 @@ export const AI_CAD_OPERATION_CAPABILITIES = {
  */
 export const MAX_PATCH_OPERATIONS = 60;
 
+const BIND_DIMENSION_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  description:
+    'Turn one listed dimension (editCatalog.dimensions) into a named parameter. Everything else is filled in by the app. Use one operation per dimension. Do not combine with operations that change the model.',
+  properties: {
+    kind: { type: 'string', const: 'bind_dimension' },
+    dimension: {
+      type: 'string',
+      description: 'The id of the dimension in the list, for example "d3".'
+    },
+    name: {
+      type: 'string',
+      description:
+        'The parameter name: lowercase words joined by underscores, for example "hole_diameter".'
+    },
+    value: {
+      anyOf: [{ type: 'string' }, { type: 'null' }],
+      description:
+        'Null keeps the current size, which is the normal choice. Otherwise the new number or formula the user asked for.'
+    }
+  },
+  required: ['kind', 'dimension', 'name', 'value']
+} as const;
+
 export const CAD_PATCH_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -2756,6 +2827,7 @@ export const CAD_PATCH_JSON_SCHEMA = {
         'Enabled deterministic operations only. Recognized imported-feature editing is intentionally omitted until recognition diagnostics expose an exact stable command contract.',
       items: {
         anyOf: [
+          BIND_DIMENSION_SCHEMA,
           {
             type: 'object',
             additionalProperties: false,
@@ -3549,6 +3621,11 @@ export interface AssistantQuestion {
   allowFreeText: boolean;
   /** Unit the answer is expressed in, e.g. "mm", or null for a non-dimension. */
   unit: string | null;
+  /**
+   * Several options may be picked; the answer joins their values. Only the
+   * app asks this way, so it is not part of the model's reply schema.
+   */
+  multiple?: true;
 }
 
 /**
@@ -4668,6 +4745,51 @@ function parseDatumAxisDefinition(
   );
 }
 
+/**
+ * Forgives what has only one reading: a bare number for an id or a value, a
+ * missing value. `source` is the app's own record in a stored conversation.
+ */
+function parseBindDimension(operation: Record<string, unknown>): void {
+  if (typeof operation.dimension === 'number')
+    operation.dimension = String(operation.dimension);
+  if (typeof operation.value === 'number')
+    operation.value = String(operation.value);
+  operation.value ??= null;
+  operation.name ??= '';
+  if (
+    typeof operation.dimension !== 'string' ||
+    !operation.dimension.trim() ||
+    operation.dimension.length > 128 ||
+    typeof operation.name !== 'string' ||
+    operation.name.length > 128 ||
+    (operation.value !== null &&
+      (typeof operation.value !== 'string' || operation.value.length > 1_000))
+  )
+    throw new Error(
+      'A bind_dimension operation needs a listed dimension id, a name and a value or null.'
+    );
+  if (operation.source === undefined) return;
+  const source = record(operation.source);
+  const scope = record(source.scope);
+  const analysis = scope.analysis === null ? null : record(scope.analysis);
+  if (
+    typeof source.key !== 'string' ||
+    source.key.length > 64 ||
+    typeof source.label !== 'string' ||
+    typeof source.unit !== 'string' ||
+    !Number.isFinite(source.value) ||
+    !Number.isSafeInteger(source.count) ||
+    !Array.isArray(scope.bodyIds) ||
+    !scope.bodyIds.every((bodyId) => typeof bodyId === 'string') ||
+    (analysis !== null &&
+      (typeof analysis.bodyId !== 'string' ||
+        !Array.isArray(analysis.faceHashes) ||
+        analysis.faceHashes.length > 2 ||
+        !analysis.faceHashes.every((hash) => Number.isSafeInteger(hash))))
+  )
+    throw new Error('Invalid bind_dimension source.');
+}
+
 export function parseCadPatchProposal(
   value: unknown,
   digest?: CadDocumentDigest,
@@ -4709,6 +4831,12 @@ export function parseCadPatchProposal(
         )
           throw new Error('Invalid raised-feature control.');
         break;
+      case 'bind_dimension':
+        parseBindDimension(operation);
+        break;
+      case 'set_sketch_relation':
+        // The app writes this while it applies a proposal; none carries it.
+        throw new Error('set_sketch_relation is not a proposal operation.');
       case 'use_edit_candidate':
         if (operation.analysis !== null) {
           const analysis = record(operation.analysis);
@@ -6160,6 +6288,15 @@ export function validateCadPatchProposalAgainstDigest(
           : operation
       )
     };
+  if (proposal.operations.some((item) => item.kind === 'bind_dimension'))
+    proposal = {
+      ...proposal,
+      operations: checkedDimensionBindings(
+        proposal.operations,
+        digest.editCatalog,
+        digest.parameters
+      )
+    };
   const updatedPlanes = new Set<string>();
   const updatedAxes = new Set<string>();
   const datumDefinitions = new Map<string, unknown>();
@@ -6211,6 +6348,11 @@ export function validateCadPatchProposalAgainstDigest(
         }
         break;
       }
+      case 'bind_dimension':
+        parameterNames.add(operation.name);
+        break;
+      case 'set_sketch_relation':
+        throw new Error('set_sketch_relation is not a proposal operation.');
       case 'set_parameter':
         parameterNames.add(operation.name);
         break;
@@ -6753,6 +6895,25 @@ export function validateCadPatchProposalAgainstDigest(
 }
 
 /** Human-readable, deterministic text for proposal review UI and audit logs. */
+/** What one binding does, for the reviewer: the name, the size, what it drives. */
+export function describeBindDimension(
+  operation: CadBindDimensionOperation
+): string {
+  const source = operation.source;
+  if (!source)
+    return `Make dimension ${operation.dimension} the parameter ${operation.name}`;
+  const unit =
+    source.unit === 'deg'
+      ? '°'
+      : source.unit === 'count'
+        ? ''
+        : ` ${source.unit === 'inch' ? 'in' : source.unit}`;
+  const size = `${source.value}${unit}`;
+  return `${operation.name} = ${
+    operation.value === null ? size : `${operation.value} (was ${size})`
+  } — ${source.label}`;
+}
+
 export function describeCadPatchOperation(
   operation: CadPatchOperation
 ): string {
@@ -6761,6 +6922,10 @@ export function describeCadPatchOperation(
       return `Create ${operation.parameter} visibility control for the measured raised features`;
     case 'use_edit_candidate':
       return `Create measured parameter controls on ${operation.targetBodyId}`;
+    case 'bind_dimension':
+      return describeBindDimension(operation);
+    case 'set_sketch_relation':
+      return `${operation.constraintId === null ? 'Add' : 'Set'} a driving ${operation.relation.constraintKind} on ${operation.sketchId}`;
     case 'set_parameter':
       return `Set parameter ${operation.name} to ${operation.expression}`;
     case 'rename_parameter':

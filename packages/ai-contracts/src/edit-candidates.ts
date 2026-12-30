@@ -12,6 +12,12 @@ import type {
 } from '@openzcad/shared';
 import { createAutoParameterizeProposal } from './auto-parameterize';
 import { createGrowingHolderProposal } from './growing-holder-proposal';
+import {
+  createPartDimensionMenu,
+  expandDimensionBindings,
+  type PartDimension,
+  type PartDimensionScope
+} from './part-dimensions';
 import type {
   CadPatchOperation,
   CadPatchProposal,
@@ -41,6 +47,12 @@ export interface EditCandidateCatalog {
   candidates: EditCandidate[];
   measuredOnly: MeasuredEditValue[];
   complete: boolean;
+  /**
+   * The same measurements as short rows, one per parameter, for
+   * `bind_dimension`. Absent from a digest an older client sent.
+   */
+  dimensions?: PartDimension[];
+  dimensionScope?: PartDimensionScope;
 }
 
 interface CandidateRecipe {
@@ -287,8 +299,11 @@ export function createEditCandidateCatalog(
       })
     )
     .slice(0, MAX_CANDIDATES);
+  const menu = createPartDimensionMenu(document, selection);
   return {
     candidates: all.slice(0, MAX_CANDIDATES),
+    dimensions: menu.dimensions,
+    dimensionScope: menu.scope,
     measuredOnly,
     complete:
       all.length < MAX_CANDIDATES &&
@@ -371,6 +386,7 @@ export function expandEditCandidateProposal(
   document: ProjectDocument,
   proposal: CadPatchProposal
 ): CadPatchProposal {
+  proposal = expandDimensionBindings(document, proposal);
   if (!proposal.operations.some((op) => op.kind === 'use_edit_candidate'))
     return proposal;
   // Mixing arbitrary mutations and bindings invalidates the measured snapshot.

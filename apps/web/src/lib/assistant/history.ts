@@ -29,7 +29,11 @@ import type {
 } from './conversation';
 
 import { ASSISTANT_HISTORY_STORAGE_KEY } from './historyStorage';
-export { ASSISTANT_HISTORY_STORAGE_KEY, ASSISTANT_HISTORY_CLEARED_EVENT, clearAssistantHistory } from './historyStorage';
+export {
+  ASSISTANT_HISTORY_STORAGE_KEY,
+  ASSISTANT_HISTORY_CLEARED_EVENT,
+  clearAssistantHistory
+} from './historyStorage';
 
 const HISTORY_VERSION = 1;
 
@@ -174,7 +178,8 @@ function parseQuestions(value: unknown): AssistantQuestion[] {
         prompt: question.prompt,
         options,
         allowFreeText: question.allowFreeText !== false,
-        unit: typeof question.unit === 'string' ? question.unit : null
+        unit: typeof question.unit === 'string' ? question.unit : null,
+        ...(question.multiple === true ? { multiple: true as const } : {})
       }
     ];
   });

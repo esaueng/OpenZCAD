@@ -1,4 +1,5 @@
 import { parseAssistantReply } from '@openzcad/ai-contracts';
+import { unwrappedJsonReply } from './assistantReplyText';
 
 const MAX_CAPTURED_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_FRAMING_BUFFER_BYTES = 64 * 1024;
@@ -394,7 +395,7 @@ function classifyFailure(
   }
   let decoded: unknown;
   try {
-    decoded = JSON.parse(state.output) as unknown;
+    decoded = JSON.parse(unwrappedJsonReply(state.output)) as unknown;
   } catch {
     return 'invalid_json';
   }
@@ -667,7 +668,10 @@ export function gateAssistantResponse(
       return { forward: sseBlock(value) };
     }
     if (!state.captureComplete) return unverified;
-    const rejection = check(state.output);
+    // Checked and forwarded as one text: what the client parses is what the
+    // gate read, with or without a fence around it.
+    const output = unwrappedJsonReply(state.output);
+    const rejection = check(output);
     if (rejection) {
       console.warn('AI reply rejected by the Worker:', {
         requestId: context.requestId,
@@ -689,12 +693,12 @@ export function gateAssistantResponse(
         response: {
           ...(state.upstreamResponseId ? { id: state.upstreamResponseId } : {}),
           status: 'completed',
-          output_text: state.output
+          output_text: output
         }
       }),
       // Forwarded either way: the caller has the text, so a refund of it is
       // capped like a browser's claim.
-      outcome: replyIsValid(state.output) ? 'completed' : 'delivered_invalid'
+      outcome: replyIsValid(output) ? 'completed' : 'delivered_invalid'
     };
   };
 

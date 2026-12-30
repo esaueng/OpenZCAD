@@ -28,8 +28,12 @@ import {
   createCadDocumentDigest,
   createAllEdgesFilletProposal,
   createSelectedFaceHoleProposal,
+  createWholePartProposal,
   parseAllEdgesFilletRequest,
   parseSelectedFaceHoleRequest,
+  answersParameterizeQuestion,
+  planParameterize,
+  readParameterizeRequest,
   MAX_ASSISTANT_ATTACHMENTS,
   parseCadPatchProposal,
   type AssistantReply,
@@ -69,6 +73,7 @@ import {
   type AssistantQuestionsEntry,
   type AssistantUserEntry
 } from '../../lib/assistant/conversation';
+import { parameterizeAsk } from '../../lib/assistant/parameterizeAsk';
 import {
   clearAssistantThread,
   ASSISTANT_HISTORY_CLEARED_EVENT,
@@ -423,6 +428,13 @@ function answeredQuestionsEntryId(
   return undefined;
 }
 
+/** The app asked this card and answers it; nothing needs to be sent. */
+function answeredOnDevice(entry: AssistantQuestionsEntry): boolean {
+  return answersParameterizeQuestion(
+    entry.questions.map((question) => ({ questionId: question.id }))
+  );
+}
+
 /** What the stream's live region says once a turn lands. */
 function announcementFor(reply: AssistantReply): string {
   return reply.kind === 'patch'
@@ -474,6 +486,8 @@ interface ChosenSuggestion extends AssistantSuggestion {
 
 const RECIPE_REFUSED =
   'This verified recipe did not pass exact geometry preflight.';
+const PARAMETERIZE_NEEDS_AI =
+  'I can add parameters without the AI, but not work out that wording. Ask for "the holes", "the overall size" or "the whole part", or select a face first.';
 const LOST_RECIPE_NOTICE =
   'That verified recipe no longer fits the model or selection. Nothing was sent. Pick a recipe again, or reword it to ask the AI.';
 
@@ -936,7 +950,11 @@ export function AssistantPanel({
           setAutoParameterizeResult({
             document: doc,
             selection,
-            proposal: createAutoParameterizeProposal(doc, selection)
+            // Grouped and named as a typed request gets it; the older recipe
+            // still binds what the menu does not recommend.
+            proposal:
+              createWholePartProposal(doc, selection) ??
+              createAutoParameterizeProposal(doc, selection)
           });
         }
       })
@@ -1235,32 +1253,82 @@ export function AssistantPanel({
           allEdgesFillet?.proposal ??
           selectedFaceHole?.proposal ??
           verifiedSuggestion?.proposal;
-        if (localProposal) {
-          const proposal = parseCadPatchProposal(
-            structuredClone(localProposal)
-          );
+        const replyWith = (reply: AssistantReply) => {
+          const entryId = nextEntryId('reply');
+          dispatch({ type: 'reply', id: entryId, reply, at: Date.now() });
+          if (reply.kind === 'patch') dispatch({ type: 'preview', entryId });
+          setAnnouncement(announcementFor(reply));
+        };
+        const proposeLocally = async (
+          local: CadPatchProposal,
+          refused: string
+        ) => {
+          const proposal = parseCadPatchProposal(structuredClone(local));
           const preview = await onPreview(proposal);
           if (!preview.ok) {
             throw new Error(
-              `${RECIPE_REFUSED} Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
+              `${refused} Nothing was changed.\n\n${withoutFeatureLead(preview.reason, preview.featureName).text}`
             );
           }
-          const entryId = nextEntryId('reply');
-          dispatch({
-            type: 'reply',
-            id: entryId,
-            reply: {
-              kind: 'patch',
-              proposal,
-              readings: []
-            },
-            at: Date.now()
-          });
-          dispatch({ type: 'preview', entryId });
-          setAnnouncement('Proposal ready to review.');
+          replyWith({ kind: 'patch', proposal, readings: [] });
+        };
+        if (localProposal) {
+          await proposeLocally(localProposal, RECIPE_REFUSED);
           return;
         }
         if (recipe) throw new Error(LOST_RECIPE_NOTICE);
+        // "Parameterize this part" is measuring and naming, which the app
+        // does better than a model: it answers, or asks which aspect is
+        // meant, and only passes on wording it cannot read.
+        let model = doc;
+        let scope = selection;
+        const ask =
+          attachments.length === 0
+            ? parameterizeAsk(
+                conversation.entries,
+                text,
+                answers,
+                answeredEntryId
+              )
+            : null;
+        if (ask) {
+          const plan = () =>
+            planParameterize(model, selection, ask.request, ask.answers);
+          let planned = plan();
+          if (planned.kind === 'measure' && onAnalyze) {
+            setProgress({ stage: 'measuring', text: '' });
+            const derived = await onAnalyze(sourceDoc, planned.analysis);
+            if (controller.signal.aborted) {
+              throw new DOMException('Stopped.', 'AbortError');
+            }
+            model = { ...sourceDoc, derived };
+            setAnalyzedDocument(model);
+            planned = plan();
+            setProgress({ stage: 'reading', text: '' });
+          }
+          switch (planned.kind) {
+            case 'propose':
+              await proposeLocally(
+                planned.proposal,
+                'The parameters did not pass exact geometry preflight.'
+              );
+              return;
+            case 'ask':
+              replyWith({
+                kind: 'questions',
+                preamble: planned.preamble,
+                questions: planned.questions
+              });
+              return;
+            case 'explain':
+              replyWith({ kind: 'message', message: planned.message });
+              return;
+            case 'model':
+              scope = planned.selection;
+              break;
+          }
+          if (!configured) throw new Error(PARAMETERIZE_NEEDS_AI);
+        }
         // An encrypted project sends only with this account's verified
         // consent for it (ADR-024 Phase 6); a plaintext one has no gate.
         const consented = await ensureConsent(controller.signal);
@@ -1290,7 +1358,7 @@ export function AssistantPanel({
                 }
               : {}),
             digest: withDrawing(
-              createCadDocumentDigest(doc, selection),
+              createCadDocumentDigest(model, scope),
               drawingDigest?.() ?? null
             ),
             history: historyForRequest(conversation),
@@ -1406,7 +1474,10 @@ export function AssistantPanel({
     },
     [
       conversation,
+      configured,
       doc,
+      sourceDoc,
+      onAnalyze,
       onPreview,
       selection,
       drawingDigest,
@@ -1439,7 +1510,8 @@ export function AssistantPanel({
     const verified = Boolean(
       findDirectSuggestion(text) ||
       parseAllEdgesFilletRequest(text) ||
-      parseSelectedFaceHoleRequest(text)
+      parseSelectedFaceHoleRequest(text) ||
+      readParameterizeRequest(text)?.plain
     );
     if (thinking || (!configured && !verified)) {
       // Handed back to the prompt line rather than lost. An unconfigured
@@ -1447,6 +1519,8 @@ export function AssistantPanel({
       onDraft?.(text);
       if (thinking) {
         setNotice('Still answering. Press Enter again when it finishes.');
+      } else if (readParameterizeRequest(text)) {
+        setNotice(PARAMETERIZE_NEEDS_AI);
       } else {
         // Said where the question was asked: the status line alone left a
         // signed-out ask looking like a search that found nothing (I8).
@@ -1468,7 +1542,11 @@ export function AssistantPanel({
 
   function sendAnswers(entry: AssistantQuestionsEntry) {
     const answers = collectedAnswers(entry);
-    if (answers.length === 0 || thinking || builtInSendRefusal()) {
+    if (
+      answers.length === 0 ||
+      thinking ||
+      (!answeredOnDevice(entry) && builtInSendRefusal())
+    ) {
       return;
     }
     const text = allQuestionsAnswered(entry)
@@ -1939,7 +2017,7 @@ export function AssistantPanel({
         <Turn role="assistant" at={entry.at} key={entry.id}>
           <QuestionCard
             entry={entry}
-            busy={thinking || sendBlocked}
+            busy={thinking || (sendBlocked && !answeredOnDevice(entry))}
             onAnswer={(questionId, value) =>
               dispatch({
                 type: 'answer',

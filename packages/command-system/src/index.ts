@@ -5197,8 +5197,10 @@ export function commandsForCadPatch(
    * text — is referenced by entity id. Every geometry-derived field changes at
    * once when the string does, and partially: a letter that did not move keeps
    * resolving while one that vanished does not, which half-updates the model.
-   * Everything else keeps the geometry reference it has always had, byte for
-   * byte.
+   * Everything else keeps the geometry reference and names the entities that
+   * bound it, as the app's own Extrude does: fingerprint, area and sample
+   * point all go stale when a dimension changes, and without the entities a
+   * region drawn from lines could not be found again after its first resize.
    */
   const profileReferenceFor = (
     region: SketchRegion,
@@ -5225,6 +5227,9 @@ export function commandsForCadPatch(
       sourceArea: region.area,
       ...(region.sourceBoundaryLoops
         ? { sourceBoundaryLoops: deepClone(region.sourceBoundaryLoops) }
+        : {}),
+      ...(region.sourceEntityIds.length > 0
+        ? { sourceEntityIds: [...region.sourceEntityIds] }
         : {})
     };
   };
@@ -5578,9 +5583,46 @@ export function commandsForCadPatch(
         ]);
       }
       case 'use_edit_candidate':
+      case 'bind_dimension':
         throw new Error(
           'Measured edit candidates must be expanded before command compilation.'
         );
+      case 'set_sketch_relation': {
+        const sketch = findSketch(projectedDocument, operation.sketchId);
+        if (!sketch) {
+          throw new Error(`Sketch ${operation.sketchId} not found.`);
+        }
+        const constraint = deepClone(operation.relation);
+        if (operation.constraintId === null) {
+          return commandFactories.addSketchConstraint(
+            { sketchId: operation.sketchId, constraint },
+            'Add driving dimension'
+          );
+        }
+        const existing = sketch.constraints?.find(
+          (item) => String(item.constraintId) === operation.constraintId
+        );
+        if (
+          !existing ||
+          existing.data.constraintKind !== constraint.constraintKind
+        ) {
+          throw new Error(
+            'The sketch dimension changed. Measure the part again and retry.'
+          );
+        }
+        // As a typed edit does it: the same relation id with a new value.
+        return composeCommands('Drive sketch dimension', [
+          commandFactories.deleteSketchConstraint({
+            sketchId: operation.sketchId,
+            constraintId: existing.constraintId
+          }),
+          commandFactories.addSketchConstraint({
+            sketchId: operation.sketchId,
+            constraint,
+            ids: { constraintId: existing.constraintId }
+          })
+        ]);
+      }
       case 'set_parameter':
         return commandFactories.setParameter({
           name: operation.name,
@@ -6455,7 +6497,8 @@ export function commandsForCadPatch(
     projectedDocument = command.apply(projectedDocument);
     if (!keepsOriginalSketchReads) {
       const editedSketch =
-        operation.kind === 'set_sketch_dimension'
+        operation.kind === 'set_sketch_dimension' ||
+        operation.kind === 'set_sketch_relation'
           ? findSketch(document, operation.sketchId)
           : undefined;
       const editedFeatureId =

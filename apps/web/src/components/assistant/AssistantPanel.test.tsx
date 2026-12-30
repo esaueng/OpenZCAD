@@ -1921,7 +1921,7 @@ describe('a verified recipe whose offer drops out before Enter', () => {
     await waitFor(() =>
       expect(props.onPreview).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          proposalId: `auto_parameterize_v2_${props.document.version}`
+          proposalId: expect.stringMatching(/^parameterize-/) as string
         })
       )
     );

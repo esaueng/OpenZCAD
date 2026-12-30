@@ -1,6 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Check, CircleHelp, Pencil } from 'lucide-react';
 import {
+  pickedOptions,
+  toggledOption,
+  type AssistantQuestion
+} from '@openzcad/ai-contracts';
+import {
   allQuestionsAnswered,
   collectedAnswers,
   type AssistantQuestionsEntry
@@ -72,6 +77,18 @@ export function QuestionCard({
     onAnswer(questionId, value);
   }
 
+  /** Several may be picked, so the choices stay and the pressed ones show. */
+  function choose(question: AssistantQuestion, value: string) {
+    if (question.multiple) {
+      onAnswer(
+        question.id,
+        toggledOption(question, entry.answers[question.id] ?? '', value)
+      );
+      return;
+    }
+    answer(question.id, value);
+  }
+
   function commitDraft(questionId: string) {
     const value = (drafts[questionId] ?? '').trim();
     if (!value) {
@@ -122,6 +139,10 @@ export function QuestionCard({
             ? entry.answers[question.id]
             : undefined;
           const promptId = `${idPrefix}-${question.id}`;
+          const picked =
+            question.multiple && !entry.sent
+              ? pickedOptions(question, chosen ?? '')
+              : null;
           return (
             <li
               key={question.id}
@@ -142,7 +163,7 @@ export function QuestionCard({
                   </span>
                 )}
               </p>
-              {chosen ? (
+              {chosen && !picked ? (
                 <p className="assistant-answer">
                   <Check size={12} aria-hidden="true" />
                   <span className="assistant-answer-value">{chosen}</span>
@@ -168,9 +189,14 @@ export function QuestionCard({
                     <button
                       key={option.value}
                       type="button"
-                      className="assistant-chip"
+                      className={`assistant-chip${picked?.includes(option.value) ? ' picked' : ''}`}
+                      aria-pressed={
+                        question.multiple
+                          ? (picked?.includes(option.value) ?? false)
+                          : undefined
+                      }
                       disabled={busy || entry.sent}
-                      onClick={() => answer(question.id, option.value)}
+                      onClick={() => choose(question, option.value)}
                     >
                       {option.label}
                     </button>
