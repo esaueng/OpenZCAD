@@ -1856,12 +1856,19 @@ export async function copyProjectMeasurements(
  */
 export function saveLastSyncedVersion(
   projectId: string,
-  lastSyncedVersion: number
+  lastSyncedVersion: number,
+  options: {
+    /** As {@link saveLocalProject}'s: false refuses the write. */
+    fence?: () => boolean;
+  } = {}
 ): Promise<void> {
   return scopedTransaction(
     'readwrite',
     [SYNC_STORE_NAME, ALIAS_STORE_NAME, ACCOUNT_IDENTITY_STORE_NAME],
     async (store) => {
+      if (options.fence && !options.fence()) {
+        throw new LocalProjectWriteFencedError(projectId);
+      }
       await assertCurrentProjectId(store(ALIAS_STORE_NAME), projectId);
       store(SYNC_STORE_NAME).put({ projectId, lastSyncedVersion });
       store(ACCOUNT_IDENTITY_STORE_NAME).put({ projectId });

@@ -596,7 +596,7 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     for (const path of [
       /onSessionExpired\(\) \{[^}]*endCloudSettingsSession\(\);/,
       /const sessionExpired =\s*error instanceof ApiError && error\.status === 401;\s*if \(sessionExpired\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);/,
-      /error instanceof ApiError && error\.status === 401\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);\s*\}\s*if \(error instanceof ApiError && error\.status === 409\)/,
+      /error instanceof ApiError && error\.status === 401\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);\s*\}\s*if \(!encryptedSave && error instanceof ApiError && error\.status === 409\)/,
       /\.then\(\(\) => sessionOrSignedOut\(api\.session\(\)\)\)\s*\.then\(\(active\) => \{[^]*?if \(!active\) organizationBackground\.confirmSignedOut\(\);\s*endCloudSettingsSession\(\);/,
       /if \(!activeSession\) \{\s*endCloudSettingsSession\(\);/,
       /accountRestoreHost\(\)[^]*?endCloudSettingsSession,/,
