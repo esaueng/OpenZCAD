@@ -406,6 +406,19 @@ export function classSites(source) {
 /** The entry whose stylesheets are on the page before anything renders. */
 export const APP_ENTRY = 'apps/web/src/main.tsx';
 
+/** Whitespace and comments, as they may sit between two tokens. */
+const GAP = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+/** `type Name`, but not a value that is itself named `type`. */
+const TYPE_NAME = String.raw`${GAP}type\s+(?!as\b)[^,}]+`;
+const STATIC_IMPORT = new RegExp(
+  String.raw`^(?:import|export)\s+(?!type\b|\{${TYPE_NAME}(?:,${TYPE_NAME})*,?\s*\})(?:[\w$*{][^'"${'`'};()]*?\sfrom\s+)?['"](\.[^'"]+)['"]`,
+  'gm'
+);
+const DYNAMIC_IMPORT = new RegExp(
+  String.raw`\bimport\(${GAP}['"](\.[^'"]+)['"]${GAP}[,)]`,
+  'g'
+);
+
 /**
  * The relative modules `source` names: `static` ones load with it, `dynamic`
  * ones when it asks. The build erases `import type`, and an import or
@@ -414,14 +427,7 @@ export const APP_ENTRY = 'apps/web/src/main.tsx';
 export function moduleImports(source) {
   const paths = (pattern) =>
     [...source.matchAll(pattern)].map((match) => match[1]);
-  return {
-    static: paths(
-      /^(?:import|export)\s+(?!type\b|\{(?:\s*type\s+[^,}]+,?)+\s*\})(?:[\w$*{][^'"`;()]*?\sfrom\s+)?['"](\.[^'"]+)['"]/gm
-    ),
-    dynamic: paths(
-      /\bimport\((?:\s|\/\*[\s\S]*?\*\/|\/\/.*\n)*['"](\.[^'"]+)['"]/g
-    )
-  };
+  return { static: paths(STATIC_IMPORT), dynamic: paths(DYNAMIC_IMPORT) };
 }
 
 /**

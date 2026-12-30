@@ -242,8 +242,9 @@ describe('the stylesheets a component can count on', () => {
       moduleImports(
         [
           "import(/* load dialog */ './a');",
-          "import(\n  // load dialog\n  './b'\n);",
-          "import('./c', { with: {} });"
+          "import(\r\n  // load dialog\r\n  './b'\r\n);",
+          "import('./c', { with: {} });",
+          "import('./panel' + suffix);"
         ].join('\n')
       )
     ).toEqual({ static: [], dynamic: ['./a', './b', './c'] });
@@ -253,14 +254,15 @@ describe('the stylesheets a component can count on', () => {
     expect(
       moduleImports(
         [
-          "import { type A } from './a';",
+          "import { /* note */ type A } from './a';",
           "import {\n  type B,\n  type C\n} from './b';",
           "export { type D } from './d';",
           "import { type E, e } from './e';",
-          "import f, { type F } from './f';"
+          "import f, { type F } from './f';",
+          "import { type as value } from './g';"
         ].join('\n')
       )
-    ).toEqual({ static: ['./e', './f'], dynamic: [] });
+    ).toEqual({ static: ['./e', './f', './g'], dynamic: [] });
   });
 
   // Share opened the encryption dialogs with none of their styles, because
