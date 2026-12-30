@@ -5,6 +5,7 @@ import {
   SHELF_PATH,
   type ShelfItem
 } from '../apps/web/src/lib/e2ee/shelfProtocol';
+import { commitProjectGroup } from '../apps/web/src/lib/e2ee/projectGroups';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { verifyShelfEntries } from '../apps/web/src/lib/e2ee/progressiveShelf';
 import { isRateLimitError } from '../apps/web/src/lib/rateLimit';
@@ -31,8 +32,15 @@ async function fixture(count = 2) {
     }
   ).encryptedProjectInfo;
   const ctx = { groups: d.groups, pins: d.pins, blobReferences: d.references };
+  const individual = createEncryptedProjectStore(ctx);
   const verify = (current = () => {}) =>
-    shelfVerifier(records, ctx, () => ({ lists: async () => [] }), current);
+    shelfVerifier(
+      records,
+      ctx,
+      () => ({ lists: async () => [] }),
+      current,
+      individual.info.verify
+    );
   forgetAllProjectKeys();
   return { srv, d, records, verify, ctx };
 }
@@ -206,8 +214,8 @@ it('refuses earlier info after a durable pin advances', async () => {
   });
 });
 
-it('falls back once per exact archive on an older Worker and drops late pages', async () => {
-  const { d, records, verify } = await fixture();
+it('uses the individual routes on an older Worker and drops late pages', async () => {
+  const { d, records, verify, ctx } = await fixture();
   const calls: string[] = [];
   d.before = async (path) => {
     calls.push(path);
@@ -217,9 +225,15 @@ it('falls back once per exact archive on an older Worker and drops late pages', 
       ? new Response(null, { status: 404 })
       : response;
   expect((await verify()(records[0]!)).name).toMatch(/^Card /);
-  expect(calls.filter((path) => path.includes('/keys/archives'))).toHaveLength(
-    1
-  );
+  const fallback = calls.filter((path) => !path.startsWith(SHELF_PATH));
+  expect(calls).toHaveLength(fallback.length + 1);
+  calls.length = 0;
+  forgetAllProjectKeys();
+  await createEncryptedProjectStore({
+    ...ctx,
+    groups: { ...ctx.groups }
+  }).info.verify(records[0]!);
+  expect(fallback).toEqual(calls);
   let current = true;
   d.answer = async (path, _, response) => {
     if (path.startsWith(SHELF_PATH)) current = false;
@@ -232,6 +246,69 @@ it('falls back once per exact archive on an older Worker and drops late pages', 
   await expect(read(records[0]!)).rejects.toThrow('ended');
   await expect(read(records[1]!)).rejects.toThrow('ended');
   expect(calls).toHaveLength(1);
+});
+
+it.each(['authority', 'group', 'leaves', 'keys', 'archives'] as const)(
+  'names a pinned card whose page carries a malformed %s',
+  async (field) => {
+    const { d, records, verify } = await fixture();
+    const record = records[0]!;
+    expect((await verify()(record)).name).toMatch(/^Card /);
+    const calls: string[] = [];
+    let malformed: unknown;
+    d.answer = async (path, _, response) => {
+      calls.push(path);
+      if (!path.startsWith(SHELF_PATH)) return response;
+      const data = (await response.json()) as { items: ShelfItem[] };
+      return Response.json({
+        ...data,
+        items: data.items.map((item) => ({ ...item, [field]: malformed }))
+      });
+    };
+    for (malformed of [{}, [], 'x', 7, { [field]: {} }]) {
+      forgetAllProjectKeys();
+      expect((await verify()(record)).name).toMatch(/^Card /);
+    }
+    // At most one page and one individual pass each time.
+    expect(calls.length).toBeLessThanOrEqual(5 * 7);
+  }
+);
+
+it('replays a long verified history once, not on every pass', async () => {
+  const { d, records } = await fixture(1);
+  const projectId = records[0]!.projectId;
+  for (let i = 0; i < 3; i++) await commitProjectGroup(d.groups, projectId);
+  await d.store.info.update(
+    projectId,
+    (body) => body && { ...body, name: 'Moved on' }
+  );
+  const listed = (
+    (await (await d.fetcher('/api/projects')).json()) as {
+      encryptedProjectInfo: E2eeProjectEnvelopeRecord[];
+    }
+  ).encryptedProjectInfo;
+  expect(listed[0]!.keyEpoch).toBe(3);
+  const groups = { ...d.groups };
+  const ctx = { groups, pins: d.pins, blobReferences: d.references };
+  const individual = createEncryptedProjectStore(ctx).info.verify;
+  const calls: string[] = [];
+  d.before = async (path) => {
+    calls.push(path);
+  };
+  const pass = async () => {
+    calls.length = 0;
+    const verify = shelfVerifier(
+      listed,
+      ctx,
+      () => ({ lists: async () => [] }),
+      () => {},
+      individual
+    );
+    expect((await verify(listed[0]!)).name).toBe('Moved on');
+    return calls.filter((path) => !path.startsWith(SHELF_PATH));
+  };
+  expect((await pass()).some((path) => path.includes('/archives'))).toBe(true);
+  expect(await pass()).toEqual([]);
 });
 
 it('stops on a limited page and keeps cards already published', async () => {

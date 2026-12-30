@@ -693,7 +693,8 @@ async function openStore(
               account,
               leaves: (id) => api.leaves(id)
             }),
-          requireCurrent
+          requireCurrent,
+          store.info.verify
         )
     },
     blobs,

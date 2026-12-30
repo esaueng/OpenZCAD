@@ -6410,4 +6410,7 @@ Authority replay and epoch binding can open the same archive independently
 from one read. Device lists, cutoffs, signatures, rollback pins and durable
 format pins still gate publication. A new listing reads fresh authority and
 membership, even in the same key session. Recovery and joins use the original
-transport. No additional plaintext is persisted.
+transport. A card whose batched records do not verify is checked once more
+through the individual routes, which alone decide that it stays unverified.
+Verified history is kept for the account view, not for one listing, so a
+long history is replayed once. No additional plaintext is persisted.

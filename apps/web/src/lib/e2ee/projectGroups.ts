@@ -4708,9 +4708,12 @@ export async function epochAuthority(
         toHex(list.entries.at(-1)!.hash)
       ])
     ]);
+    // Facts outlive the transport that supplied their bytes: a shelf read
+    // shares its account view's, so no pass replays a history twice.
+    const view = ctx.recoveryContext ?? ctx;
     const cache =
-      verifiedEpochs.get(ctx) ?? new Map<string, VerifiedEpochAuthority>();
-    verifiedEpochs.set(ctx, cache);
+      verifiedEpochs.get(view) ?? new Map<string, VerifiedEpochAuthority>();
+    verifiedEpochs.set(view, cache);
     const known = cache.get(cacheId);
     // A cached result is an immutable, previously authenticated historical
     // fact. Current device cutoffs still govern each envelope signature.

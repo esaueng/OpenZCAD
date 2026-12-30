@@ -3058,9 +3058,10 @@ it('bounds cold and repeated encrypted shelf reads over the Worker', async () =>
       pins: d.pins,
       blobReferences: d.references
     };
+    const individually = createEncryptedProjectStore(ctx).info.verify;
     const verify = batch
-      ? shelfVerifier(records, ctx, members, () => {})
-      : createEncryptedProjectStore(ctx).info.verify;
+      ? shelfVerifier(records, ctx, members, () => {}, individually)
+      : individually;
     const names = new Set<string>();
     await verifyShelfEntries(
       records,

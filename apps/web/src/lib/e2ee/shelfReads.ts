@@ -2,6 +2,7 @@ import type {
   E2eeProjectEnvelopeRecord,
   E2eeKeyArchivesResponse
 } from '@openzcad/shared';
+import type { ProjectInfoBody } from '@openzcad/crypto';
 import { isRateLimitError } from '../rateLimit';
 import {
   createEncryptedProjectStore,
@@ -21,7 +22,9 @@ export function shelfVerifier(
   records: readonly E2eeProjectEnvelopeRecord[],
   ctx: EncryptedProjectContext,
   members: (api: ProjectGroupsApi) => ProjectMemberLists,
-  requireCurrent: () => void
+  requireCurrent: () => void,
+  /** The account view's own verifier, over the individual routes. */
+  individually: (record: E2eeProjectEnvelopeRecord) => Promise<ProjectInfoBody>
 ) {
   const { groups } = ctx;
   const fresh = groups.api;
@@ -67,6 +70,7 @@ export function shelfVerifier(
     const item = items?.find(
       (entry) => entry?.projectId === projectId && entry.keyEpoch === keyEpoch
     );
+    if (!item) return individually(record);
     // Only this info envelope's exact reads. Historical pages, another
     // epoch, and key recovery always use the ordinary transport.
     let archive: Promise<E2eeKeyArchivesResponse> | undefined;
@@ -74,15 +78,15 @@ export function shelfVerifier(
       ...fresh,
       leaves: async (id) => {
         requireCurrent();
-        return (id === projectId && item?.leaves) || fresh.leaves(id);
+        return (id === projectId && item.leaves) || fresh.leaves(id);
       },
       group: async (id) => {
         requireCurrent();
-        return (id === projectId && item?.group) || fresh.group(id);
+        return (id === projectId && item.group) || fresh.group(id);
       },
       authority: async (id) => {
         requireCurrent();
-        return (id === projectId && item?.authority) || fresh.authority!(id);
+        return (id === projectId && item.authority) || fresh.authority!(id);
       },
       keys: async (id, q) => {
         requireCurrent();
@@ -91,7 +95,7 @@ export function shelfVerifier(
             q?.keyEpoch === keyEpoch &&
             q?.purpose === 'project-key' &&
             q.after === undefined &&
-            item?.keys) ||
+            item.keys) ||
           fresh.keys(id, q)
         );
       },
@@ -103,7 +107,7 @@ export function shelfVerifier(
           q?.after !== undefined
         )
           return fresh.archives(id, q);
-        return (archive ??= item?.archives
+        return (archive ??= item.archives
           ? Promise.resolve(item.archives)
           : fresh.archives(id, q));
       }
@@ -112,10 +116,17 @@ export function shelfVerifier(
       ...ctx,
       groups: { ...groups, api, members: members(api), recoveryContext: groups }
     });
+    let verified: ProjectInfoBody;
     try {
-      return await store.info.verify(record);
-    } finally {
+      verified = await store.info.verify(record);
+    } catch (error) {
       requireCurrent();
+      if (isRateLimitError(error)) throw error;
+      // A page can be malformed, or older than a change made meanwhile. Only
+      // fresh individual reads decide that a card stays unverified.
+      return individually(record);
     }
+    requireCurrent();
+    return verified;
   };
 }
