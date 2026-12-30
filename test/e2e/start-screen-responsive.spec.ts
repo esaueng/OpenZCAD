@@ -1,20 +1,36 @@
 import { test, expect, stubApi } from './openzcad-fixtures';
 import type { Page } from '@playwright/test';
 
-async function openLibrary(page: Page, width: number) {
+async function openLibrary(
+  page: Page,
+  width: number,
+  count = 6,
+  pinned = false
+) {
   await page.setViewportSize({ width, height: 860 });
   await stubApi(page);
-  const projects = Array.from({ length: 6 }, (_, index) => ({
+  const projects = Array.from({ length: count }, (_, index) => ({
     projectId: `responsive-part-${index + 1}`,
     name: `Responsive part ${index + 1}`,
     revisionCount: 1,
-    updatedAt: '2026-09-29T12:00:00.000Z'
+    updatedAt: '2026-09-29T12:00:00.000Z',
+    // A pinned project adds the Pinned filter, and with it a crowded line.
+    ...(pinned &&
+      index === 0 && {
+        organization: { status: 'active', pinned: true, sortOrder: 0 }
+      })
   }));
   await page.route('**/api/projects', (route) =>
     route.fulfill({ json: { projects } })
   );
   await page.goto('/');
-  await expect(page.locator('.start-tile-project')).toHaveCount(6);
+  await expect(page.locator('.start-tile-project')).toHaveCount(count);
+}
+
+async function boxOf(page: Page, selector: string) {
+  const box = await page.locator(selector).first().boundingBox();
+  if (!box) throw new Error(`${selector} is missing`);
+  return box;
 }
 
 test(
@@ -102,11 +118,18 @@ test('tabbing from the name to the units moves the focus mark', async ({
   await expect.poll(wash).toBe(resting);
 });
 
-for (const width of [1200, 1000, 901, 700, 561]) {
-  test(`the shelf toolbar stays on one line at ${width}px`, async ({
+for (const [width, pinned] of [1200, 1000, 901, 700, 561].flatMap(
+  (width) =>
+    [
+      [width, false],
+      [width, true]
+    ] as const
+)) {
+  test(`the shelf toolbar stays on one line at ${width}px with ${pinned ? 'two filters' : 'one filter'}`, async ({
     page
   }) => {
-    await openLibrary(page, width);
+    await openLibrary(page, width, 6, pinned);
+    await expect(page.locator('.start-filter')).toHaveCount(pinned ? 2 : 1);
     const toolbar = page.locator('.start-toolbar');
     const filters = await page.locator('.start-filters').boundingBox();
     const tools = await page.locator('.start-toolbar-tools').boundingBox();
@@ -163,4 +186,125 @@ test('a phone wraps the shelf tools under the filters', async ({ page }) => {
   const tools = await page.locator('.start-toolbar-tools').boundingBox();
   if (!filters || !tools) throw new Error('Toolbar is missing');
   expect(tools.y).toBeGreaterThanOrEqual(filters.y + filters.height - 1);
+});
+
+// 30 Dec 2026 recording: dragging the window's edge swelled and shrank a lone
+// card between 180 and 272px, folded the search and dropped the title beside
+// empty space, then brought both back once the column moved above the shelf.
+test(
+  'a lone project keeps its card, title and search at every window width',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await openLibrary(page, 1660, 1);
+    const card = (await boxOf(page, '.start-tile-project')).width;
+    for (const width of [
+      1420, 1220, 1060, 1040, 920, 901, 900, 760, 640, 561
+    ]) {
+      await page.setViewportSize({ width, height: 860 });
+      const at = `at ${width}px`;
+      expect((await boxOf(page, '.start-tile-project')).width, at).toBeCloseTo(
+        card,
+        0
+      );
+      expect(
+        (await boxOf(page, '#start-parts-title')).width,
+        at
+      ).toBeGreaterThan(40);
+      const search = await boxOf(page, '.start-search input');
+      expect(search.width, at).toBeGreaterThan(150);
+      // Nothing to sort, and no empty slot where the sort would be.
+      const layout = await boxOf(page, '.start-layout');
+      expect(layout.x - (search.x + search.width), at).toBeLessThan(16);
+      expect(
+        await page
+          .locator('.start-toolbar')
+          .evaluate((element) => element.scrollWidth <= element.clientWidth),
+        at
+      ).toBe(true);
+    }
+  }
+);
+
+test('a full shelf still fills its row, and a search keeps its card size', async ({
+  page
+}) => {
+  await openLibrary(page, 1240);
+  const grid = await boxOf(page, '.start-tile-grid');
+  const cards = page.locator('.start-tile-project');
+  const boxes = await Promise.all(
+    (await cards.all()).map(async (card) => (await card.boundingBox())!)
+  );
+  const right = Math.max(...boxes.map((box) => box.x + box.width));
+  expect(right).toBeCloseTo(grid.x + grid.width, 0);
+  await page.getByLabel('Search projects').fill('part 1');
+  await expect(cards).toHaveCount(1);
+  expect((await boxOf(page, '.start-tile-project')).width).toBeCloseTo(
+    boxes[0]!.width,
+    0
+  );
+});
+
+test('the search stays put between Projects and an empty shelf', async ({
+  page
+}) => {
+  await openLibrary(page, 1240);
+  const before = await boxOf(page, '.start-search input');
+  await page.getByRole('tab', { name: 'Archive 0' }).click();
+  await expect(page.locator('#start-parts-title')).toHaveText('Archive');
+  const after = await boxOf(page, '.start-search input');
+  expect(after.x).toBeCloseTo(before.x, 0);
+  expect(after.width).toBeCloseTo(before.width, 0);
+});
+
+test('the launch is one line between phone and column widths', async ({
+  page
+}) => {
+  await openLibrary(page, 900);
+  for (const width of [900, 561]) {
+    await page.setViewportSize({ width, height: 860 });
+    const create = await boxOf(page, '.start-launch-create');
+    const field = await boxOf(page, '.start-launch-field');
+    expect(create.width).toBeLessThan(200);
+    expect(
+      Math.abs(create.y + create.height / 2 - (field.y + field.height / 2))
+    ).toBeLessThan(2);
+  }
+  await page.setViewportSize({ width: 540, height: 860 });
+  const create = await boxOf(page, '.start-launch-create');
+  const field = await boxOf(page, '.start-launch-field');
+  expect(field.y).toBeGreaterThan(create.y + create.height - 1);
+});
+
+test('the example cards go four or two to a row, never three and one', async ({
+  page
+}) => {
+  await openLibrary(page, 900);
+  const perRow = () =>
+    page
+      .locator('.start-learn .demo-card')
+      .evaluateAll(
+        (cards) =>
+          cards.filter(
+            (card) =>
+              Math.abs(
+                card.getBoundingClientRect().top -
+                  cards[0]!.getBoundingClientRect().top
+              ) < 1
+          ).length
+      );
+  for (const width of [900, 840, 740]) {
+    await page.setViewportSize({ width, height: 860 });
+    expect(await perRow(), `at ${width}px`).toBe(2);
+  }
+  // The first run draws them as cards beside the column too.
+  await page.route('**/api/projects', (route) =>
+    route.fulfill({ json: { projects: [] } })
+  );
+  await page.setViewportSize({ width: 1240, height: 860 });
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await expect(page.locator('.start-screen.is-fresh')).toBeVisible();
+  expect(await perRow()).toBe(2);
+  await page.setViewportSize({ width: 1440, height: 860 });
+  expect(await perRow()).toBe(4);
 });
