@@ -464,6 +464,15 @@ function sharingTagOf(sharing: ProjectSummarySharing): SharingTag {
   };
 }
 
+/**
+ * Its own icon each way, so a list row's icon-only mark (and a reader who
+ * cannot tell the hues apart) still says which.
+ */
+function SharingIcon({ kind }: { kind: SharingTag['kind'] }) {
+  const Icon = kind === 'with-you' ? UserRound : Share2;
+  return <Icon size={11} aria-hidden="true" />;
+}
+
 /** The Shared tab's tooltip: how many each way. */
 function sharedFilterTitle(projects: readonly ProjectSummary[]): string {
   let withYou = 0;
@@ -3200,20 +3209,14 @@ export function StartScreen({
               publishThumbnail={publishThumbnail}
             />
           )}
-          {sharingTag && (
+          {sharingTag && layout !== 'list' && (
             <span
               className={`start-tile-share-tag is-${sharingTag.kind}`}
               role="img"
               aria-label={sharingTag.label}
               title={sharingTag.detail}
             >
-              {/* Its own icon each way, so the list's icon-only tag (and
-                  a reader who cannot tell the hues apart) still says which. */}
-              {sharingTag.kind === 'with-you' ? (
-                <UserRound size={11} aria-hidden="true" />
-              ) : (
-                <Share2 size={11} aria-hidden="true" />
-              )}
+              <SharingIcon kind={sharingTag.kind} />
               <span className="start-tile-share-tag-text" aria-hidden="true">
                 {sharingTag.short}
               </span>
@@ -3232,6 +3235,17 @@ export function StartScreen({
             {/* Quiet marks for the project's standing traits, ahead of the date
                 they qualify: how it is stored, where it lives, what it is. */}
             <span className="start-tile-when">
+              {/* A row's preview is too small to carry it. */}
+              {sharingTag && layout === 'list' && (
+                <span
+                  className="start-tile-mark"
+                  role="img"
+                  aria-label={sharingTag.label}
+                  title={sharingTag.detail}
+                >
+                  <SharingIcon kind={sharingTag.kind} />
+                </span>
+              )}
               {migrating && !encrypted ? (
                 <span
                   className="start-tile-mark is-encrypting"

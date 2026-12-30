@@ -1974,6 +1974,18 @@ describe('StartScreen shelf filters, order and layout', () => {
     expect(
       document.querySelector('[data-tile-id="project_a"] .start-tile-open')
     ).toHaveAccessibleName(/shared by you with 2 people and by 1 live link/);
+
+    // A row's preview is 52px wide: the same mark stands ahead of its date.
+    fireEvent.click(screen.getByRole('button', { name: 'List' }));
+    for (const [id, label] of [
+      ['project_b', 'Shared with you'],
+      ['project_a', 'Shared']
+    ]) {
+      const row = document.querySelector(`[data-tile-id="${id}"]`)!;
+      const mark = screen.getByRole('img', { name: label });
+      expect(row.querySelector('.start-tile-when')).toContainElement(mark);
+      expect(row.querySelector('.start-tile-thumb')).not.toContainElement(mark);
+    }
   });
 
   it('offers no Shared tab when nothing is shared', () => {
