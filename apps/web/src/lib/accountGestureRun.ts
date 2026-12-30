@@ -49,6 +49,7 @@ import { resolveProjectConflict } from './conflictResolution';
 import { errorMessage } from './errors';
 import {
   chooseProjectDocument,
+  projectDescendsFrom,
   projectsHaveSameCanonicalContent,
   loadLastSyncedVersion,
   loadLocalProject,
@@ -77,7 +78,7 @@ export interface AccountGestureHost {
   accountConflict(): ProjectConflict | null;
   setAccountConflict: Dispatch<SetStateAction<ProjectConflict | null>>;
   setCloudAvailable(available: boolean): void;
-  setSaveState(state: 'conflict' | 'synced' | 'local'): void;
+  setSaveState(state: 'conflict' | 'synced'): void;
   setStatus(message: string): void;
   setSyncRun: Dispatch<SetStateAction<SyncEntry[] | null>>;
   setProjects: Dispatch<SetStateAction<ProjectSummary[]>>;
@@ -259,10 +260,11 @@ export async function saveAllToAccount(
 /**
  * The encrypted room writes independently of the autosave queue. Its ack
  * may arrive after we sealed this checkpoint. Only the verified account
- * document can prove that a newer fence still names the same work.
+ * document can prove that a newer fence still names the same work, or an
+ * earlier edit this work was built on. `refused` leaves every other account
+ * copy to `reconcileAccountConflict`, which asks only about a divergence.
  */
 export async function saveAccountCheckpoint(
-  host: AccountGestureHost,
   input: {
     projectId: ProjectDocument['projectId'];
     expectedVersion: number;
@@ -296,7 +298,9 @@ export async function saveAccountCheckpoint(
   if (!encrypted) return write(input.expectedVersion);
 
   let fence = input.expectedVersion;
-  for (const retryAllowed of [true, false]) {
+  // The room holds at most two of this page's edits: one in flight and the
+  // newest behind it. Each can land ahead of the save once.
+  for (let retries = 2; ; retries -= 1) {
     try {
       return await write(fence);
     } catch (error) {
@@ -313,30 +317,23 @@ export async function saveAccountCheckpoint(
       if (!conflict && !lostResponse) throw error;
       if (!readDocument()) return null;
       const remote = await api.loadProject(projectId);
-      const current = readDocument();
-      if (!current) return null;
+      if (!readDocument()) return null;
       if (
         remote.checkpoints.some((point) => point.revisionId === savedRevisionId)
       )
         return remote;
       if (!conflict) throw error;
-      if (!projectsHaveSameCanonicalContent(document, remote)) {
-        host.projectAutosave()?.haltForConflict(projectId);
-        host.setAccountConflict(
-          conflictFromDocuments(current, remote, 'account')
-        );
-        host.setSaveState('conflict');
-      } else if (retryAllowed) {
-        fence = remote.version;
-        continue;
-      } else {
-        host.setSaveState('local');
-      }
-      host.setStatus('Save point not made. Your work is saved on this device.');
-      return 'refused';
+      if (
+        retries === 0 ||
+        !(
+          projectsHaveSameCanonicalContent(document, remote) ||
+          projectDescendsFrom(document, remote)
+        )
+      )
+        return 'refused';
+      fence = remote.version;
     }
   }
-  return null;
 }
 
 /**

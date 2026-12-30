@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProjectDocument } from '@openzcad/document-core';
+import { appendRevision, createProjectDocument } from '@openzcad/document-core';
 import {
   toUserId,
   type ProjectDocument,
@@ -395,17 +395,15 @@ describe('encrypted account checkpoints racing the room', () => {
   const conflict = new ApiError(409, 'Moved', 'REVISION_CONFLICT');
   const remote = { ...local, version: local.version + 1 };
   const author = { userId: USER, device: 'Laptop' };
-  const failure = 'Save point not made. Your work is saved on this device.';
   function save(
-    workspace: ReturnType<typeof host>,
     read: () => ProjectDocument | null = () => local,
-    reason = 'Before drilling'
+    reason = 'Before drilling',
+    document = local
   ) {
     return run.saveAccountCheckpoint(
-      workspace,
       {
         projectId: local.projectId,
-        document: local,
+        document,
         expectedVersion: local.version
       },
       reason,
@@ -424,7 +422,7 @@ describe('encrypted account checkpoints racing the room', () => {
           async (input) => (input as { document: ProjectDocument }).document
         );
       loadProject.mockResolvedValue(remote);
-      const saved = await save(host(), () => local, reason);
+      const saved = await save(() => local, reason);
       expect(saveRevision).toHaveBeenCalledTimes(2);
       const first = saveRevision.mock.calls[0]![0] as {
         savedRevisionId: string;
@@ -443,31 +441,43 @@ describe('encrypted account checkpoints racing the room', () => {
     }
   );
 
-  it('asks about different work with the latest local edits and never retries', async () => {
-    const workspace = host();
-    const other = { ...remote, name: 'Other version' };
-    const edited = { ...local, name: 'Later edit' };
-    saveRevision.mockRejectedValue(conflict);
-    loadProject.mockResolvedValue(other);
-    await expect(save(workspace, () => edited)).resolves.toBe('refused');
-    expect(saveRevision).toHaveBeenCalledTimes(1);
-    expect(workspace.autosave.haltForConflict).toHaveBeenCalledWith(
-      local.projectId
+  it('names work built on an earlier edit the room landed first', async () => {
+    const edited = appendRevision(
+      { ...remote, version: remote.version + 1, name: 'Second edit' },
+      'Second edit'
     );
-    expect(workspace.accountConflict()).toMatchObject({
-      localDocument: edited,
-      remoteDocument: other
+    saveRevision
+      .mockRejectedValueOnce(conflict)
+      .mockImplementationOnce(
+        async (input) => (input as { document: ProjectDocument }).document
+      );
+    loadProject.mockResolvedValue(remote);
+    const saved = await save(() => edited, 'Two edits', edited);
+    expect(saveRevision.mock.calls[1]![0]).toMatchObject({
+      expectedVersion: remote.version
     });
-    expect(workspace.setStatus).toHaveBeenLastCalledWith(failure);
+    expect(saved).toMatchObject({ name: 'Second edit' });
   });
 
-  it('stops on the second refusal', async () => {
-    const workspace = host();
+  it('never names over work this save did not hold', async () => {
+    const later = appendRevision(
+      { ...remote, name: 'Later edit' },
+      'Later edit'
+    );
+    const other = { ...remote, name: 'Other version' };
+    for (const head of [later, other]) {
+      saveRevision.mockClear().mockRejectedValue(conflict);
+      loadProject.mockResolvedValue(head);
+      await expect(save()).resolves.toBe('refused');
+      expect(saveRevision).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('stops when the account keeps moving', async () => {
     saveRevision.mockRejectedValue(conflict);
     loadProject.mockResolvedValue(remote);
-    await expect(save(workspace)).resolves.toBe('refused');
-    expect(saveRevision).toHaveBeenCalledTimes(2);
-    expect(workspace.setStatus).toHaveBeenLastCalledWith(failure);
+    await expect(save()).resolves.toBe('refused');
+    expect(saveRevision).toHaveBeenCalledTimes(3);
   });
 
   it.each([conflict, new TypeError('Lost response')])(
@@ -479,7 +489,7 @@ describe('encrypted account checkpoints racing the room', () => {
         );
         throw error;
       });
-      const saved = await save(host());
+      const saved = await save();
       if (!saved || saved === 'refused') throw new Error('Checkpoint missing');
       expect(saved.checkpoints.at(-1)).toMatchObject({
         reason: 'Before drilling',
@@ -496,7 +506,7 @@ describe('encrypted account checkpoints racing the room', () => {
       'PROJECT_DOCUMENT_UNAVAILABLE'
     );
     saveRevision.mockRejectedValue(error);
-    await expect(save(host())).rejects.toBe(error);
+    await expect(save()).rejects.toBe(error);
     expect(loadProject).not.toHaveBeenCalled();
     expect(saveRevision).toHaveBeenCalledTimes(1);
   });
@@ -508,9 +518,7 @@ describe('encrypted account checkpoints racing the room', () => {
       current = false;
       return remote;
     });
-    await expect(
-      save(host(), () => (current ? local : null))
-    ).resolves.toBeNull();
+    await expect(save(() => (current ? local : null))).resolves.toBeNull();
     expect(saveRevision).toHaveBeenCalledTimes(1);
   });
 });

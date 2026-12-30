@@ -2,6 +2,8 @@
 row: L03
 ---
 
-An encrypted save point racing a live edit keeps its name and author on a
-verified matching head, with one fenced retry and a notice on refusal
-(`accountGestureRun.test.ts`, `encrypted-room.spec.ts`).
+A save point named while live edits are still syncing keeps its name and
+author on the verified account head those edits reached. When a later edit or
+someone else's work got there first, the app says the save point was not made,
+and asks only about a true divergence (`accountGestureRun.test.ts`,
+`encrypted-room.spec.ts`).

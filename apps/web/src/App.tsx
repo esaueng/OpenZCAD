@@ -23017,6 +23017,8 @@ export function App() {
     const author = currentCheckpointAuthor(sessionRef.current);
     let sourceWarning: string | null = null;
     let savedOnDevice = false;
+    // Whether the device copy already holds this save point.
+    let markedOnDevice = false;
     let accountWriteStarted = false;
     let savingDocument = savingManager.document;
     try {
@@ -23145,6 +23147,7 @@ export function App() {
       ) {
         const marked = createSavePoint(savingDocument, reason, author);
         if (!(await saveOwned(marked))) return;
+        markedOnDevice = true;
         if (!isCurrentProject()) return;
         if (savingManager.document.version === savingDocument.version) {
           savingManager.document = marked;
@@ -23234,7 +23237,6 @@ export function App() {
         accountWriteStarted = true;
         const run = await import('./lib/accountGestureRun');
         const result = await run.saveAccountCheckpoint(
-          accountGestureHost(),
           input,
           reason.trim(),
           author,
@@ -23258,7 +23260,20 @@ export function App() {
             expectedVersion,
             document: currentDocument
           });
-      if (checkpointRefused || !isCurrentProject()) return;
+      if (!isCurrentProject()) return;
+      if (checkpointRefused) {
+        // Settled from the newest edits: some may have landed, and reached
+        // the account through the room, since the save began.
+        setSaveState('conflict');
+        raiseAccountConflict(
+          savingDocument.projectId,
+          savingManager.document,
+          null,
+          null,
+          true
+        );
+        return;
+      }
       if (!saved) {
         if (isCurrentProject()) {
           // A halted controller (before or during this save) puts back its
@@ -23359,7 +23374,11 @@ export function App() {
           savingDocument.projectId;
         setCloudAvailable(false);
         setSaveState('repair');
-        setStatus('Save point not made. ' + ACCOUNT_COPY_REPAIR_STATUS);
+        setStatus(
+          markedOnDevice
+            ? ACCOUNT_COPY_REPAIR_STATUS
+            : `Save point not made. ${ACCOUNT_COPY_REPAIR_STATUS}`
+        );
         return;
       }
       // A local failure or a server refusal does not mean the account is
@@ -23381,7 +23400,7 @@ export function App() {
               : 'local'
       );
       setStatus(
-        `${errorMessage(error, 'Save failed')} ${savedOnDevice ? 'Save point not made. Your work is saved on this device.' : 'Could not save on this device; keep this tab open and export your model.'}`
+        `${errorMessage(error, 'Save failed')} ${markedOnDevice ? 'Saved on this device.' : savedOnDevice ? 'Save point not made. Your work is saved on this device.' : 'Could not save on this device; keep this tab open and export your model.'}`
       );
     } finally {
       accountSavePendingRef.current = false;
