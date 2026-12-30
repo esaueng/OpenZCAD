@@ -12,6 +12,8 @@ const PULL = 1.7;
 const REACH = 16;
 /** How far a finger goes sideways before it moves the slider, in px. */
 const SLOP = 4;
+/** How far a tap may stray up or down, in px. */
+const TAP = 10;
 /** After a press on the track the handle glides over, then keeps up. */
 const CATCH_UP_MS = 110;
 
@@ -26,8 +28,8 @@ interface Press {
   /** When the handle was called over; null while a finger may yet scroll. */
   called: number | null;
   value: number;
-  /** What a scroll or an interruption goes back to; NaN when unset. */
-  before: number;
+  /** The text a scroll or an interruption goes back to. */
+  before: string;
 }
 
 const at = (position: number) => ({ '--at': position }) as CSSProperties;
@@ -47,6 +49,7 @@ export default function ModelSlider({
   step,
   notched,
   value,
+  text,
   valueText,
   unset,
   disabled,
@@ -59,11 +62,13 @@ export default function ModelSlider({
   /** Marks and numbers every step. */
   notched: boolean;
   value: number;
+  /** The setting as typed, which may be empty or out of range. */
+  text: string;
   valueText: string;
   /** Nothing valid is chosen; `value` is only where the handle waits. */
   unset: boolean;
   disabled: boolean;
-  onChange: (value: number) => void;
+  onChange: (text: string) => void;
 }) {
   const rail = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -90,7 +95,7 @@ export default function ModelSlider({
     const next = Number(Math.min(max, min + nearest * step).toFixed(2));
     if (next === hold.value) return;
     hold.value = next;
-    onChange(next);
+    onChange(String(next));
   }
 
   /** Takes hold of the handle, or calls it over from elsewhere. */
@@ -120,7 +125,6 @@ export default function ModelSlider({
   function down(e: PointerEvent) {
     if (disabled || press.current || e.button !== 0) return;
     const mark = (e.target as Element).closest<HTMLElement>('.slider-mark');
-    const start = unset ? NaN : value;
     const hold: Press = {
       pointer: e.pointerId,
       x: e.clientX,
@@ -128,8 +132,8 @@ export default function ModelSlider({
       mark: mark && Number(mark.style.getPropertyValue('--at')),
       grip: 0,
       called: null,
-      value: start,
-      before: start
+      value: unset ? NaN : value,
+      before: text
     };
     press.current = hold;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -156,8 +160,8 @@ export default function ModelSlider({
     const hold = press.current;
     if (hold?.pointer !== e.pointerId) return;
     // A tap: the finger never moved the slider, nor tried to scroll.
-    if (hold.called === null && Math.abs(e.clientY - hold.y) <= REACH)
-      take(hold, e.clientX, e.timeStamp);
+    if (hold.called === null && Math.abs(e.clientY - hold.y) <= TAP)
+      take(hold, hold.x, e.timeStamp);
     letGo();
   }
 
@@ -166,7 +170,8 @@ export default function ModelSlider({
     const hold = press.current;
     if (hold?.pointer !== e.pointerId) return;
     letGo();
-    if (hold.value !== hold.before && !Number.isNaN(hold.before))
+    // Unless something else has set it since.
+    if (text === String(hold.value) && text !== hold.before)
       onChange(hold.before);
   }
 
@@ -204,7 +209,9 @@ export default function ModelSlider({
         disabled={disabled}
         onKeyDown={() => setKeyboard(true)}
         onBlur={() => setKeyboard(true)}
-        onChange={(e) => onChange(Number(Number(e.target.value).toFixed(2)))}
+        onChange={(e) =>
+          onChange(String(Number(Number(e.target.value).toFixed(2))))
+        }
       />
       <div className="slider-rail" ref={rail} style={at(position)} aria-hidden>
         <div className="slider-track">

@@ -49,10 +49,11 @@ export default function ModelFieldRow({
         notched={!!field.integer}
         // Out of range, the handle waits where Reset would put it.
         value={valid ? Number(value) : field.initial}
+        text={value}
         valueText={valid ? value + unit : 'Not set'}
         unset={!valid}
         disabled={disabled}
-        onChange={(next) => onChange(String(next))}
+        onChange={onChange}
       />
     </div>
   );

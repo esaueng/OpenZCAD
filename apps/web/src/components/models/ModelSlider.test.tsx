@@ -7,9 +7,11 @@ const RAIL = 300;
 
 /** Sizes 1 to 4 on a 300 px rail: a notch at 0, 100, 200 and 300. */
 function setup(props: Partial<Parameters<typeof ModelSlider>[0]> = {}) {
-  const changes: number[] = [];
+  const changes: (number | string)[] = [];
   function Host({ disabled = false }) {
-    const [value, setValue] = useState(props.value ?? 2);
+    const [text, setText] = useState(props.text ?? String(props.value ?? 2));
+    // Two is where the handle waits when nothing is set.
+    const value = Number(text || 2);
     return (
       <ModelSlider
         label="Adjust width"
@@ -18,13 +20,14 @@ function setup(props: Partial<Parameters<typeof ModelSlider>[0]> = {}) {
         step={1}
         notched
         valueText={String(value)}
-        unset={false}
+        unset={!text}
         disabled={disabled}
         {...props}
         value={value}
+        text={text}
         onChange={(next) => {
-          changes.push(next);
-          setValue(next);
+          changes.push(next && Number(next));
+          setText(next);
         }}
       />
     );
@@ -135,8 +138,8 @@ describe('ModelSlider', () => {
     expect(t.changes).toEqual([]);
     // The page may have no further to scroll.
     t.pointer('down', 290, 'touch');
-    t.pointer('move', 290, 'touch', 40);
-    t.pointer('up', 290, 'touch', 40);
+    t.pointer('move', 290, 'touch', 12);
+    t.pointer('up', 290, 'touch', 12);
     expect(t.changes).toEqual([]);
     expect(t.handle()).toBeCloseTo(100);
   });
@@ -149,6 +152,31 @@ describe('ModelSlider', () => {
     t.pointer('cancel', 298, 'touch', 14);
     expect(t.changes).toEqual([4, 2]);
     expect(t.handle()).toBeCloseTo(100);
+  });
+
+  it('goes back to an empty setting too', () => {
+    const t = setup({ text: '' });
+    t.pointer('down', 290, 'touch');
+    t.pointer('move', 296, 'touch', 2);
+    t.pointer('cancel', 298, 'touch', 14);
+    expect(t.changes).toEqual([4, '']);
+    expect(t.current()).toBeNull();
+  });
+
+  it('keeps a value the keyboard set during an interrupted drag', () => {
+    const t = setup();
+    t.pointer('down', 100, 'touch');
+    t.pointer('move', 300, 'touch');
+    fireEvent.change(t.input, { target: { value: '3' } });
+    t.pointer('cancel', 300, 'touch');
+    expect(t.changes).toEqual([4, 3]);
+  });
+
+  it('leaves a typed value alone when the handle is only tapped', () => {
+    const t = setup({ value: 2.25 });
+    t.pointer('down', 125, 'touch');
+    t.pointer('up', 126, 'touch');
+    expect(t.changes).toEqual([]);
   });
 
   it('moves for a swipe that arrives as a single step', () => {
@@ -199,7 +227,7 @@ describe('ModelSlider', () => {
   });
 
   it('takes its waiting place as a choice when nothing is set', () => {
-    const t = setup({ unset: true });
+    const t = setup({ text: '' });
     expect(t.current()).toBeNull();
     t.pointer('down', 100);
     expect(t.changes).toEqual([2]);
