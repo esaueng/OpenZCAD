@@ -22,22 +22,26 @@ import { LOCAL_ARTIFACT_ID_PREFIX } from './importArchival';
 import { putSourceBlobIfAbsent } from './localProjectStore';
 import { prepareProjectSources } from './projectSources';
 
-/** Device projects this page has begun saving to an encrypted account. */
-const referencedHere = new Set<string>();
+/** One attempt to save a device project to the account. */
+export interface AccountSaveAttempt {
+  readonly projectId: string;
+}
 
 /**
- * From now on this page restores the device project's save states referenced:
- * it is being saved to an encrypted account, and is not known as encrypted
- * under its device id. Not undone if that save fails, since references are the
- * usual form of an import on this device as well.
+ * The attempts that are saving to an encrypted account now. Their projects are
+ * not known as encrypted under the device id, and after a failed attempt they
+ * are device projects like any other.
  */
-export function keepImportsReferenced(projectId: string): void {
-  referencedHere.add(projectId);
-}
+export const encryptedSaveAttempts = new Set<AccountSaveAttempt>();
 
 /** Whether the project must not take an embedded import back. */
 export function importsStayReferenced(projectId: string): boolean {
-  return isEncryptedProject(projectId) || referencedHere.has(projectId);
+  return (
+    isEncryptedProject(projectId) ||
+    [...encryptedSaveAttempts].some(
+      (attempt) => attempt.projectId === projectId
+    )
+  );
 }
 
 /**

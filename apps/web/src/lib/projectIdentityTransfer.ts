@@ -26,8 +26,9 @@ import {
   sourceUploadMessage
 } from './accountImportSources';
 import {
-  keepImportsReferenced,
-  referenceEmbeddedImports
+  encryptedSaveAttempts,
+  referenceEmbeddedImports,
+  type AccountSaveAttempt
 } from './embeddedImports';
 import { listLocalOnlyImportSources } from './importArchival';
 import {
@@ -424,6 +425,29 @@ async function rekeyToAccount(
   }
 }
 
+/**
+ * References the open editor's imports, if it shows the project: its later
+ * edits, and their undo history, then descend from the conversion.
+ */
+async function referenceOpenEditor(
+  projectId: ProjectId,
+  app: AdoptedProjectIdentityState
+): Promise<void> {
+  for (;;) {
+    const manager = app.manager();
+    const live = manager?.document;
+    if (!manager || live?.projectId !== projectId) return;
+    const next = await referenceEmbeddedImports(live);
+    // An edit landed while the bytes were stored: convert that one instead.
+    if (app.manager() !== manager || manager.document !== live) continue;
+    if (next !== live) {
+      manager.document = next;
+      app.setDoc(next);
+    }
+    return;
+  }
+}
+
 /** Moves this device's existing work to the account's acknowledged identity. */
 async function transferAdoptedProjectIdentity(
   local: ProjectDocument,
@@ -432,6 +456,10 @@ async function transferAdoptedProjectIdentity(
 ): Promise<ProjectDocument> {
   if (local.projectId === remote.projectId) return local;
   const sourceId = local.projectId;
+  // The project can have been opened from this device since it was sent.
+  // Nothing has moved yet, so a failure here leaves it as it was.
+  if (isEncryptedProject(remote.projectId))
+    await referenceOpenEditor(sourceId, app);
   const current = app.manager()?.document;
   const transferred = await rekeyToAccount(
     current?.projectId === sourceId ? current : local,
@@ -646,30 +674,18 @@ async function finishAccountSourceSave(
 
 /**
  * The device project as an encrypted account can store it, with any embedded
- * import referenced instead. The open editor takes the same conversion, so an
- * edit made while the save runs, and its undo history, descend from it; a save
- * state restored from here on is referenced as it is restored. The project
- * moves with nothing left to convert in the editor.
+ * import referenced instead. The open editor takes the same conversion, and a
+ * save state restored while `attempt` runs is referenced as it is restored.
  */
 async function withReferencedImports(
   local: ProjectDocument,
-  app: AdoptedProjectIdentityState
+  app: AdoptedProjectIdentityState,
+  attempt: AccountSaveAttempt
 ): Promise<ProjectDocument> {
-  keepImportsReferenced(local.projectId);
+  encryptedSaveAttempts.add(attempt);
   const converted = await referenceEmbeddedImports(local);
-  for (;;) {
-    const manager = app.manager();
-    const live = manager?.document;
-    if (!manager || live?.projectId !== local.projectId) return converted;
-    const next = await referenceEmbeddedImports(live);
-    // An edit landed while the bytes were stored: convert that one instead.
-    if (app.manager() !== manager || manager.document !== live) continue;
-    if (next !== live) {
-      manager.document = next;
-      app.setDoc(next);
-    }
-    return converted;
-  }
+  await referenceOpenEditor(local.projectId, app);
+  return converted;
 }
 
 /** Saves one device project and reconciles retry responses against its account ID. */
@@ -682,11 +698,12 @@ export async function adoptLocalProject(
     return { state: 'missing' };
   }
   let local = stored;
+  const attempt: AccountSaveAttempt = { projectId };
   try {
     const response = await api.adoptProject(local, app.accountUserId, {
       sourceArtifactIds: importArtifactIds(local),
       forEncryption: async () =>
-        (local = await withReferencedImports(local, app))
+        (local = await withReferencedImports(local, app, attempt))
     });
     // The device project's content moves under the account's id: if it
     // must stay encrypted, so must that project, before anything moves.
@@ -733,7 +750,7 @@ export async function adoptLocalProject(
       // plaintext one, once the account stopped encrypting new projects; and
       // an earlier plaintext save can answer an encrypted one.
       if (local === stored && isEncryptedProject(accountProjectId))
-        local = await withReferencedImports(local, app);
+        local = await withReferencedImports(local, app, attempt);
       const remote =
         local === stored
           ? accountCopy
@@ -813,5 +830,7 @@ export async function adoptLocalProject(
       return { state: 'missing' };
     }
     throw error;
+  } finally {
+    encryptedSaveAttempts.delete(attempt);
   }
 }

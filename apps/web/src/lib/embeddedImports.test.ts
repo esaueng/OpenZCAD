@@ -7,7 +7,7 @@
  */
 import 'fake-indexeddb/auto';
 import { Blob as NodeBlob } from 'node:buffer';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
@@ -466,6 +466,8 @@ describe('saving a library model to an encrypted account', () => {
         const create = createEncryptedProject.getMockImplementation()!;
         createEncryptedProject.mockImplementation(async (request) => {
           await sending();
+          // Referenced where it was restored, not only when it moves.
+          expect(await hasEmbeddedImportPayloads(manager.document)).toBe(false);
           return create(request);
         });
         const outcome = await adoptLocalProject(
@@ -511,10 +513,80 @@ describe('saving a library model to an encrypted account', () => {
       expect(await restore()).toBe(true);
       expect(await hasEmbeddedImportPayloads(manager.document)).toBe(true);
     };
-    // The editor's later edits have to descend from the conversion.
-    await saveToAccount(async () =>
-      expect(await hasEmbeddedImportPayloads(manager.document)).toBe(false)
+    await saveToAccount(async () => undefined);
+  });
+
+  it.each([false, true])(
+    'references a device copy opened while the account answers (edited as it moves: %s)',
+    async (editedMoving) => {
+      const stored = encryptedAccount();
+      const part = libraryPart('Bin').document;
+      await saveLocalProject(part);
+      account.encryptsNew = true;
+      // Saved from the shelf: nothing is open when the save begins.
+      let manager: CommandManager | null = null;
+      const rename = (name: string) =>
+        manager!.execute(
+          commandFactories.renameNode({ nodeId: part.rootNodeId, name })
+        );
+      const { createEncryptedProject } = encryptedModule;
+      const create = createEncryptedProject.getMockImplementation()!;
+      createEncryptedProject.mockImplementation(async (request) => {
+        manager = new CommandManager((await loadLocalProject(part.projectId))!);
+        expect(await hasEmbeddedImportPayloads(manager.document)).toBe(true);
+        return create(request);
+      });
+      // The move deletes the device id's record; an edit can land right then.
+      const remove = IDBObjectStore.prototype.delete;
+      const deletes = vi
+        .spyOn(IDBObjectStore.prototype, 'delete')
+        .mockImplementation(function (this: IDBObjectStore, key) {
+          if (
+            editedMoving &&
+            key === part.projectId &&
+            manager?.document.name === 'Bin'
+          )
+            rename('Renamed as it moved');
+          return remove.call(this, key);
+        });
+
+      const outcome = await adoptLocalProject(
+        part.projectId,
+        adoptionState({ manager: () => manager })
+      );
+      deletes.mockRestore();
+
+      expect(outcome.state).toBe('adopted');
+      const accountId = stored[0]!.projectId;
+      const editor = manager as unknown as CommandManager;
+      expect(editor.document.projectId).toBe(accountId);
+      expect(editor.document.name).toBe(
+        editedMoving ? 'Renamed as it moved' : 'Bin'
+      );
+      for (const document of [
+        editor.document,
+        (await loadLocalProject(accountId))!
+      ]) {
+        expect(await hasEmbeddedImportPayloads(document)).toBe(false);
+        expect(importSourceChecksums(document).size).toBe(1);
+      }
+    }
+  );
+
+  it('restores as before once a save to the account has failed', async () => {
+    const { manager, restore } = await withEmbeddedSaveState();
+    encryptedModule.createEncryptedProject.mockRejectedValue(
+      new TypeError('Failed to fetch')
     );
+    await expect(
+      adoptLocalProject(
+        manager.document.projectId,
+        adoptionState({ manager: () => manager })
+      )
+    ).rejects.toThrow('Failed to fetch');
+    // Still a device project: a restore needs no separate file storage.
+    expect(await restore()).toBe(true);
+    expect(await hasEmbeddedImportPayloads(manager.document)).toBe(true);
   });
 
   it('leaves a plaintext save to split the file out by itself', async () => {
