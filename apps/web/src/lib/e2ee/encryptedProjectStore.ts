@@ -2118,6 +2118,8 @@ export function createEncryptedProjectStore(
       toHex(sealedBody.versionHash),
       sealedBody.versionKey
     );
+    // Before anything can send it, whichever route it takes.
+    rememberSealed(sealed.hash);
     return {
       ...sealed,
       keyEpoch: material.keyEpoch,
@@ -2265,7 +2267,6 @@ export function createEncryptedProjectStore(
         baseHashes,
         links
       );
-      rememberSealed(sealed.hash);
       const upload = {
         expectedVersion: head.version,
         signature: sealed.signature,

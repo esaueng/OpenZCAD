@@ -555,6 +555,24 @@ describe('encrypted collaboration room (ADR-024 slice 4-9)', () => {
     );
   });
 
+  it('says nothing about a version this page sent through the room and gets back', async () => {
+    const srv = roomServer();
+    const { created, a, b } = await twoDevices(srv);
+    await a.next('state');
+    await b.next('state');
+    // "Keep my version" asks for the stored version back on its ack.
+    const kept = withBox(created, 'Kept box');
+    const encoded = await a.codec.encode(kept, created.version, { echo: true });
+    if (encoded.kind !== 'sealed') throw new Error('nothing to send');
+    await a.sendSealed(encoded.submission);
+    const ack = await a.next('ack');
+    expect(featureNames(ack.document!)).toContain('Kept box');
+    expect(liveRevisionStatus(ack.document!, OWNER)).toBeNull();
+    expect(
+      liveRevisionStatus((await b.next('document')).document, OWNER)
+    ).toContain('from another of your devices');
+  });
+
   it('keeps an account named save loadable after a reload joins the room and edits', async () => {
     const srv = roomServer();
     const laptop = device(srv, owner, 'owner_laptop');
