@@ -3040,6 +3040,9 @@ describe('reverse engine helpers', () => {
         summary('proj_plain', '2026-10-04T00:00:00.000Z', { storageFormat: 1 }),
         summary('proj_trashed', '2026-10-05T00:00:00.000Z', {
           organization: { status: 'deleted', pinned: false, sortOrder: 0 }
+        }),
+        summary('proj_shared', '2026-10-06T00:00:00.000Z', {
+          sharing: { role: 'viewer' }
         })
       ]).map((p) => p.projectId)
     ).toEqual(['proj_new', 'proj_old']);

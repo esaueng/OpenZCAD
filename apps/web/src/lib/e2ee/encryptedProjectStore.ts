@@ -62,6 +62,7 @@
  * Not yet: files embedded in the document itself (the legacy `stepText`
  * and embedded-mesh forms), the live room (4-9).
  */
+import { rememberLiveOrigin } from '../liveRevisionStatus';
 import {
   AuthorshipError,
   E2eeError,
@@ -735,6 +736,9 @@ function inlineOpener(): EnvelopeOpener {
 
 // --- Store -----------------------------------------------------------------
 
+/** Saves this page recognizes when they come back (judgment). */
+const MAX_SEALED_HERE = 64;
+
 export function createEncryptedProjectStore(
   ctx: EncryptedProjectContext
 ): EncryptedProjectStore {
@@ -747,8 +751,20 @@ export function createEncryptedProjectStore(
     ctx.seal ?? ((job) => sealDocumentJob({ type: 'seal-document', ...job }));
   const now = ctx.now ?? Date.now;
   const heads = new Map<string, HeadState>();
+  // The room can relay this page's save before its HTTP response arrives, or
+  // after a later save. Only an exact envelope sealed here is its own echo.
+  const sealedHere = new Set<string>();
+  function rememberSealed(hash: string): void {
+    sealedHere.add(hash);
+    if (sealedHere.size > MAX_SEALED_HERE)
+      sealedHere.delete(sealedHere.values().next().value!);
+  }
   /** A completed older request cannot replace a newer verified local head. */
-  function installHead(projectId: string, state: HeadState): HeadState {
+  function installHead(
+    projectId: string,
+    state: HeadState,
+    signer = userId
+  ): HeadState {
     const current = heads.get(projectId);
     if (current && current.version > state.version) return current;
     if (
@@ -760,6 +776,7 @@ export function createEncryptedProjectStore(
         'fork',
         'Two different verified heads claim the same project version.'
       );
+    rememberLiveOrigin(state.document, signer, sealedHere.has(state.hash));
     heads.set(projectId, state);
     return state;
   }
@@ -1853,7 +1870,7 @@ export function createEncryptedProjectStore(
           pin?.infoSequence ?? 0
         )
       };
-      return installHead(projectId, state);
+      return installHead(projectId, state, author.userId);
     }
     throw integrity(
       'fork',
@@ -2101,6 +2118,8 @@ export function createEncryptedProjectStore(
       toHex(sealedBody.versionHash),
       sealedBody.versionKey
     );
+    // Before anything can send it, whichever route it takes.
+    rememberSealed(sealed.hash);
     return {
       ...sealed,
       keyEpoch: material.keyEpoch,
@@ -2772,7 +2791,7 @@ export function createEncryptedProjectStore(
           pin?.infoSequence ?? 0
         )
       };
-      return installHead(projectId, state);
+      return installHead(projectId, state, author.userId);
     }
     throw integrity(
       'fork',
@@ -3084,7 +3103,9 @@ export function createEncryptedProjectStore(
     await createProjectGroup(
       staging,
       projectId,
-      extra.staged ? { replace: true } : {}
+      extra.staged
+        ? { replace: true }
+        : { newProject: !extra.adoption && !extra.copyFrom }
     );
     if (!created) {
       if (stagedFailure.failed) throw stagedFailure.error;

@@ -1681,6 +1681,9 @@ describe('engine helpers', () => {
         }),
         summary('proj_trashed', '2026-09-01T00:00:00.000Z', {
           organization: { status: 'deleted', pinned: false, sortOrder: 0 }
+        }),
+        summary('proj_shared', '2026-09-01T00:00:00.000Z', {
+          sharing: { role: 'editor' }
         })
       ]).map((p) => p.projectId)
     ).toEqual(['proj_old', 'proj_new']);

@@ -724,6 +724,41 @@ describe('a refresh answered after a run reported on the project', () => {
   });
 });
 
+describe('a project shared with this account', () => {
+  it('is never asked about or listed: only its owner may encrypt it', async () => {
+    const mine = { sharing: { role: 'owner' as const, memberCount: 1 } };
+    const theirs = { sharing: { role: 'editor' as const } };
+    const status = vi.fn(async () => ({ migration: null }));
+    const controller = controllerWith(
+      fakeEngine(async () => undefined),
+      null,
+      {
+        plaintext: {
+          listProjects: async () => [
+            project('proj_mine', 'Mine', '2026-10-01T00:00:00.000Z', mine),
+            project('proj_enc', 'Mine too', '2026-10-02T00:00:00.000Z', {
+              ...mine,
+              storageFormat: 2
+            }),
+            project('proj_plain', 'Theirs', '2026-10-03T00:00:00.000Z', theirs),
+            project('proj_theirs', 'Theirs', '2026-10-04T00:00:00.000Z', {
+              ...theirs,
+              storageFormat: 2
+            })
+          ]
+        } as unknown as MigrationPlaintextSource,
+        migrations: { status } as unknown as ProjectMigrationsApi
+      }
+    );
+
+    await controller.refresh();
+    expect(status.mock.calls.flat().sort()).toEqual(['proj_enc', 'proj_mine']);
+    expect(controller.getState().projects.map((p) => p.projectId)).toEqual([
+      'proj_mine'
+    ]);
+  });
+});
+
 describe('a cut-over project this page has no record of', () => {
   it('is found after a reload, listed as finishing, and retried', async () => {
     // A fresh page (a reload or a crash after the cutover): no in-memory

@@ -692,6 +692,7 @@ import {
   retryWhileStorageCleanupPending,
   isProjectFormatUnsupportedError
 } from './lib/api';
+import { liveRevisionStatus } from './lib/liveRevisionStatus';
 import {
   readAccountSession,
   startupDefersTo,
@@ -9079,11 +9080,11 @@ export function App() {
         // own: it still has nothing to keep when it takes the project over.
         openedDocumentRef.current = managerRef.current?.document ?? null;
       }
-      setStatus(
-        projectSharingEnabled
-          ? `Applied live revision ${remoteDocument.version} from a collaborator.`
-          : `Applied revision ${remoteDocument.version} from another of your devices.`
+      const notice = liveRevisionStatus(
+        incomingDocument,
+        sessionRef.current?.userId
       );
+      if (notice) setStatus(notice);
     },
     onConflict() {
       // Not the room's version number: the dialog counts edits, and the two
