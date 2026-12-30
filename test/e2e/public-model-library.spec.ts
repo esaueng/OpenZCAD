@@ -404,6 +404,149 @@ test('a model opens in live 3D and follows a slider while it moves', async ({
   ).toBeVisible();
 });
 
+test('a model page opens without a flash of another screen or an empty stage', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  // Looks at every frame, from the first one.
+  await page.addInitScript(() => {
+    const seen = new Set<string>();
+    Object.assign(window, { seen });
+    const look = () => {
+      if (document.body?.innerText.includes('Restoring workspace'))
+        seen.add('workspace');
+      const [canvas, picture] = ['canvas', 'img'].map((tag) => {
+        const layer = document.querySelector('.live-stage.is-live ' + tag);
+        return layer && getComputedStyle(layer);
+      });
+      if (canvas?.opacity === '1') seen.add('solid');
+      else if (canvas)
+        seen.add(picture?.visibility === 'visible' ? 'both' : 'empty');
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const open = page.locator('.is-live canvas');
+  await page.goto('/models/hammer-holder');
+  await expect(open).toHaveCSS('opacity', '1', { timeout: 30_000 });
+  await expect(page.locator('.live-stage img')).toBeHidden();
+  // Everything is at hand the second time, as in a visitor's own reload.
+  await page.reload();
+  await expect(open).toHaveCSS('opacity', '1', { timeout: 30_000 });
+  const seen = await page.evaluate(() => [
+    ...(window as unknown as { seen: Set<string> }).seen
+  ]);
+  expect(seen).toContain('solid');
+  expect(seen).not.toContain('workspace');
+  expect(seen).not.toContain('empty');
+});
+
+test('the settings arrive without moving the picture or dimming a control', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  let arrive = () => {};
+  const held = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route('**/assets/ModelCustomizer*.js', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('/models/linear-slide');
+  const picture = page.locator('.live-stage img');
+  await expect(picture).toBeVisible();
+  await expect(page.locator('.model-views')).toHaveCount(0);
+  const before = await picture.boundingBox();
+  arrive();
+  await expect(page.locator('.model-views')).toBeVisible();
+  expect(await picture.boundingBox()).toEqual(before);
+  // Each is off until the model is drawn, which is usually sooner than this.
+  const dimmed = await page
+    .locator('.model-library :is(button, select)')
+    .evaluateAll((controls) =>
+      controls
+        .filter((control) => {
+          const twin = control.cloneNode(true) as HTMLButtonElement;
+          const at = (disabled: boolean, ms: number) => {
+            twin.disabled = disabled;
+            getComputedStyle(twin).getPropertyValue('opacity');
+            for (const fade of twin.getAnimations()) fade.currentTime = ms;
+            return getComputedStyle(twin).opacity;
+          };
+          control.after(twin);
+          const seen = [at(true, 300), at(false, 5000), at(true, 300)];
+          twin.remove();
+          return seen.some((opacity) => opacity !== '1');
+        })
+        .map((control) => control.textContent)
+    );
+  expect(dimmed).toEqual([]);
+});
+
+test('a model is drawn where its picture was, with hidden lines on request', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  /** The outer edges of whatever the stage shows, in pixels. */
+  const outline = async () => {
+    const png = await page
+      .locator('.live-stage')
+      .screenshot({ omitBackground: true });
+    return page.evaluate(async (data) => {
+      const file = await fetch('data:image/png;base64,' + data);
+      const image = await createImageBitmap(await file.blob());
+      const { width, height } = image;
+      const paint = new OffscreenCanvas(width, height).getContext('2d')!;
+      paint.drawImage(image, 0, 0);
+      const { data: rgba } = paint.getImageData(0, 0, width, height);
+      const box = [width, height, 0, 0];
+      for (let i = 3; i < rgba.length; i += 4) {
+        if (rgba[i]! < 128) continue;
+        const x = ((i - 3) / 4) % width;
+        const y = Math.floor((i - 3) / 4 / width);
+        box[0] = Math.min(box[0]!, x);
+        box[1] = Math.min(box[1]!, y);
+        box[2] = Math.max(box[2]!, x);
+        box[3] = Math.max(box[3]!, y);
+      }
+      return box;
+    }, png.toString('base64'));
+  };
+  // One framed by the stage's height, and one by its width.
+  for (const slug of ['hammer-holder', 'linear-slide']) {
+    await page.goto('/models/' + slug);
+    await expect(page.locator('.is-live canvas')).toBeVisible({
+      timeout: 30_000
+    });
+    // The model alone: the switch looks different when it is on.
+    await page.addStyleTag({
+      content: `.live-stage * { transition: none !important; }
+        .live-stage > :not(canvas, img) { opacity: 0 !important; }`
+    });
+    const toggle = page.getByRole('button', { name: 'Hidden lines' });
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    const stage = page.locator('.live-stage');
+    const plain = await stage.screenshot();
+    const isPlain = async () => (await stage.screenshot()).equals(plain);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(isPlain).toBe(false);
+    await toggle.click();
+    await expect.poll(isPlain).toBe(true);
+    await page.addStyleTag({
+      content: `html, body, body * { background: none !important; }
+        .live-stage > :not(canvas, img) { display: none !important; }`
+    });
+    const solid = await outline();
+    await page.addStyleTag({
+      content: `.live-stage canvas { opacity: 0 !important; }
+        .live-stage img { visibility: visible !important; }`
+    });
+    const picture = await outline();
+    for (const [side, at] of solid.entries())
+      expect(Math.abs(picture[side]! - at)).toBeLessThanOrEqual(3);
+  }
+});
+
 test('a count slider keeps up with the pointer and settles on a notch', async ({
   page
 }) => {

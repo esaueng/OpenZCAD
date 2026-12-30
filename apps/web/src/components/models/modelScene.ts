@@ -3,16 +3,19 @@ import {
   aimCameraKey,
   createCameraKeyLight,
   createFatLine,
+  createFatLineMaterial,
   createObjectForBody,
   createStudioEnvironment,
   createStudioHemisphereLight,
   sameBodyRenderGeometry,
   SELECTION_SEMANTICS,
   STUDIO_RIG,
-  syncFatLineResolution
+  syncFatLineResolution,
+  VIEWPORT_RENDER_ORDER
 } from '@openzcad/viewport';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { createThumbnailCamera, zoomToAssembly } from '../../lib/partThumbnail';
 import { reducesMotion } from '../../lib/reducedMotion';
 import { currentRenderProfile } from '../viewer/renderProfile';
@@ -43,10 +46,15 @@ const FOLLOW_MS = 70;
  * would hold the page for twenty of them after every turn.
  */
 const SLOW_FRAME_MS = 120;
+/** A hidden line's dash and gap, in proportion to the model's radius. */
+const DASH = 0.026;
+const GAP = 0.018;
 
 interface Part {
   body: GeometryBodyRepresentation;
   holder: THREE.Group;
+  /** The part's outline once more, drawn only where a face is in front. */
+  hidden: LineSegments2 | null;
 }
 
 /**
@@ -70,6 +78,7 @@ export class ModelScene {
   /** Replaced solids, off the scene but not yet freed. */
   private retired: THREE.Group[] = [];
   private view: ModelView = { bodies: [] };
+  private hiddenLines = false;
   private radius = 1;
   /** The radius the camera's distance was last set for; 0 before the first. */
   private framed = 0;
@@ -147,13 +156,13 @@ export class ModelScene {
             sameBodyRenderGeometry(part.body, body))
       );
       if (same < 0) changed = true;
-      const holder =
-        same < 0 ? this.install(body) : old.splice(same, 1)[0]!.holder;
+      const { holder, hidden } =
+        same < 0 ? this.install(body) : old.splice(same, 1)[0]!;
       const matrix = view.matrices?.get(body.bodyId);
       if (matrix) holder.matrix.fromArray(matrix);
       else holder.matrix.identity();
       holder.updateMatrixWorld(true);
-      return { body, holder };
+      return { body, holder, hidden };
     });
     for (const { holder } of old) {
       this.model.remove(holder);
@@ -167,6 +176,11 @@ export class ModelScene {
     this.measure();
     const sphere = this.bounds.getBoundingSphere(new THREE.Sphere());
     this.radius = Math.max(sphere.radius, 0.001);
+    for (const { hidden } of this.parts)
+      if (hidden) {
+        hidden.material.dashSize = this.radius * DASH;
+        hidden.material.gapSize = this.radius * GAP;
+      }
     // Turning always happens about the model's own middle, wherever a change
     // of size has moved it.
     this.camera.position.add(sphere.center).sub(this.orbit.target);
@@ -185,6 +199,13 @@ export class ModelScene {
       this.framed = this.radius;
       this.limitZoom();
     }
+  }
+
+  /** Dashes the edges that faces hide, as a drawing does. */
+  showHiddenLines(shown: boolean) {
+    this.hiddenLines = shown;
+    for (const { hidden } of this.parts) if (hidden) hidden.visible = shown;
+    this.invalidate();
   }
 
   /** Back to the angle the model opened at, framed whole. */
@@ -218,18 +239,22 @@ export class ModelScene {
       height: this.canvas.clientHeight
     };
     const { topology } = body;
-    holder.add(
-      createObjectForBody(
-        // The editor outlines a solid with analyzed edges in an overlay this
-        // page does not have. Without them its faces are outlined, as a
-        // draft's are, so both look the same here.
-        topology?.edges.length
-          ? { ...body, topology: { ...topology, edges: [] } }
-          : body,
-        resolution,
-        {}
-      )
+    const solid = createObjectForBody(
+      // The editor outlines a solid with analyzed edges in an overlay this
+      // page does not have. Without them its faces are outlined, as a
+      // draft's are, so both look the same here.
+      topology?.edges.length
+        ? { ...body, topology: { ...topology, edges: [] } }
+        : body,
+      resolution,
+      {}
     );
+    holder.add(solid);
+    const outline = solid.children.find(
+      (child) => child instanceof LineSegments2
+    );
+    const hidden = outline ? this.behind(outline, resolution) : null;
+    if (hidden) holder.add(hidden);
     const mark = this.view.marks?.get(body.bodyId);
     if (mark) {
       const { edge: color, edgeWidth: linewidth } = SELECTION_SEMANTICS.idle;
@@ -248,7 +273,28 @@ export class ModelScene {
       holder.add(dot);
     }
     this.model.add(holder);
-    return holder;
+    return { holder, hidden };
+  }
+
+  /** `outline` again, dashed, where the depth buffer hides it. */
+  private behind(
+    outline: LineSegments2,
+    resolution: { width: number; height: number }
+  ) {
+    const material = createFatLineMaterial({
+      color: SELECTION_SEMANTICS.idle.edge,
+      linewidth: 1.25,
+      opacity: 0.7,
+      resolution,
+      // The outline's own, so each stretch of an edge is drawn by one of them.
+      depthBias: outline.material.uniforms.depthBias!.value as number
+    });
+    material.depthFunc = THREE.GreaterDepth;
+    material.dashed = true;
+    const hidden = new LineSegments2(outline.geometry, material);
+    hidden.renderOrder = VIEWPORT_RENDER_ORDER.BODY_EDGE - 0.5;
+    hidden.visible = this.hiddenLines;
+    return hidden;
   }
 
   /**

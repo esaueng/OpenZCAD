@@ -1,5 +1,6 @@
 import prismFold from '../assets/prism-fold.json';
 import { useEffect, useState, type CSSProperties } from 'react';
+import { preload } from 'react-dom';
 import { useOnline } from '../hooks/useOnline';
 import { useWorkspaceShell } from '../hooks/useWorkspaceShell';
 import type { RebuildProgress } from '@openzcad/kernel-adapter/exact';
@@ -89,6 +90,31 @@ function BuildingMark() {
         pathLength={1}
       />
     </svg>
+  );
+}
+
+/**
+ * Stands in for the public library while it loads. Usually that is over
+ * before anything could be read, so it is the library's empty page until the
+ * wait is worth a word: no other screen flashes past on a reload.
+ */
+export function LibraryStartupScreen() {
+  // The picture that holds a model's place, asked for alongside the page's
+  // code so that both are there at once. A link with dimensions shows none.
+  const [, slug] =
+    /^\/models\/([\w-]+)\/?$/.exec(window.location.pathname) ?? [];
+  if (slug && !window.location.search)
+    preload('/models/' + slug + '.webp', { as: 'image' });
+  return (
+    <div className="startup-screen is-library">
+      <div className="startup-card">
+        <BuildingMark />
+        <strong className="startup-wordmark">OpenZCAD</strong>
+        <div className="startup-status" role="status">
+          <span className="startup-title">Loading model library</span>
+        </div>
+      </div>
+    </div>
   );
 }
 

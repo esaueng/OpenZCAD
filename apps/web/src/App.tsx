@@ -974,7 +974,10 @@ import type { ViewModeBar as ViewModeBarComponent } from './components/ViewModeB
 import { SketchTextCardFallback } from './components/SketchTextCardFallback';
 import { StartScreen } from './components/StartScreen';
 import type { SharePageState } from './components/SharePage';
-import { StartupScreen } from './components/StartupScreen';
+import {
+  LibraryStartupScreen,
+  StartupScreen
+} from './components/StartupScreen';
 import { SettingsPlaceholder } from './components/SettingsPlaceholder';
 import {
   WorkspaceAppShell,
@@ -10344,7 +10347,8 @@ export function App() {
 
   // Rejoining can reopen the same id over its device-only copy. The
   // account version arrives without a project switch in that case.
-  const hasAccountVersion = !!doc && remoteVersionsRef.current.has(doc.projectId);
+  const hasAccountVersion =
+    !!doc && remoteVersionsRef.current.has(doc.projectId);
   /**
    * Points the autosave controller at whichever project is open, and only when
    * the account actually holds it. A project the account has never seen is not
@@ -43771,7 +43775,7 @@ export function App() {
 
   if (libraryOpen) {
     return (
-      <Suspense fallback={<StartupScreen />}>
+      <Suspense fallback={<LibraryStartupScreen />}>
         <LazyModelLibrary
           geometry={geometry}
           owner={session?.userId ?? localUserId}

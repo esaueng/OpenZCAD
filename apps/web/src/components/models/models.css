@@ -45,8 +45,16 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 3px;
 }
-.model-library button:disabled {
+.model-library :is(button, select):disabled {
   cursor: default;
+  /* Off for the moment each new solid takes. Dimming waits, so they all
+     hold still while a slider moves, and while a page opens. */
+  transition: opacity 120ms 400ms;
+}
+@starting-style {
+  .model-library :is(button, select):disabled {
+    opacity: 1;
+  }
 }
 .model-library .model-brand,
 .model-library .model-link {
@@ -201,8 +209,9 @@
   outline: none;
 }
 
-/* The live view. The picture and the canvas share one box and one framing
-   (partThumbnail.ts), so the solid takes the picture's place where it was. */
+/* The live view. The picture is one of the live view itself, cut so that
+   fitting it to the stage frames the model as the camera does
+   (scripts/library-pictures.mjs): the solid takes its place where it was. */
 .model-detail .live-stage {
   aspect-ratio: auto;
   height: clamp(320px, 66dvh, 600px);
@@ -217,7 +226,7 @@
   width: 100%;
   height: 100%;
 }
-.live-stage:has(.model-views) :is(canvas, img) {
+.live-stage:is(.has-views, :has(.model-views)) :is(canvas, img) {
   height: calc(100% - 50px);
 }
 .live-stage canvas {
@@ -237,8 +246,18 @@
 .live-stage.is-unmatched canvas {
   opacity: 0.33;
 }
-.live-stage:has(img) canvas {
+.live-stage.shows-still canvas {
   opacity: 0;
+}
+/* Over the picture, but not to be turned until it is in sight. */
+.live-stage:is(:not(.is-live), .shows-still) canvas {
+  pointer-events: none;
+}
+/* Stays behind the solid until that has faded in, so the stage never
+   empties in between. */
+.live-stage.is-live:not(.shows-still) img {
+  visibility: hidden;
+  transition: visibility 0s 160ms;
 }
 .stage-note,
 .stage-size {
@@ -268,20 +287,38 @@
   color: var(--color-text);
   font-variant-numeric: tabular-nums;
 }
-.model-library .stage-reset {
+.stage-tools {
   position: absolute;
   top: 12px;
   right: 12px;
-  display: grid;
-  place-items: center;
-  width: 38px;
+  display: flex;
+  gap: 8px;
+}
+.model-library .stage-tools button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 38px;
   height: 38px;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
+  font-size: 14px;
 }
-.model-library .stage-reset:hover {
+.model-library .stage-tools button:has(span) {
+  padding-inline: 10px 12px;
+}
+.model-library .stage-tools button:hover {
   background: var(--color-surface-hover);
+}
+.model-library .stage-tools button[aria-pressed='true'] {
+  color: var(--color-accent);
+  border-color: currentColor;
+}
+.stage-tools,
+.stage-size {
+  animation: stage-note-in 160ms ease-out;
 }
 
 .model-field {
@@ -548,16 +585,6 @@
 .model-actions button:hover:enabled {
   background: var(--color-surface-hover);
 }
-/* Off for the moment each new solid takes. Dimming waits, so the buttons
-   hold still while a slider moves. */
-.model-actions button,
-.model-heading .model-link {
-  transition: opacity 120ms;
-}
-.model-actions button:disabled,
-.model-heading .model-link:disabled {
-  transition-delay: 400ms;
-}
 .model-actions button:last-child {
   grid-column: 1 / -1;
   color: var(--color-on-accent);
@@ -637,6 +664,14 @@
   }
   .model-choice .oz-segment {
     min-height: 40px;
+  }
+}
+@media (max-width: 480px) {
+  .stage-tools span {
+    display: none;
+  }
+  .model-library .stage-tools button:has(span) {
+    padding-inline: 0;
   }
 }
 @media (max-width: 540px) {
@@ -721,6 +756,16 @@
 }
 .model-detail.print-detail .live-stage img {
   height: 100%;
+}
+/* A photo is not where the solid is, so the two change places instead. */
+.print-detail .live-stage img {
+  transition: opacity 160ms ease-out;
+}
+.print-detail .live-stage.is-live:not(.shows-still) img {
+  opacity: 0;
+  transition:
+    opacity 160ms ease-out,
+    visibility 0s 160ms;
 }
 .print-detail .model-views button {
   display: inline-flex;

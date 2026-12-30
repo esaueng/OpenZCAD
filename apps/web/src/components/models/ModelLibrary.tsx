@@ -139,6 +139,14 @@ export default function ModelLibrary({
     showCurrent.current();
   }
 
+  const consent = !isDesktopApp() && !isIosShell() && (
+    <LibraryConsent
+      // Not the path alone, which is the key of the page beside it.
+      key={'counts ' + path}
+      group={libraryGroup(model)}
+      landing={route === landing}
+    />
+  );
   return (
     <div className="model-library" ref={scroller} onClick={followLink}>
       <header>
@@ -165,31 +173,29 @@ export default function ModelLibrary({
       </header>
       <main className="model-wrap" ref={main} tabIndex={-1}>
         {catalog ? (
-          <Catalog
-            browsing={browsing}
-            onBrowse={setBrowsing}
-            // Pointing at a model is notice enough to get its page ready.
-            onIntent={() => {
-              prepareKernel?.();
-              void loadCustomizer().catch(() => undefined);
-            }}
-          />
+          <>
+            <Catalog
+              browsing={browsing}
+              onBrowse={setBrowsing}
+              // Pointing at a model is notice enough to get its page ready.
+              onIntent={() => {
+                prepareKernel?.();
+                void loadCustomizer().catch(() => undefined);
+              }}
+            />
+            {consent}
+          </>
         ) : model ? (
           <Suspense fallback={<Arriving model={model} search={search} />}>
             <Customizer key={path + search} model={model} {...host} />
+            {/* With the settings, which would push it down the page. */}
+            {consent}
           </Suspense>
         ) : (
           <>
             <h1>Model not found</h1>
             <p>Choose a model from the library.</p>
           </>
-        )}
-        {(catalog || model) && !isDesktopApp() && !isIosShell() && (
-          <LibraryConsent
-            key={path}
-            group={libraryGroup(model)}
-            landing={route === landing}
-          />
         )}
       </main>
     </div>
@@ -208,9 +214,22 @@ function Arriving({ model, search }: { model: PublicModel; search: string }) {
         <p>{model.description}</p>
       </div>
       <div className={print ? 'model-detail print-detail' : 'model-detail'}>
-        <div className="model-stage live-stage" aria-busy="true">
-          {pictured && <img src={'/models/' + model.slug + '.webp'} alt="" />}
-          <span className="stage-note" role="status">
+        <div
+          className={
+            'model-stage live-stage' +
+            // The same room below the picture as with an assembly's buttons.
+            (model.category === 'Assemblies' ? ' has-views' : '')
+          }
+          aria-busy="true"
+        >
+          {pictured && (
+            <img
+              src={'/models/' + model.slug + '.webp'}
+              alt=""
+              decoding="sync"
+            />
+          )}
+          <span className="stage-note is-late" role="status">
             Loading 3D view…
           </span>
         </div>
@@ -345,8 +364,6 @@ function Catalog({
                 src={'/models/' + model.slug + '.webp'}
                 loading={index < 6 ? 'eager' : 'lazy'}
                 alt=""
-                width={model.category === 'Printables' ? 1248 : 720}
-                height={model.category === 'Printables' ? 832 : 400}
               />
               {model.category === 'Assemblies' && <small>Assembly</small>}
             </div>
