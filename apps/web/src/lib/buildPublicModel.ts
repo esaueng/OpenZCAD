@@ -32,7 +32,15 @@ import {
   type ExactSyncFn
 } from './demos';
 import { printFile } from './printablesModels';
-import { add, box, hole, modelRecipe, recipe } from './modelRecipes';
+import {
+  add,
+  box,
+  cut,
+  hole,
+  modelRecipe,
+  recipe,
+  round
+} from './modelRecipes';
 import {
   validDimension,
   type ModelValues,
@@ -54,7 +62,9 @@ export async function buildPublicModel(
   values: ModelValues,
   owner: UserId,
   sync: ExactSyncFn,
-  readAsset: (path: string) => Promise<Response> = (path) => fetch(path)
+  readAsset: (path: string) => Promise<Response> = (path) => fetch(path),
+  /** Leaves out marks that are slow to cut and only drawn on until then. */
+  draft = false
 ) {
   const dimensions: Record<string, number> = {};
   for (const f of model.fields) {
@@ -166,7 +176,7 @@ export async function buildPublicModel(
     )
   );
   if (model.category === 'Assemblies') {
-    buildAssembly(b, model, Number(values.position));
+    buildAssembly(b, model, Number(values.position), draft);
   } else {
     buildPart(
       b,
@@ -237,11 +247,11 @@ async function buildHammerRack(
 
 function buildPart(
   b: DemoBuilder,
-  part: Pick<LibraryPart, 'name' | 'shape' | 'color' | 'placement'>,
+  part: Pick<LibraryPart, 'name' | 'shape' | 'color' | 'placement' | 'mark'>,
   group: boolean,
   existing?: ReturnType<typeof createBodyFeatureIds>
 ) {
-  const { name, shape, color, placement } = part;
+  const { name, shape, color, placement, mark } = part;
   let stock = existing ?? createBodyFeatureIds();
   // A component makes one revision. Single parts keep their finer-grained stages.
   const batch: AnyCommand[] = [];
@@ -249,43 +259,52 @@ function buildPart(
     if (group) batch.push(...steps);
     else b.stage(label, label, steps);
   }
-  if ('gearType' in shape) {
+  const features = 'gearType' in shape ? [] : [...shape.features];
+  if (mark)
+    features.push(
+      cut(
+        'Timing mark',
+        round(String(mark.diameter), 2),
+        mark.x,
+        mark.y,
+        mark.top + ' - 1'
+      )
+    );
+  if ('gearType' in shape)
     stage(name, [commands.gearBody({ ids: stock, name, ...shape })]);
-  } else {
-    if (!existing)
-      stage('Create blank', [
-        commands.addPrimitive({ ids: stock, name: 'Blank', ...shape.blank })
-      ]);
-    for (const {
-      name,
-      operation,
-      shape: toolShape,
-      translation,
-      rotationDeg
-    } of shape.features) {
-      const tool = createBodyFeatureIds();
-      const result = createBodyFeatureIds();
-      stage(name, [
-        commands.addPrimitive({
-          ids: tool,
-          name: name + ' tool',
-          ...toolShape
-        }),
-        commands.transformBody({
-          name: 'Position tool',
-          targetBodyId: tool.bodyId,
-          translation,
-          rotationDeg
-        }),
-        commands.booleanBodies({
-          ids: result,
-          name,
-          operation,
-          targetBodyIds: [stock.bodyId, tool.bodyId]
-        })
-      ]);
-      stock = result;
-    }
+  else if (!existing)
+    stage('Create blank', [
+      commands.addPrimitive({ ids: stock, name: 'Blank', ...shape.blank })
+    ]);
+  for (const {
+    name,
+    operation,
+    shape: toolShape,
+    translation,
+    rotationDeg
+  } of features) {
+    const tool = createBodyFeatureIds();
+    const result = createBodyFeatureIds();
+    stage(name, [
+      commands.addPrimitive({
+        ids: tool,
+        name: name + ' tool',
+        ...toolShape
+      }),
+      commands.transformBody({
+        name: 'Position tool',
+        targetBodyId: tool.bodyId,
+        translation,
+        rotationDeg
+      }),
+      commands.booleanBodies({
+        ids: result,
+        name,
+        operation,
+        targetBodyIds: [stock.bodyId, tool.bodyId]
+      })
+    ]);
+    stock = result;
   }
   if (placement)
     batch.push(
@@ -309,13 +328,14 @@ function buildPart(
 function buildAssembly(
   b: DemoBuilder,
   model: LibraryAssembly,
-  position: number
+  position: number,
+  draft: boolean
 ) {
   const parts = assemblyRecipes[model.slug]();
   const base = parts[0]!;
   const motion = model.fields.find((f) => f.motion)!;
   const components = parts.map((part) => ({
-    bodyId: buildPart(b, part, true),
+    bodyId: buildPart(b, draft ? { ...part, mark: undefined } : part, true),
     componentId: part.id,
     name: part.name,
     grounded: part === base

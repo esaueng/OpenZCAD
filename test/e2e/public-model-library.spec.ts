@@ -574,12 +574,12 @@ test('turning a gear leaves the plate it runs on in place', async ({
     });
   // Below the lowest teeth.
   const corner = () => look(0.45, 0.78, 0.35, 0.1);
-  const gears = () => look(0.2, 0.2, 0.6, 0.5);
-  const before = { corner: await corner(), gears: await gears() };
-  await page.getByRole('spinbutton', { name: 'Pinion angle' }).fill('45');
-  await expect
-    .poll(async () => (await gears()).equals(before.gears))
-    .toBe(false);
+  // On the wheel's face, clear of its teeth, where only its mark passes.
+  const face = () => look(0.48, 0.408, 0.045, 0.03);
+  const before = { corner: await corner(), face: await face() };
+  // One whole tooth on from 18, which looks the same but for the marks.
+  await page.getByRole('spinbutton', { name: 'Pinion angle' }).fill('36');
+  await expect.poll(async () => (await face()).equals(before.face)).toBe(false);
   expect((await corner()).equals(before.corner)).toBe(true);
 });
 

@@ -203,6 +203,24 @@ describe('live model build', () => {
     expect(t.kinds()).toEqual(['preview', 'exact', 'preview']);
   });
 
+  it('leaves the slow timing marks out of what a drag draws', async () => {
+    const t = setup();
+    const values = await t.request('spur-gear-drive');
+    await t.calls[0]!.finish();
+    expect(t.frames).toMatchObject([{ values }]);
+    expect(t.kinds()).toEqual(['preview', 'exact']);
+    // The first may be replaced and never completed; the last is downloaded.
+    const marks = t.calls.map(
+      ({ document }) =>
+        Object.values(document.nodes).filter(
+          (node) => node.kind === 'feature' && node.name === 'Timing mark'
+        ).length
+    );
+    await t.calls[1]!.finish();
+    expect(marks).toEqual([0, 2]);
+    expect(t.builds.at(-1)).toHaveProperty('seed');
+  });
+
   it('goes quiet when the page closes', async () => {
     const t = setup();
     await t.request('spacer');

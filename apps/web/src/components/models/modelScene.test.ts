@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Matrix4 } from 'three';
+import { Matrix4, Vector3 } from 'three';
 import type * as Three from 'three';
 import { toBodyId, type GeometryBodyRepresentation } from '@openzcad/shared';
 
@@ -193,6 +193,34 @@ describe('ModelScene', () => {
       expect(reach(drawn)).toBeLessThan(0.95);
     }
     scene.dispose();
+  });
+
+  it('paints a mark on a part, and turns it with the part', () => {
+    const scene = new ModelScene(
+      document.createElement('canvas'),
+      false,
+      () => undefined
+    );
+    const gear = plate(20);
+    const marks = new Map([[gear.bodyId, { x: 5, y: 2, diameter: 4 }]]);
+    const turned = (angle: number) =>
+      new Map([[gear.bodyId, new Matrix4().makeRotationZ(angle).toArray()]]);
+    const motion = () => [0, 1].map(turned);
+    for (const angle of [0, 1]) {
+      scene.show(
+        { bodies: [gear], matrices: turned(angle), motion, marks },
+        false
+      );
+      draw();
+      const { camera, corners } = fake.draws.at(-1)!;
+      const middle = new Vector3(5, 2, 0.05)
+        .applyMatrix4(new Matrix4().makeRotationZ(angle))
+        .project(camera);
+      expect(corners.some((at) => at.distanceTo(middle) < 1e-6)).toBe(true);
+    }
+    expect(fake.draws[1]!.materials).toEqual(fake.draws[0]!.materials);
+    scene.dispose();
+    expect(fake.freed).toEqual(fake.draws[1]!.materials);
   });
 
   it('shows all of a part that shrinks in one direction only', () => {

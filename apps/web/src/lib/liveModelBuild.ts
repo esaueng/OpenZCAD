@@ -9,6 +9,7 @@ import {
   movePublicAssembly,
   requireBuilt
 } from './buildPublicModel';
+import { assemblyRecipes } from './assemblyRecipes';
 import type { DemoSeed } from './demos';
 import type { ModelValues, PublicModel } from './publicModels';
 
@@ -51,7 +52,38 @@ export function createLiveModelBuild({ geometry, onFrame, onBuilt }: LiveHost) {
   let running = false;
   let last: { job: LiveJob; seed: DemoSeed } | null = null;
 
-  function build({ model, values, owner }: LiveJob, settled: AbortSignal) {
+  async function build(
+    { model, values, owner }: LiveJob,
+    settled: AbortSignal
+  ) {
+    const readAsset = (path: string) => fetch(path, { signal: life.signal });
+    async function draw(document: ProjectDocument) {
+      const ready = await geometry().previewGeometry(document, {
+        deferTopology: true,
+        signal: life.signal
+      });
+      requireBuilt(ready.featureWarnings);
+      // Nothing is wanted once a setting is out of range.
+      if (wanted)
+        onFrame({
+          values,
+          document,
+          bodies: Object.values(ready.bodyRepresentations).filter(
+            (body) => !body.consumed
+          )
+        });
+      settled.throwIfAborted();
+    }
+    const marked =
+      model.category === 'Assemblies' &&
+      assemblyRecipes[model.slug]().some((part) => part.mark);
+    if (marked) {
+      const draft = async (document: ProjectDocument) => {
+        await draw(document);
+        return document.derived;
+      };
+      await buildPublicModel(model, values, owner, draft, readAsset, true);
+    }
     return buildPublicModel(
       model,
       values,
@@ -61,26 +93,12 @@ export function createLiveModelBuild({ geometry, onFrame, onBuilt }: LiveHost) {
           return geometry().syncOnce(document, undefined, undefined, {
             signal: life.signal
           });
-        const ready = await geometry().previewGeometry(document, {
-          deferTopology: true,
-          signal: life.signal
-        });
-        requireBuilt(ready.featureWarnings);
-        // Nothing is wanted once a setting is out of range.
-        if (wanted)
-          onFrame({
-            values,
-            document,
-            bodies: Object.values(ready.bodyRepresentations).filter(
-              (body) => !body.consumed
-            )
-          });
-        settled.throwIfAborted();
+        if (!marked) await draw(document);
         return geometry().syncOnce(document, undefined, undefined, {
           signal: settled
         });
       },
-      (path) => fetch(path, { signal: life.signal })
+      readAsset
     );
   }
 
