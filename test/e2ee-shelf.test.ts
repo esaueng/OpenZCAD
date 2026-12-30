@@ -250,7 +250,7 @@ it('uses the individual routes on an older Worker and drops late pages', async (
 });
 
 it('names a card whose page is malformed for one page more than individual reads', async () => {
-  const { d, records, verify, ctx } = await fixture();
+  const { d, records, ctx } = await fixture();
   const record = records[0]!;
   const calls: string[] = [];
   let spoil: (item: ShelfItem) => unknown = (item) => item;
@@ -260,17 +260,26 @@ it('names a card whose page is malformed for one page more than individual reads
     const data = (await response.json()) as { items: ShelfItem[] };
     return Response.json({ ...data, items: data.items.map(spoil) });
   };
-  const cold = async (read: ReturnType<typeof verify>) => {
+  // Each pass is a page load of its own: no key, archive or history cached.
+  const cold = async (batched: boolean) => {
     forgetAllProjectKeys();
     calls.length = 0;
+    const view = { ...ctx, groups: { ...ctx.groups } };
+    const individually = createEncryptedProjectStore(view).info.verify;
+    const read = batched
+      ? shelfVerifier(
+          records,
+          view,
+          () => ({ lists: async () => [] }),
+          () => {},
+          individually
+        )
+      : individually;
     expect((await read(record)).name).toMatch(/^Card /);
     return calls.length;
   };
-  const direct = await cold(
-    createEncryptedProjectStore({ ...ctx, groups: { ...ctx.groups } }).info
-      .verify
-  );
-  expect(await cold(verify())).toBe(1);
+  const direct = await cold(false);
+  expect(await cold(true)).toBe(1);
   const fields = ['authority', 'group', 'leaves', 'keys', 'archives'] as const;
   const spoiled: (typeof spoil)[] = [
     (item) => ({ ...item, authority: null, keys: null, archives: {} }),
@@ -295,7 +304,7 @@ it('names a card whose page is malformed for one page more than individual reads
     })
   ];
   for (spoil of spoiled)
-    expect(await cold(verify()), String(spoil)).toBeLessThanOrEqual(direct + 1);
+    expect(await cold(true), String(spoil)).toBeLessThanOrEqual(direct + 1);
 });
 
 it.each(['batched', 'individual'] as const)(
