@@ -1435,6 +1435,8 @@ export interface PreparedAdd {
     readonly userId: string;
     readonly role: 'editor' | 'viewer';
   };
+  /** The Welcome text the batch stores, once per added device. */
+  readonly welcomes: readonly string[];
   /** ANDed into the Commit row's own insert, which gates the batch. */
   readonly gateSql: string;
   readonly gateBinds: readonly unknown[];
@@ -1625,6 +1627,7 @@ export async function prepareAddCommit(
   ];
   return {
     invitee: { userId: invitee, role: invitation.role },
+    welcomes: stated.map(() => welcome),
     gateSql,
     gateBinds,
     statements: (now) => [

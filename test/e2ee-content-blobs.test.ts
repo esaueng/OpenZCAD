@@ -919,7 +919,7 @@ describe('pending encrypted files', () => {
   });
 
   it('preserves existing blobs as unattributed when migration 0085 lands', async () => {
-    const db = databaseBefore(85);
+    const db = databaseBefore(85, { authority: true });
     const srv = newServer([owner, other], db);
     const laptop = device(srv, owner, 'owner_laptop');
     const { document } = await createEncrypted(laptop);

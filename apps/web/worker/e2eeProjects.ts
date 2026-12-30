@@ -52,6 +52,7 @@ import type {
 } from '@openzcad/shared';
 import {
   isE2eeCommitSignatureStorageReady,
+  isE2eeHistoryStorageReady,
   isE2eeProjectGroupStorageReady,
   isE2eeProjectAuthorityStorageReady,
   isProjectStorageFormatReady,
@@ -60,6 +61,7 @@ import {
 } from '@openzcad/cloudflare-adapters';
 import { prepareAddCommit, type PreparedAdd } from './e2eeInvitations';
 import { prepareMembershipCommit } from './e2eeMembership';
+import { admitHistory, type HistoryAdmission } from './e2eeHistoryStorage';
 import { judgeViewerCommit } from './e2eeCommitAuthority';
 import {
   parseCommitFrame,
@@ -976,14 +978,15 @@ export function insertArchive(
   db: D1Database,
   projectId: string,
   archive: E2eeKeyArchiveRecord,
+  writer: HistoryAdmission['writer'],
   now: string
 ): D1PreparedStatement {
   return db
     .prepare(
       `INSERT INTO e2ee_key_archives
          (project_id, key_epoch, envelope, wrapped_version_key, signature,
-          signer_device_id, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${CHAINED}`
+          signer_device_id, created_at, writer_user_id, stored_bytes)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${CHAINED}`
     )
     .bind(
       projectId,
@@ -992,7 +995,9 @@ export function insertArchive(
       archive.wrappedVersionKey,
       archive.signature,
       archive.signerDeviceId,
-      now
+      now,
+      writer.userId,
+      writer.bytes
     );
 }
 
@@ -1075,6 +1080,12 @@ async function createGroup(
   const wraps = wrapsField(body.wraps, 0, account);
   await requireEpochWrapKey(db, userId, deviceId, wraps);
   const archive = archiveField(body.archive, projectId, 0, deviceId);
+  const history = await admitHistory(
+    db,
+    userId,
+    { archive: archive.envelope, others: [groupInfo, groupInfo] },
+    true
+  );
   const now = new Date().toISOString();
   // A device removed meanwhile cannot still create the group.
   const signerList = deviceListUnchanged(userId, account);
@@ -1090,7 +1101,7 @@ async function createGroup(
          SELECT ?, ?, 0, 0, 0, ?, ?, 0, ?
          WHERE ${admitted.sql} AND ${fence.sql}
            AND NOT EXISTS (SELECT 1 FROM e2ee_project_groups WHERE project_id = ?)
-           AND ${signerList.sql} AND ${wrapFence.sql}`
+           AND ${signerList.sql} AND ${wrapFence.sql} AND ${history.sql}`
       )
       .bind(
         projectId,
@@ -1102,11 +1113,12 @@ async function createGroup(
         ...fence.binds,
         projectId,
         ...signerList.binds,
-        ...wrapFence.binds
+        ...wrapFence.binds,
+        ...history.binds
       ),
     insertLeaf(db, projectId, userId, deviceId, leaf, now),
     ...insertWraps(db, projectId, userId, wraps, now),
-    insertArchive(db, projectId, archive, now)
+    insertArchive(db, projectId, archive, history.writer, now)
   ]);
   if (!allChanged(results, 5)) {
     if (await deviceListMoved(db, userId, account)) refuseDeviceListMoved();
@@ -1119,6 +1131,7 @@ async function createGroup(
         'This encrypted project already has an MLS group.'
       );
     }
+    await history.explain();
     refuse(
       401,
       'E2EE_SESSION_REQUIRED',
@@ -1290,6 +1303,19 @@ async function submitCommit(
     dropUsers: body.dropUsers,
     invitee: add?.invitee ?? null
   });
+  // Bringing in a person stops at the sender's history allowance. Every
+  // other Commit may use the reserve, so a full account can still remove
+  // people and devices, leave, rotate and rejoin.
+  const history = await admitHistory(
+    db,
+    userId,
+    {
+      archive: archive.envelope,
+      others: [message, groupInfo, ...(add?.welcomes ?? [])],
+      replaced: group.group_info.length
+    },
+    add !== null
+  );
   const now = new Date().toISOString();
   // The device was certified in this device-list head; a removal that
   // lands first makes the Commit refuse, so a removed device cannot move
@@ -1321,6 +1347,7 @@ async function submitCommit(
   const addSql = add ? packed(add.gateSql, add.gateBinds) : '';
   const membershipSql = packed(membership.gateSql, membership.gateBinds);
   const settlementSql = packed(settlement.gateSql, settlement.gateBinds);
+  const historySql = packed(history.sql, history.binds);
   const statements = [
     // The sequencer: one Commit per epoch, only on top of the current one.
     db
@@ -1333,7 +1360,7 @@ async function submitCommit(
          WHERE ${authorizationSql} AND ${fenceSql}
            AND EXISTS (SELECT 1 FROM e2ee_project_groups
                        WHERE project_id = ? AND epoch = ? AND key_epoch_base = ?)
-           AND ${signerSql} AND ${wrapFenceSql}${addSql ? ` AND ${addSql}` : ''}${
+           AND ${signerSql} AND ${wrapFenceSql} AND ${historySql}${addSql ? ` AND ${addSql}` : ''}${
              membershipSql ? ` AND ${membershipSql}` : ''
            }${settlementSql ? ` AND ${settlementSql}` : ''}`
       )
@@ -1360,7 +1387,7 @@ async function submitCommit(
       .bind(groupInfo, epoch + 1, now, projectId, epoch),
     ...(leaf ? [insertLeaf(db, projectId, userId, deviceId, leaf, now)] : []),
     ...insertWraps(db, projectId, userId, wraps, now),
-    insertArchive(db, projectId, archive, now),
+    insertArchive(db, projectId, archive, history.writer, now),
     ...(add ? add.statements(now) : []),
     ...membership.chained(now),
     ...settlement.chained()
@@ -1407,6 +1434,9 @@ async function submitCommit(
     }
     // A departure stored while this Commit was in flight.
     await settlement.explain();
+    // Before the two below, which always refuse: an Add's answer makes the
+    // owner's browser drop its KeyPackage claim, and this one is still good.
+    await history.explain();
     if (add) await add.explain();
     await membership.explain();
     refuse(
@@ -2005,7 +2035,16 @@ export async function projectGroupErasureStatements(
               }
                WHERE sender_user_id = ?`
             )
-            .bind(userId)
+            .bind(userId),
+          ...((await isE2eeHistoryStorageReady(db))
+            ? [
+                db
+                  .prepare(
+                    'UPDATE e2ee_key_archives SET writer_user_id = NULL WHERE writer_user_id = ?'
+                  )
+                  .bind(userId)
+              ]
+            : [])
         ]
       : [])
   ];
