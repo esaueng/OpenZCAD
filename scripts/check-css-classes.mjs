@@ -34,6 +34,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -406,28 +407,52 @@ export function classSites(source) {
 /** The entry whose stylesheets are on the page before anything renders. */
 export const APP_ENTRY = 'apps/web/src/main.tsx';
 
-/** Whitespace and comments, as they may sit between two tokens. */
-const GAP = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
-/** `type Name`, but not a value that is itself named `type`. */
-const TYPE_NAME = String.raw`${GAP}type\s+(?!as\b)[^,}]+`;
-const STATIC_IMPORT = new RegExp(
-  String.raw`^(?:import|export)\s+(?!type\b|\{${TYPE_NAME}(?:,${TYPE_NAME})*,?\s*\})(?:[\w$*{][^'"${'`'};()]*?\sfrom\s+)?['"](\.[^'"]+)['"]`,
-  'gm'
-);
-const DYNAMIC_IMPORT = new RegExp(
-  String.raw`\bimport\(${GAP}['"](\.[^'"]+)['"]${GAP}[,)]`,
-  'g'
-);
+/** The specifier `node` is, when it names a relative module outright. */
+const relativeModule = (node) =>
+  node && ts.isStringLiteralLike(node) && node.text.startsWith('.')
+    ? node.text
+    : null;
+
+/** Whether an import or re-export names nothing but types. */
+function typesOnly(statement) {
+  if (statement.isTypeOnly) return true;
+  const clause = statement.importClause;
+  if (clause && (clause.isTypeOnly || clause.name)) return clause.isTypeOnly;
+  const names = (clause?.namedBindings ?? statement.exportClause)?.elements;
+  return Boolean(names?.length) && names.every((name) => name.isTypeOnly);
+}
 
 /**
  * The relative modules `source` names: `static` ones load with it, `dynamic`
  * ones when it asks. The build erases `import type`, and an import or
- * re-export of nothing but `type` names, so those are neither.
+ * re-export of nothing but `type` names, so those are neither. `file` says
+ * whether to read it as JSX.
  */
-export function moduleImports(source) {
-  const paths = (pattern) =>
-    [...source.matchAll(pattern)].map((match) => match[1]);
-  return { static: paths(STATIC_IMPORT), dynamic: paths(DYNAMIC_IMPORT) };
+export function moduleImports(source, file = 'module.tsx') {
+  const found = { static: [], dynamic: [] };
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  for (const statement of parsed.statements) {
+    if (
+      !ts.isImportDeclaration(statement) &&
+      !ts.isExportDeclaration(statement)
+    )
+      continue;
+    const name = relativeModule(statement.moduleSpecifier);
+    if (name && !typesOnly(statement)) found.static.push(name);
+  }
+  const visit = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      const name = relativeModule(node.arguments[0]);
+      if (name) found.dynamic.push(name);
+    }
+    ts.forEachChild(node, visit);
+  };
+  // Most files ask for nothing later: only those that may are walked.
+  if (/\bimport\s*(?:\(|\/[*/])/.test(source)) visit(parsed);
+  return found;
 }
 
 /**
@@ -451,7 +476,7 @@ export function stylesheetLoading(sources, entry = APP_ENTRY) {
   const importersOf = new Map();
   const lazySheets = new Set();
   for (const [file, source] of sources) {
-    const named = moduleImports(source);
+    const named = moduleImports(source, file);
     const targets = (specifiers) =>
       specifiers.map((name) => resolve(file, name)).filter(Boolean);
     staticOf.set(file, targets(named.static));

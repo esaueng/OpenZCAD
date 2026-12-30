@@ -39,7 +39,10 @@ export function classSites(source: string): ClassSite[];
 export const APP_ENTRY: string;
 
 /** The relative modules a source names, by when they load. */
-export function moduleImports(source: string): {
+export function moduleImports(
+  source: string,
+  file?: string
+): {
   static: string[];
   dynamic: string[];
 };

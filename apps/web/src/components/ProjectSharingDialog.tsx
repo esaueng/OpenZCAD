@@ -91,16 +91,16 @@ export interface EncryptedSharingClient {
   /** The project's open invitations, after adding every ready invitee. */
   list(projectId: string): Promise<OwnerInvitation[]>;
   /**
-   * Hears where the project's invitations stand after every background
-   * pass, so an open dialog follows an invitee whose keys arrive. It asks
-   * for a pass every {@link SHARING_POLL_MS} itself while `waiting()`, on a
-   * visible page. Returns the stop.
+   * Says when a background pass ends, so an open dialog follows an invitee
+   * whose keys arrive: `read` gives where the invitations stand, without
+   * another pass. It asks for a pass every {@link SHARING_POLL_MS} itself
+   * while `waiting()`, on a visible page. Returns the stop.
    */
   watch?(
     projectId: string,
     options: {
       waiting(): boolean;
-      heard(invitations: OwnerInvitation[]): void;
+      heard(read: () => Promise<OwnerInvitation[]>): void;
     }
   ): () => void;
   /** One email, one role: whoever accepts it is added on first use. */
@@ -177,31 +177,20 @@ export const pageEncryptedSharingClient: EncryptedSharingClient = {
     );
   },
   watch(projectId, { waiting, heard }) {
-    let newest = 0;
-    let stopped = false;
     const read = async () => {
-      const turn = ++newest;
       const [{ encryptedInvitations }, { projectInvitations }] =
         await Promise.all([
           import('../lib/e2ee/encryptedProjects'),
           import('../lib/e2ee/invitations')
         ]);
-      const invitations = await projectInvitations(
-        await encryptedInvitations(),
-        projectId
-      );
-      if (!stopped && turn === newest) heard(invitations);
+      return projectInvitations(await encryptedInvitations(), projectId);
     };
-    const stopPasses = subscribeInvitationPasses(() => {
-      // A read that fails says nothing: the next pass reads again.
-      void read().catch(() => undefined);
-    });
+    const stopPasses = subscribeInvitationPasses(() => heard(read));
     const timer = setInterval(() => {
       if (waiting() && document.visibilityState === 'visible')
         void syncInvitationsNow();
     }, SHARING_POLL_MS);
     return () => {
-      stopped = true;
       stopPasses();
       clearInterval(timer);
     };
@@ -832,25 +821,29 @@ function SharingDialog({
   // new to the account, and for Trust new keys. Never in the background.
   const [signature, setSignature] = useState<AuthorizeRequest | null>(null);
   const [signing, setSigning] = useState(false);
-  // Moves on with every read, and every action the owner starts: what a
-  // background read found before then is no longer news.
-  const readTurn = useRef(0);
+  // Moves on with everything the owner does here: what a background read
+  // began before then is no longer news.
+  const actions = useRef(0);
+  // The newest request only: one ready late must not take the place of the
+  // dialog the owner is answering.
+  const signatureTurn = useRef(0);
   const askSignature = async (
     request: Omit<AuthorizeRequest, 'passkey' | 'work'> & {
       work(authorization: UnlockAuthorization): Promise<void>;
     }
   ) => {
+    const turn = ++signatureTurn.current;
     const passkey = await (
       encryptedClient.passkeyAvailable?.() ?? Promise.resolve(false)
     ).catch(() => false);
-    setSignature({ ...request, passkey });
+    if (turn === signatureTurn.current) setSignature({ ...request, passkey });
   };
   const runSignature = async (
     work: () => Promise<unknown>,
     options?: { onError?(message: string): void }
   ): Promise<boolean> => {
     setSigning(true);
-    readTurn.current++;
+    actions.current++;
     try {
       await work();
       return true;
@@ -914,7 +907,7 @@ function SharingDialog({
   const refresh = useCallback(
     async (source: 'hydrate' | 'action' = 'action') => {
       const isHydration = source === 'hydrate';
-      readTurn.current++;
+      actions.current++;
       if (localProject || role !== 'owner') {
         setSharing(null);
         setShareLinks([]);
@@ -1025,7 +1018,7 @@ function SharingDialog({
         : null;
     setBusy(key);
     setError(null);
-    readTurn.current++;
+    actions.current++;
     try {
       // Refused before anything is saved, frozen or sent.
       const output = sharingActionOutput(key);
@@ -1070,36 +1063,52 @@ function SharingDialog({
 
   // Left open, the dialog follows its invitations: someone's keys arrive,
   // or another device of the owner's adds them. Quietly: no error, no busy
-  // state, and nothing while the owner's own action runs, which reads again
-  // when it ends.
-  const following = useRef({ waiting: false, busy: true });
+  // state, and nothing while the owner's own action runs. One read at a time,
+  // so none can finish out of order: a pass that ends during a read or an
+  // action is `unread` until that is over.
+  const following = useRef({ waiting: false, busy: true, reading: false });
+  const unread = useRef<(() => Promise<OwnerInvitation[]>) | null>(null);
+  const follow = useCallback(async () => {
+    if (following.current.reading) return;
+    following.current.reading = true;
+    while (unread.current && !following.current.busy) {
+      const read = unread.current;
+      unread.current = null;
+      const turn = actions.current;
+      try {
+        const invitations = await read();
+        const nextSharing = await client.getProjectSharing(projectId);
+        const trust = await readTrust(nextSharing.members);
+        if (turn !== actions.current) continue;
+        setSharing(nextSharing);
+        setEncryptedInvitations(invitations);
+        if (trust) setMemberTrust(trust);
+      } catch {
+        // Says nothing: the next pass reads again.
+      }
+    }
+    following.current.reading = false;
+  }, [client, projectId, readTrust]);
   useEffect(() => {
-    following.current = {
-      waiting: encryptedInvitations.some((invitation) =>
-        WAITING_STATES.has(invitation.state)
-      ),
-      busy: interactionBusy || signing
-    };
-  }, [encryptedInvitations, interactionBusy, signing]);
-  const follow = useCallback(
-    async (invitations: OwnerInvitation[]) => {
-      if (following.current.busy) return;
-      const turn = ++readTurn.current;
-      const nextSharing = await client.getProjectSharing(projectId);
-      const trust = await readTrust(nextSharing.members);
-      if (turn !== readTurn.current) return;
-      setSharing(nextSharing);
-      setEncryptedInvitations(invitations);
-      if (trust) setMemberTrust(trust);
-    },
-    [client, projectId, readTrust]
-  );
+    following.current.waiting = encryptedInvitations.some((invitation) =>
+      WAITING_STATES.has(invitation.state)
+    );
+    following.current.busy = interactionBusy || signing;
+    void follow();
+  }, [encryptedInvitations, follow, interactionBusy, signing]);
   useEffect(() => {
     if (!isOwner || !encrypted) return;
-    return encryptedClient.watch?.(projectId, {
+    const stop = encryptedClient.watch?.(projectId, {
       waiting: () => following.current.waiting,
-      heard: (invitations) => void follow(invitations).catch(() => undefined)
+      heard: (read) => {
+        unread.current = read;
+        void follow();
+      }
     });
+    return () => {
+      unread.current = null;
+      stop?.();
+    };
   }, [encrypted, encryptedClient, follow, isOwner, projectId]);
   // A row that changed under the focus (its Revoke gone) drops it on the
   // body, out of the dialog; an action's own end is handled below.
