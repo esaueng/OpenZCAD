@@ -315,14 +315,31 @@ test(
 
     // Bob is new to Alice: one confirmation, signed, then her browser adds
     // him by an MLS Commit with the role.
+    // On a page that never opened Settings: Share's confirmation brings its
+    // own styles, shows the code to compare, and hides the key.
+    await alice.reload();
+    await expect(alice.locator('.breadcrumb')).toContainText('Secret bracket', {
+      timeout: SYNC_BUDGET_MS
+    });
     await alice.getByRole('button', { name: /Open project sharing/ }).click();
-    await dialog
-      .getByRole('group', { name: 'Confirm The person who accepted' })
-      .getByRole('button', { name: 'Confirm' })
-      .click({ timeout: ADD_BUDGET_MS });
+    const waiting = dialog.getByRole('group', { name: 'Confirm this person' });
+    const code = waiting.getByLabel('Their contact code');
+    await expect(code).toBeVisible({ timeout: ADD_BUDGET_MS });
+    const shownCode = await code.innerText();
+    await waiting.getByRole('button', { name: 'Confirm' }).click();
+    const sign = alice.getByRole('dialog', { name: 'Confirm this person' });
+    await expect(sign.locator('.encryption-dialog-body')).toHaveCSS(
+      'display',
+      'grid'
+    );
+    await expect(sign.getByLabel('Their contact code')).toHaveText(shownCode);
+    await expect(sign.getByLabel('Recovery key')).toHaveCSS(
+      '-webkit-text-security',
+      'disc'
+    );
     await signWith(
       alice,
-      'Confirm The person who accepted',
+      'Confirm this person',
       aliceSeed.recoveryKey,
       'Confirm'
     );

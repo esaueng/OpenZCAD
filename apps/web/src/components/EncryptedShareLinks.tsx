@@ -14,6 +14,7 @@ import {
   type ShareLinkDraft
 } from './ShareLinkCard';
 import { ShareLinkRevokeConfirm } from './ShareLinkRevokeConfirm';
+import { RecoveryKeyInput } from './encryption/RecoveryKeyInput';
 import type { ShareLinkUpkeep } from '../lib/e2ee/shareLinks';
 import type { ShareRemovalNotice } from '../lib/e2ee/shareWorkStore';
 import { shareLinkCreationProblem } from '../lib/projectShareLink';
@@ -902,12 +903,9 @@ export function EncryptedShareLinks({
             Visitors trust a link only while you have confirmed it in the last
             30 days.
           </p>
-          <input
+          <RecoveryKeyInput
             className="sharing-share-url"
-            type="text"
             aria-label="Recovery key"
-            autoComplete="off"
-            spellCheck={false}
             placeholder="XXXX-XXXX-…"
             value={recoveryKey}
             onChange={(event) => setRecoveryKey(event.target.value)}

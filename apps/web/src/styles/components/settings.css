@@ -578,6 +578,13 @@
   width: min(320px, 34vw);
 }
 
+/* Here, not in encryption.css: it stands in while that file loads. */
+.encryption-loading {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  color: var(--color-text-muted);
+}
+
 .settings-unit-input {
   display: flex;
   align-items: center;

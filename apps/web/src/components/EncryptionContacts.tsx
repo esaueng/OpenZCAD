@@ -40,6 +40,7 @@ import { PasskeyError, passkeysAvailable } from '../lib/e2ee/passkeys';
 import { encodeQr, qrSvgPath } from '../lib/e2ee/qrCode';
 import { Group, Notice, SettingRow, Status } from './settingsControls';
 import { MoreText } from './MoreText';
+import { RecoveryKeyInput } from './encryption/RecoveryKeyInput';
 
 /**
  * Settings › Encryption › People (ADR-024 Phase 5, slice 5-1; named People
@@ -663,12 +664,10 @@ function AuthorizeSignature({
         title="Recovery key to confirm"
         hint="Opens your identity key to sign your contacts list, then it is forgotten."
       >
-        <input
+        <RecoveryKeyInput
           className="settings-text-wide"
           value={text}
           aria-label="Recovery key"
-          autoComplete="off"
-          spellCheck={false}
           placeholder="XXXX-XXXX-…"
           onChange={(event) => setText(event.target.value)}
         />

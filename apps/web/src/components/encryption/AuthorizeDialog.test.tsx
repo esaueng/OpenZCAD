@@ -129,4 +129,92 @@ describe('the authorize dialog', () => {
       )
     ).toBeVisible();
   });
+
+  it('shows the code to compare, since it covers the row that has it', () => {
+    render(
+      <AuthorizeDialog
+        busy={false}
+        run={testRun()}
+        onClose={vi.fn()}
+        request={{
+          title: 'Confirm this person',
+          contactCode: '24680 13579',
+          actionLabel: 'Confirm',
+          passkey: true,
+          work: async () => undefined
+        }}
+      />
+    );
+    expect(screen.getByLabelText('Their contact code')).toHaveTextContent(
+      '24680 13579'
+    );
+  });
+
+  it('hides the key as it is typed until asked to show it', () => {
+    render(
+      <AuthorizeDialog
+        busy={false}
+        run={testRun()}
+        onClose={vi.fn()}
+        request={{
+          title: 'Unlock this device',
+          actionLabel: 'Unlock this device',
+          passkey: false,
+          work: async () => undefined
+        }}
+      />
+    );
+    const field = screen.getByLabelText('Recovery key');
+    fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
+    const masked = () => field.closest('[data-masked]');
+    expect(masked()).toHaveAttribute('data-masked', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'Show key' }));
+    expect(masked()).toHaveAttribute('data-masked', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide key' }));
+    expect(masked()).toHaveAttribute('data-masked', 'true');
+    expect(field).toHaveValue('ABCD-EFGH');
+  });
+
+  it('says it is working until the work ends, whichever way it was confirmed', async () => {
+    const key = await generateRecoveryKey();
+    let fail: (error: Error) => void = () => {};
+    const work = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        })
+    );
+    render(
+      <AuthorizeDialog
+        busy={false}
+        run={testRun()}
+        onClose={vi.fn()}
+        request={{
+          title: 'Confirm this person',
+          actionLabel: 'Confirm',
+          passkey: true,
+          work
+        }}
+      />
+    );
+    expect(screen.queryByRole('status')).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm with passkey' })
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('passkey prompt');
+    fail(new Error('canceled'));
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Use recovery key instead' })
+    );
+    fireEvent.change(screen.getByLabelText('Recovery key'), {
+      target: { value: key.formatted }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Working on it');
+    await waitFor(() => expect(work).toHaveBeenCalledTimes(2));
+    fail(new Error('offline'));
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  });
 });

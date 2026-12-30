@@ -23,6 +23,11 @@
  * `body-pick-row${active ? ' selected' : ''}` half of the FacePicker defect
  * through. A class anchors an element only when some rule targets it either
  * alone or alongside classes the element also carries.
+ *
+ * "Defined" is not "loaded". A stylesheet that a component imports arrives
+ * with that component's lazy chunk, so every way to reach an element it styles
+ * must load it. Share opened the encryption dialogs with no rule of
+ * encryption.css on the page: only Settings and "Shared with you" imported it.
  */
 
 import { readdirSync, readFileSync } from 'node:fs';
@@ -396,6 +401,80 @@ export function classSites(source) {
   return sites;
 }
 
+// ── Loading ────────────────────────────────────────────────────────────────
+
+/** The entry whose stylesheets are on the page before anything renders. */
+export const APP_ENTRY = 'apps/web/src/main.tsx';
+
+/**
+ * The relative modules `source` names: `static` ones load with it, `dynamic`
+ * ones when it asks. `import type` is erased, so it is neither.
+ */
+export function moduleImports(source) {
+  const paths = (pattern) =>
+    [...source.matchAll(pattern)].map((match) => match[1]);
+  return {
+    static: paths(
+      /^(?:import|export)\s+(?!type\b)(?:[\w$*{][^'"`;()]*?\sfrom\s+)?['"](\.[^'"]+)['"]/gm
+    ),
+    dynamic: paths(/\bimport\(\s*['"](\.[^'"]+)['"]\s*\)/g)
+  };
+}
+
+/**
+ * Which stylesheets the components import (`lazySheets`), and whether one is
+ * sure to be on the page when a file's elements are (`isLoaded`). It is when
+ * the file imports it, itself or through its static imports, or when every
+ * file that brings this one in is itself sure to have it.
+ *
+ * `sources` maps each repo-relative path to its text.
+ */
+export function stylesheetLoading(sources, entry = APP_ENTRY) {
+  const resolve = (from, specifier) => {
+    const target = path.posix.join(path.posix.dirname(from), specifier);
+    if (target.endsWith('.css')) return target;
+    return ['', '.tsx', '.ts', '/index.tsx', '/index.ts']
+      .map((suffix) => `${target}${suffix}`)
+      .find((candidate) => sources.has(candidate));
+  };
+
+  const staticOf = new Map();
+  const importersOf = new Map();
+  const lazySheets = new Set();
+  for (const [file, source] of sources) {
+    const named = moduleImports(source);
+    const targets = (specifiers) =>
+      specifiers.map((name) => resolve(file, name)).filter(Boolean);
+    staticOf.set(file, targets(named.static));
+    for (const target of [...staticOf.get(file), ...targets(named.dynamic)]) {
+      if (target.endsWith('.css')) {
+        if (file !== entry) lazySheets.add(target);
+        continue;
+      }
+      if (!importersOf.has(target)) importersOf.set(target, new Set());
+      importersOf.get(target).add(file);
+    }
+  }
+
+  const loads = (file, sheet, seen = new Set()) => {
+    if (file === sheet) return true;
+    if (seen.has(file)) return false;
+    seen.add(file);
+    return (staticOf.get(file) ?? []).some((next) => loads(next, sheet, seen));
+  };
+  // A cycle proves nothing either way, so its other importers decide.
+  const isLoaded = (file, sheet, above = new Set()) => {
+    if (loads(file, sheet) || above.has(file)) return true;
+    const importers = [...(importersOf.get(file) ?? [])];
+    const chain = new Set(above).add(file);
+    return (
+      importers.length > 0 &&
+      importers.every((importer) => isLoaded(importer, sheet, chain))
+    );
+  };
+  return { lazySheets, isLoaded };
+}
+
 // ── Audit ──────────────────────────────────────────────────────────────────
 
 function filesUnder(repoRoot, matches) {
@@ -432,21 +511,40 @@ const allowanceKey = (file, classes) =>
  */
 export function auditClassCoverage(repoRoot = REPO_ROOT) {
   const stylesheets = filesUnder(repoRoot, isStylesheet);
-  const anchors = new Map();
-  for (const file of stylesheets)
-    styleAnchors(readFileSync(path.resolve(repoRoot, file), 'utf8'), anchors);
-
   const markup = filesUnder(repoRoot, isMarkup);
+
+  const sources = new Map(
+    markup.map((file) => [
+      file,
+      readFileSync(path.resolve(repoRoot, file), 'utf8')
+    ])
+  );
+  const { lazySheets, isLoaded } = stylesheetLoading(sources);
+  const anchors = new Map();
+  const eagerAnchors = new Map();
+  const lazyAnchors = new Map();
+  for (const file of stylesheets) {
+    const css = readFileSync(path.resolve(repoRoot, file), 'utf8');
+    styleAnchors(css, anchors);
+    if (lazySheets.has(file)) lazyAnchors.set(file, styleAnchors(css));
+    else styleAnchors(css, eagerAnchors);
+  }
+
   const unstyled = [];
-  for (const file of markup) {
-    const source = readFileSync(path.resolve(repoRoot, file), 'utf8');
+  for (const [file, source] of sources) {
     for (const site of classSites(source)) {
-      if (isAnchored(site.classes, anchors)) continue;
+      if (isAnchored(site.classes, eagerAnchors)) continue;
+      const sheets = [...lazyAnchors.keys()].filter((sheet) =>
+        isAnchored(site.classes, lazyAnchors.get(sheet))
+      );
+      if (sheets.some((sheet) => isLoaded(file, sheet))) continue;
       unstyled.push({
         file,
         line: site.line,
         classes: site.classes,
-        detail: explainUnstyled(site.classes, anchors)
+        detail: sheets.length
+          ? `styled only by ${sheets.join(' or ')}, which can be missing here: import it in this file`
+          : explainUnstyled(site.classes, anchors)
       });
     }
   }
@@ -468,6 +566,7 @@ export function auditClassCoverage(repoRoot = REPO_ROOT) {
       (entry) => !used.has(allowanceKey(entry.file, entry.classes))
     ),
     stylesheetCount: stylesheets.length,
+    lazyStylesheets: [...lazySheets].sort(),
     markupCount: markup.length,
     definedClassCount: anchors.size
   };
@@ -492,7 +591,7 @@ if (process.argv[1]?.endsWith('check-css-classes.mjs')) {
   if (audit.findings.length || audit.staleAllowances.length) {
     console.error(describeAudit(audit));
     console.error(
-      '\nEach line is an element that renders with browser defaults. Fix the class name, add the missing rule, or record it in UNSTYLED_ALLOWANCES in scripts/check-css-classes.mjs with the reason it is styled from elsewhere.'
+      '\nEach line is an element that renders with browser defaults. Fix the class name, add the missing rule, import the stylesheet, or record it in UNSTYLED_ALLOWANCES in scripts/check-css-classes.mjs with the reason it is styled from elsewhere.'
     );
     process.exit(1);
   }

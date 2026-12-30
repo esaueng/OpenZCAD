@@ -433,7 +433,8 @@ export function SharedWithYouDialog({
       <AuthorizeDialog
         request={{
           title: 'Confirm the project owner',
-          body: 'This signs that you trust their keys, on every device of yours, so you can join. It does not verify them: compare codes for that.',
+          body: `This signs that you trust their keys, on every device of yours, so you can join. It does not verify them: ${listing.ownerCode ? 'for that, compare this code with them' : 'compare codes for that'}.`,
+          contactCode: listing.ownerCode ?? undefined,
           actionLabel: 'Confirm',
           passkey: confirmingOwner.passkey,
           work: async (authorization) => {
