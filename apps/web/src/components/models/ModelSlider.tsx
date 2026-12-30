@@ -1,4 +1,10 @@
-import { useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent
+} from 'react';
 
 /** How strongly a notch holds the handle: 1 not at all. */
 const PULL = 1.7;
@@ -12,11 +18,16 @@ const CATCH_UP_MS = 110;
 interface Press {
   pointer: number;
   x: number;
-  /** Where on the handle it was taken hold of, in px from its middle. */
+  y: number;
+  /** The place of the number pressed, if it was one. */
+  mark: number | null;
+  /** How far from the handle's middle it is held, in px. */
   grip: number;
   /** When the handle was called over; null while a finger may yet scroll. */
   called: number | null;
   value: number;
+  /** What a scroll or an interruption goes back to; NaN when unset. */
+  before: number;
 }
 
 const at = (position: number) => ({ '--at': position }) as CSSProperties;
@@ -86,22 +97,39 @@ export default function ModelSlider({
   function take(hold: Press, x: number, now: number) {
     const { left, width } = rail.current!.getBoundingClientRect();
     const handle = left + position * width;
-    const onHandle = Math.abs(hold.x - handle) <= REACH;
-    hold.grip = onHandle ? x - handle : 0;
+    const onHandle = hold.mark === null && Math.abs(hold.x - handle) <= REACH;
+    if (onHandle) hold.grip = hold.x - handle;
+    // A number goes to its own value, whichever part of it was pressed.
+    else if (hold.mark !== null) hold.grip = hold.x - left - hold.mark * width;
     hold.called = onHandle ? -Infinity : now;
     setKeepingUp(onHandle);
-    if (onHandle && !unset) setHeld(position);
+    if (onHandle && !unset && x === hold.x) setHeld(position);
     else moveTo(hold, x);
   }
 
+  function letGo() {
+    press.current = null;
+    setHeld(null);
+    setKeepingUp(false);
+  }
+  // An export takes the sizes as they are: a drag under way ends there.
+  useEffect(() => {
+    if (disabled) letGo();
+  }, [disabled]);
+
   function down(e: PointerEvent) {
     if (disabled || press.current || e.button !== 0) return;
+    const mark = (e.target as Element).closest<HTMLElement>('.slider-mark');
+    const start = unset ? NaN : value;
     const hold: Press = {
       pointer: e.pointerId,
       x: e.clientX,
+      y: e.clientY,
+      mark: mark && Number(mark.style.getPropertyValue('--at')),
       grip: 0,
       called: null,
-      value: unset ? NaN : value
+      value: start,
+      before: start
     };
     press.current = hold;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -115,7 +143,8 @@ export default function ModelSlider({
     const hold = press.current;
     if (hold?.pointer !== e.pointerId) return;
     if (hold.called === null) {
-      if (Math.abs(e.clientX - hold.x) < SLOP) return;
+      const aside = Math.abs(e.clientX - hold.x);
+      if (aside < SLOP || aside <= Math.abs(e.clientY - hold.y)) return;
       take(hold, e.clientX, e.timeStamp);
       return;
     }
@@ -123,14 +152,22 @@ export default function ModelSlider({
     moveTo(hold, e.clientX);
   }
 
-  function release(e: PointerEvent, chosen: boolean) {
+  function up(e: PointerEvent) {
     const hold = press.current;
     if (hold?.pointer !== e.pointerId) return;
-    // A tap: the finger never moved the slider, nor scrolled.
-    if (chosen && hold.called === null) take(hold, e.clientX, e.timeStamp);
-    press.current = null;
-    setHeld(null);
-    setKeepingUp(false);
+    // A tap: the finger never moved the slider, nor tried to scroll.
+    if (hold.called === null && Math.abs(e.clientY - hold.y) <= REACH)
+      take(hold, e.clientX, e.timeStamp);
+    letGo();
+  }
+
+  /** The browser took the finger for a scroll after all. */
+  function cancel(e: PointerEvent) {
+    const hold = press.current;
+    if (hold?.pointer !== e.pointerId) return;
+    letGo();
+    if (hold.value !== hold.before && !Number.isNaN(hold.before))
+      onChange(hold.before);
   }
 
   const marks = notched
@@ -150,8 +187,8 @@ export default function ModelSlider({
       }
       onPointerDown={down}
       onPointerMove={move}
-      onPointerUp={(e) => release(e, true)}
-      onPointerCancel={(e) => release(e, false)}
+      onPointerUp={up}
+      onPointerCancel={cancel}
       // Keeps the focus on the range below, and numbers from being selected.
       onMouseDown={(e) => e.preventDefault()}
     >

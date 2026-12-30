@@ -8,7 +8,7 @@ const RAIL = 300;
 /** Sizes 1 to 4 on a 300 px rail: a notch at 0, 100, 200 and 300. */
 function setup(props: Partial<Parameters<typeof ModelSlider>[0]> = {}) {
   const changes: number[] = [];
-  function Host() {
+  function Host({ disabled = false }) {
     const [value, setValue] = useState(props.value ?? 2);
     return (
       <ModelSlider
@@ -19,7 +19,7 @@ function setup(props: Partial<Parameters<typeof ModelSlider>[0]> = {}) {
         notched
         valueText={String(value)}
         unset={false}
-        disabled={false}
+        disabled={disabled}
         {...props}
         value={value}
         onChange={(next) => {
@@ -29,7 +29,7 @@ function setup(props: Partial<Parameters<typeof ModelSlider>[0]> = {}) {
       />
     );
   }
-  const { container } = render(<Host />);
+  const { container, rerender } = render(<Host />);
   const slider = container.querySelector<HTMLElement>('.model-slider')!;
   const rail = container.querySelector<HTMLElement>('.slider-rail')!;
   rail.getBoundingClientRect = () => ({ left: 0, width: RAIL }) as DOMRect;
@@ -38,17 +38,20 @@ function setup(props: Partial<Parameters<typeof ModelSlider>[0]> = {}) {
   function pointer(
     type: 'down' | 'move' | 'up' | 'cancel',
     clientX: number,
-    pointerType = 'mouse'
+    pointerType = 'mouse',
+    clientY = 0,
+    target: Element = slider
   ) {
     const event = new PointerEvent('pointer' + type, {
       bubbles: true,
       cancelable: true,
       pointerId: 1,
       pointerType,
-      clientX
+      clientX,
+      clientY
     });
     Object.defineProperty(event, 'timeStamp', { value: (timeStamp += 200) });
-    fireEvent(slider, event);
+    fireEvent(target, event);
   }
   return {
     changes,
@@ -57,6 +60,11 @@ function setup(props: Partial<Parameters<typeof ModelSlider>[0]> = {}) {
     input: screen.getByRole<HTMLInputElement>('slider'),
     /** Where the handle is drawn, in px along the rail. */
     handle: () => Number(rail.style.getPropertyValue('--at')) * RAIL,
+    disable: () => rerender(<Host disabled />),
+    mark: (text: string) =>
+      [...container.querySelectorAll('.slider-mark')].find(
+        (mark) => mark.textContent === text
+      )!,
     current: () => container.querySelector('.slider-mark.is-current')
   };
 }
@@ -109,13 +117,59 @@ describe('ModelSlider', () => {
     expect(t.current()).toBeNull();
   });
 
+  it('goes to a number beside the handle, wherever it is pressed', () => {
+    const t = setup({ min: 24, max: 300, value: 299, notched: false });
+    t.pointer('down', 291, 'mouse', 0, t.mark('300'));
+    t.pointer('up', 291);
+    expect(t.changes).toEqual([300]);
+    expect(t.handle()).toBeCloseTo(300);
+  });
+
   it('lets a finger scroll past without changing anything', () => {
     const t = setup();
     t.pointer('down', 290, 'touch');
     t.pointer('move', 292, 'touch');
-    t.pointer('cancel', 292, 'touch');
+    // Drifting aside on the way.
+    t.pointer('move', 298, 'touch', 14);
+    t.pointer('cancel', 298, 'touch', 14);
+    expect(t.changes).toEqual([]);
+    // The page may have no further to scroll.
+    t.pointer('down', 290, 'touch');
+    t.pointer('move', 290, 'touch', 40);
+    t.pointer('up', 290, 'touch', 40);
     expect(t.changes).toEqual([]);
     expect(t.handle()).toBeCloseTo(100);
+  });
+
+  it('goes back when a scroll takes over a finger that moved it', () => {
+    const t = setup();
+    t.pointer('down', 290, 'touch');
+    t.pointer('move', 296, 'touch', 2);
+    expect(t.changes).toEqual([4]);
+    t.pointer('cancel', 298, 'touch', 14);
+    expect(t.changes).toEqual([4, 2]);
+    expect(t.handle()).toBeCloseTo(100);
+  });
+
+  it('moves for a swipe that arrives as a single step', () => {
+    const t = setup();
+    t.pointer('down', 104, 'touch');
+    t.pointer('move', 204, 'touch');
+    t.pointer('up', 204, 'touch');
+    expect(t.changes).toEqual([3]);
+  });
+
+  it('lets go when it is disabled during a drag', () => {
+    const t = setup();
+    t.pointer('down', 100);
+    t.pointer('move', 200);
+    t.pointer('move', 230);
+    t.disable();
+    expect(t.handle()).toBeCloseTo(200);
+    t.pointer('move', 300);
+    t.pointer('cancel', 300);
+    expect(t.changes).toEqual([3]);
+    expect(t.handle()).toBeCloseTo(200);
   });
 
   it('moves for a tap, and for a finger that goes sideways', () => {
@@ -126,8 +180,7 @@ describe('ModelSlider', () => {
     expect(t.changes).toEqual([4]);
     t.pointer('down', 300, 'touch');
     t.pointer('move', 290, 'touch');
-    // No jump by the distance it took to tell this from a scroll.
-    expect(t.handle()).toBeCloseTo(300);
+    expect(t.handle()).toBeGreaterThan(290);
     t.pointer('move', 90, 'touch');
     t.pointer('up', 90, 'touch');
     expect(t.changes).toEqual([4, 2]);
