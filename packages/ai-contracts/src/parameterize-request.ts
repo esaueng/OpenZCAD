@@ -120,19 +120,21 @@ const NAMED_SOON = String.raw`(?!(?:\s+${GAP}){0,8}?\s+(?:${NOUN}|${ADJECTIVE}|$
 const SOON = String.raw`(?!(?:\s+${GAP}){0,8}?\s+(?:${NOUN}))`;
 const OPENS = String.raw`(?:^|[.;,!?:]\s*|\b(?:and|then|also|plus|after|afterwards|before|while|but|please|can you|could you|to|now|next|first)\s+)`;
 
+const RESIZED = String.raw`(?:longer|shorter|wider|narrower|taller|higher|lower|thicker|thinner|deeper|shallower|bigger|larger|smaller)`;
+
 /**
  * Other modelling work in the same breath. It takes the general task, which
  * has every operation; the short one can only bind dimensions.
  */
 const OTHER_WORK: readonly RegExp[] = [
   new RegExp(
-    String.raw`${OPENS}(?:build|design|model|draw|sketch|construct)\s+(?:a|an|some|two|three|four|\d)`
+    String.raw`${OPENS}(?:build|design|model|draw|sketch|construct)(?:\s+(?:me|us))?\s+(?:a|an|some|two|three|four|\d)`
   ),
   new RegExp(
-    String.raw`(?:${OPENS}(?:add|create|make|insert|put|generate|introduce|define)|\b(?:want|need|like|give me|get me))\s+(?:a|an|some|another|two|three|four|\d+)\b${SOON}`
+    String.raw`(?:${OPENS}(?:add|create|make|insert|put|generate|introduce|define)(?:\s+(?:me|us))?|\b(?:want|need|like|give me|get me))\s+(?:a|an|some|another|two|three|four|\d+)\b${SOON}`
   ),
   // A new size for the part, or work done with the parameters it has.
-  /\b(?:longer|shorter|wider|narrower|taller|higher|lower|thicker|thinner|deeper|shallower|bigger|larger|smaller)\b/,
+  new RegExp(String.raw`\b${RESIZED}\b`),
   new RegExp(
     String.raw`\b(?:using|with|from|by|via)\s+(?:(?:the|my|our|its|these|those)\s+)?(?:existing|current|same|other)\s+(?:${NOUN})`
   ),
@@ -252,12 +254,24 @@ function normalized(text: string): string {
     .trim();
 }
 
-/** What the parameters are for: "so I can make it longer later". */
-const PURPOSE =
-  /\b(?:so\s+(?:that\s+)?(?:i|we|you|they|people|customers?|users?|it|others)|for when\s+(?:i|we|you|they))\b[^.;!?]*/g;
+/**
+ * What the parameters are for: "so I can make it longer later". It ends where
+ * another instruction may start ("so I can resize it, then add a hole"),
+ * unless the next word only goes on about the size ("longer and wider").
+ */
+const PURPOSE = new RegExp(
+  String.raw`\b(?:so\s+(?:that\s+)?(?:i|we|you|they|people|customers?|users?|it|others)|for when\s+(?:i|we|you|they))\b(?:(?!(?:,|\b(?:and|then|also|plus|but|after|afterwards|before|while|next|please)\b)(?!\s*(?:(?:and|or)\s+)?${RESIZED}\b))[^.;!?])*`,
+  'g'
+);
+
+/** "The longer edge" tells which one is meant; "make it longer" is work. */
+const TELLS_WHICH = new RegExp(
+  String.raw`\b(the(?=\s+${RESIZED}\b)|(?:its|each|every|two|three|four)(?=\s+${RESIZED}\s+(?!(?:and|or|then|with|using|by|so|from|via|than|but|please|later|now)\b)[a-z]))\s+${RESIZED}\b`,
+  'g'
+);
 
 const asksOtherWork = (words: string): boolean => {
-  const work = words.replace(PURPOSE, ' ');
+  const work = words.replace(PURPOSE, ' ').replace(TELLS_WHICH, '$1');
   return OTHER_WORK.some((pattern) => pattern.test(work));
 };
 
@@ -764,6 +778,10 @@ function nothingToBind(
   };
 }
 
+/** What a row measures, without the feature's own name before it. */
+const measureOf = (row: PartDimension): string =>
+  row.label.slice(row.label.lastIndexOf(': ') + 1);
+
 /** A row for one picked member of a group of equal features. */
 const standsAlone = (row: PartDimension): boolean =>
   row.label.startsWith(ONLY_SELECTED_LABEL);
@@ -857,9 +875,7 @@ export function planParameterize(
     if (alone.length === 0) return propose(together);
     const equal = Math.max(...together.map((row) => row.count), 0);
     const all = `All ${equal} equal ones`;
-    const extent =
-      answer(PARAMETERIZE_EXTENT_QUESTION) ??
-      (request.alone ? ONLY_SELECTED_LABEL : undefined);
+    const extent = answer(PARAMETERIZE_EXTENT_QUESTION);
     if (extent === undefined)
       return {
         kind: 'ask',
@@ -882,6 +898,18 @@ export function planParameterize(
         ? [...together.filter((row) => row.count === 1), ...alone]
         : together
     );
+  };
+  /** "Only the selected one": exactly that feature, or say why not. */
+  const proposeAlone = (rows: readonly PartDimension[]): ParameterizePlan => {
+    const own = rows.filter((row) => menu.alone.includes(row.id));
+    if (own.length > 0) return propose(own);
+    return {
+      kind: 'explain',
+      message:
+        rows.length > 0
+          ? 'I cannot change only the selected one: others take their size from the same place, so they would change with it. Ask again without "only" to drive them together.'
+          : 'Nothing that fits is selected. Select the one you mean in the viewport, then ask again.'
+    };
   };
   const recommended = menu.dimensions.filter((row) => row.recommended);
   const opening = menu.dimensions.find((row) => row.aspect === 'opening');
@@ -925,7 +953,7 @@ export function planParameterize(
       const named = targetRows(pool, target);
       const rows =
         target === 'holes' && request.across
-          ? named.filter((row) => /diameter/i.test(row.label))
+          ? named.filter((row) => /diameter|radius/i.test(measureOf(row)))
           : named;
       const best = rows.filter((row) => row.recommended || standsAlone(row));
       if (rows.length === 0) missing.push(target);
@@ -941,17 +969,12 @@ export function planParameterize(
         : { kind: 'explain', message: absent };
     }
     const rows = menu.dimensions.filter((row) => chosen.has(row));
-    if (
-      request.alone &&
-      picked.length === 0 &&
-      !request.whole &&
-      rows.reduce((total, row) => total + row.count, 0) > 1
-    )
-      return {
-        kind: 'explain',
-        message:
-          'Nothing that fits is selected. Select the one you mean in the viewport, then ask again.'
-      };
+    if (request.alone && !request.whole) {
+      if (picked.length > 0) return proposeAlone(rows);
+      // Without a selection, "only this hole" is clear when there is one.
+      if (rows.reduce((total, row) => total + row.count, 0) > 1)
+        return proposeAlone([]);
+    }
     return rows.length <= MAX_UNASKED_PARAMETERS * 2
       ? proposeExtent(rows)
       : byModel;
@@ -960,6 +983,13 @@ export function planParameterize(
   const selectedRows = request.whole
     ? []
     : menu.dimensions.filter((row) => row.selected && row.aspect !== 'opening');
+  // A selected part is itself the one that is meant.
+  if (
+    request.alone &&
+    !request.whole &&
+    (scoped.topologies.length > 0 || scoped.bodyIds.length === 0)
+  )
+    return proposeAlone(selectedRows);
   if (selectedRows.length > 0) {
     return proposeExtent(selectedRows);
   }

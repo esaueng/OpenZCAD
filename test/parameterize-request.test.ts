@@ -16,7 +16,9 @@ import {
 import {
   createProjectDocument,
   importStepBody,
-  listParameters
+  listFeaturesInOrder,
+  listParameters,
+  patternBody
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -30,7 +32,8 @@ import {
   drawnPlate,
   importedPlate,
   importedStep,
-  blockStepText
+  blockStepText,
+  sketchedPlate
 } from './support/parametric-parts';
 
 describe('reading a parameterize request', () => {
@@ -101,7 +104,11 @@ describe('reading a parameterize request', () => {
     'parameterize the chamfers on the holes',
     'parameterize the hole chamfers',
     'parameterize the wall height',
-    'parameterize the length of the holes'
+    'parameterize the length of the holes',
+    'parameterize the longer edge',
+    'parameterize the two larger holes',
+    'parameterize this so I can make it longer, wider or taller',
+    'parameterize the holes so I can cut it down later'
   ])('leaves "%s" for a model to read', (text) => {
     expect(readParameterizeRequest(text)).toMatchObject({ plain: false });
   });
@@ -132,6 +139,11 @@ describe('reading a parameterize request', () => {
     'make the box longer using the existing parameters',
     'give the holes a taper with the current parameters',
     'the part is already parameterized, add a hole',
+    'Parameterize this part so I can change its size, then add a hole',
+    'parameterize this so I can resize it and add a hole',
+    'parameterize this and make it longer',
+    'make the two longer and parameterize them',
+    'make me a box with parameters',
     ''
   ])('does not take "%s"', (text) => {
     expect(readParameterizeRequest(text)).toBeNull();
@@ -154,6 +166,7 @@ describe('reading a parameterize request', () => {
         { role: 'assistant', text: 'What thickness?' }
       ])
     ).toBe(true);
+    expect(continuesParameterizeRequest('the longer', asked)).toBe(true);
     // A new instruction, or a finished step, is a request of its own.
     expect(continuesParameterizeRequest('and drill a hole', asked)).toBe(false);
     expect(
@@ -457,6 +470,148 @@ describe('answering a parameterize request without a model', () => {
       kind: 'explain',
       message: expect.stringContaining('Select the one you mean') as string
     });
+  });
+
+  /** The hole dimensions a proposal edits, by feature or sketch relation. */
+  const edited = (document: ProjectDocument, result: ParameterizePlan) => {
+    if (result.kind !== 'propose') throw new Error(JSON.stringify(result));
+    return expandDimensionBindings(document, result.proposal).operations.filter(
+      (operation) => operation.kind !== 'set_parameter'
+    );
+  };
+  const roundFaces = (document: ProjectDocument, diameter: number) => {
+    const bodyId = document.bodyOrder.at(-1)!;
+    return document.derived.bodyRepresentations[bodyId]!.topology!.faces.filter(
+      (face) => Math.abs((face.geometry?.diameter ?? 0) - diameter) < 1e-6
+    ).map((face) => ({
+      feature: face.reference!.producingFeatureId,
+      selection: {
+        ...none,
+        topologies: [
+          {
+            bodyId,
+            kind: 'face' as const,
+            hash: face.hash,
+            topologyId: `face:${face.hash}`
+          }
+        ]
+      }
+    }));
+  };
+
+  it('drives one hole of a part made in ZCAD, the picked one', async () => {
+    const drawn = await drawnPlate(adapter, 3);
+    const faces = roundFaces(drawn, 5);
+    expect(faces).toHaveLength(2);
+    for (const { feature, selection } of faces)
+      expect(
+        edited(
+          drawn,
+          plan(drawn, 'parameterize only the selected hole', selection)
+        )
+      ).toMatchObject([{ featureId: feature }]);
+    // Without "only" it is asked, as on an imported part.
+    expect(
+      plan(drawn, 'parameterize the selected hole', faces[0]!.selection)
+    ).toMatchObject({
+      kind: 'ask',
+      questions: [{ id: PARAMETERIZE_EXTENT_QUESTION }]
+    });
+
+    const sketched = await sketchedPlate(adapter);
+    const circles = roundFaces(sketched, 6).map(({ selection }) =>
+      edited(
+        sketched,
+        plan(sketched, 'parameterize only the selected hole', selection)
+      )
+    );
+    expect(circles.map((edits) => edits.length)).toEqual([1, 1]);
+    expect(circles[0]).not.toEqual(circles[1]);
+  });
+
+  it('says so when the picked hole cannot change by itself', async () => {
+    const only = 'parameterize only the selected hole';
+    const refused = {
+      kind: 'explain',
+      message: expect.stringContaining('others take their size') as string
+    };
+    // A pattern repeats the first hole, so its copies follow it.
+    const drawn = await drawnPlate(adapter);
+    const first = listFeaturesInOrder(drawn).find(
+      (feature) => feature.data.featureKind === 'hole'
+    )!;
+    const { document: patterned } = patternBody(drawn, {
+      name: 'Pattern 1',
+      targetBodyId: drawn.bodyOrder.at(-1)!,
+      patternKind: 'linear',
+      count: 2,
+      axis: 'x',
+      spacing: 15,
+      angleDeg: 0,
+      sourceFeatureIds: [first.featureId]
+    });
+    patterned.derived = await adapter.syncDocument(patterned);
+    expect(patterned.derived.warnings).toEqual([]);
+    const faces = roundFaces(patterned, 5);
+    expect(faces).toHaveLength(3);
+    const plans = faces.map(({ selection }) =>
+      plan(patterned, only, selection)
+    );
+    expect(plans.filter((result) => result.kind === 'explain')).toEqual([
+      refused,
+      refused
+    ]);
+    expect(plans.filter((result) => result.kind === 'propose')).toHaveLength(1);
+
+    // An equal relation ties two circles of a sketch together.
+    const sketched = structuredClone(await sketchedPlate(adapter));
+    const sketch = Object.values(sketched.nodes).find(
+      (node) => node.kind === 'sketch'
+    )!;
+    const [a, b] = Object.values(sketched.nodes)
+      .filter(
+        (node) =>
+          node.kind === 'sketch-object' &&
+          node.data.objectKind === 'circle' &&
+          node.data.radius === 3
+      )
+      .map((node) => node.id);
+    sketch.constraints = [
+      {
+        constraintId: 'constraint_radius' as never,
+        data: { constraintKind: 'radius', objectId: a!, value: 3 }
+      },
+      {
+        constraintId: 'constraint_equal' as never,
+        data: { constraintKind: 'equal', a: a!, b: b! }
+      }
+    ];
+    for (const { selection } of roundFaces(sketched, 6))
+      expect(plan(sketched, only, selection)).toMatchObject({
+        kind: 'explain'
+      });
+    // The relation stores a radius, and is still the hole's size.
+    for (const text of [
+      'parameterize the hole radius',
+      'parameterize the hole diameter'
+    ])
+      expect(names(plan(sketched, text))).toContain('hole_radius');
+  });
+
+  it('asks for a selection when only the selected one is meant', () => {
+    expect(plan(plate, 'parameterize only the selected one')).toMatchObject({
+      kind: 'explain',
+      message: expect.stringContaining('Select the one you mean') as string
+    });
+    // A selected part is itself the one.
+    expect(
+      names(
+        plan(plate, 'parameterize only the selected one', {
+          ...none,
+          bodyIds: [plate.bodyOrder[0]!]
+        })
+      )
+    ).toHaveLength(5);
   });
 
   it('leaves the depth alone when the hole diameter is asked for', async () => {
