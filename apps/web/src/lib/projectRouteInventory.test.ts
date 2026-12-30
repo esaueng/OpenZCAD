@@ -90,6 +90,8 @@ const INVENTORY: Record<string, typeof PREFIX | readonly Sample[]> = {
   ],
   '/api/health': [['/api/health', 'read']],
   '/api/library-folders': [['/api/library-folders', 'none']],
+  // A public library part at its chosen size, for Esau Labs to print.
+  '/api/print-orders': [['/api/print-orders', 'none', ['POST']]],
   '/api/project-invitations/accept': [
     ['/api/project-invitations/accept', 'none']
   ],

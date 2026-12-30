@@ -783,6 +783,10 @@
   padding: 12px 14px;
   font-weight: 600;
 }
+.model-library button.print-order {
+  width: 100%;
+  text-align: left;
+}
 .print-order svg {
   flex-shrink: 0;
   color: var(--color-accent);
@@ -844,6 +848,10 @@
 }
 
 .model-library .generator-link,
+.print-order + .print-order-note {
+  margin-top: 10px;
+}
+.model-library .print-order-note a,
 .model-library .library-consent a {
   color: var(--color-accent);
   text-decoration: underline;

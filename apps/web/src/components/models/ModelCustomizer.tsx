@@ -1,4 +1,10 @@
-import { Copy, Download, RotateCcw, ArrowRight } from 'lucide-react';
+import {
+  ArrowRight,
+  Copy,
+  Download,
+  RotateCcw,
+  ShoppingBag
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createLiveModelBuild,
@@ -25,6 +31,8 @@ import ModelFieldRow from './ModelFieldRow';
 import ModelStage from './ModelStage';
 import type { ModelView } from './modelScene';
 import { printFile } from '../../lib/printablesModels';
+import { assertCloudFunctionsEnabled } from '../../lib/cloudMode';
+import { printOrdersOpen, sendPrintOrder } from '../../lib/printOrder';
 import type { LibraryHost } from './ModelLibrary';
 
 /** The solids to draw: all of them, or one component of an assembly. */
@@ -157,7 +165,40 @@ export default function ModelCustomizer({
     setMessage('');
   }
 
-  async function act(action: 'stl' | 'step' | 'open' | 'copy') {
+  /** The settled solid as a file, or an error when it is not all there. */
+  async function exportFile(
+    format: 'stl' | 'step',
+    { document }: NonNullable<typeof seed>,
+    fileName: string,
+    signal: AbortSignal
+  ) {
+    const expected = selected ? 1 : (components?.length ?? 1);
+    const result = await geometry.exportModel(
+      format,
+      document,
+      selected ? [selected.bodyId] : [],
+      {
+        allShownBodies: !selected,
+        bodySelection: !!selected,
+        units: 'mm',
+        fileName,
+        signal
+      }
+    );
+    signal.throwIfAborted();
+    if (
+      !('text' in result) ||
+      !result.text ||
+      result.warnings.length ||
+      result.shellWarnings?.length ||
+      result.omittedMeshReferences?.length ||
+      (result.bodyCount !== undefined && result.bodyCount !== expected)
+    )
+      throw new Error('Check the model in the editor before exporting.');
+    return result.text;
+  }
+
+  async function act(action: 'stl' | 'step' | 'open' | 'copy' | 'buy') {
     const left = page.current?.signal;
     if (!left || !seed || pending || (selectedId && !selected)) return;
     setPending(action);
@@ -172,6 +213,16 @@ export default function ModelCustomizer({
         );
       } else if (action === 'open') {
         if (await onOpen(seed, left)) trackLibrary('library_editor', group);
+      } else if (action === 'buy') {
+        assertCloudFunctionsEnabled();
+        const step = await exportFile('step', seed, model.slug + '.step', left);
+        const url = await sendPrintOrder(model, values, step, left);
+        left.throwIfAborted();
+        trackLibrary('library_order', group);
+        // So Back returns to these dimensions, not the ones the page opened at.
+        history.replaceState(history.state, '', modelPath(model, values));
+        location.assign(url);
+        setMessage('Your part is ready to order at Esau Labs.');
       } else {
         const name =
           (print
@@ -179,30 +230,8 @@ export default function ModelCustomizer({
             : model.slug + (selected ? '-' + selected.id : '')) +
           '.' +
           action;
-        const expected = selected ? 1 : (components?.length ?? 1);
-        const result = await geometry.exportModel(
-          action,
-          seed.document,
-          selected ? [selected.bodyId] : [],
-          {
-            allShownBodies: !selected,
-            bodySelection: !!selected,
-            units: 'mm',
-            fileName: name,
-            signal: left
-          }
-        );
-        left.throwIfAborted();
-        if (
-          !('text' in result) ||
-          !result.text ||
-          result.warnings.length ||
-          result.shellWarnings?.length ||
-          result.omittedMeshReferences?.length ||
-          (result.bodyCount !== undefined && result.bodyCount !== expected)
-        )
-          throw new Error('Check the model in the editor before exporting.');
-        if (await saveCadTextFile(name, action, result.text, left)) {
+        const text = await exportFile(action, seed, name, left);
+        if (await saveCadTextFile(name, action, text, left)) {
           setMessage('Exported ' + name);
           trackLibrary(
             action === 'stl' ? 'library_stl' : 'library_step',
@@ -244,6 +273,7 @@ export default function ModelCustomizer({
     if (print && !seed) return 'Loading the STEP file…';
     if (pending === 'open') return 'Opening a copy…';
     if (pending === 'copy') return 'Copying…';
+    if (pending === 'buy') return 'Sending your part to Esau Labs…';
     if (pending) return 'Exporting…';
     if (message) return message;
     if (print) return 'Open a local copy to edit the imported solid.';
@@ -298,6 +328,29 @@ export default function ModelCustomizer({
         >
           Try again
         </button>
+      )}
+      {printOrdersOpen && !print && !assembly && (
+        <>
+          <button
+            type="button"
+            className="print-order"
+            disabled={disabled}
+            onClick={() => void act('buy')}
+          >
+            <ShoppingBag size={21} aria-hidden="true" />
+            <span>
+              Buy this print from Esau Labs
+              <small>At these dimensions. See the price first.</small>
+            </span>
+            <ArrowRight size={18} aria-hidden="true" />
+          </button>
+          <p className="print-order-note">
+            This sends the part’s STEP file, name and dimensions to Esau Labs.{' '}
+            <a href="/privacy#printed-parts" target="_blank" rel="noopener">
+              Privacy
+            </a>
+          </p>
+        </>
       )}
     </>
   );

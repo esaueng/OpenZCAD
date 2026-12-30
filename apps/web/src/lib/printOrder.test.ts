@@ -1,0 +1,65 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defaultsFor, modelAtPath } from './publicModels';
+
+const model = modelAtPath('/models/hammer-holder')!;
+const values = { ...defaultsFor(model), opening: '40' };
+
+async function load(page: { hostname: string; tauri?: boolean }) {
+  vi.resetModules();
+  vi.stubGlobal('location', {
+    hostname: page.hostname,
+    protocol: 'https:',
+    origin: 'https://' + page.hostname
+  });
+  if (page.tauri) vi.stubGlobal('__TAURI_INTERNALS__', {});
+  return import('./printOrder');
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('print orders', () => {
+  it('are open on the hosted web app only', async () => {
+    for (const hostname of ['zcad.app', 'stable.zcad.app', 'beta.zcad.app'])
+      expect((await load({ hostname })).printOrdersOpen, hostname).toBe(true);
+    for (const page of [
+      { hostname: 'localhost' },
+      { hostname: 'cad.example.com' },
+      { hostname: 'tauri.localhost', tauri: true }
+    ])
+      expect((await load(page)).printOrdersOpen, page.hostname).toBe(false);
+  });
+
+  it('send the model’s own link and the STEP file', async () => {
+    const { sendPrintOrder } = await load({ hostname: 'zcad.app' });
+    const url = 'https://esaulabs.com/print/custom?part=20261230-a1';
+    const fetcher = vi.fn<typeof fetch>(() =>
+      Promise.resolve(Response.json({ url }, { status: 201 }))
+    );
+    vi.stubGlobal('fetch', fetcher);
+    const { signal } = new AbortController();
+    expect(await sendPrintOrder(model, values, 'ISO-10303-21;', signal)).toBe(
+      url
+    );
+    const [input, init] = fetcher.mock.calls[0]!;
+    expect(input).toBe(
+      '/api/print-orders?model=%2Fmodels%2Fhammer-holder%3Fopening%3D40'
+    );
+    expect(init).toMatchObject({ method: 'POST', body: 'ISO-10303-21;' });
+  });
+
+  it('pass on what the server says went wrong', async () => {
+    const { sendPrintOrder } = await load({ hostname: 'zcad.app' });
+    const send = () =>
+      sendPrintOrder(model, values, 'ISO', new AbortController().signal);
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(
+        Response.json({ error: 'Esau Labs is busy.' }, { status: 429 })
+      )
+    );
+    await expect(send()).rejects.toThrow('Esau Labs is busy.');
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(new Response('<html>', { status: 502 }))
+    );
+    await expect(send()).rejects.toThrow('Esau Labs could not be reached.');
+  });
+});

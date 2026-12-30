@@ -54,6 +54,7 @@ import {
   assertProjectRouteFormat
 } from './projectFormatGate';
 import { assertPlaintextRouteWritable } from './plaintextFreeze';
+import { createPrintOrder, type PrintOrderEnv } from './printOrders';
 import {
   readLegacyProjectStorage,
   readLegacyProjectAsset
@@ -381,6 +382,7 @@ import {
 
 type Env = CloudflareEnv &
   GlimpseEnv &
+  PrintOrderEnv &
   RequestLimiterEnv & {
     ASSETS?: { fetch(request: Request): Promise<Response> };
     PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
@@ -1888,6 +1890,18 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return new Response(null, {
       status: 204,
       headers: { 'set-cookie': cookie, 'cache-control': 'no-store' }
+    });
+  }
+
+  if (request.method === 'POST' && pathname === '/api/print-orders') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'print-order',
+      'DESKTOP_START_LIMITER'
+    );
+    return json(await createPrintOrder(request, env), 201, {
+      'cache-control': 'no-store'
     });
   }
 

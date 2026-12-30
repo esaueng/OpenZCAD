@@ -546,6 +546,15 @@ export function validateDeploymentConfig(
         `GLIMPSE must use the ${stable ? 'stable' : 'beta'} entrypoint`
       );
     }
+    // Both channels hand library parts to the same print shop.
+    const shop = binding(config, 'services', 'ESAULABS');
+    if (
+      shop?.service !== 'esaulabs' ||
+      shop.entrypoint !== 'ZcadParts' ||
+      shop.environment !== undefined
+    ) {
+      errors.push('ESAULABS must use the esaulabs ZcadParts entrypoint');
+    }
     if (stable) {
       if (config.vars?.TURNSTILE_USE_STABLE_SECRET !== 'true') {
         errors.push('stable must enable vars.TURNSTILE_USE_STABLE_SECRET');
@@ -586,7 +595,7 @@ export function validateDeploymentConfig(
         errors.push('stable references a beta resource');
       }
       for (const item of config.services ?? []) {
-        if (item !== glimpse)
+        if (item !== glimpse && item !== shop)
           errors.push(`unexpected stable service binding ${item?.binding}`);
       }
       // Rate-limit namespaces are account-wide budgets: one shared with beta

@@ -151,15 +151,23 @@ describe('stable channel configuration', () => {
     for (const id of ids(stable)) expect(betaIds.has(id), id).toBe(false);
     expect(stable.d1_databases[0]!.database_id).not.toBe(OFFICIAL.databaseId);
     expect(stable.r2_buckets[0]!.bucket_name).not.toBe(OFFICIAL.bucketName);
+    // Printed parts go to the same shop from either channel.
+    const shop = {
+      binding: 'ESAULABS',
+      service: 'esaulabs',
+      entrypoint: 'ZcadParts'
+    };
     expect(beta.services).toEqual([
-      { binding: 'GLIMPSE', service: 'glimpse', entrypoint: 'OpenZCADIngest' }
+      { binding: 'GLIMPSE', service: 'glimpse', entrypoint: 'OpenZCADIngest' },
+      shop
     ]);
     expect(stable.services).toEqual([
       {
         binding: 'GLIMPSE',
         service: 'glimpse',
         entrypoint: 'OpenZCADStableIngest'
-      }
+      },
+      shop
     ]);
     expect(stable.vars.GLIMPSE_BASIC_ENABLED).toBe('true');
     expect(stable.vars.GLIMPSE_USAGE_ENABLED).toBe('true');
@@ -205,6 +213,27 @@ describe('stable channel configuration', () => {
     ).toEqual([
       'stable validation needs the beta config (wrangler.jsonc) to compare rate-limit namespaces'
     ]);
+  });
+
+  it('lets the print shop be bound only through its private entrypoint', () => {
+    for (const [path, target] of [
+      ['wrangler.jsonc', 'official'],
+      ['wrangler.stable.jsonc', 'stable']
+    ] as const) {
+      const config = read(path);
+      const errors = () =>
+        validateDeploymentConfig(config, { ...options, target });
+      expect(errors()).toEqual([]);
+      const [glimpse, shop] = config.services!;
+      config.services = [glimpse!, { ...shop!, service: 'esaulabs-copy' }];
+      expect(errors()).toContain(
+        'ESAULABS must use the esaulabs ZcadParts entrypoint'
+      );
+      config.services = [glimpse!];
+      expect(errors()).toContain(
+        'ESAULABS must use the esaulabs ZcadParts entrypoint'
+      );
+    }
   });
 
   it('deploys stable from the stable branch only', () => {
