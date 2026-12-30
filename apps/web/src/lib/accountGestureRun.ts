@@ -103,6 +103,11 @@ export interface AccountGestureHost {
     remote: ProjectDocument,
     local: ProjectDocument
   ): Promise<ProjectDocument>;
+  /**
+   * False once another tab owns the project a conflict is being settled for:
+   * from then on that tab settles it, from its own copy.
+   */
+  holdsProject?(): boolean;
   collaboration: Pick<
     CollaborationClientState,
     'role' | 'useRemoteVersion' | 'keepLocalVersion'
@@ -360,10 +365,12 @@ export async function reconcileAccountConflict(
       current === recheck.conflict ? null : current
     );
   };
+  const handedOver = () => host.holdsProject?.() === false;
   let remote: ProjectDocument;
   try {
     remote = await api.loadProject(projectId);
   } catch (error) {
+    if (handedOver()) return;
     // Unanswered, the question still stands, but about this document:
     // re-showing the copy from before the room choice let "Keep mine"
     // write that superseded copy over the account.
@@ -383,6 +390,7 @@ export async function reconcileAccountConflict(
     );
     return;
   }
+  if (handedOver()) return;
   host.clearAccountUnavailable();
   host.setCloudAvailable(true);
   host.remoteVersions.set(projectId, remote.version);
@@ -394,6 +402,7 @@ export async function reconcileAccountConflict(
   const lastSyncedVersion = await loadLastSyncedVersion(projectId).catch(
     () => null
   );
+  if (handedOver()) return;
   const outcome = chooseProjectDocument(
     localDocument,
     remote,
@@ -401,6 +410,7 @@ export async function reconcileAccountConflict(
   );
   if (outcome.choice === 'remote') {
     await host.acceptAccountDocument(outcome.document, localDocument);
+    if (handedOver()) return;
     retireOpenConflict();
     host.setSaveState('synced');
     if (!recheck) {
@@ -431,11 +441,13 @@ export async function reconcileAccountConflict(
         },
         localDocument
       );
+      if (handedOver()) return;
       retireOpenConflict();
       host.setSaveState('synced');
       if (!recheck) host.setStatus('Synced with your account.');
       return;
     } catch (error) {
+      if (handedOver()) return;
       if (!(error instanceof ApiError && error.status === 409)) {
         host.setStatus(
           `${errorMessage(error, 'Could not sync with your account.')} Your work remains saved on this device.`
@@ -444,6 +456,7 @@ export async function reconcileAccountConflict(
       }
       // The account moved again under the push: a divergence after all.
       remote = await api.loadProject(projectId).catch(() => remote);
+      if (handedOver()) return;
     }
   }
   host.projectAutosave()?.haltForConflict(projectId);

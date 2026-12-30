@@ -988,6 +988,134 @@ test('editing follows the tab the user works in', async ({ page }) => {
   await second.close();
 });
 
+/** Types `name` into File › Save revision as… and saves. */
+async function saveRevisionAs(page: Page, name: string) {
+  await page
+    .getByRole('group', { name: 'Workspace actions' })
+    .getByLabel(/^File/)
+    .click();
+  await page.getByRole('button', { name: /^Save revision as…/ }).click();
+  const dialog = page.getByRole('dialog', { name: 'Name this save' });
+  await dialog.getByLabel('Save name').fill(name);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+}
+
+/**
+ * A refused save reads the account copy to compare it. That answer can come
+ * after another tab took the project and saved newer work, which it must not
+ * replace on this device.
+ */
+test('a refused named save leaves the next tab’s newer work alone', async ({
+  page
+}) => {
+  const api = new SharedCloudProjectApi();
+  await api.install(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('First tab');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(
+    page.getByRole('status', { name: 'Saved', exact: true })
+  ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+  const opened = api.project!;
+  const { projectId } = opened;
+
+  // Only the save learns that the account moved on, not the version poll.
+  await page.route('**/api/projects/*/version', (route) =>
+    route.fulfill({ json: { documentVersion: opened.version } })
+  );
+  let answer!: () => void;
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  await page.route(`**/api/projects/${projectId}`, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const compared = structuredClone(api.project);
+    await answered;
+    await route.fulfill({ json: compared });
+  });
+  api.project = {
+    ...opened,
+    name: 'Account copy',
+    version: opened.version + 1
+  };
+  const read = page.waitForRequest(
+    (request) =>
+      request.method() === 'GET' &&
+      new URL(request.url()).pathname === `/api/projects/${projectId}`
+  );
+  await saveRevisionAs(page, 'Refused save');
+  await read;
+
+  const second = await page.context().newPage();
+  await api.install(second);
+  // The answer arrives before word of the second tab's saves does.
+  await second.addInitScript(() => {
+    const post = BroadcastChannel.prototype.postMessage;
+    BroadcastChannel.prototype.postMessage = function (message: unknown) {
+      if ((message as { type?: string } | null)?.type !== 'saved')
+        post.call(this, message);
+    };
+  });
+  await second.goto('/');
+  await expect(second.getByRole('button', { name: /^Box \(B\)/ })).toBeEnabled({
+    timeout: SYNC_BUDGET_MS
+  });
+  await expect(page.getByRole('button', { name: /^Box \(B\)/ })).toBeDisabled({
+    timeout: SYNC_BUDGET_MS
+  });
+  await renameProject(second, 'Second tab');
+  await expect.poll(() => storedProjectNames(second)).toEqual(['Second tab']);
+
+  const response = page.waitForResponse(
+    (candidate) =>
+      new URL(candidate.url()).pathname === `/api/projects/${projectId}`
+  );
+  answer();
+  await (await response).finished();
+  // Long enough for the late answer's device write, were there one.
+  await page.waitForTimeout(1500);
+  expect(await storedProjectNames(second)).toEqual(['Second tab']);
+  await expect(second.getByRole('banner')).toContainText('Second tab');
+});
+
+test('says a save point is in the account when this device cannot record it', async ({
+  page
+}) => {
+  const api = new SharedCloudProjectApi();
+  await api.install(page);
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (
+      value: unknown,
+      key?: IDBValidKey
+    ) {
+      if (
+        (window as unknown as { __failBaseline?: boolean }).__failBaseline &&
+        value !== null &&
+        typeof value === 'object' &&
+        'lastSyncedVersion' in value
+      )
+        throw new DOMException('Storage refused.', 'QuotaExceededError');
+      return key === undefined
+        ? put.call(this, value)
+        : put.call(this, value, key);
+    };
+  });
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Recorded save');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(
+    page.getByRole('status', { name: 'Saved', exact: true })
+  ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+  await page.evaluate(() => {
+    (window as unknown as { __failBaseline?: boolean }).__failBaseline = true;
+  });
+  await saveRevisionAs(page, 'In the account');
+  await expect(
+    page.getByText('The save point is in your account.').first()
+  ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+  await expect(page.getByText('Save point not made.')).toHaveCount(0);
+  expect(api.project!.checkpoints.at(-1)?.reason).toBe('In the account');
+});
+
 test('does not write to the account when a project is only reopened', async ({
   page
 }) => {

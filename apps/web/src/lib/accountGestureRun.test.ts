@@ -266,6 +266,30 @@ describe('settling an account conflict after its module loads', () => {
     );
     expect(workspace.acceptAccountDocument).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['the account copy answers', false],
+    ['the account cannot answer', true]
+  ])('stops once another tab owns the project when %s', async (_, fails) => {
+    const workspace = {
+      ...host(),
+      remoteVersions: new Map([[local.projectId as string, local.version]]),
+      holdsProject: vi.fn(() => true)
+    };
+    // Taken while the account copy was being read.
+    loadProject.mockImplementation(async () => {
+      workspace.holdsProject.mockReturnValue(false);
+      if (fails) throw new Error('Network down.');
+      return { ...local, version: local.version + 1 };
+    });
+    await run.reconcileAccountConflict(workspace, local.projectId, local, null);
+    expect(workspace.acceptAccountDocument).not.toHaveBeenCalled();
+    expect(workspace.setSaveState).not.toHaveBeenCalled();
+    expect(workspace.setStatus).not.toHaveBeenCalled();
+    expect(workspace.setAccountConflict).not.toHaveBeenCalled();
+    expect(workspace.autosave.haltForConflict).not.toHaveBeenCalled();
+    expect(workspace.remoteVersions.get(local.projectId)).toBe(local.version);
+  });
 });
 
 describe('resolving a conflict after its module loads', () => {

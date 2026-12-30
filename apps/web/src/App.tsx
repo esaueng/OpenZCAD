@@ -20037,11 +20037,16 @@ export function App() {
     setDoc(echo);
   }
 
-  /** Stores a document that the account has acknowledged on every local path. */
+  /**
+   * Stores a document that the account has acknowledged on every local path.
+   * With `claim`, only while this tab still holds the project under it:
+   * another tab may have saved over what this one compared.
+   */
   async function acceptAccountDocument(
     remote: ProjectDocument,
     local: ProjectDocument,
-    summary: ProjectSummary = summarizeLocalDocument(remote)
+    summary: ProjectSummary = summarizeLocalDocument(remote),
+    claim: (() => ProjectStorageOwnership | null) | null = null
   ): Promise<ProjectDocument> {
     const merged = withLocalDerived(remote, local);
     // The baseline is only valid after the corresponding account document is
@@ -20068,8 +20073,22 @@ export function App() {
       currentManager.document = durable;
       setDoc(durable);
     }
-    await saveLocalProject(durable);
-    await saveLastSyncedVersion(merged.projectId, merged.version);
+    if (!claim) {
+      await saveLocalProject(durable);
+      await saveLastSyncedVersion(merged.projectId, merged.version);
+    } else if (
+      !(await writeOwnedProjectStorage(
+        claim,
+        merged.projectId,
+        async (held) => {
+          await saveLocalProject(durable, { fence: held });
+          await saveLastSyncedVersion(merged.projectId, merged.version);
+        }
+      )) ||
+      !claim()
+    ) {
+      return merged;
+    }
     if (accountDocumentUnavailableProjectIdRef.current === merged.projectId) {
       accountDocumentUnavailableProjectIdRef.current = null;
     }
@@ -22834,6 +22853,14 @@ export function App() {
           : `This project changed elsewhere (account version ${accountVersion}). Your work is saved on this device.`
       );
     }
+    // The account can take a while to answer. Another tab may own the project
+    // by then and have saved newer work: what this one compared must not
+    // land on the device copy, or go to the account, after that.
+    const open = projectOwnershipRef.current;
+    const claim =
+      failedCheckpoint || (open?.projectId === projectId && open.owned)
+        ? pinProjectStorageAcquisition(() => projectOwnershipRef.current)
+        : null;
     void (async () => {
       try {
         // Loaded here: every step after this one needs the account.
@@ -22855,12 +22882,25 @@ export function App() {
         );
         const host = accountGestureHost();
         if (failedCheckpoint) host.setStatus = () => setStatus(failure);
+        if (claim) {
+          host.holdsProject = () => claim() !== null;
+          host.acceptAccountDocument = (remote, local) =>
+            acceptAccountDocument(remote, local, undefined, claim);
+        }
         await run?.reconcileAccountConflict(
           host,
           projectId,
           localDocument,
           recheck
         );
+        // Handed over meanwhile: the other tab keeps the project saved.
+        if (
+          claim &&
+          !claim() &&
+          projectOpenElsewhereRef.current &&
+          managerRef.current?.document.projectId === projectId
+        )
+          setSaveState('local');
       } finally {
         recheck?.onSettled();
       }
@@ -23017,8 +23057,8 @@ export function App() {
     const author = currentCheckpointAuthor(sessionRef.current);
     let sourceWarning: string | null = null;
     let savedOnDevice = false;
-    // Whether the device copy already holds this save point.
-    let markedOnDevice = false;
+    // Where this save point is already kept, if anywhere.
+    let savePointKept: 'device' | 'account' | null = null;
     let accountWriteStarted = false;
     let savingDocument = savingManager.document;
     try {
@@ -23147,7 +23187,7 @@ export function App() {
       ) {
         const marked = createSavePoint(savingDocument, reason, author);
         if (!(await saveOwned(marked))) return;
-        markedOnDevice = true;
+        savePointKept = 'device';
         if (!isCurrentProject()) return;
         if (savingManager.document.version === savingDocument.version) {
           savingManager.document = marked;
@@ -23299,6 +23339,7 @@ export function App() {
         }
         return;
       }
+      savePointKept = 'account';
       // A room ack during the write starts a new autosave epoch, so
       // saveCheckpoint could not advance that epoch's fence itself.
       if (
@@ -23375,7 +23416,7 @@ export function App() {
         setCloudAvailable(false);
         setSaveState('repair');
         setStatus(
-          markedOnDevice
+          savePointKept
             ? ACCOUNT_COPY_REPAIR_STATUS
             : `Save point not made. ${ACCOUNT_COPY_REPAIR_STATUS}`
         );
@@ -23400,7 +23441,15 @@ export function App() {
               : 'local'
       );
       setStatus(
-        `${errorMessage(error, 'Save failed')} ${markedOnDevice ? 'Saved on this device.' : savedOnDevice ? 'Save point not made. Your work is saved on this device.' : 'Could not save on this device; keep this tab open and export your model.'}`
+        `${errorMessage(error, 'Save failed')} ${
+          savePointKept === 'account'
+            ? 'The save point is in your account.'
+            : savePointKept === 'device'
+              ? 'Saved on this device.'
+              : savedOnDevice
+                ? 'Save point not made. Your work is saved on this device.'
+                : 'Could not save on this device; keep this tab open and export your model.'
+        }`
       );
     } finally {
       accountSavePendingRef.current = false;
