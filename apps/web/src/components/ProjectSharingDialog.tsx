@@ -821,9 +821,13 @@ function SharingDialog({
   // new to the account, and for Trust new keys. Never in the background.
   const [signature, setSignature] = useState<AuthorizeRequest | null>(null);
   const [signing, setSigning] = useState(false);
-  // Moves on with every read, and every action the owner starts: what a
-  // background read found before then is no longer news.
-  const readTurn = useRef(0);
+  // Background reads by when they began. One applies unless a newer one
+  // already did, or the owner acted since (`outdateReads`): merely starting
+  // another never drops it, so slow reads still show.
+  const reads = useRef({ begun: 0, settled: 0 });
+  const outdateReads = () => {
+    reads.current.settled = reads.current.begun;
+  };
   // The newest request only: one ready late must not take the place of the
   // dialog the owner is answering.
   const signatureTurn = useRef(0);
@@ -843,7 +847,7 @@ function SharingDialog({
     options?: { onError?(message: string): void }
   ): Promise<boolean> => {
     setSigning(true);
-    readTurn.current++;
+    outdateReads();
     try {
       await work();
       return true;
@@ -907,7 +911,7 @@ function SharingDialog({
   const refresh = useCallback(
     async (source: 'hydrate' | 'action' = 'action') => {
       const isHydration = source === 'hydrate';
-      readTurn.current++;
+      outdateReads();
       if (localProject || role !== 'owner') {
         setSharing(null);
         setShareLinks([]);
@@ -1018,7 +1022,7 @@ function SharingDialog({
         : null;
     setBusy(key);
     setError(null);
-    readTurn.current++;
+    outdateReads();
     try {
       // Refused before anything is saved, frozen or sent.
       const output = sharingActionOutput(key);
@@ -1063,9 +1067,10 @@ function SharingDialog({
 
   // Left open, the dialog follows its invitations: someone's keys arrive,
   // or another device of the owner's adds them. Quietly: no error, no busy
-  // state, and nothing while the owner's own action runs, which reads again
-  // when it ends.
+  // state, and nothing while the owner's own action runs: what a pass left
+  // meanwhile is read when it ends (`missed`).
   const following = useRef({ waiting: false, busy: true });
+  const missed = useRef<(() => Promise<OwnerInvitation[]>) | null>(null);
   useEffect(() => {
     following.current = {
       waiting: encryptedInvitations.some((invitation) =>
@@ -1076,12 +1081,16 @@ function SharingDialog({
   }, [encryptedInvitations, interactionBusy, signing]);
   const follow = useCallback(
     async (read: () => Promise<OwnerInvitation[]>) => {
-      if (following.current.busy) return;
-      const turn = ++readTurn.current;
+      if (following.current.busy) {
+        missed.current = read;
+        return;
+      }
+      const turn = ++reads.current.begun;
       const invitations = await read();
       const nextSharing = await client.getProjectSharing(projectId);
       const trust = await readTrust(nextSharing.members);
-      if (turn !== readTurn.current) return;
+      if (turn <= reads.current.settled) return;
+      reads.current.settled = turn;
       setSharing(nextSharing);
       setEncryptedInvitations(invitations);
       if (trust) setMemberTrust(trust);
@@ -1090,12 +1099,22 @@ function SharingDialog({
   );
   useEffect(() => {
     if (!isOwner || !encrypted) return;
-    return encryptedClient.watch?.(projectId, {
+    const stop = encryptedClient.watch?.(projectId, {
       waiting: () => following.current.waiting,
       // A read that fails says nothing: the next pass reads again.
       heard: (read) => void follow(read).catch(() => undefined)
     });
+    return () => {
+      missed.current = null;
+      stop?.();
+    };
   }, [encrypted, encryptedClient, follow, isOwner, projectId]);
+  useEffect(() => {
+    const read = missed.current;
+    if (interactionBusy || signing || !read) return;
+    missed.current = null;
+    void follow(read).catch(() => undefined);
+  }, [follow, interactionBusy, signing]);
   // A row that changed under the focus (its Revoke gone) drops it on the
   // body, out of the dialog; an action's own end is handled below.
   useEffect(() => {

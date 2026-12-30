@@ -1708,14 +1708,17 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
     act(() => watched!.heard(async () => [waitingFor('confirm-add')]));
     vi.mocked(encrypted.list).mockResolvedValue([]);
     await user.click(within(row).getByRole('button', { name: 'Decline' }));
-    // Nor does anything heard while it runs.
-    act(() => watched!.heard(async () => [waitingFor('confirm-re-add')]));
+    // A pass that ends while it runs is read once it is over.
+    const meanwhile = vi.fn(async (): Promise<OwnerInvitation[]> => []);
+    act(() => watched!.heard(meanwhile));
+    expect(meanwhile).not.toHaveBeenCalled();
     await act(async () => revoke());
     await waitFor(() =>
       expect(screen.queryByRole('group')).not.toBeInTheDocument()
     );
     await act(async () => late(none));
     expect(screen.queryByRole('group')).not.toBeInTheDocument();
+    expect(meanwhile).toHaveBeenCalledOnce();
 
     unmount();
     expect(stop).toHaveBeenCalledOnce();
