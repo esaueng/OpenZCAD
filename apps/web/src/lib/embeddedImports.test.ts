@@ -516,9 +516,13 @@ describe('saving a library model to an encrypted account', () => {
     await saveToAccount(async () => undefined);
   });
 
-  it.each([false, true])(
-    'references a device copy opened while the account answers (edited as it moves: %s)',
-    async (editedMoving) => {
+  it.each([
+    { opened: 'while the account answers', editedMoving: false },
+    { opened: 'while the account answers', editedMoving: true },
+    { opened: 'as it moves', editedMoving: true }
+  ])(
+    'references a device copy opened $opened (edited as it moves: $editedMoving)',
+    async ({ opened, editedMoving }) => {
       const stored = encryptedAccount();
       const part = libraryPart('Bin').document;
       await saveLocalProject(part);
@@ -532,21 +536,23 @@ describe('saving a library model to an encrypted account', () => {
       const { createEncryptedProject } = encryptedModule;
       const create = createEncryptedProject.getMockImplementation()!;
       createEncryptedProject.mockImplementation(async (request) => {
-        manager = new CommandManager((await loadLocalProject(part.projectId))!);
-        expect(await hasEmbeddedImportPayloads(manager.document)).toBe(true);
+        if (opened === 'while the account answers')
+          manager = new CommandManager(
+            (await loadLocalProject(part.projectId))!
+          );
         return create(request);
       });
-      // The move deletes the device id's record; an edit can land right then.
+      // The move deletes the device id's record; the copy read before that
+      // can open, and an edit land, right then.
       const remove = IDBObjectStore.prototype.delete;
       const deletes = vi
         .spyOn(IDBObjectStore.prototype, 'delete')
         .mockImplementation(function (this: IDBObjectStore, key) {
-          if (
-            editedMoving &&
-            key === part.projectId &&
-            manager?.document.name === 'Bin'
-          )
-            rename('Renamed as it moved');
+          if (key === part.projectId) {
+            manager ??= new CommandManager(part);
+            if (editedMoving && manager.document.name === 'Bin')
+              rename('Renamed as it moved');
+          }
           return remove.call(this, key);
         });
 

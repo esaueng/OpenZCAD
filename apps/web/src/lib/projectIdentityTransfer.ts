@@ -399,44 +399,76 @@ export interface AdoptedProjectIdentityState {
   setArtifacts: ProjectListUpdate<ArtifactRecord>;
 }
 
+/** The project was opened in this tab while it moved; nothing moved. */
+class ProjectOpenedDuringMoveError extends Error {}
+
 /**
- * {@link rekeyLocalProject} to the account's project. Another tab can save the
- * device project after this one was referenced for an encrypted account, with
- * its files still embedded: that copy is referenced too before it moves, or
- * the account would refuse every later save of it.
+ * {@link rekeyLocalProject} to the account's project, from the open editor if
+ * it shows the project.
+ *
+ * An encrypted account would refuse every later save of a document that embeds
+ * a file, and one can still turn up here after `local` was referenced and
+ * sent: another tab saves its own copy, or this tab opens the project. Both
+ * are referenced before anything moves, so a failure to store a file leaves
+ * the project as it was. What the editor shows afterwards descends from the
+ * document moved here.
  */
 async function rekeyToAccount(
-  source: ProjectDocument,
+  local: ProjectDocument,
   remote: ProjectDocument,
+  app: AdoptedProjectIdentityState,
   options: { retainSource: boolean; beforeCommit: () => void }
 ): Promise<ProjectDocument> {
-  const refuseNewer = isEncryptedProject(remote.projectId);
+  const { projectId } = local;
+  const encrypted = isEncryptedProject(remote.projectId);
+  let source = local;
   for (;;) {
+    const editor = encrypted
+      ? await referenceOpenEditor(projectId, app)
+      : app.manager();
+    const open = editor?.document;
+    if (open?.projectId === projectId && open.version >= source.version)
+      source = open;
     try {
       return await rekeyLocalProject(
         withAccountOwner(source, remote.ownerUserId),
         remote.projectId,
-        { ...options, refuseNewer }
+        {
+          retainSource: options.retainSource,
+          refuseNewer: encrypted,
+          beforeCommit: () => {
+            options.beforeCommit();
+            const now = app.manager();
+            if (
+              encrypted &&
+              now !== editor &&
+              now?.document.projectId === projectId
+            )
+              throw new ProjectOpenedDuringMoveError();
+          }
+        }
       );
     } catch (error) {
-      if (!(error instanceof NewerLocalProjectError)) throw error;
-      source = await referenceEmbeddedImports(error.stored);
+      if (error instanceof NewerLocalProjectError)
+        source = await referenceEmbeddedImports(error.stored);
+      else if (!(error instanceof ProjectOpenedDuringMoveError)) throw error;
     }
   }
 }
 
 /**
- * References the open editor's imports, if it shows the project: its later
- * edits, and their undo history, then descend from the conversion.
+ * References the open editor's imports, if it shows the project, and returns
+ * that editor: its later edits, and their undo history, then descend from the
+ * conversion.
  */
 async function referenceOpenEditor(
   projectId: ProjectId,
   app: AdoptedProjectIdentityState
-): Promise<void> {
+): Promise<CommandManager | null> {
   for (;;) {
     const manager = app.manager();
     const live = manager?.document;
-    if (!manager || live?.projectId !== projectId) return;
+    if (!manager || live?.projectId !== projectId) return null;
     const next = await referenceEmbeddedImports(live);
     // An edit landed while the bytes were stored: convert that one instead.
     if (app.manager() !== manager || manager.document !== live) continue;
@@ -444,7 +476,7 @@ async function referenceOpenEditor(
       manager.document = next;
       app.setDoc(next);
     }
-    return;
+    return manager;
   }
 }
 
@@ -456,30 +488,21 @@ async function transferAdoptedProjectIdentity(
 ): Promise<ProjectDocument> {
   if (local.projectId === remote.projectId) return local;
   const sourceId = local.projectId;
-  // The project can have been opened from this device since it was sent.
-  // Nothing has moved yet, so a failure here leaves it as it was.
-  if (isEncryptedProject(remote.projectId))
-    await referenceOpenEditor(sourceId, app);
-  const current = app.manager()?.document;
-  const transferred = await rekeyToAccount(
-    current?.projectId === sourceId ? current : local,
-    remote,
-    {
-      retainSource: retainPreviousAccountProject(
-        local,
-        app.localUserId,
-        remote.ownerUserId
-      ),
-      // Inside the transaction, after its awaits: another tab can reset
-      // the account id while the move runs, and content that must stay
-      // encrypted is never committed under an id this device no longer
-      // holds durably. A throw aborts the move, so nothing lands there.
-      beforeCommit: () =>
-        carryEncryptionRequirement(sourceId, remote.projectId, {
-          account: true
-        })
-    }
-  );
+  const transferred = await rekeyToAccount(local, remote, app, {
+    retainSource: retainPreviousAccountProject(
+      local,
+      app.localUserId,
+      remote.ownerUserId
+    ),
+    // Inside the transaction, after its awaits: another tab can reset
+    // the account id while the move runs, and content that must stay
+    // encrypted is never committed under an id this device no longer
+    // holds durably. A throw aborts the move, so nothing lands there.
+    beforeCommit: () =>
+      carryEncryptionRequirement(sourceId, remote.projectId, {
+        account: true
+      })
+  });
   // The transaction's awaits may overlap another edit in this tab. Transfer
   // the live manager after commit so those edits retain their exact history.
   const latestManager = app.manager();
