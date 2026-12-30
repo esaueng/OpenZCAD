@@ -937,7 +937,7 @@ describe('the same edit through the production expansion', () => {
     ).toHaveLength(5);
   });
 
-  it('leaves a drawn region on the geometry reference it always had', () => {
+  it('keeps a drawn region through a resize, on its geometry and its entities', () => {
     const manager = new CommandManager(
       createProjectDocument('AI circle extrude', user())
     );
@@ -969,8 +969,29 @@ describe('the same edit through the production expansion', () => {
     manager.runTransaction('Apply disc patch', commands);
     const profile = extrudeData(manager.document).profile!;
     expect(profile.all).not.toBe(true);
-    expect(profile).toMatchObject({ samplePoint: { x: 0, y: 0 } });
-    expect(profile).not.toHaveProperty('sourceEntityIds');
+    const sketchId = getLatestSketchId(manager.document)!;
+    const circleId = sketchNode(manager.document, sketchId).objectIds[0]!;
+    expect(profile).toMatchObject({
+      samplePoint: { x: 0, y: 0 },
+      sourceEntityIds: [circleId]
+    });
+    expect(profile.regionFingerprint).toBeTruthy();
+    expect(profile.sourceArea).toBeCloseTo(100 * Math.PI, 6);
+
+    // Fingerprint and area are both stale after this; the entity is not.
+    const edited = updateSketchObject(manager.document, {
+      sketchId,
+      objectId: circleId,
+      data: { objectKind: 'circle', radius: 15, centerX: 0, centerY: 0 }
+    });
+    expect(
+      resolveRegionProfiles(
+        edited,
+        sketchNode(edited, sketchId),
+        extrudeData(edited),
+        {}
+      )
+    ).toHaveLength(1);
   });
 
   it('persists parameters only — no glyph outline reaches the document', () => {
