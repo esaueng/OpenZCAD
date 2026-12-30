@@ -127,9 +127,16 @@ import {
   subscribeEncryptionState
 } from './encryptionStateEvents';
 import { unlockedAccount } from './unlockedKeys';
+import { shelfVerifier } from './shelfReads';
 import { verifyShelfEntries } from './progressiveShelf';
 
 export { E2EE_KEYS_LOCKED_CODE };
+
+type PageStore = EncryptedProjectStore & {
+  shelf(
+    records: readonly E2eeProjectEnvelopeRecord[]
+  ): ReturnType<typeof shelfVerifier>;
+};
 
 interface Opened {
   readonly userId: string;
@@ -137,7 +144,7 @@ interface Opened {
   /** `failed`: its own opening failed, rather than being retired by a change. */
   readonly lifetime: { active: boolean; failed?: boolean };
   readonly references: Promise<BlobReferenceRegistry>;
-  readonly store: Promise<EncryptedProjectStore>;
+  readonly store: Promise<PageStore>;
   readonly blobs: Promise<EncryptedContentBlobs>;
   readonly measurements: Promise<EncryptedMeasurements>;
   readonly viewStates: Promise<EncryptedViewStates>;
@@ -356,7 +363,7 @@ async function openStore(
   current: () => boolean
 ): Promise<{
   references: BlobReferenceRegistry;
-  store: EncryptedProjectStore;
+  store: PageStore;
   blobs: EncryptedContentBlobs;
   measurements: EncryptedMeasurements;
   viewStates: EncryptedViewStates;
@@ -570,7 +577,7 @@ async function openStore(
   // The editor's encryption indicator hears what this key session verifies.
   const sessionCurrent = () =>
     current() && getKeySessionRevision() === revision;
-  const verifying = createEncryptedProjectStore({
+  const storeContext: Parameters<typeof createEncryptedProjectStore>[0] = {
     groups,
     pins,
     blobReferences: references,
@@ -647,9 +654,9 @@ async function openStore(
         }
       }
     }
-  });
+  };
   const store = reportingEncryptedProjectStore(
-    verifying,
+    createEncryptedProjectStore(storeContext),
     sessionCurrent,
     requireCurrent
   );
@@ -674,7 +681,22 @@ async function openStore(
   };
   return {
     references,
-    store,
+    store: {
+      ...store,
+      shelf: (records) =>
+        shelfVerifier(
+          records,
+          storeContext,
+          (api) =>
+            contactMemberLists({
+              contacts,
+              account,
+              leaves: (id) => api.leaves(id)
+            }),
+          requireCurrent,
+          store.info.verify
+        )
+    },
     blobs,
     sharing,
     measurements: createEncryptedMeasurements({
@@ -1085,19 +1107,24 @@ export async function encryptedProjectShelf(
       throw error;
     return reopen();
   });
+  let verify = store.shelf(records);
   const shelf = new Map<string, EncryptedShelfEntry>();
   await verifyShelfEntries(
     records,
     async (record) => {
       try {
-        return await store.info.verify(record);
+        return await verify(record);
       } catch (error) {
         if (!(error instanceof KeySessionEndedError) || !isCurrent())
           throw error;
         // A settings recheck retired the captured verifier. Retry once
         // against the fresh account view without another catalog request.
-        store = await reopen();
-        return store.info.verify(record);
+        const fresh = await reopen();
+        if (store !== fresh) {
+          store = fresh;
+          verify = store.shelf(records);
+        }
+        return verify(record);
       }
     },
     (record, body) => {

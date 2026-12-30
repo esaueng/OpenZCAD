@@ -817,6 +817,36 @@ it("leaves another account's store open when the shelf's reopening is answered l
   expect(f.onEntry).not.toHaveBeenCalled();
 });
 
+it('drops a shelf page returned after a key session change', async () => {
+  const f = await fixture();
+  const { announceKeySessionChange } = await import('./keySession');
+  const realFetch = f.fetcher.getMockImplementation()!;
+  const pageRead = vi.fn(() => {
+    announceKeySessionChange();
+    return Response.json({ userId: f.userId, items: [] });
+  });
+  f.fetcher.mockImplementation(async (path, init) =>
+    typeof path === 'string' && path.startsWith('/api/e2ee/projects/shelf?')
+      ? pageRead()
+      : realFetch(path, init)
+  );
+  const onEntry = vi.fn();
+  const result = await f.page.encryptedProjectShelf(
+    [{ projectId: 'shelf_project', keyEpoch: 0 } as E2eeProjectEnvelopeRecord],
+    { isCurrent: () => true, onEntry }
+  );
+  expect(pageRead).toHaveBeenCalledOnce();
+  expect(result.size).toBe(0);
+  expect(onEntry).not.toHaveBeenCalled();
+  expect(
+    f.fetcher.mock.calls
+      .map(([path]) => path)
+      .filter(
+        (path) => typeof path === 'string' && path.includes('/shelf_project/')
+      )
+  ).toEqual([]);
+});
+
 it('does not retry or publish progressive shelf data after locking', async () => {
   const f = await fixture();
   const stores = await import('./encryptedProjectStore');

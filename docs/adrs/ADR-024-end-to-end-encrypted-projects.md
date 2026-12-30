@@ -6393,3 +6393,24 @@ costs each sender more per epoch. Seventeen members with one device each kept
 to the member cap, and its archive carries each one. A stored SelfRemove is
 at most 2 KiB (they are about 190 bytes), so a whole membership's fit in one
 archive.
+
+## Amendment 2026-12-29 — encrypted library reads
+
+The library requests the first four cards together, then up to 32 project
+and epoch pairs per signed-in GET to `/api/e2ee/projects/shelf`. Each GET
+spends one account read. After schema checks, two queries read bounded
+cutoff statements and the requested rows. Each project must independently
+pass the encrypted read rule, including owner-only trash access. Only the
+caller's authority and project-key wrap are returned. Items over 64 KiB,
+larger histories and missing rows fall back to individual reads. A page
+holds at most 2 MiB of items plus JSON framing.
+
+The response supplies untrusted inputs for one listing and account view.
+Authority replay and epoch binding can open the same archive independently
+from one read. Device lists, cutoffs, signatures, rollback pins and durable
+format pins still gate publication. A new listing reads fresh authority and
+membership, even in the same key session. Recovery and joins use the original
+transport. A card whose batched records do not verify is checked once more
+through the individual routes, which alone decide that it stays unverified.
+Verified history is kept for the account view, not for one listing, so a
+long history is replayed once. No additional plaintext is persisted.

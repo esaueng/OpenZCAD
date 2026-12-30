@@ -190,6 +190,7 @@ import {
   ProjectAuthorityError
 } from './projectAuthority';
 import { projectAuthorityStore } from './projectAuthorityStore';
+import { SHELF_PATH, type ShelfItem, type ShelfQuery } from './shelfProtocol';
 import { getKeySessionRevision } from './keySession';
 import { floorSequenceOf } from './pqFloorMarker';
 import { verifyCutoffsForList } from './revocationCutoffsForFloor';
@@ -218,6 +219,9 @@ export interface KeyQuery {
 }
 
 export interface ProjectGroupsApi {
+  shelf?(
+    items: readonly ShelfQuery[]
+  ): Promise<{ userId: string; items: ShelfItem[] }>;
   authority?(projectId: string): Promise<E2eeProjectAuthorityResponse>;
   saveAuthority?(
     projectId: string,
@@ -334,6 +338,15 @@ export function createProjectGroupsApi(
     return text ? `?${text}` : '';
   };
   return {
+    shelf: (items) =>
+      call(
+        SHELF_PATH +
+          query({
+            items: JSON.stringify(
+              items.map(({ projectId, keyEpoch }) => [projectId, keyEpoch])
+            )
+          })
+      ),
     group: (projectId) => call(`${base(projectId)}/mls/group-info`),
     createGroup: (projectId, request) =>
       call(`${base(projectId)}/mls/group-info`, 'POST', request),
@@ -404,6 +417,8 @@ export interface ProjectGroupAccount {
 }
 
 export interface ProjectGroupContext {
+  /** A shelf read must leave its snapshot before any key recovery or join. */
+  readonly recoveryContext?: ProjectGroupContext;
   readonly authorityStore?: ProjectAuthorityStore;
   readonly api: ProjectGroupsApi;
   readonly sessions: MlsProjectSessions;
@@ -1772,6 +1787,8 @@ export async function projectKeyForEpoch(
   };
   const first = await wrapped();
   if (first) return remember(first);
+  if (ctx.recoveryContext)
+    return projectKeyForEpoch(ctx.recoveryContext, projectId, keyEpoch);
   if (await syncOwnSession(ctx, projectId, keyEpoch)) {
     const synced = unlockedProjectKey(userId, projectId, keyEpoch);
     if (synced) return synced;
@@ -4696,9 +4713,12 @@ export async function epochAuthority(
         toHex(list.entries.at(-1)!.hash)
       ])
     ]);
+    // Facts outlive the transport that supplied their bytes: a shelf read
+    // shares its account view's, so no pass replays a history twice.
+    const view = ctx.recoveryContext ?? ctx;
     const cache =
-      verifiedEpochs.get(ctx) ?? new Map<string, VerifiedEpochAuthority>();
-    verifiedEpochs.set(ctx, cache);
+      verifiedEpochs.get(view) ?? new Map<string, VerifiedEpochAuthority>();
+    verifiedEpochs.set(view, cache);
     const known = cache.get(cacheId);
     // A cached result is an immutable, previously authenticated historical
     // fact. Current device cutoffs still govern each envelope signature.
