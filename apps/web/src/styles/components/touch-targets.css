@@ -418,6 +418,13 @@
     margin-inline: -8px;
   }
 
+  .sharing-people:has(:is(.sharing-verify, .sharing-role-select))
+    .sharing-list
+    > li
+    > .sharing-kind:last-child {
+    margin-inline-end: 38px;
+  }
+
   .sharing-list > li:has(> .sharing-verify) > .sharing-row-text {
     flex-basis: 5rem;
   }

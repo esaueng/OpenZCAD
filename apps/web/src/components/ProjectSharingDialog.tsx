@@ -59,6 +59,10 @@ import type { AuthorizeRequest } from './encryption/AuthorizeDialog';
 import '../styles/components/encryption.css';
 import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
 import { useEncryptionStatus } from '../lib/e2ee/encryptionStatus';
+import {
+  subscribeInvitationPasses,
+  syncInvitationsNow
+} from '../lib/e2ee/invitationRunner';
 import { describeFailure, type PlainFailure } from '../lib/plainFailure';
 import { FailureDetails } from './FailureDetails';
 import { MoreText } from './MoreText';
@@ -73,6 +77,9 @@ const LazyAuthorizeDialog = lazyWithStaleChunkNotice(() =>
 );
 const defaultShareLinkClient = createProjectShareLinkClient();
 
+/** How often an open dialog looks again while it waits for an invitee. */
+export const SHARING_POLL_MS = 10_000;
+
 /**
  * Invitations to an end-to-end encrypted project (ADR-024 slice 5-3b): the
  * owner's browser signs each one, adds whoever accepts by signature by an
@@ -83,6 +90,19 @@ const defaultShareLinkClient = createProjectShareLinkClient();
 export interface EncryptedSharingClient {
   /** The project's open invitations, after adding every ready invitee. */
   list(projectId: string): Promise<OwnerInvitation[]>;
+  /**
+   * Hears where the project's invitations stand after every background
+   * pass, so an open dialog follows an invitee whose keys arrive. It asks
+   * for a pass every {@link SHARING_POLL_MS} itself while `waiting()`, on a
+   * visible page. Returns the stop.
+   */
+  watch?(
+    projectId: string,
+    options: {
+      waiting(): boolean;
+      heard(invitations: OwnerInvitation[]): void;
+    }
+  ): () => void;
   /** One email, one role: whoever accepts it is added on first use. */
   invite(
     projectId: string,
@@ -140,12 +160,10 @@ export interface EncryptedSharingClient {
 /** The page's client: crypto loads with the first encrypted dialog. */
 export const pageEncryptedSharingClient: EncryptedSharingClient = {
   async list(projectId) {
-    const [{ encryptedInvitations }, invitations, { syncInvitationsNow }] =
-      await Promise.all([
-        import('../lib/e2ee/encryptedProjects'),
-        import('../lib/e2ee/invitations'),
-        import('../lib/e2ee/invitationRunner')
-      ]);
+    const [{ encryptedInvitations }, invitations] = await Promise.all([
+      import('../lib/e2ee/encryptedProjects'),
+      import('../lib/e2ee/invitations')
+    ]);
     // The app's invitation runner adds every ready invitee (single-flight
     // with its background passes); a failed Add of this project's is said.
     const pass = await syncInvitationsNow();
@@ -157,6 +175,36 @@ export const pageEncryptedSharingClient: EncryptedSharingClient = {
       await encryptedInvitations(),
       projectId
     );
+  },
+  watch(projectId, { waiting, heard }) {
+    let newest = 0;
+    let stopped = false;
+    const read = async () => {
+      const turn = ++newest;
+      const [{ encryptedInvitations }, { projectInvitations }] =
+        await Promise.all([
+          import('../lib/e2ee/encryptedProjects'),
+          import('../lib/e2ee/invitations')
+        ]);
+      const invitations = await projectInvitations(
+        await encryptedInvitations(),
+        projectId
+      );
+      if (!stopped && turn === newest) heard(invitations);
+    };
+    const stopPasses = subscribeInvitationPasses(() => {
+      // A read that fails says nothing: the next pass reads again.
+      void read().catch(() => undefined);
+    });
+    const timer = setInterval(() => {
+      if (waiting() && document.visibilityState === 'visible')
+        void syncInvitationsNow();
+    }, SHARING_POLL_MS);
+    return () => {
+      stopped = true;
+      stopPasses();
+      clearInterval(timer);
+    };
   },
   async invite(projectId, email, role) {
     const [{ encryptedInvitations }, { inviteToEncryptedProject }] =
@@ -288,6 +336,14 @@ const OPEN_ENCRYPTED_STATES = new Set<OwnerInvitation['state']>([
   'confirm-new',
   'confirm-add',
   'accepted-by-other',
+  'ready'
+]);
+
+/** Open invitations that move on without the owner: the invitee's turn. */
+const WAITING_STATES = new Set<OwnerInvitation['state']>([
+  'invited',
+  'waiting-for-keys',
+  'needs-acceptance',
   'ready'
 ]);
 
@@ -661,6 +717,24 @@ function strongerPresence(a: Presence, b: Presence): Presence {
   return a ?? b;
 }
 
+/** What the dialog last showed an owner of one project. */
+interface ShownSharing {
+  readonly userId: UserId;
+  readonly projectId: string;
+  readonly sharing: ProjectSharingResponse;
+  readonly shareLinks: ProjectShareLinkSummary[];
+  readonly encryptedInvitations: OwnerInvitation[];
+  readonly memberTrust: ReadonlyMap<string, PersonTrust>;
+  readonly encryptedLinksSummary: EncryptedShareLinksSummary | null;
+}
+
+/**
+ * The newest one, so opening the dialog again shows its people at once
+ * instead of growing as each read lands. Every control waits for the reads
+ * all the same. In this page's memory only.
+ */
+const lastShown = new WeakMap<ProjectSharingClient, ShownSharing>();
+
 /**
  * Owner sharing controls and live role/lease state, as a popover under the
  * top bar's sharing chip: the link first, then one list of people (members,
@@ -669,7 +743,18 @@ function strongerPresence(a: Presence, b: Presence): Presence {
  * `ProjectConflictDialog`, whichever side raised it — a menu about who can
  * see a project is the wrong place to be asked which copy of it to keep.
  */
-export function ProjectSharingDialog({
+export function ProjectSharingDialog(props: ProjectSharingDialogProps) {
+  // Another account or project starts over: nothing one of them showed, or
+  // is still reading, reaches the other.
+  return (
+    <SharingDialog
+      key={`${props.projectId} ${props.currentUserId ?? ''}`}
+      {...props}
+    />
+  );
+}
+
+function SharingDialog({
   projectId,
   localProject = false,
   localImportSourceNames = [],
@@ -706,11 +791,25 @@ export function ProjectSharingDialog({
   );
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const shareLinkUrlRef = useRef<HTMLInputElement | null>(null);
-  const [sharing, setSharing] = useState<ProjectSharingResponse | null>(null);
-  const [shareLinks, setShareLinks] = useState<ProjectShareLinkSummary[]>([]);
+  const [recalled] = useState(() => {
+    const shown = lastShown.get(client);
+    return role === 'owner' &&
+      !localProject &&
+      shown?.projectId === projectId &&
+      shown.userId === currentUserId
+      ? shown
+      : null;
+  });
+  // Null until the owner's first read lands.
+  const [sharing, setSharing] = useState<ProjectSharingResponse | null>(
+    recalled?.sharing ?? null
+  );
+  const [shareLinks, setShareLinks] = useState<ProjectShareLinkSummary[]>(
+    recalled?.shareLinks ?? []
+  );
   const [encryptedInvitations, setEncryptedInvitations] = useState<
     OwnerInvitation[]
-  >([]);
+  >(recalled?.encryptedInvitations ?? []);
   const [createdShareLink, setCreatedShareLink] = useState<{
     url: string;
     shareLinkId: string;
@@ -728,11 +827,14 @@ export function ProjectSharingDialog({
   // Not verified, or keys changed (trust on first use).
   const [memberTrust, setMemberTrust] = useState<
     ReadonlyMap<string, PersonTrust>
-  >(new Map());
+  >(recalled?.memberTrust ?? new Map());
   // The passkey-or-recovery-key confirmation of a signed trust: for someone
   // new to the account, and for Trust new keys. Never in the background.
   const [signature, setSignature] = useState<AuthorizeRequest | null>(null);
   const [signing, setSigning] = useState(false);
+  // Moves on with every read, and every action the owner starts: what a
+  // background read found before then is no longer news.
+  const readTurn = useRef(0);
   const askSignature = async (
     request: Omit<AuthorizeRequest, 'passkey' | 'work'> & {
       work(authorization: UnlockAuthorization): Promise<void>;
@@ -748,6 +850,7 @@ export function ProjectSharingDialog({
     options?: { onError?(message: string): void }
   ): Promise<boolean> => {
     setSigning(true);
+    readTurn.current++;
     try {
       await work();
       return true;
@@ -770,12 +873,14 @@ export function ProjectSharingDialog({
   const [tab, setTab] = useState<'people' | 'links'>('people');
   const tabsId = useId();
   const [encryptedLinksSummary, setEncryptedLinksSummary] =
-    useState<EncryptedShareLinksSummary | null>(null);
+    useState<EncryptedShareLinksSummary | null>(
+      recalled?.encryptedLinksSummary ?? null
+    );
   const linksSummary: EncryptedShareLinksSummary | null = encrypted
     ? encryptedLinksSummary
-    : hydrating
-      ? null
-      : { count: shareLinks.length, attention: false };
+    : sharing
+      ? { count: shareLinks.length, attention: false }
+      : null;
   const actionOriginRef = useRef<HTMLElement | null>(null);
   useModalFocus(dialogRef, { autoFocus: true });
 
@@ -786,9 +891,30 @@ export function ProjectSharingDialog({
     return () => window.removeEventListener('resize', measure);
   }, []);
 
+  // Verified or Not verified, and keys changed, per member: shown only,
+  // never a condition for sharing (trust on first use).
+  const readTrust = useCallback(
+    async (members: ProjectSharingResponse['members']) =>
+      encryptedClient.peopleTrust
+        ? new Map(
+            (
+              await encryptedClient
+                .peopleTrust(
+                  members
+                    .map((member) => member.userId)
+                    .filter((userId) => userId !== currentUserId)
+                )
+                .catch(() => [])
+            ).map((entry) => [entry.userId, entry])
+          )
+        : null,
+    [encryptedClient, currentUserId]
+  );
+
   const refresh = useCallback(
     async (source: 'hydrate' | 'action' = 'action') => {
       const isHydration = source === 'hydrate';
+      readTurn.current++;
       if (localProject || role !== 'owner') {
         setSharing(null);
         setShareLinks([]);
@@ -806,10 +932,13 @@ export function ProjectSharingDialog({
           // Encrypted: members from the metadata route, invitations (and
           // the Adds of accepted invitees) through MLS; share links in EncryptedShareLinks.
           const nextSharing = await client.getProjectSharing(projectId);
-          setSharing(nextSharing);
+          // Members show before the slower invitations. Opened again, the
+          // dialog shows both already and changes once, when all is read.
+          setSharing((shown) =>
+            isHydration && shown?.projectId === projectId ? shown : nextSharing
+          );
           setShareLinks([]);
           const nextInvitations = await encryptedClient.list(projectId);
-          setEncryptedInvitations(nextInvitations);
           // An Add during the listing made a member: show it.
           const newMember = nextInvitations.some(
             (invitation) =>
@@ -821,21 +950,10 @@ export function ProjectSharingDialog({
           const members = newMember
             ? await client.getProjectSharing(projectId)
             : nextSharing;
-          if (newMember) setSharing(members);
-          // Verified or Not verified, and keys changed, per member: shown
-          // only, never a condition for sharing (trust on first use).
-          if (encryptedClient.peopleTrust) {
-            const trust = await encryptedClient
-              .peopleTrust(
-                members.members
-                  .map((member) => member.userId)
-                  .filter((userId) => userId !== currentUserId)
-              )
-              .catch(() => []);
-            setMemberTrust(
-              new Map(trust.map((entry) => [entry.userId, entry]))
-            );
-          }
+          setSharing(members);
+          setEncryptedInvitations(nextInvitations);
+          const trust = await readTrust(members.members);
+          if (trust) setMemberTrust(trust);
           return;
         }
         const [nextSharing, nextShareLinks] = await Promise.all([
@@ -846,6 +964,14 @@ export function ProjectSharingDialog({
         setShareLinks(nextShareLinks);
       } catch (caught) {
         setError(errorMessage(caught));
+        if (isHydration && recalled) {
+          // What was recalled could not be read again: it is not shown on.
+          if (lastShown.get(client) === recalled) lastShown.delete(client);
+          setSharing(null);
+          setShareLinks([]);
+          setEncryptedInvitations([]);
+          setMemberTrust(new Map());
+        }
       } finally {
         if (isHydration) {
           setHydrating(false);
@@ -860,7 +986,8 @@ export function ProjectSharingDialog({
       localProject,
       encrypted,
       encryptedClient,
-      currentUserId
+      readTrust,
+      recalled
     ]
   );
 
@@ -898,6 +1025,7 @@ export function ProjectSharingDialog({
         : null;
     setBusy(key);
     setError(null);
+    readTurn.current++;
     try {
       // Refused before anything is saved, frozen or sent.
       const output = sharingActionOutput(key);
@@ -915,6 +1043,71 @@ export function ProjectSharingDialog({
   const interactionBusy = hydrating || busy !== null;
   const isOwner = !localProject && role === 'owner';
   const editorsAllowed = encrypted || editorInvitationsEnabled;
+
+  useEffect(() => {
+    if (!isOwner || hydrating || !sharing || currentUserId === null) return;
+    lastShown.set(client, {
+      userId: currentUserId,
+      projectId,
+      sharing,
+      shareLinks,
+      encryptedInvitations,
+      memberTrust,
+      encryptedLinksSummary
+    });
+  }, [
+    client,
+    currentUserId,
+    encryptedInvitations,
+    encryptedLinksSummary,
+    hydrating,
+    isOwner,
+    memberTrust,
+    projectId,
+    shareLinks,
+    sharing
+  ]);
+
+  // Left open, the dialog follows its invitations: someone's keys arrive,
+  // or another device of the owner's adds them. Quietly: no error, no busy
+  // state, and nothing while the owner's own action runs, which reads again
+  // when it ends.
+  const following = useRef({ waiting: false, busy: true });
+  useEffect(() => {
+    following.current = {
+      waiting: encryptedInvitations.some((invitation) =>
+        WAITING_STATES.has(invitation.state)
+      ),
+      busy: interactionBusy || signing
+    };
+  }, [encryptedInvitations, interactionBusy, signing]);
+  const follow = useCallback(
+    async (invitations: OwnerInvitation[]) => {
+      if (following.current.busy) return;
+      const turn = ++readTurn.current;
+      const nextSharing = await client.getProjectSharing(projectId);
+      const trust = await readTrust(nextSharing.members);
+      if (turn !== readTurn.current) return;
+      setSharing(nextSharing);
+      setEncryptedInvitations(invitations);
+      if (trust) setMemberTrust(trust);
+    },
+    [client, projectId, readTrust]
+  );
+  useEffect(() => {
+    if (!isOwner || !encrypted) return;
+    return encryptedClient.watch?.(projectId, {
+      waiting: () => following.current.waiting,
+      heard: (invitations) => void follow(invitations).catch(() => undefined)
+    });
+  }, [encrypted, encryptedClient, follow, isOwner, projectId]);
+  // A row that changed under the focus (its Revoke gone) drops it on the
+  // body, out of the dialog; an action's own end is handled below.
+  useEffect(() => {
+    if (interactionBusy || actionOriginRef.current) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body) dialogRef.current?.focus();
+  }, [encryptedInvitations, interactionBusy, sharing]);
 
   // Every control is disabled while an action runs, and a revoke or remove
   // takes its own row away, so the control that started it drops focus on
@@ -1021,7 +1214,14 @@ export function ProjectSharingDialog({
 
   const footerParts: string[] = [COLLABORATION_LABELS[collaborationStatus]];
   if (collaborationStatus === 'live') {
-    footerParts.push(onlineCount <= 1 ? 'only you' : `${onlineCount} online`);
+    // The top bar counts open windows, and one person can have several.
+    const places =
+      liveMembers.length > Math.max(1, onlineCount)
+        ? `, open in ${liveMembers.length} places`
+        : '';
+    footerParts.push(
+      `${onlineCount <= 1 ? 'only you' : `${onlineCount} online`}${places}`
+    );
   }
   if (role === null) {
     footerParts.push('access not confirmed');
@@ -1215,9 +1415,11 @@ export function ProjectSharingDialog({
                 onClick={() => setTab('people')}
               >
                 People
-                <span className="sharing-tab-count">
-                  {people.length + pendingCount}
-                </span>
+                {sharing ? (
+                  <span className="sharing-tab-count">
+                    {people.length + pendingCount}
+                  </span>
+                ) : null}
               </button>
               <button
                 id={`${tabsId}-links-tab`}
@@ -1353,7 +1555,8 @@ export function ProjectSharingDialog({
                 aria-label="People"
               >
                 <h3 className="sharing-section-label">
-                  People with access · {people.length + pendingCount}
+                  People with access
+                  {sharing || !isOwner ? ` · ${people.length}` : null}
                 </h3>
                 <ul className="sharing-list">
                   {people.map((person, index) => {
@@ -1549,173 +1752,110 @@ export function ProjectSharingDialog({
                       </li>
                     );
                   })}
-                  {(sharing?.invitations ?? []).map((invitation, index) => (
-                    <li
-                      key={invitation.invitationId}
-                      className="sharing-pending"
-                    >
-                      <span
-                        className="sharing-avatar sharing-avatar-pending"
-                        aria-hidden="true"
-                      >
-                        {personalInfoVisible ? (
-                          initialOf(invitation.email)
-                        ) : (
-                          <HiddenPerson />
-                        )}
-                      </span>
-                      <span className="sharing-row-text">
-                        <span className="sharing-member-id">
-                          {personalInfoVisible
-                            ? invitation.email
-                            : `Invitation ${index + 1}`}
-                        </span>
-                        <span className="sharing-row-detail">
-                          Invited · {ROLE_LABELS[invitation.role]} ·{' '}
-                          {expiryLabel(invitation.expiresAt)}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        className="sharing-row-action sharing-row-icon"
-                        aria-label={`Revoke invitation for ${personalInfoVisible ? invitation.email : `Invitation ${index + 1}`}`}
-                        title="Revoke invitation"
-                        disabled={interactionBusy}
-                        onClick={() =>
-                          void mutate(
-                            `revoke:${invitation.invitationId}`,
-                            async () => {
-                              await client.revokeInvitation(
-                                projectId,
-                                invitation.invitationId
-                              );
-                              await refresh();
+                </ul>
+                {pendingCount > 0 ? (
+                  <>
+                    <h3 className="sharing-section-label">
+                      Invited · {pendingCount}
+                    </h3>
+                    <ul className="sharing-list">
+                      {(sharing?.invitations ?? []).map((invitation, index) => (
+                        <li
+                          key={invitation.invitationId}
+                          className="sharing-pending"
+                        >
+                          <span
+                            className="sharing-avatar sharing-avatar-pending"
+                            aria-hidden="true"
+                          >
+                            {personalInfoVisible ? (
+                              initialOf(invitation.email)
+                            ) : (
+                              <HiddenPerson />
+                            )}
+                          </span>
+                          <span className="sharing-row-text">
+                            <span className="sharing-member-id">
+                              {personalInfoVisible
+                                ? invitation.email
+                                : `Invitation ${index + 1}`}
+                            </span>
+                            <span className="sharing-row-detail">
+                              Invited · {ROLE_LABELS[invitation.role]} ·{' '}
+                              {expiryLabel(invitation.expiresAt)}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            className="sharing-row-action sharing-row-icon"
+                            aria-label={`Revoke invitation for ${personalInfoVisible ? invitation.email : `Invitation ${index + 1}`}`}
+                            title="Revoke invitation"
+                            disabled={interactionBusy}
+                            onClick={() =>
+                              void mutate(
+                                `revoke:${invitation.invitationId}`,
+                                async () => {
+                                  await client.revokeInvitation(
+                                    projectId,
+                                    invitation.invitationId
+                                  );
+                                  await refresh();
+                                }
+                              )
                             }
-                          )
-                        }
-                      >
-                        <X size={13} aria-hidden="true" />
-                      </button>
-                    </li>
-                  ))}
-                  {encrypted
-                    ? encryptedInvitations
-                        .filter((invitation) =>
-                          OPEN_ENCRYPTED_STATES.has(invitation.state)
-                        )
-                        .map((invitation, index) => {
-                          const label =
-                            personalInfoVisible && invitation.email
-                              ? invitation.email
-                              : `Invitation ${index + 1}`;
-                          const acceptor = invitation.acceptor;
-                          const statement = invitation.statement;
-                          if (invitation.state === 'keys-changed' && acceptor) {
-                            const who =
-                              personalInfoVisible && acceptor.email
-                                ? acceptor.email
-                                : label;
-                            const id = invitation.record.invitationId;
-                            return (
-                              <li key={id} className="sharing-confirm-row">
-                                <KeysChanged
-                                  name={who}
-                                  userId={acceptor.userId}
-                                  busy={interactionBusy}
-                                  onReview={onVerifyContact}
-                                  onTrust={
-                                    encryptedClient.trustNewKeys
-                                      ? () =>
-                                          void askSignature({
-                                            title: `Trust ${who}'s new keys`,
-                                            body: 'This signs that you trust their new keys, on every device of yours, and then adds them. It does not verify them: for that, compare this code with them.',
-                                            contactCode: acceptor.code,
-                                            actionLabel: 'Trust new keys',
-                                            work: async (authorization) => {
-                                              await encryptedClient.trustNewKeys!(
-                                                acceptor.userId,
-                                                acceptor.identityKeyHash,
-                                                authorization
-                                              );
-                                              await refresh();
-                                            }
-                                          })
-                                      : undefined
-                                  }
-                                  onDecline={() =>
-                                    void mutate(`decline:${id}`, async () => {
-                                      await encryptedClient.revoke(
-                                        projectId,
-                                        id
-                                      );
-                                      await refresh();
-                                    })
-                                  }
-                                />
-                              </li>
-                            );
-                          }
-                          if (
-                            CONFIRMABLE_STATES.has(invitation.state) &&
-                            acceptor &&
-                            statement?.projectId === projectId &&
-                            encryptedClient.confirmAdd
-                          ) {
-                            // Named from the signed acceptance and statement
-                            // only: the contact code Contacts shows, the role
-                            // this account signed.
-                            const named =
-                              personalInfoVisible && acceptor.email
-                                ? acceptor.email
-                                : null;
-                            const who = named ?? 'this person';
-                            const id = invitation.record.invitationId;
-                            return (
-                              <li key={id} className="sharing-confirm-row">
-                                <div
-                                  className="sharing-confirm"
-                                  role="group"
-                                  aria-label={`Confirm ${who}`}
-                                >
-                                  <p className="sharing-confirm-title">
-                                    {named ?? 'Someone'} accepted your
-                                    invitation to{' '}
-                                    {projectName ?? 'this project'} as{' '}
-                                    {ROLE_ARTICLES[statement.role]}. Add them?
-                                  </p>
-                                  <p className="sharing-hint">
-                                    {invitation.state === 'confirm-re-add'
-                                      ? 'You removed them from this project before. '
-                                      : invitation.state === 'confirm-new'
-                                        ? 'They are new to you: confirming signs that you trust their keys, on every device of yours, then adds them. '
-                                        : 'This browser has not seen every change to who is in this project. '}
-                                    Add them only if this is the person you
-                                    invited. Their contact code:
-                                  </p>
-                                  <code
-                                    className="encryption-code"
-                                    aria-label="Their contact code"
-                                  >
-                                    {acceptor.code}
-                                  </code>
-                                  <div className="sharing-confirm-actions">
-                                    {onVerifyContact ? (
-                                      <button
-                                        type="button"
-                                        className="secondary"
-                                        disabled={interactionBusy}
-                                        onClick={() =>
-                                          onVerifyContact(acceptor.userId)
-                                        }
-                                      >
-                                        Open contact
-                                      </button>
-                                    ) : null}
-                                    <button
-                                      type="button"
-                                      className="secondary"
-                                      disabled={interactionBusy}
-                                      onClick={() =>
+                          >
+                            <X size={13} aria-hidden="true" />
+                          </button>
+                        </li>
+                      ))}
+                      {encrypted
+                        ? encryptedInvitations
+                            .filter((invitation) =>
+                              OPEN_ENCRYPTED_STATES.has(invitation.state)
+                            )
+                            .map((invitation, index) => {
+                              const label =
+                                personalInfoVisible && invitation.email
+                                  ? invitation.email
+                                  : `Invitation ${index + 1}`;
+                              const acceptor = invitation.acceptor;
+                              const statement = invitation.statement;
+                              if (
+                                invitation.state === 'keys-changed' &&
+                                acceptor
+                              ) {
+                                const who =
+                                  personalInfoVisible && acceptor.email
+                                    ? acceptor.email
+                                    : label;
+                                const id = invitation.record.invitationId;
+                                return (
+                                  <li key={id} className="sharing-confirm-row">
+                                    <KeysChanged
+                                      name={who}
+                                      userId={acceptor.userId}
+                                      busy={interactionBusy}
+                                      onReview={onVerifyContact}
+                                      onTrust={
+                                        encryptedClient.trustNewKeys
+                                          ? () =>
+                                              void askSignature({
+                                                title: `Trust ${who}'s new keys`,
+                                                body: 'This signs that you trust their new keys, on every device of yours, and then adds them. It does not verify them: for that, compare this code with them.',
+                                                contactCode: acceptor.code,
+                                                actionLabel: 'Trust new keys',
+                                                work: async (authorization) => {
+                                                  await encryptedClient.trustNewKeys!(
+                                                    acceptor.userId,
+                                                    acceptor.identityKeyHash,
+                                                    authorization
+                                                  );
+                                                  await refresh();
+                                                }
+                                              })
+                                          : undefined
+                                      }
+                                      onDecline={() =>
                                         void mutate(
                                           `decline:${id}`,
                                           async () => {
@@ -1727,122 +1867,206 @@ export function ProjectSharingDialog({
                                           }
                                         )
                                       }
+                                    />
+                                  </li>
+                                );
+                              }
+                              if (
+                                CONFIRMABLE_STATES.has(invitation.state) &&
+                                acceptor &&
+                                statement?.projectId === projectId &&
+                                encryptedClient.confirmAdd
+                              ) {
+                                // Named from the signed acceptance and statement
+                                // only: the contact code Contacts shows, the role
+                                // this account signed.
+                                const named =
+                                  personalInfoVisible && acceptor.email
+                                    ? acceptor.email
+                                    : null;
+                                const who = named ?? 'this person';
+                                const id = invitation.record.invitationId;
+                                return (
+                                  <li key={id} className="sharing-confirm-row">
+                                    <div
+                                      className="sharing-confirm"
+                                      role="group"
+                                      aria-label={`Confirm ${who}`}
                                     >
-                                      Decline
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="primary"
-                                      disabled={interactionBusy}
-                                      onClick={() =>
-                                        acceptor.pinned
-                                          ? void mutate(
-                                              `confirm-add:${id}`,
+                                      <p className="sharing-confirm-title">
+                                        {named ?? 'Someone'} accepted your
+                                        invitation to{' '}
+                                        {projectName ?? 'this project'} as{' '}
+                                        {ROLE_ARTICLES[statement.role]}. Add
+                                        them?
+                                      </p>
+                                      <p className="sharing-hint">
+                                        {invitation.state === 'confirm-re-add'
+                                          ? 'You removed them from this project before. '
+                                          : invitation.state === 'confirm-new'
+                                            ? 'They are new to you: confirming signs that you trust their keys, on every device of yours, then adds them. '
+                                            : 'This browser has not seen every change to who is in this project. '}
+                                        Add them only if this is the person you
+                                        invited. Their contact code:
+                                      </p>
+                                      <code
+                                        className="encryption-code"
+                                        aria-label="Their contact code"
+                                      >
+                                        {acceptor.code}
+                                      </code>
+                                      <div className="sharing-confirm-actions">
+                                        {onVerifyContact ? (
+                                          <button
+                                            type="button"
+                                            className="secondary"
+                                            disabled={interactionBusy}
+                                            onClick={() =>
+                                              onVerifyContact(acceptor.userId)
+                                            }
+                                          >
+                                            Open contact
+                                          </button>
+                                        ) : null}
+                                        <button
+                                          type="button"
+                                          className="secondary"
+                                          disabled={interactionBusy}
+                                          onClick={() =>
+                                            void mutate(
+                                              `decline:${id}`,
                                               async () => {
-                                                await encryptedClient.confirmAdd!(
+                                                await encryptedClient.revoke(
                                                   projectId,
-                                                  id,
-                                                  acceptor.identityKeyHash
+                                                  id
                                                 );
                                                 await refresh();
                                               }
                                             )
-                                          : // New to the account: one signed
-                                            // confirmation, then the Add.
-                                            void askSignature({
-                                              title: `Confirm ${who}`,
-                                              body: `${named ?? 'Someone'} accepted your invitation to ${projectName ?? 'this project'} as ${ROLE_ARTICLES[statement.role]}. Confirming signs that you trust their keys, on every device of yours, then adds them. It does not verify them: for that, compare this code with them.`,
-                                              contactCode: acceptor.code,
-                                              actionLabel: 'Confirm',
-                                              work: async (authorization) => {
-                                                await encryptedClient.confirmAdd!(
-                                                  projectId,
-                                                  id,
-                                                  acceptor.identityKeyHash,
-                                                  authorization
-                                                );
-                                                await refresh();
-                                              }
-                                            })
-                                      }
-                                    >
-                                      {acceptor.pinned ? 'Add' : 'Confirm'}
-                                    </button>
-                                  </div>
-                                </div>
-                              </li>
-                            );
-                          }
-                          return (
-                            <li
-                              key={invitation.record.invitationId}
-                              className="sharing-pending"
-                            >
-                              <span
-                                className="sharing-avatar sharing-avatar-pending"
-                                aria-hidden="true"
-                              >
-                                {personalInfoVisible && invitation.email ? (
-                                  initialOf(invitation.email)
-                                ) : (
-                                  <HiddenPerson />
-                                )}
-                              </span>
-                              <span className="sharing-row-text">
-                                <span className="sharing-member-id">
-                                  {label}
-                                </span>
-                                <span
-                                  className="sharing-row-detail"
-                                  data-status={invitation.state}
+                                          }
+                                        >
+                                          Decline
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="primary"
+                                          disabled={interactionBusy}
+                                          onClick={() =>
+                                            acceptor.pinned
+                                              ? void mutate(
+                                                  `confirm-add:${id}`,
+                                                  async () => {
+                                                    await encryptedClient.confirmAdd!(
+                                                      projectId,
+                                                      id,
+                                                      acceptor.identityKeyHash
+                                                    );
+                                                    await refresh();
+                                                  }
+                                                )
+                                              : // New to the account: one signed
+                                                // confirmation, then the Add.
+                                                void askSignature({
+                                                  title: `Confirm ${who}`,
+                                                  body: `${named ?? 'Someone'} accepted your invitation to ${projectName ?? 'this project'} as ${ROLE_ARTICLES[statement.role]}. Confirming signs that you trust their keys, on every device of yours, then adds them. It does not verify them: for that, compare this code with them.`,
+                                                  contactCode: acceptor.code,
+                                                  actionLabel: 'Confirm',
+                                                  work: async (
+                                                    authorization
+                                                  ) => {
+                                                    await encryptedClient.confirmAdd!(
+                                                      projectId,
+                                                      id,
+                                                      acceptor.identityKeyHash,
+                                                      authorization
+                                                    );
+                                                    await refresh();
+                                                  }
+                                                })
+                                          }
+                                        >
+                                          {acceptor.pinned ? 'Add' : 'Confirm'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </li>
+                                );
+                              }
+                              return (
+                                <li
+                                  key={invitation.record.invitationId}
+                                  className="sharing-pending"
                                 >
-                                  {ENCRYPTED_STATE_LABELS[invitation.state]} ·{' '}
-                                  {ROLE_LABELS[invitation.record.role]} ·{' '}
-                                  {expiryLabel(
-                                    Math.floor(
-                                      invitation.record.expiresAt / 1000
-                                    )
-                                  )}
-                                </span>
-                              </span>
-                              {acceptor &&
-                              sameAddress(acceptor.email, invitation.email) ? (
-                                // The badge names the acceptor's keys: shown
-                                // only beside the address they accepted as.
-                                <TrustBadge
-                                  name={label}
-                                  userId={acceptor.userId}
-                                  verified={acceptor.verified}
-                                  busy={interactionBusy}
-                                  onVerify={onVerifyContact}
-                                />
-                              ) : null}
-                              <button
-                                type="button"
-                                className="sharing-row-action sharing-row-icon"
-                                aria-label={`Revoke invitation for ${label}`}
-                                title="Revoke invitation"
-                                disabled={interactionBusy}
-                                onClick={() =>
-                                  void mutate(
-                                    `revoke:${invitation.record.invitationId}`,
-                                    async () => {
-                                      await encryptedClient.revoke(
-                                        projectId,
-                                        invitation.record.invitationId
-                                      );
-                                      await refresh();
+                                  <span
+                                    className="sharing-avatar sharing-avatar-pending"
+                                    aria-hidden="true"
+                                  >
+                                    {personalInfoVisible && invitation.email ? (
+                                      initialOf(invitation.email)
+                                    ) : (
+                                      <HiddenPerson />
+                                    )}
+                                  </span>
+                                  <span className="sharing-row-text">
+                                    <span className="sharing-member-id">
+                                      {label}
+                                    </span>
+                                    <span
+                                      className="sharing-row-detail"
+                                      data-status={invitation.state}
+                                    >
+                                      {ENCRYPTED_STATE_LABELS[invitation.state]}{' '}
+                                      · {ROLE_LABELS[invitation.record.role]} ·{' '}
+                                      {expiryLabel(
+                                        Math.floor(
+                                          invitation.record.expiresAt / 1000
+                                        )
+                                      )}
+                                    </span>
+                                  </span>
+                                  {acceptor &&
+                                  sameAddress(
+                                    acceptor.email,
+                                    invitation.email
+                                  ) ? (
+                                    // The badge names the acceptor's keys: shown
+                                    // only beside the address they accepted as.
+                                    <TrustBadge
+                                      name={label}
+                                      userId={acceptor.userId}
+                                      verified={acceptor.verified}
+                                      busy={interactionBusy}
+                                      onVerify={onVerifyContact}
+                                    />
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    className="sharing-row-action sharing-row-icon"
+                                    aria-label={`Revoke invitation for ${label}`}
+                                    title="Revoke invitation"
+                                    disabled={interactionBusy}
+                                    onClick={() =>
+                                      void mutate(
+                                        `revoke:${invitation.record.invitationId}`,
+                                        async () => {
+                                          await encryptedClient.revoke(
+                                            projectId,
+                                            invitation.record.invitationId
+                                          );
+                                          await refresh();
+                                        }
+                                      )
                                     }
-                                  )
-                                }
-                              >
-                                <X size={13} aria-hidden="true" />
-                              </button>
-                            </li>
-                          );
-                        })
-                    : null}
-                </ul>
+                                  >
+                                    <X size={13} aria-hidden="true" />
+                                  </button>
+                                </li>
+                              );
+                            })
+                        : null}
+                    </ul>
+                  </>
+                ) : null}
               </section>
             ) : null}
 
