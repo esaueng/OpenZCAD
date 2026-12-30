@@ -1,25 +1,51 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Matrix4 } from 'three';
 import type * as Three from 'three';
 import { toBodyId, type GeometryBodyRepresentation } from '@openzcad/shared';
 
 /** Stands in for WebGL, which happy-dom does not have. */
 const fake = vi.hoisted(() => {
-  const draws: { materials: Set<Three.Material>; freed: number }[] = [];
+  const draws: {
+    materials: Set<Three.Material>;
+    freed: number;
+    camera: Three.PerspectiveCamera;
+    /** Every corner drawn, on screen: the stage runs from -1 to 1. */
+    corners: Three.Vector3[];
+  }[] = [];
   const freed = new Set<Three.Material>();
   class FakeRenderer {
     setPixelRatio() {}
     setSize() {}
     dispose() {}
-    render(scene: Three.Scene) {
+    render(scene: Three.Scene, camera: Three.PerspectiveCamera) {
+      // As the real one does before it draws.
+      camera.updateMatrixWorld();
+      scene.updateMatrixWorld();
       const materials = new Set<Three.Material>();
+      const corners: Three.Vector3[] = [];
       scene.traverse((node) => {
-        const { material } = node as Partial<Three.Mesh>;
+        const { material, geometry } = node as Partial<Three.Mesh>;
+        const at = geometry?.attributes.position;
+        if (at && !('isLineSegments2' in node))
+          for (let i = 0; i < at.count; i++)
+            corners.push(
+              camera.position
+                .clone()
+                .fromBufferAttribute(at, i)
+                .applyMatrix4(node.matrixWorld)
+                .project(camera)
+            );
         for (const entry of Array.isArray(material) ? material : [material])
           if (entry) materials.add(entry);
       });
       for (const material of materials)
         material.addEventListener('dispose', () => freed.add(material));
-      draws.push({ materials, freed: freed.size });
+      draws.push({
+        materials,
+        freed: freed.size,
+        camera: camera.clone(),
+        corners
+      });
     }
   }
   return { draws, freed, FakeRenderer };
@@ -63,6 +89,11 @@ function plate(size: number): GeometryBodyRepresentation {
     volume: 0,
     bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: size, y: size, z: 0 } }
   } as unknown as GeometryBodyRepresentation;
+}
+
+/** How near the drawn model comes to the edge of the stage, which is at 1. */
+function reach({ corners }: (typeof fake.draws)[number]) {
+  return Math.max(...corners.flatMap(({ x, y }) => [Math.abs(x), Math.abs(y)]));
 }
 
 describe('ModelScene', () => {
@@ -127,6 +158,77 @@ describe('ModelScene', () => {
     draw();
     expect(fake.draws[1]!.materials).toEqual(fake.draws[0]!.materials);
     expect(fake.freed.size).toBe(0);
+    scene.dispose();
+  });
+
+  it('keeps the camera still while parts move, with room for all of it', () => {
+    const scene = new ModelScene(
+      document.createElement('canvas'),
+      false,
+      () => undefined
+    );
+    const base = plate(10);
+    const arm = { ...plate(20), bodyId: toBodyId('body_arm') };
+    const turned = (angle: number) =>
+      new Map([
+        [base.bodyId, new Matrix4().toArray()],
+        [arm.bodyId, new Matrix4().makeRotationZ(angle).toArray()]
+      ]);
+    const motion = () => [0, 1, 2, 3].map(turned);
+    for (const angle of [0, 1, 2, 3]) {
+      scene.show(
+        { bodies: [base, arm], matrices: turned(angle), motion },
+        false
+      );
+      draw();
+    }
+    expect(fake.draws).toHaveLength(4);
+    const { camera } = fake.draws[0]!;
+    const places = fake.draws.map(({ corners }) => corners.at(-1)!.x);
+    expect(new Set(places.map((x) => x.toFixed(3))).size).toBe(4);
+    for (const drawn of fake.draws) {
+      for (const [i, element] of drawn.camera.matrixWorld.elements.entries())
+        expect(element).toBeCloseTo(camera.matrixWorld.elements[i]!, 9);
+      expect(drawn.camera.zoom).toBe(camera.zoom);
+      expect(reach(drawn)).toBeLessThan(0.95);
+    }
+    scene.dispose();
+  });
+
+  it('shows all of a part that shrinks in one direction only', () => {
+    const scene = new ModelScene(
+      document.createElement('canvas'),
+      false,
+      () => undefined
+    );
+    // A hinge leaf standing 48 high, seen level.
+    const leaf = (width: number) => {
+      const body = plate(width);
+      body.mesh.vertices = Float32Array.from([0, 0, 0, width, 0, 0, 0, 0, 48]);
+      return body;
+    };
+    const turned = (angle: number) =>
+      new Map([[leaf(1).bodyId, new Matrix4().makeRotationZ(angle).toArray()]]);
+    const view = (width: number) => ({
+      bodies: [leaf(width)],
+      matrices: turned(0.56),
+      motion: () => [0, 0.58, 1.16, 1.75].map(turned)
+    });
+    scene.show(view(65), false);
+    draw();
+    scene.turn(-Math.PI / 4, -1);
+    for (let i = 0; i < 80 && frame; i++) draw();
+    scene.show(view(65), true);
+    draw();
+    const before = reach(fake.draws.at(-1)!);
+    expect(before).toBeLessThan(0.95);
+    scene.show(view(26), false);
+    for (let i = 0; i < 80 && frame; i++) draw();
+    expect(reach(fake.draws.at(-1)!)).toBeLessThan(1);
+    // And looks as it did once it is back to its first size.
+    scene.show(view(65), false);
+    for (let i = 0; i < 80 && frame; i++) draw();
+    expect(reach(fake.draws.at(-1)!)).toBeCloseTo(before, 2);
     scene.dispose();
   });
 });
