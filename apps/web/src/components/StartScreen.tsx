@@ -3842,6 +3842,16 @@ export function StartScreen({
       item.project && recoveryCounts.has(item.project.projectId) ? [index] : []
     )
     .join(',');
+  // How many tiles the shelf holds before a filter or a search: the cards keep
+  // their size while a query narrows them, and across a reload that restores
+  // one, whose placeholders only know the narrowed list.
+  const restingTileCount =
+    openFolder || shelf !== 'active'
+      ? baseProjects.length
+      : folders.length +
+        shelfProjects.filter(
+          (project) => !folderByProject.has(project.projectId)
+        ).length;
   const groupLayout = JSON.stringify(
     shelfGroups.map((group) => ({
       label: group.label,
@@ -3858,7 +3868,8 @@ export function StartScreen({
       attention,
       local,
       footers: footerPositions ? footerPositions.split(',').map(Number) : [],
-      groups: JSON.parse(groupLayout) as LibraryLayout['groups']
+      groups: JSON.parse(groupLayout) as LibraryLayout['groups'],
+      tiles: restingTileCount
     });
   }, [
     loading,
@@ -3873,7 +3884,8 @@ export function StartScreen({
     attention,
     local,
     footerPositions,
-    groupLayout
+    groupLayout,
+    restingTileCount
   ]);
 
   // Matches the loaded shelf: an all-pinned shelf keeps its pinned cards
@@ -3905,19 +3917,17 @@ export function StartScreen({
           }
         ];
 
-  // How many tiles the shelf holds before a filter or a search, which caps how
-  // wide its grid grows (start-screen.css): the cards keep their size while a
-  // query narrows them. A search also lists what is inside folders, so it can
-  // show more than the shelf holds at rest.
+  // Caps how wide the grid grows (start-screen.css). A search also lists what
+  // is inside folders, so it can show more than the shelf holds at rest.
   const shelfTileCount = Math.max(
-    loading ? loadingGroups.reduce((sum, group) => sum + group.count, 0) : 0,
-    openFolder || shelf !== 'active'
-      ? baseProjects.length
-      : folders.length +
-          shelfProjects.filter(
-            (project) => !folderByProject.has(project.projectId)
-          ).length,
-    items.length
+    restingTileCount,
+    items.length,
+    loading
+      ? Math.max(
+          previousLayout?.tiles ?? 0,
+          loadingGroups.reduce((sum, group) => sum + group.count, 0)
+        )
+      : 0
   );
 
   const shelfLabel =

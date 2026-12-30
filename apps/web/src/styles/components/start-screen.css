@@ -2328,7 +2328,9 @@
   .start-toolbar-tools .start-search {
     flex: 0 1 280px;
     width: auto;
-    min-width: 120px;
+    /* A finger's sort and layout switch, beside Archive's loading note, leave
+       about 104px at 561px. */
+    min-width: 88px;
   }
 }
 

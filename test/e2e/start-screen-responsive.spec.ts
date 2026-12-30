@@ -308,3 +308,50 @@ test('the example cards go four or two to a row, never three and one', async ({
   await page.setViewportSize({ width: 1440, height: 860 });
   expect(await perRow()).toBe(4);
 });
+
+test.describe('with a finger', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('Archive’s line fits at 561px while it is still loading', async ({
+    page
+  }) => {
+    // A line with no filters never folds, so its widest form, the loading
+    // note beside 44px controls, has to fit as it stands.
+    await page.addInitScript(() =>
+      localStorage.setItem('openzcad.layout:v1', 'desktop')
+    );
+    await openLibrary(page, 561);
+    // Two or more, or the line has no sort to hold.
+    const projects = Array.from({ length: 3 }, (_, index) => ({
+      projectId: `archived-part-${index + 1}`,
+      name: `Archived part ${index + 1}`,
+      revisionCount: 1,
+      updatedAt: '2026-09-29T12:00:00.000Z',
+      organization: { status: 'archived', pinned: false, sortOrder: index }
+    }));
+    let answer = () => {};
+    let held = Promise.resolve();
+    await page.route('**/api/projects', async (route) => {
+      await held;
+      await route.fulfill({ json: { projects } });
+    });
+    await page.reload();
+    await page.getByRole('tab', { name: 'Archive 3' }).click();
+    await expect(page.locator('.start-tile-project')).toHaveCount(3);
+    held = new Promise<void>((resolve) => (answer = resolve));
+    await page.reload();
+    await expect(page.locator('.start-section-note')).toHaveText(
+      'Loading projects…'
+    );
+    await expect(page.locator('.start-sort')).toBeVisible();
+    const toolbar = page.locator('.start-toolbar');
+    expect(
+      await toolbar.evaluate(
+        (element) => element.scrollWidth - element.clientWidth
+      )
+    ).toBeLessThanOrEqual(0);
+    const layout = await boxOf(page, '.start-layout');
+    expect(layout.x + layout.width).toBeLessThanOrEqual(561);
+    answer();
+  });
+});

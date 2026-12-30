@@ -28,6 +28,26 @@ describe('library layout reservation', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps the count of the whole shelf, and drops one it cannot use', () => {
+    const layout = {
+      all: 1,
+      pinned: 1,
+      attention: 0,
+      local: 0,
+      footers: [],
+      groups: [{ label: null, count: 1 }]
+    };
+    saveLibraryLayout({ ...layout, tiles: 8 });
+    expect(readLibraryLayout()?.tiles).toBe(8);
+    for (const tiles of [undefined, -1, 1.5, '8']) {
+      sessionStorage.setItem(
+        'openzcad.library.layout.v1',
+        JSON.stringify({ ...layout, tiles })
+      );
+      expect(readLibraryLayout()).toEqual(layout);
+    }
+  });
+
   it('keeps the pinned and unpinned groups, reading the old label as Others', () => {
     // The unpinned group was "Projects" under a "Projects" heading; a tab
     // opened before the rename still holds that label for this session.
