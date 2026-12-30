@@ -75,6 +75,7 @@ export {
 } from './copied-source-reconciliation';
 export {
   decodeProjectStorageBody,
+  hasEmbeddedImportPayloads,
   hydrateProjectStorageSnapshot,
   openProjectStorageUpload,
   prepareClientProjectStorageSnapshot,

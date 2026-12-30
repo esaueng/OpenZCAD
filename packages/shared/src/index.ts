@@ -4526,7 +4526,10 @@ export type FeatureData =
        * one into the other on load would strand the source on whichever
        * device did it until the bytes were archived, and — being a change to
        * canonical content that no user made — would leave an untouched
-       * project reading as diverged. See `listLocalOnlyImportSources`.
+       * project reading as diverged. See `listLocalOnlyImportSources`. The
+       * one exception is content about to join an encrypted project, which
+       * takes no embedded file and archives the bytes as part of that save
+       * (`referenceEmbeddedImports`).
        *
        * Exactly one of the two fields is present.
        */

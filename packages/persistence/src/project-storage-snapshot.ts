@@ -410,6 +410,28 @@ async function visitImportPayloads(
   await visitHistoryPayloads(document.editHistory, step, mesh);
 }
 
+/**
+ * Whether the storage projection would split any payload out of `document`:
+ * STEP text or mesh arrays embedded in the model, its command log or its undo
+ * history. Reads the document as it is, compressing and hashing nothing.
+ */
+export async function hasEmbeddedImportPayloads(
+  document: ProjectDocument
+): Promise<boolean> {
+  let embedded = false;
+  await visitImportPayloads(
+    document as unknown as Record<string, unknown>,
+    async (payload) => {
+      embedded ||= typeof payload.stepText === 'string';
+    },
+    async (payload) => {
+      embedded ||=
+        Array.isArray(payload.vertices) && Array.isArray(payload.indices);
+    }
+  );
+  return embedded;
+}
+
 interface MeshArrays {
   vertices: unknown[];
   indices: unknown[];

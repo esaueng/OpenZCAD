@@ -36,10 +36,15 @@ function record(value: unknown): value is Record<string, unknown> {
  * including commands and undo/redo fragments. Callers archive the source bytes
  * before publishing the returned copy. The input is untouched. Original mesh
  * interchange files are never substituted for the canonical triangles.
+ *
+ * With `obsoleteCommands`, embedded payloads of logged import commands whose
+ * feature is gone from the model and its undo history are converted too, for
+ * a destination that takes no embedded payload anywhere.
  */
 export async function prepareProjectSources(
   document: ProjectDocument,
-  archive: (source: ProjectSource) => Promise<string>
+  archive: (source: ProjectSource) => Promise<string>,
+  options: { obsoleteCommands?: boolean } = {}
 ): Promise<ProjectDocument> {
   const copy = structuredClone(withoutDerivedProjection(document));
   const byArtifact = new Map<string, ProjectSource & { blobId: string }>();
@@ -135,7 +140,9 @@ export async function prepareProjectSources(
       // entries. It must not turn an obsolete archive into a new dependency.
       if (
         typeof payload.artifactId === 'string' &&
-        byArtifact.has(payload.artifactId)
+        (byArtifact.has(payload.artifactId) ||
+          (options.obsoleteCommands &&
+            (payload.stepText !== undefined || payload.vertices !== undefined)))
       ) {
         if (
           value.kind === 'import.step' ||

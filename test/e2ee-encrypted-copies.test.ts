@@ -7,6 +7,7 @@
  * migration applied unless a case says otherwise.
  */
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import {
   afterEach,
   beforeAll,
@@ -30,9 +31,11 @@ import {
   toUserId,
   type ProjectDocument
 } from '@openzcad/shared';
+import * as fakeIndexedDb from '../apps/web/node_modules/fake-indexeddb';
 import { ApiError, rememberProjectFormats } from '../apps/web/src/lib/api';
 import type { ArchiveArtifactInput } from '../apps/web/src/lib/archiveArtifact';
 import { archiveAccountImportSources } from '../apps/web/src/lib/accountImportSources';
+import { buildPublicModel } from '../apps/web/src/lib/buildPublicModel';
 import {
   buildCloudProjectCopy,
   withSourceBlobIds
@@ -41,8 +44,14 @@ import {
   archiveExport,
   publishThumbnail
 } from '../apps/web/src/lib/e2ee/encryptedProjectInfo';
-import { EncryptedProjectIntegrityError } from '../apps/web/src/lib/e2ee/encryptedProjectStore';
+import {
+  E2EE_CONTENT_UNAVAILABLE_MESSAGE,
+  EncryptedProjectIntegrityError
+} from '../apps/web/src/lib/e2ee/encryptedProjectStore';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import { referenceEmbeddedImports } from '../apps/web/src/lib/embeddedImports';
+import { loadSourceBlob } from '../apps/web/src/lib/localProjectStore';
+import { publicModels } from '../apps/web/src/lib/publicModels';
 import {
   copyBlobObjects,
   discardCopiedObjects
@@ -75,6 +84,7 @@ beforeAll(async () => {
 afterEach(() => {
   forgetAllProjectKeys();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 const server = () => newServer([owner, other]);
@@ -819,6 +829,77 @@ describe('adoption', () => {
     );
     expect(await desktop.blobs.read(projectId, blob!.blob_id)).toEqual(step);
   });
+
+  // Models the public library imports rather than models feature by feature.
+  // The kernel only measures them, so none is needed to build the document.
+  const importedModels = publicModels.filter(
+    (model) =>
+      model.slug === 'gridfinity-bin' || model.category === 'Printables'
+  );
+  it.each(importedModels.map((model) => [model.slug, model] as const))(
+    'saves the library model %s encrypted, with its embedded file as a blob',
+    async (_slug, model) => {
+      vi.stubGlobal('indexedDB', new fakeIndexedDb.IDBFactory());
+      vi.stubGlobal('IDBKeyRange', fakeIndexedDb.IDBKeyRange);
+      const { document: part } = await buildPublicModel(
+        model,
+        Object.fromEntries(
+          model.fields.map((field) => [field.key, String(field.initial)])
+        ),
+        toUserId(OWNER),
+        async (candidate) => candidate.derived,
+        async (path) =>
+          new Response(new Uint8Array(await readFile(`apps/web/public${path}`)))
+      );
+      const srv = server();
+      const laptop = device(srv, owner, 'owner_laptop');
+      const adopt = (document: ProjectDocument) =>
+        laptop.store.createProject({
+          name: document.name,
+          adoptionProtocolVersion: 2,
+          localProjectId: part.projectId,
+          document: withoutDerivedProjection(
+            adoptProjectDocument(
+              reidentifyProjectDocument(
+                document,
+                toProjectId(createId('proj'))
+              ),
+              toUserId(OWNER),
+              document.name
+            )
+          )
+        });
+      // As built it is refused, and leaves nothing in the account.
+      await expect(adopt(part)).rejects.toThrow(
+        E2EE_CONTENT_UNAVAILABLE_MESSAGE
+      );
+      expect(rows(srv, 'SELECT id FROM projects')).toEqual([]);
+
+      const { document } = await adopt(await referenceEmbeddedImports(part));
+      const { projectId } = document;
+      rememberProjectFormats([{ projectId, storageFormat: 2 }]);
+      const prepared = await archiveAccountImportSources(document, {
+        loadSourceBytes: loadSourceBlob,
+        archive: (input) => laptop.blobs.archive(projectId, input)
+      });
+      expect(prepared.result).toMatchObject({ missing: [], failed: [] });
+      await save(laptop, prepared.document, document.version);
+
+      const [blob] = blobRows(srv, projectId);
+      const desktop = device(srv, owner, 'owner_desktop');
+      const opened = await desktop.store.loadProject(projectId);
+      expect(JSON.stringify(opened.nodes)).toContain(blob!.blob_id);
+      const embedded = Object.values(part.nodes).flatMap((node) =>
+        node.kind === 'feature' && node.data.featureKind === 'imported-step'
+          ? [node.data.stepText!]
+          : []
+      );
+      expect(embedded).toHaveLength(1);
+      expect(await desktop.blobs.read(projectId, blob!.blob_id)).toEqual(
+        text(embedded[0]!)
+      );
+    }
+  );
 
   it('keeps refusing plaintext adoption once the account encrypts new projects (D2)', async () => {
     const srv = server();

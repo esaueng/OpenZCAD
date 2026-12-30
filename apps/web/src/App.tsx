@@ -22303,10 +22303,11 @@ export function App() {
         return;
       }
       const reason = `Restored “${checkpointLabel(checkpoint)}”`;
-      const restoreIsCurrent = () =>
+      const unchanged = () =>
         managerRef.current === manager &&
-        sameLocalProjectContent(manager.document, current) &&
-        ensureCanEdit('restore a save state');
+        sameLocalProjectContent(manager.document, current);
+      const restoreIsCurrent = () =>
+        unchanged() && ensureCanEdit('restore a save state');
       if (!restoreIsCurrent()) {
         setStatus('The project changed while loading that save. Please retry.');
         return;
@@ -22326,10 +22327,14 @@ export function App() {
           collaboration.role === 'editor'
         ),
         reason,
-        sharedAccountProject,
-        session?.userId ?? current.ownerUserId
+        {
+          claim: readWritableProjectClaim,
+          isCurrent: unchanged,
+          deviceOnlyHistory: sharedAccountProject,
+          actorUserId: session?.userId ?? current.ownerUserId
+        }
       );
-      if (!restoreIsCurrent()) {
+      if (!next || !restoreIsCurrent()) {
         setStatus('The project changed while loading that save. Please retry.');
         return;
       }
