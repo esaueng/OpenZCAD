@@ -20,6 +20,7 @@ import type {
   E2eeRoomSubmission,
   ProjectDocument
 } from '@openzcad/shared';
+import { liveRevisionStatus } from '../apps/web/src/lib/liveRevisionStatus';
 import worker from '../apps/web/worker/index';
 import { ProjectCollaborationRoom } from '../apps/web/worker/e2eeRoom';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
@@ -274,6 +275,12 @@ describe('encrypted collaboration room (ADR-024 slice 4-9)', () => {
 
     const relayed = await b.next('document');
     expect(relayed.clientId).toBe('client_laptop');
+    expect(liveRevisionStatus(relayed.document, OWNER)).toContain(
+      'from another of your devices'
+    );
+    expect(liveRevisionStatus({ ...relayed.document }, OWNER)).toBe(
+      `Applied live revision ${next.version}.`
+    );
     expect(relayed.document.version).toBe(next.version);
     expect(featureNames(relayed.document)).toContain('Laptop box');
     // The desktop verified it as a current head: its pin moved.
@@ -517,6 +524,35 @@ describe('encrypted collaboration room (ADR-024 slice 4-9)', () => {
     expect(saved.version).toBeGreaterThan(next.version);
     // Its reads did ask, and failed, without blocking either write.
     expect(asked).toBeGreaterThan(0);
+  });
+
+  it('leaves the acknowledgment alone when a named save comes back over the room', async () => {
+    const srv = roomServer();
+    const { laptop, created, projectId, a, b } = await twoDevices(srv);
+    await a.next('state');
+    await b.next('state');
+    // The notification can beat the response to the saving page.
+    let echoNotice: string | null | undefined;
+    laptop.answer = async (path, init, response) => {
+      if (path.endsWith('/revisions') && init.method === 'POST') {
+        const echo = await a.next('document');
+        expect(echo.clientId).toBe('account');
+        echoNotice = liveRevisionStatus(echo.document, OWNER);
+      }
+      return response;
+    };
+    await laptop.store.saveRevision({
+      projectId,
+      reason: 'Checkpoint',
+      expectedVersion: created.version,
+      document: created
+    });
+    expect(echoNotice).toBeNull();
+    const other = await b.next('document');
+    expect(other.clientId).toBe('account');
+    expect(liveRevisionStatus(other.document, OWNER)).toContain(
+      'from another of your devices'
+    );
   });
 
   it('keeps an account named save loadable after a reload joins the room and edits', async () => {
@@ -858,6 +894,9 @@ describe(
       for (const peer of [o, v]) {
         const relayed = await peer.next('document');
         expect(relayed.clientId).toBe('client_editor');
+        expect(liveRevisionStatus(relayed.document, OWNER)).toContain(
+          'from a collaborator'
+        );
         expect(featureNames(relayed.document)).toContain('Editor box');
       }
 

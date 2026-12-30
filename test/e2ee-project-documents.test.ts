@@ -203,8 +203,16 @@ describe('encrypted documents', () => {
   it('creates, reloads on another device, saves there and reads it back', async () => {
     const srv = server();
     const laptop = device(srv, owner, 'owner_laptop');
+    const requests: string[] = [];
+    laptop.before = async (path) => {
+      requests.push(path);
+    };
     const created = await createEncrypted(laptop);
     const projectId = created.document.projectId;
+    expect(requests.indexOf('/api/e2ee/projects')).toBeGreaterThanOrEqual(0);
+    expect(
+      requests.indexOf(`/api/e2ee/projects/${projectId}/mls/group-info`)
+    ).toBeGreaterThan(requests.indexOf('/api/e2ee/projects'));
     expect(created.project).toMatchObject({
       projectId,
       name: 'Bracket',

@@ -2362,11 +2362,16 @@ export async function createProjectGroup(
      * account dropped.
      */
     readonly replace?: boolean;
+    /** A new project and its group are inserted atomically under a fresh id. */
+    readonly newProject?: boolean;
   } = {}
 ): Promise<ProjectGroupState> {
   const device = requireDevice(ctx);
   const ref = refOf(ctx, device, projectId);
-  if (await serverGroup(ctx, projectId)) {
+  // Do not probe a freshly generated id. Keep the preflight for an existing
+  // session and the recovery read below for a lost create response.
+  const fresh = options.newProject && !(await ctx.sessions.leaf(ref));
+  if (!fresh && (await serverGroup(ctx, projectId))) {
     return joinProjectGroup(ctx, projectId);
   }
   if (options.replace) {
@@ -2383,7 +2388,7 @@ export async function createProjectGroup(
     // Best effort: without it, the owner confirms each Add.
   });
   // The server has no group, so nothing stored here belongs to one.
-  const stale = await ctx.sessions.leaf(ref);
+  const stale = fresh ? null : await ctx.sessions.leaf(ref);
   if (stale) await ctx.sessions.discardSession(ref, stale.signatureKey);
   const change = await ctx.sessions.createGroup(
     ref,
