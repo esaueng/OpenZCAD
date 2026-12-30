@@ -10,6 +10,9 @@ export interface LibraryLayout {
   footers: number[];
   /** Physical tiles after folder grouping and filtering, rather than project counts. */
   groups?: Array<{ label: 'Pinned' | 'Others' | null; count: number }>;
+  /** Tiles the shelf holds before a filter or a search, which size its cards;
+   * absent in a layout saved before Dec 2026. */
+  tiles?: number;
 }
 
 const STORAGE_KEY = 'openzcad.library.layout.v1';
@@ -44,7 +47,7 @@ export function readLibraryLayout(): LibraryLayout | null {
       sessionStorage.getItem(STORAGE_KEY) ?? 'null'
     );
     if (!value || typeof value !== 'object') return null;
-    const { all, pinned, attention, local, shared, footers, groups } =
+    const { all, pinned, attention, local, shared, footers, groups, tiles } =
       value as Record<string, unknown>;
     const validGroups =
       Array.isArray(groups) && groups.length <= 2 && groups.every(isGroup);
@@ -72,6 +75,7 @@ export function readLibraryLayout(): LibraryLayout | null {
       local,
       ...(isCount(shared) && shared <= all ? { shared } : {}),
       footers: footers as number[],
+      ...(isCount(tiles) ? { tiles } : {}),
       ...(validGroups
         ? {
             groups: groups.map((group) => ({

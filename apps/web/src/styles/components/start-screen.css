@@ -1270,10 +1270,6 @@
   font-size: var(--fs-sm);
 }
 
-.start-sort.is-reserved {
-  visibility: hidden;
-}
-
 .start-layout {
   --oz-segmented-track: var(--color-surface);
   flex: none;
@@ -1490,10 +1486,10 @@
    when a column comes or goes stays small — a tile is never more than about
    a third over it before another column fits — and the `min()` lets a single
    tile shrink to a window narrower than one tile. `auto-fill`, not
-   `auto-fit`, on purpose: a shelf of one or two parts keeps the full row's
-   column count, so its tiles stay the size of a full shelf's rather than
-   stretching one tile across the whole stage. (A partial last row is the
-   same either way; only a shelf shorter than one row differs.) */
+   `auto-fit`, on purpose: a group shorter than its row keeps the row's
+   column count, so the Pinned and Others cards stay one size and line up.
+   (A shelf shorter than one row stops growing instead; the rule after this
+   one.) */
 .start-tile-grid {
   --start-tile-min: 180px;
   display: grid;
@@ -1502,6 +1498,25 @@
     minmax(min(100%, var(--start-tile-min)), 1fr)
   );
   gap: var(--sp-3);
+}
+
+/* A shelf that does not fill its row has no last column to line up, so there
+   the stretch only showed as motion: resizing the window swelled and shrank a
+   lone card between 180 and 272px, over and over. The columns stop at a fifth
+   over the minimum, or just short of where a column with no card would fit,
+   and what is over goes to the row's end. It is padding, not a narrower grid,
+   so a card dragged past the last one is still over its group. */
+.start-screen:not([data-shell='compact'])
+  .start-tile-grid:not(.is-list, :has(> .start-drop-zone)) {
+  --start-row-max: calc(
+    min(
+        var(--start-shelf-tiles) * (1.2 * var(--start-tile-min) + var(--sp-3)),
+        (var(--start-shelf-tiles) + 1) * (var(--start-tile-min) + var(--sp-3)) -
+          1px
+      ) -
+      var(--sp-3)
+  );
+  padding-inline-end: max(0px, 100% - var(--start-row-max));
 }
 
 /* Pinned and Projects, over their groups: the column's section heading. The
@@ -2313,34 +2328,39 @@
   .start-toolbar-tools .start-search {
     flex: 0 1 280px;
     width: auto;
-    min-width: 120px;
+    /* A finger's sort and layout switch, beside Archive's loading note, leave
+       about 104px at 561px. */
+    min-width: 88px;
   }
 }
 
 /* Condensed: search and sort fold to icons. The search field opens leftward
-   over the filters while it has focus or a query, so the line never moves. */
+   over the filters while it has focus or a query, so the line never moves.
+   Only a line that needs the room: with one filter, or none, everything fits
+   down to a phone, and folding it left a bare line that then unfolded as the
+   column moved above the shelf at 900px. */
 @container start-section (max-width: 760px) {
   @media (min-width: 561px) {
-    .start-toolbar {
+    .start-toolbar:where(.is-crowded) {
       gap: var(--sp-2) var(--sp-3);
     }
 
-    .start-toolbar-title {
+    :where(.start-toolbar.is-crowded) .start-toolbar-title {
       flex: 0 1 auto;
     }
 
     /* A shelf with every filter beside a long folder name scrolls its
        filters rather than pushing the tools off the line. */
-    .start-filters {
+    :where(.start-toolbar.is-crowded) .start-filters {
       flex: 0 1 auto;
       gap: 0 var(--sp-3);
     }
 
-    .start-toolbar-tools {
+    :where(.start-toolbar.is-crowded) .start-toolbar-tools {
       gap: var(--sp-1);
     }
 
-    .start-toolbar-tools .start-search {
+    :where(.start-toolbar.is-crowded) .start-toolbar-tools .start-search {
       --start-search-open: min(240px, 70cqw);
       flex: none;
       width: 30px;
@@ -2348,13 +2368,13 @@
       height: 30px;
     }
 
-    .start-search > svg,
-    .start-search-count,
-    .start-search-clear {
+    :where(.start-toolbar.is-crowded) .start-search > svg,
+    :where(.start-toolbar.is-crowded) .start-search-count,
+    :where(.start-toolbar.is-crowded) .start-search-clear {
       z-index: 4;
     }
 
-    .start-search input {
+    :where(.start-toolbar.is-crowded) .start-search input {
       position: absolute;
       right: 0;
       width: 30px;
@@ -2362,45 +2382,51 @@
       cursor: pointer;
     }
 
-    .start-search input::placeholder {
+    :where(.start-toolbar.is-crowded) .start-search input::placeholder {
       color: transparent;
     }
 
-    .start-search:focus-within input,
-    .start-search:has(input:not(:placeholder-shown)) input {
+    :where(.start-toolbar.is-crowded) .start-search:focus-within input,
+    :where(.start-toolbar.is-crowded)
+      .start-search:has(input:not(:placeholder-shown))
+      input {
       z-index: 3;
       width: var(--start-search-open);
       padding-right: 88px;
       cursor: text;
     }
 
-    .start-search:focus-within input::placeholder {
+    :where(.start-toolbar.is-crowded)
+      .start-search:focus-within
+      input::placeholder {
       color: var(--color-text-subtle);
     }
 
-    .start-search:focus-within > svg,
-    .start-search:has(input:not(:placeholder-shown)) > svg {
+    :where(.start-toolbar.is-crowded) .start-search:focus-within > svg,
+    :where(.start-toolbar.is-crowded)
+      .start-search:has(input:not(:placeholder-shown))
+      > svg {
       left: calc(30px - var(--start-search-open) + 9px);
     }
 
-    .start-sort {
+    :where(.start-toolbar.is-crowded) .start-sort {
       position: relative;
       display: grid;
     }
 
-    .start-sort select {
+    :where(.start-toolbar.is-crowded) .start-sort select {
       width: 30px;
       padding: 0;
       color: transparent;
       background-image: none;
     }
 
-    .start-sort option {
+    :where(.start-toolbar.is-crowded) .start-sort option {
       color: var(--color-text);
     }
 
     /* The sort arrows, drawn over the folded select. */
-    .start-sort::after {
+    :where(.start-toolbar.is-crowded) .start-sort::after {
       content: '';
       position: absolute;
       inset: 0;
@@ -2423,7 +2449,7 @@
    last project leaves the shelf. */
 @container start-section (max-width: 640px) {
   @media (min-width: 561px) {
-    .start-toolbar h2:not(.start-folder-title) {
+    .start-toolbar:where(.is-crowded) h2:not(.start-folder-title) {
       position: absolute;
       width: 1px;
       height: 1px;
@@ -2433,7 +2459,8 @@
 
     /* With only the clipped name in it, the title box would still hold a
        gap before the filters. */
-    .start-toolbar-title:not(:has(.start-crumb, .start-section-note)) {
+    :where(.start-toolbar.is-crowded)
+      .start-toolbar-title:not(:has(.start-crumb, .start-section-note)) {
       display: contents;
     }
   }
@@ -2960,7 +2987,7 @@
     display: none;
   }
 
-  /* The launch is two rows — New project, then name and units — so it
+  /* The launch is a row or two — New project, then name and units — so it
      costs the shelf little height. The hint can go; an error still takes
      its own row. */
   .start-launch {
@@ -3684,6 +3711,18 @@
     margin: 0;
     padding: var(--sp-3);
     border-top: 0;
+  }
+}
+
+/* Above phone width the launch is one line, New project at its own size: in a
+   row of its own it became an 876px button the moment the column folded. */
+@media (min-width: 561px) and (max-width: 900px) {
+  .start-launch-form {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
+  .start-launch-create {
+    padding-inline: var(--sp-4);
   }
 }
 

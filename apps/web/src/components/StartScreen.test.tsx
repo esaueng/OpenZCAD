@@ -888,6 +888,40 @@ describe('StartScreen library discovery', () => {
       sessionStorage.clear();
     }
   );
+  it('sizes the cards for the whole shelf, not for what a filter leaves', () => {
+    // The placeholders of a reload into a filter stand for the filtered list
+    // alone: counting them drew 216px cards that loaded at 180px.
+    const projects = ['a', 'b', 'c'].map((id, index) => ({
+      ...localProject,
+      projectId: toProjectId(id),
+      name: `Part ${id}`,
+      organization: {
+        status: 'active' as const,
+        pinned: index === 0,
+        sortOrder: index
+      }
+    }));
+    const tiles = (container: HTMLElement) =>
+      container
+        .querySelector<HTMLElement>('.start-body')!
+        .style.getPropertyValue('--start-shelf-tiles');
+    const { container, unmount } = renderStartScreen({ projects });
+    expect(tiles(container)).toBe('3');
+    fireEvent.click(screen.getByRole('button', { name: /^Pinned/ }));
+    expect(container.querySelectorAll('.start-tile-project')).toHaveLength(1);
+    expect(tiles(container)).toBe('3');
+    unmount();
+    const reload = renderStartScreen({
+      projects: [],
+      loading: true,
+      busy: true
+    });
+    expect(
+      reload.container.querySelectorAll('.start-tile-placeholder')
+    ).toHaveLength(1);
+    expect(tiles(reload.container)).toBe('3');
+    sessionStorage.clear();
+  });
   it('counts a search in its field and says what the other shelves hold', () => {
     renderStartScreen({
       projects: [

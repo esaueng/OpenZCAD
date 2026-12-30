@@ -11,7 +11,17 @@
    screen's column, is at the end. */
 .demo-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  /* 1076px is four at 260px and their gaps. Under it the minimum is half the
+     row, so three never fit and leave the fourth alone on a second line. */
+  --demo-min: clamp(
+    260px,
+    (1076px - 100%) * 999,
+    (100% - var(--sp-3)) / 2 - 1px
+  );
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, var(--demo-min)), 1fr)
+  );
   gap: var(--sp-3);
 }
 

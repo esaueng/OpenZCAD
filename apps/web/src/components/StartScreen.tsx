@@ -15,6 +15,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent
 } from 'react';
@@ -3841,6 +3842,16 @@ export function StartScreen({
       item.project && recoveryCounts.has(item.project.projectId) ? [index] : []
     )
     .join(',');
+  // How many tiles the shelf holds before a filter or a search: the cards keep
+  // their size while a query narrows them, and across a reload that restores
+  // one, whose placeholders only know the narrowed list.
+  const restingTileCount =
+    openFolder || shelf !== 'active'
+      ? baseProjects.length
+      : folders.length +
+        shelfProjects.filter(
+          (project) => !folderByProject.has(project.projectId)
+        ).length;
   const groupLayout = JSON.stringify(
     shelfGroups.map((group) => ({
       label: group.label,
@@ -3857,7 +3868,8 @@ export function StartScreen({
       attention,
       local,
       footers: footerPositions ? footerPositions.split(',').map(Number) : [],
-      groups: JSON.parse(groupLayout) as LibraryLayout['groups']
+      groups: JSON.parse(groupLayout) as LibraryLayout['groups'],
+      tiles: restingTileCount
     });
   }, [
     loading,
@@ -3872,7 +3884,8 @@ export function StartScreen({
     attention,
     local,
     footerPositions,
-    groupLayout
+    groupLayout,
+    restingTileCount
   ]);
 
   // Matches the loaded shelf: an all-pinned shelf keeps its pinned cards
@@ -3903,6 +3916,19 @@ export function StartScreen({
             offset: 0
           }
         ];
+
+  // Caps how wide the grid grows (start-screen.css). A search also lists what
+  // is inside folders, so it can show more than the shelf holds at rest.
+  const shelfTileCount = Math.max(
+    restingTileCount,
+    items.length,
+    loading
+      ? Math.max(
+          previousLayout?.tiles ?? 0,
+          loadingGroups.reduce((sum, group) => sum + group.count, 0)
+        )
+      : 0
+  );
 
   const shelfLabel =
     SHELVES.find((entry) => entry.status === shelf) ?? SHELVES[0]!;
@@ -4607,7 +4633,9 @@ export function StartScreen({
           aria-labelledby={`start-shelf-tab-${shelf}`}
           aria-busy={loading}
         >
-          <div className="start-toolbar">
+          <div
+            className={`start-toolbar ${openFolder || (showFilters && shownFilters.length > 1) ? 'is-crowded' : ''}`}
+          >
             <div className="start-toolbar-title">
               {openFolder && (
                 // The way back out, and a drop target that takes projects out
@@ -4715,6 +4743,27 @@ export function StartScreen({
             {!compact &&
               ((loading && !expectEmpty) || userProjects.length > 0) && (
                 <div className="start-toolbar-tools">
+                  {/* Before the search, so it comes and goes at the line's
+                      open end: with one project there is nothing to sort.
+                      After it, the search jumped 128px between Projects and
+                      Archive, or stood off the layout by an empty slot. */}
+                  {(layoutCounts.all > 1 || (loading && !previousLayout)) && (
+                    <label className="start-sort">
+                      <span className="visually-hidden">Sort projects</span>
+                      <select
+                        value={sort}
+                        disabled={loading}
+                        onChange={(event) =>
+                          setSort(event.target.value as ShelfSort)
+                        }
+                      >
+                        <option value="custom">Custom order</option>
+                        <option value="edited">Last edited</option>
+                        <option value="name">Name</option>
+                        <option value="size">Size</option>
+                      </select>
+                    </label>
+                  )}
                   <div className="start-search">
                     <Search size={13} aria-hidden="true" />
                     <input
@@ -4753,41 +4802,6 @@ export function StartScreen({
                       </button>
                     )}
                   </div>
-
-                  {layoutCounts.all > 1 || (loading && !previousLayout) ? (
-                    <label className="start-sort">
-                      <span className="visually-hidden">Sort projects</span>
-                      <select
-                        value={sort}
-                        disabled={loading}
-                        onChange={(event) =>
-                          setSort(event.target.value as ShelfSort)
-                        }
-                      >
-                        <option value="custom">Custom order</option>
-                        <option value="edited">Last edited</option>
-                        <option value="name">Name</option>
-                        <option value="size">Size</option>
-                      </select>
-                    </label>
-                  ) : (
-                    // Its room, held: with one project there is nothing to
-                    // sort, and without the slot the search jumped 128px
-                    // between Projects and Archive.
-                    <span className="start-sort is-reserved" aria-hidden="true">
-                      <select
-                        tabIndex={-1}
-                        disabled
-                        value={sort}
-                        onChange={() => {}}
-                      >
-                        <option value="custom">Custom order</option>
-                        <option value="edited">Last edited</option>
-                        <option value="name">Name</option>
-                        <option value="size">Size</option>
-                      </select>
-                    </span>
-                  )}
                   <div
                     className="start-layout oz-segmented"
                     role="group"
@@ -4818,7 +4832,10 @@ export function StartScreen({
               )}
           </div>
 
-          <div className="start-body">
+          <div
+            className="start-body"
+            style={{ '--start-shelf-tiles': shelfTileCount } as CSSProperties}
+          >
             {shelf === 'deleted' && shelfProjects.length > 0 && (
               <div className="start-shelf-bar">
                 <span className="start-shelf-hint">
