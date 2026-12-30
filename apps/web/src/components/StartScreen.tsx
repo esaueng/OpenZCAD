@@ -5578,7 +5578,7 @@ export function StartScreen({
             // Visual only: the card itself said where it would be, and the
             // button's name stays "About OpenZCAD".
             <span className="start-about-pointer" aria-hidden="true">
-              The welcome is here
+              Find it here
             </span>
           )}
         </button>

@@ -30,8 +30,20 @@ test(
     await welcome.getByRole('button', { name: 'Close' }).click();
     await expect(welcome).toBeHidden();
 
-    // Its content stays one click away in the column's foot.
-    await page.getByRole('button', { name: /About OpenZCAD/ }).click();
+    // Its content stays one click away in the column's foot. The hint that
+    // says so shares the label's line, so the row does not grow, and it fits
+    // inside the row.
+    const aboutButton = page.getByRole('button', { name: /About OpenZCAD/ });
+    const hint = aboutButton.getByText('Find it here');
+    await expect(hint).toBeVisible();
+    const row = await aboutButton.evaluate((button) => ({
+      height: button.getBoundingClientRect().height,
+      minHeight: parseFloat(getComputedStyle(button).minHeight),
+      overflow: button.scrollWidth - button.clientWidth
+    }));
+    expect(row.height).toBe(row.minHeight);
+    expect(row.overflow).toBeLessThanOrEqual(0);
+    await aboutButton.click();
     const about = page.getByRole('dialog', { name: 'About OpenZCAD' });
     await expect(about).toContainText('Exact parametric modeling');
     await about.getByRole('tab', { name: 'Plans' }).click();
