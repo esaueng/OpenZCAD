@@ -1,12 +1,17 @@
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import { ArrowUpRight, Box, Image, ShoppingBag } from 'lucide-react';
 import {
+  customHammerSettings,
   printablesModels,
   type PrintablesModel
 } from '../../lib/printablesModels';
 import { trackLibrary } from '../../lib/analytics';
 import { libraryGroup } from '../../lib/libraryMetrics';
-import { modelPath, type ModelValues } from '../../lib/publicModels';
+import {
+  modelAtPath,
+  modelPath,
+  type ModelValues
+} from '../../lib/publicModels';
 import ModelStage from './ModelStage';
 
 export default function PrintablesPage({
@@ -111,10 +116,13 @@ export default function PrintablesPage({
               </div>
             </>
           )}
-          {model.slug === 'hammer-holder-wall-mount' && selected && (
+          {model.slug === 'hammer-holder-wall-mount' && selected?.mm && (
             <a
               className="model-link generator-link"
-              href={'/models/hammer-holder?opening=' + selected.mm}
+              href={modelPath(
+                modelAtPath('/models/hammer-holder')!,
+                customHammerSettings(selected.mm)
+              )}
             >
               Customize the fit or add hammers <ArrowUpRight size={16} />
             </a>

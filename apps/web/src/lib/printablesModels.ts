@@ -16,6 +16,15 @@ function sizes(label: string, choices: readonly number[]): ModelField[] {
 }
 
 const hammerSizes = [36, 46, 56];
+/** The custom holder's settings that come closest to a published size. */
+export function customHammerSettings(mm: number): ModelValues {
+  return {
+    opening: String(mm),
+    reach: mm === 36 ? '34' : '44',
+    spacing: String(mm - 6)
+  };
+}
+
 const footSizes = [25, 26, 27, 28, 29, 30];
 
 export const printablesModels = [

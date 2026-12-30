@@ -509,10 +509,12 @@ test('a stock holder opens a custom rack without a custom purchase link', async 
   await page.getByRole('link', { name: /Customize the fit/ }).click();
   const setting = (name: string) => page.getByRole('spinbutton', { name });
   await expect(setting('Handle clearance')).toHaveValue('46');
+  await expect(setting('Clear depth')).toHaveValue('44');
+  await expect(setting('Screw spacing')).toHaveValue('40');
   await expect(page.locator('.print-order')).toHaveCount(0);
   await setting('Hammer count').fill('2');
   await setting('Handle clearance').fill('38.5');
-  await expect(page.getByText(/Hammer centers are 153.5/)).toBeVisible();
+  await expect(page.getByText(/Hammer centers are 161.5/)).toBeVisible();
   const step = await download(page, 'STEP', 'hammer-holder');
   expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
   await page.getByRole('button', { name: 'Open in editor' }).click();

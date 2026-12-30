@@ -26,13 +26,12 @@ import {
   buildFlange,
   buildHeatSink,
   params,
-  pickEdges,
-  requireReferencedEdges,
   type DemoSeed,
   type ExactSyncFn
 } from './demos';
 import { printFile } from './printablesModels';
-import { add, box, hole, modelRecipe, recipe } from './modelRecipes';
+import { buildHammerRack } from './hammerRack';
+import { modelRecipe } from './modelRecipes';
 import {
   validDimension,
   type ModelValues,
@@ -145,7 +144,7 @@ export async function buildPublicModel(
 
   const b = new DemoBuilder(model.name, owner);
   if (model.slug === 'hammer-holder') {
-    const { hammers, ...lengths } = dimensions;
+    const { hammers: _hammers, ...lengths } = dimensions;
     b.stage(
       'Define dimensions',
       'Dimensions',
@@ -154,7 +153,7 @@ export async function buildPublicModel(
         Object.fromEntries(model.fields.map((f) => [f.key, f.label]))
       )
     );
-    await buildHammerRack(b, checked, hammers!, model.name);
+    await buildHammerRack(b, checked, dimensions, model.name);
     return b.finish(await checked(b.document, true));
   }
   b.stage(
@@ -177,72 +176,13 @@ export async function buildPublicModel(
   return b.finish(await checked(b.document, true));
 }
 
-// The number of fork pairs sets the feature tree. All lengths stay editable
-// in the project, including the spacing of the two through holes.
-async function buildHammerRack(
-  b: DemoBuilder,
-  sync: ExactSyncFn,
-  count: number,
-  name: string
-) {
-  const pitch = '(opening + 2 * arm + 95)';
-  const span = count - 1 + ' * ' + pitch;
-  const width = 'max(spacing + 24, opening + 2 * arm + 12 + ' + span + ')';
-  const blank = box(width, 54, 7);
-  const plate = createBodyFeatureIds();
-  b.stage('Back plate', 'Plate', [
-    commands.addPrimitive({ ids: plate, name: 'Plate', ...blank })
-  ]);
-  const edges = requireReferencedEdges(
-    pickEdges(
-      await sync(b.document),
-      plate.bodyId,
-      () => true,
-      (s) => s.x < 0.01 && s.y < 0.01 && s.z > 6.9
-    ),
-    'plate corners',
-    { count: 4 }
-  );
-  const rounded = createBodyFeatureIds();
-  b.stage('Round plate', 'Corners', [
-    commands.filletEdges({
-      name: 'Round plate',
-      targetBodyId: plate.bodyId,
-      edgeHashes: edges.hashes,
-      edgeReferences: edges.references,
-      size: 'corner_r',
-      ids: rounded
-    })
-  ]);
-  const features = ['-', '+'].map((sign) =>
-    hole('(' + width + ' ' + sign + ' spacing) / 2', 42, '7')
-  );
-  for (let i = 0; i < count; i++) {
-    const center = '(' + width + ' - ' + span + ') / 2 + ' + i + ' * ' + pitch;
-    for (const side of [' - opening / 2 - arm', ' + opening / 2']) {
-      const x = center + side;
-      features.push(
-        add('Support arm', box('arm', 'arm', 'reach + 7'), x, 8, 6),
-        add('End stop', box('arm', 10, 6), x, 'arm + 7', 'reach + 7')
-      );
-    }
-  }
-  buildPart(
-    b,
-    { name, shape: recipe(blank, ...features), color: '#df6337' },
-    false,
-    rounded
-  );
-}
-
 function buildPart(
   b: DemoBuilder,
   part: Pick<LibraryPart, 'name' | 'shape' | 'color' | 'placement'>,
-  group: boolean,
-  existing?: ReturnType<typeof createBodyFeatureIds>
+  group: boolean
 ) {
   const { name, shape, color, placement } = part;
-  let stock = existing ?? createBodyFeatureIds();
+  let stock = createBodyFeatureIds();
   // A component makes one revision. Single parts keep their finer-grained stages.
   const batch: AnyCommand[] = [];
   function stage(label: string, steps: AnyCommand[]) {
@@ -252,10 +192,9 @@ function buildPart(
   if ('gearType' in shape) {
     stage(name, [commands.gearBody({ ids: stock, name, ...shape })]);
   } else {
-    if (!existing)
-      stage('Create blank', [
-        commands.addPrimitive({ ids: stock, name: 'Blank', ...shape.blank })
-      ]);
+    stage('Create blank', [
+      commands.addPrimitive({ ids: stock, name: 'Blank', ...shape.blank })
+    ]);
     for (const {
       name,
       operation,
