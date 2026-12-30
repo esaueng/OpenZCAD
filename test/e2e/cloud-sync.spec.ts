@@ -1074,6 +1074,18 @@ test('a refused named save leaves the next tab’s newer work alone', async ({
   await page.waitForTimeout(1500);
   expect(await storedProjectNames(second)).toEqual(['Second tab']);
   await expect(second.getByRole('banner')).toContainText('Second tab');
+
+  // Back in the first tab, the project carries on from that work.
+  await second.close();
+  await expect(page.getByRole('button', { name: /^Box \(B\)/ })).toBeEnabled({
+    timeout: SYNC_BUDGET_MS
+  });
+  await expect(page.getByRole('banner')).toContainText('Second tab');
+  await renameProject(page, 'First tab again');
+  await expect
+    .poll(() => api.project?.name, { timeout: SYNC_BUDGET_MS })
+    .toBe('First tab again');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
 test('says a save point is in the account when this device cannot record it', async ({

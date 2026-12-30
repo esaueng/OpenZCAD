@@ -273,7 +273,9 @@ describe('settling an account conflict after its module loads', () => {
   ])('stops once another tab owns the project when %s', async (_, fails) => {
     const workspace = {
       ...host(),
-      remoteVersions: new Map([[local.projectId as string, local.version]]),
+      remoteVersions: new Map<string, number>([
+        [local.projectId, local.version]
+      ]),
       holdsProject: vi.fn(() => true)
     };
     // Taken while the account copy was being read.
@@ -289,6 +291,24 @@ describe('settling an account conflict after its module loads', () => {
     expect(workspace.setAccountConflict).not.toHaveBeenCalled();
     expect(workspace.autosave.haltForConflict).not.toHaveBeenCalled();
     expect(workspace.remoteVersions.get(local.projectId)).toBe(local.version);
+  });
+
+  it('drops the superseded question when another tab takes the project during a re-check', async () => {
+    const workspace = { ...host(), holdsProject: () => false };
+    const conflict: ProjectConflict = {
+      projectId: local.projectId,
+      source: 'account',
+      localDocument: { ...local, version: local.version - 1 },
+      remoteDocument: local,
+      expectedRemoteVersion: local.version
+    };
+    loadProject.mockResolvedValue({ ...local, version: local.version + 1 });
+    workspace.setAccountConflict(conflict);
+    await run.reconcileAccountConflict(workspace, local.projectId, local, {
+      conflict
+    });
+    expect(workspace.accountConflict()).toBeNull();
+    expect(workspace.acceptAccountDocument).not.toHaveBeenCalled();
   });
 });
 

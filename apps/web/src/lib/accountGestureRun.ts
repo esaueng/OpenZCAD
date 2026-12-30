@@ -365,7 +365,18 @@ export async function reconcileAccountConflict(
       current === recheck.conflict ? null : current
     );
   };
-  const handedOver = () => host.holdsProject?.() === false;
+  const handedOver = () => {
+    if (host.holdsProject?.() !== false) return false;
+    // The tab that has the project asks about its own copy. The question
+    // being replaced is about a copy already superseded here: answering it
+    // would put that copy over the other tab's work.
+    if (recheck) {
+      host.setAccountConflict((current) =>
+        current === recheck.conflict ? null : current
+      );
+    }
+    return true;
+  };
   let remote: ProjectDocument;
   try {
     remote = await api.loadProject(projectId);

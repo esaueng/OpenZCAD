@@ -8,6 +8,7 @@ import {
   persistStorageForInstalledApp
 } from './lib/appleTouch';
 import { compactSplineStatus } from './lib/compactTray';
+import { saveAcceptedAccountCopy } from './lib/acceptedAccountCopy';
 import { documentRevision } from './lib/documentRevision';
 import { historyMoveSteps } from './lib/historyMoveSteps';
 import { hostWords } from './lib/hostWords';
@@ -20073,22 +20074,8 @@ export function App() {
       currentManager.document = durable;
       setDoc(durable);
     }
-    if (!claim) {
-      await saveLocalProject(durable);
-      await saveLastSyncedVersion(merged.projectId, merged.version);
-    } else if (
-      !(await writeOwnedProjectStorage(
-        claim,
-        merged.projectId,
-        async (held) => {
-          await saveLocalProject(durable, { fence: held });
-          await saveLastSyncedVersion(merged.projectId, merged.version);
-        }
-      )) ||
-      !claim()
-    ) {
+    if (!(await saveAcceptedAccountCopy(durable, merged.version, claim)))
       return merged;
-    }
     if (accountDocumentUnavailableProjectIdRef.current === merged.projectId) {
       accountDocumentUnavailableProjectIdRef.current = null;
     }
@@ -22893,14 +22880,27 @@ export function App() {
           localDocument,
           recheck
         );
-        // Handed over meanwhile: the other tab keeps the project saved.
-        if (
-          claim &&
-          !claim() &&
-          projectOpenElsewhereRef.current &&
-          managerRef.current?.document.projectId === projectId
-        )
+        const current = managerRef.current?.document;
+        if (!claim || claim() || current?.projectId !== projectId) return;
+        if (projectOpenElsewhereRef.current) {
+          // Handed over meanwhile: the other tab keeps the project saved.
+          // Re-baselined as by a takeover, so a halt left here does not stop
+          // this tab's autosave, unasked, if the project comes back.
+          const controller = cloudProjectAutosaveRef.current;
+          const syncedVersion = controller?.syncedVersion ?? null;
+          if (controller && syncedVersion !== null)
+            controller.adoptAccountVersion(projectId, syncedVersion);
           setSaveState('local');
+        } else if (projectOwnershipRef.current?.owned) {
+          // Handed over and already back: asked about what came back.
+          raiseAccountConflict(
+            projectId,
+            current,
+            null,
+            null,
+            failedCheckpoint
+          );
+        }
       } finally {
         recheck?.onSettled();
       }
