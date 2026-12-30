@@ -1,4 +1,4 @@
-import type { BrowserContext, Page, Request } from '@playwright/test';
+import type { BrowserContext, Locator, Page, Request } from '@playwright/test';
 import { withEncryptedProjectInfo } from '../../apps/web/worker/e2eeProjectDocuments';
 import { d1Database } from '../d1-sqlite';
 import {
@@ -299,9 +299,27 @@ test(
     // Unlocked, the landing accepts the link by itself: no Accept click, and
     // nobody compares codes. Alice is new to him: one signature pins her,
     // then his browser publishes its KeyPackage.
-    await landing
-      .getByRole('button', { name: 'Confirm' })
-      .click({ timeout: SYNC_BUDGET_MS });
+    const confirmOwner = landing.getByRole('button', { name: 'Confirm' });
+    await expect(confirmOwner).toBeVisible({ timeout: SYNC_BUDGET_MS });
+
+    // Alice opens Share before his keys arrive, and leaves it open. Her page
+    // never opened Settings: Share's confirmation brings its own styles.
+    await alice.reload();
+    await expect(alice.locator('.breadcrumb')).toContainText('Secret bracket', {
+      timeout: SYNC_BUDGET_MS
+    });
+    await alice.getByRole('button', { name: /Open project sharing/ }).click();
+    await expect(dialog.getByText(/^Waiting for keys · Viewer/)).toBeVisible({
+      timeout: SYNC_BUDGET_MS
+    });
+    await expect(
+      dialog.getByRole('heading', { name: 'People with access · 1' })
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole('heading', { name: 'Invited · 1' })
+    ).toBeVisible();
+
+    await confirmOwner.click();
     await signWith(bob, 'Confirm the project owner', bobRecoveryKey, 'Confirm');
     await expect(landing.getByRole('status')).toContainText(
       'device to add you…',
@@ -314,14 +332,8 @@ test(
     ).toEqual([{ user_id: BOB_ID, consumed_at: null }]);
 
     // Bob is new to Alice: one confirmation, signed, then her browser adds
-    // him by an MLS Commit with the role.
-    // On a page that never opened Settings: Share's confirmation brings its
-    // own styles, shows the code to compare, and hides the key.
-    await alice.reload();
-    await expect(alice.locator('.breadcrumb')).toContainText('Secret bracket', {
-      timeout: SYNC_BUDGET_MS
-    });
-    await alice.getByRole('button', { name: /Open project sharing/ }).click();
+    // him by an MLS Commit with the role. The dialog she left open asks for
+    // it by itself, shows the code to compare, and hides the key.
     const waiting = dialog.getByRole('group', { name: 'Confirm this person' });
     const code = waiting.getByLabel('Their contact code');
     await expect(code).toBeVisible({ timeout: ADD_BUDGET_MS });
@@ -386,6 +398,17 @@ test(
       dialog.getByRole('button', { name: 'Verify Collaborator 1' })
     ).toBeVisible();
     await expect(dialog.getByText(/Waiting for/)).toHaveCount(0);
+    // Her own row ends where his controls do, not under his hidden Remove.
+    const rightEdge = async (locator: Locator) => {
+      const box = (await locator.boundingBox())!;
+      return box.x + box.width;
+    };
+    expect(
+      Math.abs(
+        (await rightEdge(dialog.getByText('Owner', { exact: true }))) -
+          (await rightEdge(dialog.getByLabel('Role for Collaborator 1')))
+      )
+    ).toBeLessThan(1);
     await dialog.getByRole('button', { name: 'Close sharing' }).click();
 
     // Bob did nothing more: his landing picked up the Welcome and opens the

@@ -2003,6 +2003,15 @@
   opacity: 0;
 }
 
+/* A row's icon keeps its place while it is hidden, so your own row, which
+   has none, ends where the others' controls do. */
+.sharing-people:has(:is(.sharing-verify, .sharing-role-select))
+  .sharing-list
+  > li
+  > .sharing-kind:last-child {
+  margin-inline-end: 36px;
+}
+
 .sharing-list > li:hover .sharing-row-action,
 .sharing-list > li:focus-within .sharing-row-action {
   opacity: 1;

@@ -289,6 +289,127 @@ describe('ProjectSharingDialog', () => {
     ).toHaveAttribute('aria-busy', 'true');
   });
 
+  it('says who has access apart from who is invited, and counts neither before they are read', async () => {
+    const sharingClient = client();
+    const read = await sharingClient.getProjectSharing('proj_counts');
+    let answer: (value: ProjectSharingResponse) => void = () => undefined;
+    vi.mocked(sharingClient.getProjectSharing).mockImplementation(
+      () => new Promise((resolve) => (answer = resolve))
+    );
+    const dialog = () => (
+      <ProjectSharingDialog
+        projectId="proj_counts"
+        role="owner"
+        collaborationStatus="live"
+        lease={null}
+        currentUserId={owner}
+        client={sharingClient}
+        shareLinkClient={shareLinkClient()}
+        onClose={vi.fn()}
+      />
+    );
+    const first = render(dialog());
+    const people = screen.getByRole('region', { name: 'People' });
+    // Only you are known yet: no count to grow while it is open.
+    expect(
+      within(people).getByRole('heading', { name: 'People with access' })
+    ).toBeVisible();
+    expect(screen.getByRole('tab', { name: 'People' })).toBeVisible();
+    await act(async () => answer(read));
+    expect(
+      within(people).getByRole('heading', { name: 'People with access · 2' })
+    ).toBeVisible();
+    expect(
+      within(people).getByRole('heading', { name: 'Invited · 1' })
+    ).toBeVisible();
+    expect(screen.getByRole('tab', { name: /^People\s*3$/ })).toBeVisible();
+    first.unmount();
+
+    // Opened again, its people are there from the first paint. Nothing is
+    // done to them before they are read again.
+    const again = render(dialog());
+    expect(
+      screen.getByRole('heading', { name: 'People with access · 2' })
+    ).toBeVisible();
+    expect(screen.getByRole('heading', { name: 'Invited · 1' })).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'Remove Collaborator 1' })
+    ).toBeDisabled();
+    await act(async () => answer({ ...read, invitations: [] }));
+    expect(
+      screen.queryByRole('heading', { name: /^Invited/ })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Remove Collaborator 1' })
+    ).toBeEnabled();
+    again.unmount();
+
+    // What cannot be read again is not left on screen.
+    vi.mocked(sharingClient.getProjectSharing).mockRejectedValue(
+      new Error('Offline.')
+    );
+    render(dialog());
+    expect(screen.getByText('Collaborator 1')).toBeVisible();
+    expect(await screen.findByRole('alert')).toBeVisible();
+    expect(screen.queryByText('Collaborator 1')).not.toBeInTheDocument();
+  });
+
+  it('shows no other account the people of the one before', async () => {
+    const sharingClient = client();
+    const dialog = (userId: UserId) => (
+      <ProjectSharingDialog
+        projectId="proj_accounts"
+        role="owner"
+        collaborationStatus="live"
+        lease={null}
+        currentUserId={userId}
+        client={sharingClient}
+        shareLinkClient={shareLinkClient()}
+        onClose={vi.fn()}
+      />
+    );
+    const first = render(dialog(owner));
+    expect(await screen.findByText('Collaborator 1')).toBeVisible();
+    first.unmount();
+    vi.mocked(sharingClient.getProjectSharing).mockImplementation(
+      () => new Promise<ProjectSharingResponse>(() => undefined)
+    );
+    render(dialog(toUserId('user_someone_else')));
+    expect(screen.queryByText('Collaborator 1')).not.toBeInTheDocument();
+  });
+
+  it('says why the top bar counts more than one when only you are here', () => {
+    const session = (clientId: string, userId: UserId) => ({
+      clientId,
+      userId,
+      displayName: 'someone',
+      status: 'active' as const
+    });
+    const dialog = (liveMembers: ReturnType<typeof session>[]) => (
+      <ProjectSharingDialog
+        projectId="proj_windows"
+        role="viewer"
+        collaborationStatus="live"
+        lease={null}
+        currentUserId={owner}
+        liveMembers={liveMembers}
+        client={client()}
+        onClose={vi.fn()}
+      />
+    );
+    const footer = () => screen.getByRole('contentinfo');
+    const { rerender } = render(dialog([session('a', owner)]));
+    expect(footer()).toHaveTextContent('Live · only you · you are a viewer');
+    rerender(dialog([session('a', owner), session('b', owner)]));
+    expect(footer()).toHaveTextContent('only you, open in 2 places');
+    rerender(dialog([session('a', owner), session('c', member)]));
+    expect(footer()).toHaveTextContent('Live · 2 online · you are a viewer');
+    rerender(
+      dialog([session('a', owner), session('b', owner), session('c', member)])
+    );
+    expect(footer()).toHaveTextContent('2 online, open in 3 places');
+  });
+
   it('hides live names and initials until Settings reveals them, while identifying your sessions', () => {
     const base = createProjectDocument('Shared sessions', owner);
     render(
@@ -1462,6 +1583,101 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
     expect(screen.queryByText(code)).not.toBeInTheDocument();
     expect(screen.getByText(/Load and verify the project/)).toBeVisible();
     resetEncryptionStatus();
+  });
+
+  it('follows an invitation while it is open, and leaves the owner’s own action alone', async () => {
+    const waitingFor = (state: OwnerInvitation['state']): OwnerInvitation => ({
+      record: encryptedRecord('inv_live', { acceptedByUserId: invitee }),
+      state,
+      email: null,
+      statement: {
+        projectId: 'proj_encrypted',
+        role: 'editor'
+      } as OwnerInvitation['statement'],
+      acceptor: {
+        userId: invitee,
+        identityKeyHash: 'dd'.repeat(32),
+        code: '77777 88888',
+        email: null,
+        verified: false,
+        pinned: true
+      }
+    });
+    const sharingClient = client();
+    const none = {
+      ...(await sharingClient.getProjectSharing('proj_encrypted')),
+      members: [],
+      invitations: []
+    };
+    vi.mocked(sharingClient.getProjectSharing).mockResolvedValue(none);
+    type Watch = NonNullable<EncryptedSharingClient['watch']>;
+    const watching: Parameters<Watch>[1][] = [];
+    const stop = vi.fn();
+    let revoke: () => void = () => undefined;
+    const encrypted: EncryptedSharingClient = {
+      ...encryptedClient([waitingFor('waiting-for-keys')]),
+      confirmAdd: vi.fn(async () => undefined),
+      revoke: vi.fn(() => new Promise<void>((resolve) => (revoke = resolve))),
+      watch: vi.fn<Watch>((_projectId, options) => {
+        watching.push(options);
+        return stop;
+      })
+    };
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <ProjectSharingDialog
+        projectId="proj_encrypted"
+        role="owner"
+        collaborationStatus="live"
+        lease={null}
+        currentUserId={owner}
+        client={sharingClient}
+        encrypted
+        encryptedClient={encrypted}
+        encryptedShareLinkClient={encryptedShareLinkClient()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(await screen.findByText(/^Waiting for keys/)).toBeVisible();
+    expect(encrypted.list).toHaveBeenCalledTimes(1);
+    const [watched] = watching;
+    expect(watched!.waiting()).toBe(true);
+
+    // Their keys arrive with the dialog open, and the row that held the
+    // focus is replaced: the focus stays in the dialog.
+    screen
+      .getByRole('button', { name: 'Revoke invitation for Invitation 1' })
+      .focus();
+    await act(async () => watched!.heard([waitingFor('confirm-add')]));
+    const row = screen.getByRole('group', { name: 'Confirm this person' });
+    expect(row).toBeVisible();
+    expect(screen.queryByText(/^Waiting for keys/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Working…')).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    // It is the owner's turn: nothing left to ask the server for.
+    expect(watched!.waiting()).toBe(false);
+    expect(encrypted.list).toHaveBeenCalledTimes(1);
+
+    // Heard before the owner declines, answered after: the older news must
+    // not bring the row back.
+    let late: (value: ProjectSharingResponse) => void = () => undefined;
+    vi.mocked(sharingClient.getProjectSharing).mockImplementationOnce(
+      () => new Promise((resolve) => (late = resolve))
+    );
+    act(() => watched!.heard([waitingFor('confirm-add')]));
+    vi.mocked(encrypted.list).mockResolvedValue([]);
+    await user.click(within(row).getByRole('button', { name: 'Decline' }));
+    // Nor does anything heard while it runs.
+    act(() => watched!.heard([waitingFor('confirm-re-add')]));
+    await act(async () => revoke());
+    await waitFor(() =>
+      expect(screen.queryByRole('group')).not.toBeInTheDocument()
+    );
+    await act(async () => late(none));
+    expect(screen.queryByRole('group')).not.toBeInTheDocument();
+
+    unmount();
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it('lists invitations by where they stand, verifies, revokes and invites through MLS', async () => {
