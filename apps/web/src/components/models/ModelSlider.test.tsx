@@ -139,7 +139,8 @@ describe('ModelSlider', () => {
     // The page may have no further to scroll.
     t.pointer('down', 290, 'touch');
     t.pointer('move', 290, 'touch', 12);
-    t.pointer('up', 290, 'touch', 12);
+    t.pointer('move', 290, 'touch', 9);
+    t.pointer('up', 290, 'touch', 9);
     expect(t.changes).toEqual([]);
     expect(t.handle()).toBeCloseTo(100);
   });
@@ -168,8 +169,9 @@ describe('ModelSlider', () => {
     t.pointer('down', 100, 'touch');
     t.pointer('move', 300, 'touch');
     fireEvent.change(t.input, { target: { value: '3' } });
+    fireEvent.change(t.input, { target: { value: '4' } });
     t.pointer('cancel', 300, 'touch');
-    expect(t.changes).toEqual([4, 3]);
+    expect(t.changes).toEqual([4, 3, 4]);
   });
 
   it('leaves a typed value alone when the handle is only tapped', () => {

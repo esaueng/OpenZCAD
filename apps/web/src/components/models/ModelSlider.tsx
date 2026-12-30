@@ -148,8 +148,10 @@ export default function ModelSlider({
     if (hold?.pointer !== e.pointerId) return;
     if (hold.called === null) {
       const aside = Math.abs(e.clientX - hold.x);
-      if (aside < SLOP || aside <= Math.abs(e.clientY - hold.y)) return;
-      take(hold, e.clientX, e.timeStamp);
+      const along = Math.abs(e.clientY - hold.y);
+      if (aside >= SLOP && aside > along) take(hold, e.clientX, e.timeStamp);
+      // A scroll, even where the page has no further to go.
+      else if (along > TAP) letGo();
       return;
     }
     setKeepingUp(e.timeStamp - hold.called > CATCH_UP_MS);
@@ -209,9 +211,11 @@ export default function ModelSlider({
         disabled={disabled}
         onKeyDown={() => setKeyboard(true)}
         onBlur={() => setKeyboard(true)}
-        onChange={(e) =>
-          onChange(String(Number(Number(e.target.value).toFixed(2))))
-        }
+        onChange={(e) => {
+          // The keyboard takes over from a drag under way.
+          letGo();
+          onChange(String(Number(Number(e.target.value).toFixed(2))));
+        }}
       />
       <div className="slider-rail" ref={rail} style={at(position)} aria-hidden>
         <div className="slider-track">
