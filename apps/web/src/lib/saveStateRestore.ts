@@ -5,8 +5,10 @@ import {
   restoreFromSaveState
 } from '@openzcad/document-core';
 import type { ProjectDocument, UserId } from '@openzcad/shared';
-import { isEncryptedProject } from './api';
-import { referenceEmbeddedImports } from './embeddedImports';
+import {
+  importsStayReferenced,
+  referenceEmbeddedImports
+} from './embeddedImports';
 import {
   LocalProjectWriteFencedError,
   saveLocalProject,
@@ -47,7 +49,7 @@ export async function prepareSaveStateRestore(
     actorUserId = current.ownerUserId
   }: SaveStateRestoreOptions
 ): Promise<ProjectDocument | null> {
-  const restorable = isEncryptedProject(current.projectId)
+  let restorable = importsStayReferenced(current.projectId)
     ? await referenceEmbeddedImports(snapshot)
     : snapshot;
   const guarded = createCheckpoint(
@@ -71,6 +73,9 @@ export async function prepareSaveStateRestore(
       throw error;
     }
   }
+  // A save to an encrypted account can have begun during that write.
+  if (restorable === snapshot && importsStayReferenced(current.projectId))
+    restorable = await referenceEmbeddedImports(snapshot);
 
   const marked = createCheckpoint(
     restoreFromSaveState(guarded, restorable, reason),

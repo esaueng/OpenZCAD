@@ -17,9 +17,28 @@ import {
 } from '@openzcad/document-core';
 import { hasEmbeddedImportPayloads } from '@openzcad/persistence';
 import type { ProjectDocument } from '@openzcad/shared';
+import { isEncryptedProject } from './api';
 import { LOCAL_ARTIFACT_ID_PREFIX } from './importArchival';
 import { putSourceBlobIfAbsent } from './localProjectStore';
 import { prepareProjectSources } from './projectSources';
+
+/** Device projects this page has begun saving to an encrypted account. */
+const referencedHere = new Set<string>();
+
+/**
+ * From now on this page restores the device project's save states referenced:
+ * it is being saved to an encrypted account, and is not known as encrypted
+ * under its device id. Not undone if that save fails, since references are the
+ * usual form of an import on this device as well.
+ */
+export function keepImportsReferenced(projectId: string): void {
+  referencedHere.add(projectId);
+}
+
+/** Whether the project must not take an embedded import back. */
+export function importsStayReferenced(projectId: string): boolean {
+  return isEncryptedProject(projectId) || referencedHere.has(projectId);
+}
 
 /**
  * `document` with every embedded import payload referenced instead, its bytes

@@ -14,8 +14,7 @@ import {
   adoptProjectDocument,
   createCheckpoint,
   createProjectDocument,
-  reidentifyProjectDocument,
-  restoreFromSaveState
+  reidentifyProjectDocument
 } from '@openzcad/document-core';
 import { hasEmbeddedImportPayloads } from '@openzcad/persistence';
 import {
@@ -67,10 +66,11 @@ const INDICES = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
 /** What the plaintext create sent, as the account stored it. */
 const plaintextCreates: CreateProjectRequest[] = [];
 /** The account's answers; `adoptedAs` is an encrypted project it holds. */
-const account: { encryptsNew: boolean; adoptedAs: string | null } = {
-  encryptsNew: false,
-  adoptedAs: null
-};
+const account: {
+  encryptsNew: boolean;
+  adoptedAs: string | null;
+  beforeAnswer: (() => Promise<void>) | null;
+} = { encryptsNew: false, adoptedAs: null, beforeAnswer: null };
 const refusal = (code: string, projectId: string) =>
   Response.json({ error: code, code, projectId }, { status: 409 });
 const network = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -86,6 +86,7 @@ const network = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     (input as string).endsWith(`/api/projects/${account.adoptedAs}`)
   )
     return refusal(PROJECT_FORMAT_UNSUPPORTED_CODE, account.adoptedAs);
+  await account.beforeAnswer?.();
   return Response.json({
     enabled: false,
     userId: ACCOUNT,
@@ -103,6 +104,7 @@ afterEach(() => {
   plaintextCreates.length = 0;
   account.encryptsNew = false;
   account.adoptedAs = null;
+  account.beforeAnswer = null;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -421,65 +423,99 @@ describe('saving a library model to an encrypted account', () => {
     expect(reopened.document.name).toBe('Bin');
   });
 
-  it.each(['the account answers', 'the project moves'])(
-    'references a save state the open editor restores while %s',
-    async (moment) => {
-      const stored = encryptedAccount();
-      const manager = libraryPart('Bin');
-      const saved = createCheckpoint(manager.document, 'Bin');
-      manager.document = saved;
-      await saveLocalProject(saved);
-      const deviceId = saved.projectId;
-      account.encryptsNew = true;
-      // As the editor restores it: this device does not know yet that the
-      // project is becoming an encrypted one.
-      const restore = () => {
-        manager.applyDocumentEdit(
-          createCheckpoint(
-            restoreFromSaveState(manager.document, saved, 'Restored'),
-            'Restored'
-          ),
-          'Restored'
-        );
-      };
-      const { createEncryptedProject } = encryptedModule;
-      const create = createEncryptedProject.getMockImplementation()!;
-      createEncryptedProject.mockImplementation(async (request) => {
-        if (moment === 'the account answers') restore();
-        return create(request);
-      });
-      let reads = 0;
-      const outcome = await adoptLocalProject(
-        deviceId,
-        adoptionState({
-          manager: () => {
-            // The transfer's first look at the editor, then the move.
-            if (
-              moment === 'the project moves' &&
-              stored.length > 0 &&
-              ++reads === 1
-            )
-              queueMicrotask(restore);
-            return manager;
+  /**
+   * A device project whose imports are referenced, with a save state from
+   * before they were, and the editor's own restore of it. The account
+   * encrypts new projects, so nothing marks this one until it is sent.
+   */
+  async function withEmbeddedSaveState() {
+    const stored = encryptedAccount();
+    const saved = createCheckpoint(libraryPart('Bin').document, 'Bin');
+    await saveLocalProject(saved);
+    const manager = new CommandManager(await referenceEmbeddedImports(saved));
+    await saveLocalProject(manager.document);
+    const snapshot = (await loadLocalSaveState(
+      saved.projectId,
+      saved.checkpoints.at(-1)!.checkpointId
+    ))!;
+    expect(await hasEmbeddedImportPayloads(snapshot)).toBe(true);
+    withLockManager();
+    const { ownership } = await workspaceStorageClaim(saved.projectId);
+    account.encryptsNew = true;
+    return {
+      manager,
+      /** `settled` holds the restore at its device write. */
+      restore: async (settled: Promise<unknown> = Promise.resolve()) => {
+        const current = manager.document;
+        const next = await prepareSaveStateRestore(
+          current,
+          snapshot,
+          'Restored',
+          {
+            claim: () => Object.assign(ownership, { settled }),
+            isCurrent: () => manager.document === current
           }
-        })
-      );
-
-      expect(outcome.state).toBe('adopted');
-      const accountId = stored[0]!.projectId;
-      expect(manager.document.projectId).toBe(accountId);
-      expect(manager.document.checkpoints.at(-1)?.reason).toBe('Restored');
-      for (const document of [
-        manager.document,
-        (await loadLocalProject(accountId))!
-      ]) {
-        expect(await hasEmbeddedImportPayloads(document)).toBe(false);
-        expect(importSourceChecksums(document).size).toBe(1);
+        );
+        if (!next || manager.document !== current) return false;
+        manager.applyDocumentEdit(next, 'Restored');
+        return true;
+      },
+      /** Saves to the account; `sending` runs as the project is sent. */
+      saveToAccount: async (sending: () => Promise<void>) => {
+        const { createEncryptedProject } = encryptedModule;
+        const create = createEncryptedProject.getMockImplementation()!;
+        createEncryptedProject.mockImplementation(async (request) => {
+          await sending();
+          return create(request);
+        });
+        const outcome = await adoptLocalProject(
+          saved.projectId,
+          adoptionState({ manager: () => manager })
+        );
+        expect(outcome.state).toBe('adopted');
+        const accountId = stored[0]!.projectId;
+        expect(manager.document.projectId).toBe(accountId);
+        expect(manager.document.checkpoints.at(-1)?.reason).toBe('Restored');
+        for (const document of [
+          manager.document,
+          (await loadLocalProject(accountId))!
+        ]) {
+          expect(await hasEmbeddedImportPayloads(document)).toBe(false);
+          expect(importSourceChecksums(document).size).toBe(1);
+        }
+        manager.undo();
+        expect(await hasEmbeddedImportPayloads(manager.document)).toBe(false);
       }
-      manager.undo();
-      expect(await hasEmbeddedImportPayloads(manager.document)).toBe(false);
-    }
-  );
+    };
+  }
+
+  it('references a save state restored while the account answers', async () => {
+    const { restore, saveToAccount } = await withEmbeddedSaveState();
+    await saveToAccount(async () => expect(await restore()).toBe(true));
+  });
+
+  it('references a save state whose restore began before the save did', async () => {
+    const { restore, saveToAccount } = await withEmbeddedSaveState();
+    let write = () => {};
+    const restoring = restore(new Promise<void>((done) => (write = done)));
+    await saveToAccount(async () => {
+      write();
+      expect(await restoring).toBe(true);
+    });
+  });
+
+  it('references a save state restored before the account said it encrypts', async () => {
+    const { manager, restore, saveToAccount } = await withEmbeddedSaveState();
+    account.beforeAnswer = async () => {
+      account.beforeAnswer = null;
+      expect(await restore()).toBe(true);
+      expect(await hasEmbeddedImportPayloads(manager.document)).toBe(true);
+    };
+    // The editor's later edits have to descend from the conversion.
+    await saveToAccount(async () =>
+      expect(await hasEmbeddedImportPayloads(manager.document)).toBe(false)
+    );
+  });
 
   it('leaves a plaintext save to split the file out by itself', async () => {
     const { document: part } = libraryPart('Bin');
