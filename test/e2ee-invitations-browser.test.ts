@@ -1492,6 +1492,44 @@ describe('the invitee’s signed acceptance', () => {
     expect((await sessions.status(ref)).inGroup).toBe(true);
   });
 
+  it('returns on a device that never opened the project, removed once or twice', async () => {
+    const w = world();
+    const { projectId, laptop, ownerCtx, inviteeCtx, invitee } =
+      await published(w);
+    expect((await syncInvitations(ownerCtx)).added).toHaveLength(1);
+    const ref = { projectId, userId: OTHER, deviceId: 'other_laptop' };
+    const sessions = inviteeCtx.groups.sessions;
+    const first = (await sessions.leaf(ref))!;
+    // Each Add spends the leaf it registers, opened or not: the first
+    // session's, then the one staged beside it.
+    for (let removal = 0; removal < 2; removal++) {
+      await removeMember(laptop.groups, projectId, OTHER);
+      const again = await inviteToEncryptedProject(
+        ownerCtx,
+        projectId,
+        INVITEE_EMAIL,
+        'viewer'
+      );
+      await acceptEncryptedInvitation(inviteeCtx, w.mail.at(-1)!.token);
+      expect(await publishInvitationKeyPackages(inviteeCtx)).toEqual([
+        again.invitationId
+      ]);
+      // The session it held is only replaced by a join.
+      expect(await sessions.leaf(ref)).toEqual(first);
+      const [listed] = await projectInvitations(ownerCtx, projectId);
+      await addInvitedMember(ownerCtx, listed!.record, {
+        confirmedIdentity: otherIdentity()
+      });
+      expect(memberRole(w.srv, projectId, OTHER)).toBe('viewer');
+    }
+    expect(await joinWelcomedProjects(inviteeCtx)).toEqual([projectId]);
+    expect((await catchUpProjectGroup(invitee.groups, projectId)).epoch).toBe(
+      groupEpoch(w.srv, projectId)
+    );
+    expect(await sessions.leaf(ref)).not.toEqual(first);
+    expect(await sessions.hasReturn(ref, first.signatureKey)).toBe(false);
+  });
+
   it.each(['remove', 'leave'])(
     'returns on the same device after %s',
     async (departure) => {
