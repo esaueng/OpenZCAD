@@ -973,10 +973,10 @@ describe('the same edit through the production expansion', () => {
     const circleId = sketchNode(manager.document, sketchId).objectIds[0]!;
     expect(profile).toMatchObject({
       samplePoint: { x: 0, y: 0 },
+      regionFingerprint: expect.any(String) as string,
+      sourceArea: expect.closeTo(100 * Math.PI, 6) as number,
       sourceEntityIds: [circleId]
     });
-    expect(profile.regionFingerprint).toBeTruthy();
-    expect(profile.sourceArea).toBeCloseTo(100 * Math.PI, 6);
 
     // Fingerprint and area are both stale after this; the entity is not.
     const edited = updateSketchObject(manager.document, {
