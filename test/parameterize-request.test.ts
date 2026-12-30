@@ -107,6 +107,7 @@ describe('reading a parameterize request', () => {
     'parameterize the length of the holes',
     'parameterize the longer edge',
     'parameterize the two larger holes',
+    'parameterize each larger hole',
     'parameterize this so I can make it longer, wider or taller',
     'parameterize the holes so I can cut it down later'
   ])('leaves "%s" for a model to read', (text) => {
@@ -142,7 +143,12 @@ describe('reading a parameterize request', () => {
     'Parameterize this part so I can change its size, then add a hole',
     'parameterize this so I can resize it and add a hole',
     'parameterize this and make it longer',
+    'parameterize this so it is longer',
+    'parameterize this and add ribs',
+    'make this parametric and add more mounting holes',
     'make the two longer and parameterize them',
+    'parameterize the holes and make each larger for clearance',
+    'parameterize the slots and make each longer to fit a 50 mm bolt',
     'make me a box with parameters',
     ''
   ])('does not take "%s"', (text) => {
@@ -510,6 +516,16 @@ describe('answering a parameterize request without a model', () => {
           plan(drawn, 'parameterize only the selected hole', selection)
         )
       ).toMatchObject([{ featureId: feature }]);
+    // Two picked holes are both driven.
+    expect(
+      edited(
+        drawn,
+        plan(drawn, 'parameterize only the selected holes', {
+          ...none,
+          topologies: faces.flatMap(({ selection }) => selection.topologies)
+        })
+      )
+    ).toHaveLength(2);
     // Without "only" it is asked, as on an imported part.
     expect(
       plan(drawn, 'parameterize the selected hole', faces[0]!.selection)
@@ -533,7 +549,7 @@ describe('answering a parameterize request without a model', () => {
     const only = 'parameterize only the selected hole';
     const refused = {
       kind: 'explain',
-      message: expect.stringContaining('others take their size') as string
+      message: expect.stringContaining('shares its size with others') as string
     };
     // A pattern repeats the first hole, so its copies follow it.
     const drawn = await drawnPlate(adapter);
@@ -562,6 +578,29 @@ describe('answering a parameterize request without a model', () => {
       refused
     ]);
     expect(plans.filter((result) => result.kind === 'propose')).toHaveLength(1);
+    // With the free hole picked too, neither is quietly left out.
+    const free = faces.find(({ feature }) => {
+      const node = listFeaturesInOrder(patterned).find(
+        (item) => item.featureId === feature
+      );
+      return node?.data.featureKind === 'hole' && feature !== first.featureId;
+    })!;
+    for (const tied of faces.filter((face) => face !== free)) {
+      const both = {
+        ...none,
+        topologies: [...free.selection.topologies, ...tied.selection.topologies]
+      };
+      expect(
+        plan(patterned, 'parameterize only the selected holes', both)
+      ).toEqual(refused);
+      // Nor is a choice offered that would leave one out.
+      expect(
+        edited(
+          patterned,
+          plan(patterned, 'parameterize the selected holes', both)
+        )
+      ).toHaveLength(2);
+    }
 
     // An equal relation ties two circles of a sketch together.
     const sketched = structuredClone(await sketchedPlate(adapter));

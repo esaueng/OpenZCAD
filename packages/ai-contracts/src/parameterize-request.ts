@@ -133,6 +133,10 @@ const OTHER_WORK: readonly RegExp[] = [
   new RegExp(
     String.raw`(?:${OPENS}(?:add|create|make|insert|put|generate|introduce|define)(?:\s+(?:me|us))?|\b(?:want|need|like|give me|get me))\s+(?:a|an|some|another|two|three|four|\d+)\b${SOON}`
   ),
+  // "Add ribs", but not "add hole parameters".
+  new RegExp(
+    String.raw`${OPENS}(?:add|create|insert|put)\s+(?:(?:more|extra|new|mounting|screw)\s+)*(?:holes|ribs|fillets|chamfers|slots|pockets|bosses|walls|legs|feet|threads|tabs|gussets)\b${SOON}`
+  ),
   // A new size for the part, or work done with the parameters it has.
   new RegExp(String.raw`\b${RESIZED}\b`),
   new RegExp(
@@ -260,13 +264,16 @@ function normalized(text: string): string {
  * unless the next word only goes on about the size ("longer and wider").
  */
 const PURPOSE = new RegExp(
-  String.raw`\b(?:so\s+(?:that\s+)?(?:i|we|you|they|people|customers?|users?|it|others)|for when\s+(?:i|we|you|they))\b(?:(?!(?:,|\b(?:and|then|also|plus|but|after|afterwards|before|while|next|please)\b)(?!\s*(?:(?:and|or)\s+)?${RESIZED}\b))[^.;!?])*`,
+  String.raw`\b(?:so\s+(?:that\s+)?(?:i|we|you|they|people|customers?|users?|others|it\s+(?:can|could|is\s+eas(?:y|ier)))|for when\s+(?:i|we|you|they))\b(?:(?!(?:,|\b(?:and|then|also|plus|but|after|afterwards|before|while|next|please)\b)(?!\s*(?:(?:and|or)\s+)?${RESIZED}\b))[^.;!?])*`,
   'g'
 );
 
-/** "The longer edge" tells which one is meant; "make it longer" is work. */
+/**
+ * "The longer edge" and "each larger hole" tell which are meant; "make it
+ * longer" and "make each larger" are work.
+ */
 const TELLS_WHICH = new RegExp(
-  String.raw`\b(the(?=\s+${RESIZED}\b)|(?:its|each|every|two|three|four)(?=\s+${RESIZED}\s+(?!(?:and|or|then|with|using|by|so|from|via|than|but|please|later|now)\b)[a-z]))\s+${RESIZED}\b`,
+  String.raw`\b(the(?=\s+${RESIZED}\b)|(?:its|each|every|two|three|four)(?=\s+${RESIZED}\s+(?:holes?|bores?|edges?|corners?|fillets?|chamfers?|walls?|sides?|faces?|steps?|slots?|arms?|ones?)\b))\s+${RESIZED}\b`,
   'g'
 );
 
@@ -868,11 +875,36 @@ export function planParameterize(
     kind: 'propose',
     proposal: proposalForDimensions(menu, rows, notes)
   });
+  /**
+   * The rows that drive the picked features and nothing else; null when one
+   * of them cannot change by itself, which no choice of rows may hide.
+   */
+  const separateRows = (
+    rows: readonly PartDimension[]
+  ): PartDimension[] | null => {
+    if (menu.alone.some((ids) => ids.length === 0)) return null;
+    const ids = new Set(menu.alone.flat());
+    const own = rows.filter((row) => ids.has(row.id));
+    return own.length > 0 ? own : null;
+  };
+  /** "Only the selected one": exactly that feature, or say why not. */
+  const proposeAlone = (rows: readonly PartDimension[]): ParameterizePlan => {
+    const own = separateRows(rows);
+    if (own) return propose(own);
+    return {
+      kind: 'explain',
+      message:
+        rows.length > 0
+          ? 'I cannot make only what is selected a parameter: part of it has no size of its own, or shares its size with others that would change too. Select one at a time, or ask again without "only".'
+          : 'Nothing that fits is selected. Select the one you mean in the viewport, then ask again.'
+    };
+  };
   /** Proposes the rows, after asking whether one picked feature means all. */
   const proposeExtent = (rows: readonly PartDimension[]): ParameterizePlan => {
-    const alone = rows.filter(standsAlone);
     const together = rows.filter((row) => !standsAlone(row));
-    if (alone.length === 0) return propose(together);
+    // Nothing to ask when the picked ones cannot change by themselves.
+    if (together.length === rows.length || !separateRows(rows))
+      return propose(together);
     const equal = Math.max(...together.map((row) => row.count), 0);
     const all = `All ${equal} equal ones`;
     const extent = answer(PARAMETERIZE_EXTENT_QUESTION);
@@ -893,23 +925,9 @@ export function planParameterize(
           }
         ]
       };
-    return propose(
-      extent === ONLY_SELECTED_LABEL
-        ? [...together.filter((row) => row.count === 1), ...alone]
-        : together
-    );
-  };
-  /** "Only the selected one": exactly that feature, or say why not. */
-  const proposeAlone = (rows: readonly PartDimension[]): ParameterizePlan => {
-    const own = rows.filter((row) => menu.alone.includes(row.id));
-    if (own.length > 0) return propose(own);
-    return {
-      kind: 'explain',
-      message:
-        rows.length > 0
-          ? 'I cannot change only the selected one: others take their size from the same place, so they would change with it. Ask again without "only" to drive them together.'
-          : 'Nothing that fits is selected. Select the one you mean in the viewport, then ask again.'
-    };
+    return extent === ONLY_SELECTED_LABEL
+      ? proposeAlone(rows)
+      : propose(together);
   };
   const recommended = menu.dimensions.filter((row) => row.recommended);
   const opening = menu.dimensions.find((row) => row.aspect === 'opening');
@@ -955,7 +973,9 @@ export function planParameterize(
         target === 'holes' && request.across
           ? named.filter((row) => /diameter|radius/i.test(measureOf(row)))
           : named;
-      const best = rows.filter((row) => row.recommended || standsAlone(row));
+      const best = request.alone
+        ? rows
+        : rows.filter((row) => row.recommended || standsAlone(row));
       if (rows.length === 0) missing.push(target);
       (best.length > 0 ? best : rows).forEach((row) => chosen.add(row));
     }

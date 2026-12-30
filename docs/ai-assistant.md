@@ -29,7 +29,7 @@ Small, inexpensive models are reliable at choosing from a short list and unrelia
 
 Tabs list the operations they can read, so one opened before this change is never offered `bind_dimension`.
 
-To try real models, run `test/assistant-parameterize-live.test.ts` with `PARAMETERIZE_EVAL=1` and an OpenRouter key; the file's header lists its options. It sends wording the app cannot read itself and counts a pass only when the reply survives the exact preflight with the right parameters. It is skipped in ordinary runs. Through OpenRouter in December 2026, in runs of 15 requests, GPT-6 Luna and Claude Haiku 5.5 each passed 75 of 75 and GLM-5.3 Flash passed 186 of 195. Of GLM's nine misses, five asked a question it did not need and four proposed the wrong parameters, which the preview shows before anything is applied. The task was tuned on these same requests, so other wording may score lower.
+To try real models, run `test/assistant-parameterize-live.test.ts` with `PARAMETERIZE_EVAL=1` and an OpenRouter key; the file's header lists its options. It sends wording the app cannot read itself and counts a pass only when the reply survives the exact preflight with the right parameters. It is skipped in ordinary runs. Through OpenRouter in December 2026, in runs of 15 requests, GPT-6 Luna and Claude Haiku 5.5 each passed 90 of 90 and GLM-5.3 Flash passed 201 of 210. Of GLM's nine misses, five asked a question it did not need and four proposed the wrong parameters, which the preview shows before anything is applied. The task was tuned on these same requests, so other wording may score lower.
 
 ## Configuration
 
