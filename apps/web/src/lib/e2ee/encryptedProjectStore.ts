@@ -736,6 +736,9 @@ function inlineOpener(): EnvelopeOpener {
 
 // --- Store -----------------------------------------------------------------
 
+/** Saves this page recognizes when they come back (judgment). */
+const MAX_SEALED_HERE = 64;
+
 export function createEncryptedProjectStore(
   ctx: EncryptedProjectContext
 ): EncryptedProjectStore {
@@ -748,9 +751,14 @@ export function createEncryptedProjectStore(
     ctx.seal ?? ((job) => sealDocumentJob({ type: 'seal-document', ...job }));
   const now = ctx.now ?? Date.now;
   const heads = new Map<string, HeadState>();
-  // The room can relay a named save before its HTTP response arrives.
-  // Only the exact envelope sealed here is this page's echo.
-  let lastNamedSaveHash: string | undefined;
+  // The room can relay this page's save before its HTTP response arrives, or
+  // after a later save. Only an exact envelope sealed here is its own echo.
+  const sealedHere = new Set<string>();
+  function rememberSealed(hash: string): void {
+    sealedHere.add(hash);
+    if (sealedHere.size > MAX_SEALED_HERE)
+      sealedHere.delete(sealedHere.values().next().value!);
+  }
   /** A completed older request cannot replace a newer verified local head. */
   function installHead(
     projectId: string,
@@ -768,11 +776,7 @@ export function createEncryptedProjectStore(
         'fork',
         'Two different verified heads claim the same project version.'
       );
-    rememberLiveOrigin(
-      state.document,
-      signer,
-      state.hash === lastNamedSaveHash
-    );
+    rememberLiveOrigin(state.document, signer, sealedHere.has(state.hash));
     heads.set(projectId, state);
     return state;
   }
@@ -2261,7 +2265,7 @@ export function createEncryptedProjectStore(
         baseHashes,
         links
       );
-      if (revisionId !== null) lastNamedSaveHash = sealed.hash;
+      rememberSealed(sealed.hash);
       const upload = {
         expectedVersion: head.version,
         signature: sealed.signature,

@@ -532,12 +532,12 @@ describe('encrypted collaboration room (ADR-024 slice 4-9)', () => {
     await a.next('state');
     await b.next('state');
     // The notification can beat the response to the saving page.
-    let echoNotice: string | null | undefined;
+    const echoNotices: (string | null)[] = [];
     laptop.answer = async (path, init, response) => {
       if (path.endsWith('/revisions') && init.method === 'POST') {
         const echo = await a.next('document');
         expect(echo.clientId).toBe('account');
-        echoNotice = liveRevisionStatus(echo.document, OWNER);
+        echoNotices.push(liveRevisionStatus(echo.document, OWNER));
       }
       return response;
     };
@@ -547,7 +547,7 @@ describe('encrypted collaboration room (ADR-024 slice 4-9)', () => {
       expectedVersion: created.version,
       document: created
     });
-    expect(echoNotice).toBeNull();
+    expect(echoNotices).toEqual([null]);
     const other = await b.next('document');
     expect(other.clientId).toBe('account');
     expect(liveRevisionStatus(other.document, OWNER)).toContain(
