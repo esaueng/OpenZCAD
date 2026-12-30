@@ -87,6 +87,7 @@ import {
   postOwnEpochKeys,
   projectKeyForEpoch,
   removeMember,
+  leaveProject,
   ProjectGroupError,
   ProjectJoinBusy
 } from '../apps/web/src/lib/e2ee/projectGroups';
@@ -1463,6 +1464,106 @@ describe('the invitee’s signed acceptance', () => {
       })
     ).rejects.toMatchObject({ status: 404 });
   });
+
+  it('keeps a still current session even when a replay includes a false 404', async () => {
+    const w = world();
+    const { projectId, ownerCtx, inviteeCtx, invitee } = await published(w);
+    const [listing] = await acceptedInvitations(inviteeCtx);
+    expect((await syncInvitations(ownerCtx)).added).toHaveLength(1);
+    expect(await joinWelcomedProjects(inviteeCtx)).toEqual([projectId]);
+    const ref = { projectId, userId: OTHER, deviceId: 'other_laptop' };
+    const sessions = inviteeCtx.groups.sessions;
+    const prior = (await sessions.leaf(ref))!;
+    const replay = [{ ...listing!, state: 'ready' as const }];
+    expect(await publishInvitationKeyPackages(inviteeCtx, replay)).toEqual([]);
+    expect(await sessions.hasReturn(ref, prior.signatureKey)).toBe(false);
+    invitee.answer = async (path, _init, response) =>
+      path.endsWith('/mls/group-info')
+        ? Response.json(
+            { code: 'PROJECT_NOT_FOUND', message: 'Project not found.' },
+            { status: 404 }
+          )
+        : response;
+    await expect(
+      publishInvitationKeyPackages(inviteeCtx, replay)
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await sessions.hasReturn(ref, prior.signatureKey)).toBe(true);
+    expect(await sessions.leaf(ref)).toEqual(prior);
+    expect((await sessions.status(ref)).inGroup).toBe(true);
+  });
+
+  it.each(['remove', 'leave'])(
+    'returns on the same device after %s',
+    async (departure) => {
+      const w = world();
+      const { projectId, laptop, ownerCtx, inviteeCtx, invitee } =
+        await published(w);
+      expect((await syncInvitations(ownerCtx)).added).toHaveLength(1);
+      expect(await joinWelcomedProjects(inviteeCtx)).toEqual([projectId]);
+      const ref = { projectId, userId: OTHER, deviceId: 'other_laptop' };
+      const sessions = inviteeCtx.groups.sessions;
+      const prior = (await sessions.leaf(ref))!;
+      if (departure === 'remove')
+        await removeMember(laptop.groups, projectId, OTHER);
+      else await leaveProject(inviteeCtx.groups, projectId);
+      const again = await inviteToEncryptedProject(
+        ownerCtx,
+        projectId,
+        INVITEE_EMAIL,
+        'viewer'
+      );
+      await inviteeCtx.api.accept({ token: w.mail.at(-1)!.token });
+      expect(await publishInvitationKeyPackages(inviteeCtx)).toEqual([]);
+      expect(await sessions.hasReturn(ref, prior.signatureKey)).toBe(false);
+      await acceptEncryptedInvitation(inviteeCtx, w.mail.at(-1)!.token);
+      expect(await publishInvitationKeyPackages(inviteeCtx)).toEqual([
+        again.invitationId
+      ]);
+      expect(await sessions.leaf(ref)).toEqual(prior);
+      expect(
+        rows(
+          w.srv,
+          'SELECT epoch FROM e2ee_welcomes WHERE project_id = ?',
+          projectId
+        )
+      ).toEqual([]);
+      const [listed] = await projectInvitations(ownerCtx, projectId);
+      await addInvitedMember(ownerCtx, listed!.record, {
+        confirmedIdentity: otherIdentity()
+      });
+      invitee.answer = async (path, _init, response) =>
+        path.includes('/keys/archives')
+          ? Response.json({ archives: [], more: false })
+          : response;
+      await expect(
+        joinProjectByWelcome(invitee.groups, projectId)
+      ).rejects.toThrow();
+      expect(await sessions.leaf(ref)).toEqual(prior);
+      expect(await sessions.hasReturn(ref, prior.signatureKey)).toBe(true);
+      // A second tab takes the Welcome. The first still has its old leaf cached.
+      const tab = emailDevice(w, other, ref.deviceId, {
+        members: [owner],
+        mls: invitee.mls,
+        pins: invitee.pins,
+        authority: inviteeCtx.groups.authorityStore!
+      });
+      expect(
+        await joinWelcomedProjects(invitationsOf(w, tab, inviteeCtx.store))
+      ).toEqual([projectId]);
+      const current = await sessions.leaf(ref);
+      expect(current).not.toEqual(prior);
+      await expect(
+        sessions.returningKeyPackage(
+          ref,
+          inviteeCtx.groups.device!,
+          0,
+          prior.signatureKey
+        )
+      ).rejects.toThrow();
+      expect(await sessions.leaf(ref)).toEqual(current);
+      expect(memberRole(w.srv, projectId, OTHER)).toBe('viewer');
+    }
+  );
 
   it('never adds back someone removed from the project without the owner’s confirmation', async () => {
     const w = world();

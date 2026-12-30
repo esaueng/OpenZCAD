@@ -117,6 +117,7 @@ import { E2eeApiError } from './e2eeApi';
 
 import {
   addInvitee,
+  commitPendingDepartures,
   joinProjectByWelcome,
   type InviteeKeyPackage,
   type ProjectGroupContext,
@@ -796,6 +797,27 @@ export async function inviteToEncryptedProject(
       );
     }
     identity = person.list.identityKeyHash;
+  }
+  // A leave revokes access immediately. Settle its proposal and drop
+  // leafless identities before inviting a departing account back.
+  if (
+    ctx.groups.api.proposals &&
+    (await ctx.groups.sessions.leaf({
+      userId: ctx.groups.account.userId,
+      deviceId: certifiedDevice(ctx).device.deviceId,
+      projectId
+    }))
+  ) {
+    const { group } = await ctx.groups.api.group(projectId);
+    const { departed } = await ctx.groups.api.proposals(
+      projectId,
+      group.keyEpochBase + group.epoch
+    );
+    if (departed.length) {
+      if (group.pendingProposals)
+        await commitPendingDepartures(ctx.groups, projectId);
+      await commitPendingDepartures(ctx.groups, projectId);
+    }
   }
   const signed = await signInvitationStatement(ctx, projectId, address, role, {
     linkToken: token,
@@ -2003,12 +2025,45 @@ export async function publishInvitationKeyPackages(
       deviceId: device.deviceId,
       projectId: record.projectId
     };
-    const keyPackage = await ctx.groups.sessions.keyPackage(
-      ref,
-      device,
-      Math.max(0, record.groupEpoch ?? 0)
-    );
-    const leaf = (await ctx.groups.sessions.leaf(ref))!;
+    const sessions = ctx.groups.sessions;
+    const epoch = Math.max(0, record.groupEpoch ?? 0);
+    const prior = await sessions.leaf(ref);
+    const status = prior && (await sessions.status(ref));
+    let publication;
+    const returning =
+      status &&
+      (status.inGroup ||
+        status.removed ||
+        status.pendingRejoin ||
+        status.pendingJoin ||
+        status.pendingArchive);
+    if (prior && returning) {
+      // groupEpoch is only a hint. Even a forged denial can only stage
+      // a second KeyPackage, never discard the existing session.
+      try {
+        await ctx.groups.api.group(record.projectId);
+        continue;
+      } catch (error) {
+        if (
+          !(error instanceof E2eeApiError) ||
+          error.code !== 'PROJECT_NOT_FOUND' ||
+          error.status !== 404
+        )
+          throw error;
+      }
+      publication = await sessions.returningKeyPackage(
+        ref,
+        device,
+        epoch,
+        prior.signatureKey
+      );
+    } else {
+      publication = {
+        keyPackage: await sessions.keyPackage(ref, device, epoch),
+        leaf: (await sessions.leaf(ref))!
+      };
+    }
+    const { keyPackage, leaf } = publication;
     try {
       await ctx.api.publishKeyPackage(record.projectId, {
         invitationId: record.invitationId,
@@ -2020,8 +2075,10 @@ export async function publishInvitationKeyPackages(
         }
       });
     } catch (error) {
-      // Already added: nothing to publish, the Welcome waits.
-      if (!isApiError(error, 'E2EE_KEY_PACKAGE_CONSUMED')) throw error;
+      // A consumed row may belong to the previous membership. Do not
+      // mark a returning device published until its new package lands.
+      if (returning || !isApiError(error, 'E2EE_KEY_PACKAGE_CONSUMED'))
+        throw error;
     }
     await ctx.store
       .markPublished(userId, {

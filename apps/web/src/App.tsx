@@ -10342,6 +10342,9 @@ export function App() {
     cloudFunctionsEnabled
   ]);
 
+  // Rejoining can reopen the same id over its device-only copy. The
+  // account version arrives without a project switch in that case.
+  const hasAccountVersion = !!doc && remoteVersionsRef.current.has(doc.projectId);
   /**
    * Points the autosave controller at whichever project is open, and only when
    * the account actually holds it. A project the account has never seen is not
@@ -10374,7 +10377,8 @@ export function App() {
     doc?.projectId,
     session,
     shareSession,
-    sharedAccountProject
+    sharedAccountProject,
+    hasAccountVersion
   ]);
 
   // An encrypted room that stops relaying (offline, refused, too large, no

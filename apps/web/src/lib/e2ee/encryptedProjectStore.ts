@@ -173,6 +173,7 @@ import {
   forgetEpochRoles,
   groupBaseForKeyEpoch,
   joinProjectGroup,
+  joinProjectByWelcome,
   memberRevocationCutoffs,
   pendingMemberRotation,
   projectDeviceLists,
@@ -3312,9 +3313,17 @@ export function createEncryptedProjectStore(
       ).document;
     }),
 
-    loadProject: guarded(async (projectId) =>
-      opened(projectId, (await readHead(projectId)).document)
-    ),
+    loadProject: guarded(async (projectId) => {
+      // After a reload the shelf can open a returning member's local copy
+      // before the invitation runner has restored its historical keys.
+      if (groups.device) {
+        const ref = refOf(groups.device, projectId);
+        const leaf = await groups.sessions.leaf(ref);
+        if (leaf && (await groups.sessions.hasReturn(ref, leaf.signatureKey)))
+          await joinProjectByWelcome(groups, projectId);
+      }
+      return opened(projectId, (await readHead(projectId)).document);
+    }),
 
     loadRevision: guarded(async (projectId, revisionId) => {
       // The pinned head's signed body is what proves a revision belongs.

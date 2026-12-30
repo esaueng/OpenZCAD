@@ -102,7 +102,13 @@ interface LeafCreation {
   readonly certifiedEpoch: number;
 }
 
+// A separate sealed KeyPackage session, bound to the exact leaf it may
+// replace. Only the storage key differs: MLS and both locks use the real id.
+const returnSlot = (ref: MlsProjectRef, leaf: Uint8Array) =>
+  JSON.stringify(['return', ref.projectId, Array.from(leaf)]);
+
 interface Operation<T> {
+  readonly slot?: string;
   /** Policy input; required before anything the policy checks. */
   readonly directory?: DirectoryInput;
   /** Generate and certify a new leaf when no session is stored. */
@@ -526,6 +532,135 @@ export class MlsProjectSessions {
     });
   }
 
+  async returningKeyPackage(
+    ref: MlsProjectRef,
+    device: CertifyingDevice,
+    certifiedEpoch: number,
+    oldLeaf: Uint8Array
+  ) {
+    const slot = returnSlot(ref, oldLeaf);
+    return this.exclusive(ref, async (locked) => {
+      const leaf = await locked.leaf(ref);
+      if (
+        !leaf ||
+        !sameBytes(leaf.signatureKey, oldLeaf) ||
+        device.userId !== ref.userId ||
+        device.deviceId !== ref.deviceId
+      )
+        throw new MlsSessionConflict();
+      const keyPackage = await locked.operate(ref, {
+        slot,
+        create: { device, certifiedEpoch },
+        mutate: true,
+        run: async (session) => ({ value: await session.keyPackage() })
+      });
+      return {
+        keyPackage,
+        leaf: (await locked.store.loadSession(ref.userId, slot))!.leaf
+      };
+    });
+  }
+
+  async hasReturn(ref: MlsProjectRef, oldLeaf: Uint8Array) {
+    const stored = await this.store.loadSession(
+      ref.userId,
+      returnSlot(ref, oldLeaf)
+    );
+    return stored?.deviceId === ref.deviceId;
+  }
+
+  /**
+   * Neither a replayed invitation nor a false 404 can evict a live leaf.
+   * Only a Welcome for the fresh package, verified against the full history
+   * and excluding the old leaf, can replace it. Keep the provisional join
+   * in memory: a crash before the revision-checked swap retries the Welcome.
+   */
+  async joinReturning(
+    ref: MlsProjectRef,
+    oldLeaf: Uint8Array,
+    directory: DirectoryInput,
+    welcome: Uint8Array,
+    archive: (key: Uint8Array) => Promise<JoinArchive>,
+    verify: (material: EpochMaterial) => void
+  ) {
+    const slot = returnSlot(ref, oldLeaf);
+    const { current, guard } = this.sessionGuard();
+    // Never hold the project lock across history reads: verifying a
+    // pinned endpoint can itself need the active session. Reopen the same
+    // Welcome from the sealed package once the archive is available.
+    const key = await this.operate(ref, {
+      slot,
+      directory,
+      mutate: false,
+      run: async (session) => {
+        await session.beginJoin(welcome);
+        const value = await session.archiveKey();
+        this.drop(JSON.stringify([ref.userId, slot]));
+        return { value };
+      }
+    });
+    const history = await archive(key);
+    guard();
+    return this.exclusive(ref, async (locked) => {
+      const active = await locked.status(ref);
+      return locked.operate(ref, {
+        slot,
+        directory,
+        mutate: false,
+        run: async (session, stored) => {
+          const prior = await this.store.loadSession(ref.userId, ref.projectId);
+          if (
+            !stored ||
+            !prior ||
+            prior.deviceId !== ref.deviceId ||
+            !sameBytes(prior.leaf.signatureKey, oldLeaf)
+          )
+            throw new MlsSessionConflict();
+          await session.beginJoin(welcome);
+          await session.completeJoin(history);
+          const material = await materialOf(session);
+          verify(material);
+          if (active.epoch !== null && material.epoch <= active.epoch)
+            throw new MlsSessionConflict();
+          if (
+            (await session.status()).members.some((member) =>
+              sameBytes(member.signatureKey, oldLeaf)
+            )
+          )
+            throw new MlsSessionConflict();
+          const sealed = await session.seal(
+            await this.stateKey(ref.userId, false)
+          );
+          guard();
+          // Atomic equivalent of discardSession(ref, oldLeaf) and install:
+          // no gap in which another tab or a reload can lose both sessions.
+          if (
+            !(await this.store.writeSessionIfCurrent(
+              prior.revision,
+              {
+                ...ref,
+                sealed,
+                leaf: stored.leaf,
+                pendingCommit: null
+              },
+              current
+            ))
+          )
+            throw new MlsSessionConflict();
+          this.drop(JSON.stringify([ref.userId, slot]));
+          this.drop(JSON.stringify([ref.userId, ref.projectId]));
+          await this.store.deleteSessionIfCurrent(
+            ref.userId,
+            slot,
+            stored.revision,
+            current
+          );
+          return { value: material };
+        }
+      });
+    });
+  }
+
   /**
    * Open a Welcome provisionally (`beginJoin`): only the joined epoch's
    * exporter (`archiveKey`) is available until `completeJoin` has verified
@@ -938,11 +1073,12 @@ export class MlsProjectSessions {
     current: () => boolean,
     guard: () => void
   ): Promise<T> {
-    const id = JSON.stringify([ref.userId, ref.projectId]);
+    const slot = op.slot ?? ref.projectId;
+    const id = JSON.stringify([ref.userId, slot]);
     guard();
     try {
       const mls = await this.loader.get();
-      const found = await this.store.loadSession(ref.userId, ref.projectId);
+      const found = await this.store.loadSession(ref.userId, slot);
       guard();
       const superseded = found !== null && found.deviceId !== ref.deviceId;
       if (superseded) {
@@ -1009,7 +1145,7 @@ export class MlsProjectSessions {
           entry.revision,
           {
             userId: ref.userId,
-            projectId: ref.projectId,
+            projectId: slot,
             deviceId: ref.deviceId,
             sealed,
             leaf: leaf!,
