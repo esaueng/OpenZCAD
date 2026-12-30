@@ -1,0 +1,384 @@
+/**
+ * An encrypted account refuses a document with a file embedded in it, which
+ * is how the public library builds the Gridfinity bin and every Printables
+ * design: "Save to my account" could never work for one. These run the real
+ * conversion, device store, adoption and restore; only the encrypted store's
+ * network half is replaced, and it refuses what the real one refuses.
+ */
+import 'fake-indexeddb/auto';
+import { Blob as NodeBlob } from 'node:buffer';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  adoptProjectDocument,
+  createCheckpoint,
+  createProjectDocument,
+  reidentifyProjectDocument
+} from '@openzcad/document-core';
+import { hasEmbeddedImportPayloads } from '@openzcad/persistence';
+import {
+  createId,
+  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  toProjectId,
+  toUserId,
+  type CreateProjectRequest,
+  type ProjectDocument
+} from '@openzcad/shared';
+import { ApiError, rememberEncryptedProject } from './api';
+import { referenceEmbeddedImports } from './embeddedImports';
+import { importSourceChecksums } from './importArchival';
+import {
+  loadLocalProject,
+  loadLocalSaveState,
+  loadSourceBlob,
+  saveLocalProject
+} from './localProjectStore';
+import {
+  adoptLocalProject,
+  type LocalProjectAdoptionState
+} from './projectIdentityTransfer';
+import { prepareSaveStateRestore } from './saveStateRestore';
+
+const { store, encryptedModule } = vi.hoisted(() => {
+  const store = { loadProject: vi.fn(), saveProjectDocument: vi.fn() };
+  return {
+    store,
+    encryptedModule: {
+      encryptedProjectStore: vi.fn(async () => store),
+      encryptedProjectShelf: vi.fn(async () => new Map()),
+      createEncryptedProject:
+        vi.fn<(request: CreateProjectRequest) => Promise<unknown>>()
+    }
+  };
+});
+vi.mock('./e2ee/encryptedProjects', () => encryptedModule);
+
+const ACCOUNT = toUserId('user_embedded');
+const STEP = 'ISO-10303-21;\nDATA;\n/* ø */\nENDSEC;\nEND-ISO-10303-21;\n';
+const VERTICES = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+const INDICES = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
+
+/** What the plaintext create sent, as the account stored it. */
+const plaintextCreates: CreateProjectRequest[] = [];
+const network = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+  if (init?.method === 'POST') {
+    const request = JSON.parse(init.body as string) as CreateProjectRequest;
+    plaintextCreates.push(request);
+    const document = request.document!;
+    return Response.json({ project: summary(document), document });
+  }
+  return Response.json({ enabled: false, userId: ACCOUNT });
+});
+
+beforeEach(() => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('Blob', NodeBlob);
+  vi.stubGlobal('fetch', network);
+});
+
+afterEach(() => {
+  plaintextCreates.length = 0;
+  vi.clearAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const summary = (document: ProjectDocument) => ({
+  projectId: document.projectId,
+  name: document.name,
+  revisionCount: 0,
+  updatedAt: '2026-12-30T00:00:00.000Z',
+  documentVersion: document.version
+});
+
+/** The import a library model's "Open in editor" leaves on this device. */
+function libraryPart(label: string): CommandManager {
+  const manager = new CommandManager({
+    ...createProjectDocument(label, toUserId('device')),
+    projectId: toProjectId(createId('proj'))
+  });
+  manager.execute(importStep(label));
+  return manager;
+}
+
+const importStep = (name: string, stepText = STEP) =>
+  commandFactories.importStep({
+    name,
+    sourceName: 'gridfinity-bin.step',
+    artifactId: createId('artifact'),
+    stepText
+  });
+
+function adoptionState(
+  overrides: Partial<LocalProjectAdoptionState> = {}
+): LocalProjectAdoptionState {
+  return {
+    localUserId: toUserId('device'),
+    manager: () => null,
+    setDoc: () => undefined,
+    remoteVersions: new Map(),
+    setProjects: () => undefined,
+    setArtifacts: () => undefined,
+    accountUserId: ACCOUNT,
+    setCloudProjectIds: () => undefined,
+    cloudProjectIds: new Set(),
+    setStatus: () => undefined,
+    summarize: summary,
+    acceptAccountDocument: async (remote) => remote,
+    ...overrides
+  };
+}
+
+/** The encrypted create: refuses embedded files, and echoes what it stored. */
+function encryptedAccount(): ProjectDocument[] {
+  const stored: ProjectDocument[] = [];
+  encryptedModule.createEncryptedProject.mockImplementation(
+    async ({ document }) => {
+      if (await hasEmbeddedImportPayloads(document!)) {
+        throw new Error('An embedded file reached the encrypted account.');
+      }
+      stored.push(document!);
+      return { project: summary(document!), document: document! };
+    }
+  );
+  store.saveProjectDocument.mockImplementation(
+    async ({ expectedVersion }: { expectedVersion: number }) => ({
+      version: expectedVersion + 1,
+      updatedAt: '2026-12-30T00:00:01.000Z'
+    })
+  );
+  return stored;
+}
+
+describe('referencing embedded imports', () => {
+  it('stores the bytes of every import, in the model and its undo history, and changes nothing else', async () => {
+    const manager = libraryPart('Bin');
+    // The same file again, under another archive id.
+    manager.execute(importStep('Same file'));
+    manager.execute(
+      commandFactories.importMesh({
+        name: 'Scan',
+        sourceName: 'scan.stl',
+        artifactId: createId('artifact'),
+        triangleCount: 4,
+        vertices: VERTICES,
+        indices: INDICES
+      })
+    );
+    manager.execute(importStep('Undone', `${STEP}\n`));
+    manager.undo();
+    const before = structuredClone(manager.document);
+
+    const converted = await referenceEmbeddedImports(manager.document);
+
+    expect(manager.document).toEqual(before);
+    expect(await hasEmbeddedImportPayloads(before)).toBe(true);
+    expect(await hasEmbeddedImportPayloads(converted)).toBe(false);
+    expect(JSON.stringify(converted)).not.toContain('ISO-10303-21');
+    expect(converted.version).toBe(before.version);
+    expect(converted.revisions).toEqual(before.revisions);
+    expect(converted.derived).toBe(manager.document.derived);
+    // Every import names its own bytes, held on this device.
+    const checksums = importSourceChecksums(converted);
+    expect(checksums.size).toBe(3);
+    const texts = [];
+    for (const checksum of checksums) {
+      const bytes = await loadSourceBlob(checksum);
+      texts.push(new TextDecoder().decode(bytes!));
+      expect(JSON.stringify(converted)).toContain(`artifact_local_${checksum}`);
+    }
+    expect(texts).toContain(STEP);
+    expect(texts).toContain(`${STEP}\n`);
+    expect(JSON.stringify(converted)).not.toMatch(
+      /"artifactId":"artifact_(?!local_)/
+    );
+    // Undo and redo still step through the imports.
+    const reopened = new CommandManager(converted);
+    reopened.redo();
+    expect(reopened.document.featureOrder).toHaveLength(4);
+    reopened.undo();
+    reopened.undo();
+    expect(reopened.document.featureOrder).toHaveLength(2);
+    expect(await hasEmbeddedImportPayloads(reopened.document)).toBe(false);
+  });
+
+  it('converts a logged import whose feature and undo entries are gone', async () => {
+    const { document } = libraryPart('Bin');
+    const pruned: ProjectDocument = {
+      ...createProjectDocument('Emptied', toUserId('device')),
+      commandLog: document.commandLog
+    };
+    expect(await hasEmbeddedImportPayloads(pruned)).toBe(true);
+    const converted = await referenceEmbeddedImports(pruned);
+    expect(await hasEmbeddedImportPayloads(converted)).toBe(false);
+    expect(converted.commandLog).toHaveLength(document.commandLog.length);
+  });
+
+  it('gives the same document each time, and returns an unembedded one as it is', async () => {
+    const { document } = libraryPart('Bin');
+    const first = await referenceEmbeddedImports(document);
+    expect(await referenceEmbeddedImports(document)).toEqual(first);
+    expect(await referenceEmbeddedImports(first)).toBe(first);
+  });
+
+  it('migrates an older document before stamping the current schema', async () => {
+    const { document } = libraryPart('Bin');
+    const older = {
+      ...document,
+      schemaVersion: PROJECT_DOCUMENT_SCHEMA_VERSION - 1,
+      checkpoints: undefined
+    } as unknown as ProjectDocument;
+    const converted = await referenceEmbeddedImports(older);
+    expect(converted.schemaVersion).toBe(PROJECT_DOCUMENT_SCHEMA_VERSION);
+    expect(Array.isArray(converted.checkpoints)).toBe(true);
+  });
+});
+
+describe('saving a library model to an encrypted account', () => {
+  it('stores it referenced, and the open editor and its later edits follow', async () => {
+    const stored = encryptedAccount();
+    const manager = libraryPart('Bin');
+    await saveLocalProject(manager.document);
+    rememberEncryptedProject(manager.document.projectId);
+    const deviceId = manager.document.projectId;
+    const shown: ProjectDocument[] = [];
+    let edited = false;
+    const { createEncryptedProject } = encryptedModule;
+    const create = createEncryptedProject.getMockImplementation()!;
+    createEncryptedProject.mockImplementation(async (request) => {
+      // The user keeps working while the account answers.
+      manager.execute(
+        commandFactories.renameNode({
+          nodeId: manager.document.rootNodeId,
+          name: 'Renamed meanwhile'
+        })
+      );
+      edited = true;
+      return create(request);
+    });
+
+    const outcome = await adoptLocalProject(
+      deviceId,
+      adoptionState({
+        manager: () => manager,
+        setDoc: (document) => shown.push(document)
+      })
+    );
+
+    expect(edited).toBe(true);
+    expect(outcome.state).toBe('adopted');
+    expect(stored).toHaveLength(1);
+    const accountId = stored[0]!.projectId;
+    expect(manager.document.projectId).toBe(accountId);
+    expect(manager.document.name).toBe('Renamed meanwhile');
+    expect(shown.length).toBeGreaterThan(0);
+    for (const document of [
+      manager.document,
+      (await loadLocalProject(accountId))!,
+      ...shown
+    ]) {
+      expect(await hasEmbeddedImportPayloads(document)).toBe(false);
+      expect(importSourceChecksums(document).size).toBe(1);
+    }
+    manager.undo();
+    manager.undo();
+    manager.redo();
+    expect(manager.document.featureOrder).toHaveLength(1);
+    expect(await hasEmbeddedImportPayloads(manager.document)).toBe(false);
+  });
+
+  it('recognises its own save when the first answer was lost', async () => {
+    const stored = encryptedAccount();
+    const { document: part } = libraryPart('Bin');
+    await saveLocalProject(part);
+    rememberEncryptedProject(part.projectId);
+    const create =
+      encryptedModule.createEncryptedProject.getMockImplementation()!;
+    encryptedModule.createEncryptedProject.mockImplementationOnce(
+      async (request) => {
+        await create(request);
+        throw new TypeError('Failed to fetch');
+      }
+    );
+    await expect(
+      adoptLocalProject(part.projectId, adoptionState())
+    ).rejects.toThrow('Failed to fetch');
+    // Nothing moved: the device copy is as it was, and can be saved again.
+    expect(await loadLocalProject(part.projectId)).toEqual(part);
+
+    const account = stored[0]!;
+    encryptedModule.createEncryptedProject.mockRejectedValue(
+      new ApiError(409, 'Already saved to your account.', 'ALREADY_ADOPTED', {
+        projectId: account.projectId
+      })
+    );
+    store.loadProject.mockResolvedValue(account);
+    const retried = await adoptLocalProject(part.projectId, adoptionState());
+    expect(retried.state).toBe('already-adopted');
+  });
+
+  it('recognises an earlier save the account stored with the file embedded', async () => {
+    encryptedAccount();
+    const { document: part } = libraryPart('Bin');
+    await saveLocalProject(part);
+    rememberEncryptedProject(part.projectId);
+    const account = adoptProjectDocument(
+      reidentifyProjectDocument(part, toProjectId(createId('proj'))),
+      ACCOUNT
+    );
+    encryptedModule.createEncryptedProject.mockRejectedValue(
+      new ApiError(409, 'Already saved to your account.', 'ALREADY_ADOPTED', {
+        projectId: account.projectId
+      })
+    );
+    store.loadProject.mockResolvedValue(account);
+    const outcome = await adoptLocalProject(part.projectId, adoptionState());
+    expect(outcome.state).toBe('already-adopted');
+  });
+
+  it('leaves a plaintext save to split the file out by itself', async () => {
+    const { document: part } = libraryPart('Bin');
+    await saveLocalProject(part);
+    const outcome = await adoptLocalProject(part.projectId, adoptionState());
+    expect(outcome.state).toBe('adopted');
+    expect(encryptedModule.createEncryptedProject).not.toHaveBeenCalled();
+    expect(plaintextCreates).toHaveLength(1);
+    expect(plaintextCreates[0]!.storageAssets).toHaveLength(1);
+  });
+});
+
+describe('restoring a save state that embeds a file', () => {
+  /** A device save state from before the project was encrypted. */
+  async function restored(encrypted: boolean) {
+    const manager = libraryPart('Bin');
+    const saved = createCheckpoint(manager.document, 'Bin');
+    await saveLocalProject(saved);
+    const current = await referenceEmbeddedImports(saved);
+    if (encrypted) rememberEncryptedProject(current.projectId);
+    const editor = new CommandManager(current);
+    const snapshot = await loadLocalSaveState(
+      saved.projectId,
+      saved.checkpoints.at(-1)!.checkpointId
+    );
+    expect(await hasEmbeddedImportPayloads(snapshot!)).toBe(true);
+    editor.applyDocumentEdit(
+      await prepareSaveStateRestore(current, snapshot!, 'Restored'),
+      'Restored'
+    );
+    return editor;
+  }
+
+  it('references it in an encrypted project, through undo and redo', async () => {
+    const editor = await restored(true);
+    expect(editor.document.featureOrder).toHaveLength(1);
+    expect(await hasEmbeddedImportPayloads(editor.document)).toBe(false);
+    editor.undo();
+    editor.redo();
+    expect(await hasEmbeddedImportPayloads(editor.document)).toBe(false);
+  });
+
+  it('restores it as saved in a plaintext project', async () => {
+    const editor = await restored(false);
+    expect(await hasEmbeddedImportPayloads(editor.document)).toBe(true);
+  });
+});

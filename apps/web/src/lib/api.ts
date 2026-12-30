@@ -2687,20 +2687,30 @@ export const api = {
    * is unfinished here or another tab reset it. The plaintext adoption
    * declares the device project it comes from, so the gate checks that
    * project again immediately before the document is sent.
+   *
+   * `forEncryption` supplies the document an encrypted adoption stores, asked
+   * for only once the adoption is known to be one: it takes no file embedded
+   * in the document, which a plaintext adoption splits out by itself.
    */
   adoptProject: (
     document: ProjectDocument,
     ownerUserId: UserId,
-    options: { sourceArtifactIds?: readonly string[] } = {}
+    options: {
+      sourceArtifactIds?: readonly string[];
+      forEncryption?: () => Promise<ProjectDocument>;
+    } = {}
   ) => {
     // Shelf saves read IndexedDB without opening the project. Upgrade that
     // snapshot before the Worker checks its schema, keeping undo/redo endpoints
     // consistent with any migrated nodes. Reloading alone never rewrites it.
     // An unreadable history is dropped by normalization; never re-attach it.
-    const normalized = normalizeDocument(document);
-    const prepared = normalized.editHistory
-      ? normalizeDocumentHistory(document, normalized)
-      : normalized;
+    const upgraded = (snapshot: ProjectDocument) => {
+      const normalized = normalizeDocument(snapshot);
+      return normalized.editHistory
+        ? normalizeDocumentHistory(snapshot, normalized)
+        : normalized;
+    };
+    const prepared = upgraded(document);
     const send = async (
       decided: NewPlaintextProject
     ): Promise<CreateProjectResponse> => {
@@ -2737,17 +2747,20 @@ export const api = {
     // the plaintext document: the project is created encrypted (slice 4-8),
     // and its device-only files follow as encrypted blobs once it exists.
     const sendEncrypted = async (): Promise<CreateProjectResponse> => {
-      const adopted = adoptProjectDocument(
-        reidentifyProjectDocument(prepared, toProjectId(createId('proj'))),
-        ownerUserId,
-        prepared.name
-      );
       requirePinStorage();
+      const source = options.forEncryption
+        ? upgraded(await options.forEncryption())
+        : prepared;
+      const adopted = adoptProjectDocument(
+        reidentifyProjectDocument(source, toProjectId(createId('proj'))),
+        ownerUserId,
+        source.name
+      );
       return pinCreated(
         await (
           await encryptedProjects()
         ).createEncryptedProject({
-          name: prepared.name,
+          name: source.name,
           adoptionProtocolVersion: 2,
           localProjectId: prepared.projectId,
           document: withoutDerivedProjection(adopted)

@@ -5,9 +5,16 @@ import {
   restoreFromSaveState
 } from '@openzcad/document-core';
 import type { ProjectDocument, UserId } from '@openzcad/shared';
+import { isEncryptedProject } from './api';
+import { referenceEmbeddedImports } from './embeddedImports';
 import { saveLocalProject, saveLocalSaveStates } from './localProjectStore';
 
-/** Store the way back before the caller applies one undoable model edit. */
+/**
+ * Store the way back before the caller applies one undoable model edit.
+ *
+ * A save state this device kept from before the project was encrypted can
+ * still embed an import's file, which the project's next save would refuse.
+ */
 export async function prepareSaveStateRestore(
   current: ProjectDocument,
   snapshot: ProjectDocument,
@@ -15,6 +22,9 @@ export async function prepareSaveStateRestore(
   deviceOnlyHistory = false,
   actorUserId: UserId = current.ownerUserId
 ): Promise<ProjectDocument> {
+  const restorable = isEncryptedProject(current.projectId)
+    ? await referenceEmbeddedImports(snapshot)
+    : snapshot;
   const guarded = createCheckpoint(
     appendRevision(current, 'Before restore'),
     'Before restore'
@@ -23,7 +33,7 @@ export async function prepareSaveStateRestore(
   else await saveLocalProject(guarded);
 
   const marked = createCheckpoint(
-    restoreFromSaveState(guarded, snapshot, reason),
+    restoreFromSaveState(guarded, restorable, reason),
     reason
   );
   if (!deviceOnlyHistory) return marked;

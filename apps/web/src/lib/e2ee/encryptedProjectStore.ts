@@ -59,8 +59,9 @@
  *   is encrypted again. `createProject` with an adopted document creates
  *   it encrypted (decision D2); its device-only files follow as blobs.
  *
- * Not yet: files embedded in the document itself (the legacy `stepText`
- * and embedded-mesh forms), the live room (4-9).
+ * Files embedded in the document itself (the `stepText` and embedded-mesh
+ * forms) are refused: the page references them before a device project or a
+ * save state becomes part of an encrypted project (`embeddedImports.ts`).
  */
 import { rememberLiveOrigin } from '../liveRevisionStatus';
 import {
@@ -364,12 +365,15 @@ export class EncryptedRevisionRecoveryError extends ApiError {
 export const E2EE_KEYS_LOCKED_CODE = 'E2EE_KEYS_LOCKED';
 export const E2EE_READ_ONLY_DEVICE_CODE = 'E2EE_READ_ONLY_DEVICE';
 /**
- * Imports whose file is embedded in the document (the legacy `stepText`
- * and embedded-mesh forms the plaintext path splits into storage assets)
- * have no encrypted form yet; reference-form imports are content blobs.
+ * Imports whose file is embedded in the document (the `stepText` and
+ * embedded-mesh forms the plaintext path splits into storage assets) have no
+ * encrypted form; reference-form imports are content blobs. A device project
+ * and a restored save state are converted before they get here. What is left
+ * is an import made while the browser refused to store its file apart, and a
+ * device copy kept over the account's after the project was encrypted.
  */
 export const E2EE_CONTENT_UNAVAILABLE_MESSAGE =
-  'Encrypted projects cannot hold files embedded in the document yet. Import the file again, or keep this project on this device.';
+  'An imported file in this project could not be stored separately, so your encrypted account cannot save it. Import the file again, or keep this project on this device.';
 
 /** What this page remembers of a project's accepted head. */
 interface HeadState {

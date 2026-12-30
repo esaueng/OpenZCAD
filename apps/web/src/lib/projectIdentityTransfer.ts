@@ -25,6 +25,7 @@ import {
   archiveAccountImportSources,
   sourceUploadMessage
 } from './accountImportSources';
+import { referenceEmbeddedImports } from './embeddedImports';
 import { listLocalOnlyImportSources } from './importArchival';
 import { ApiError, api, carryEncryptionRequirement } from './api';
 import { withSavedVersion } from './projectShelf';
@@ -597,18 +598,47 @@ async function finishAccountSourceSave(
   return sourceUploadMessage(prepared.result) ?? undefined;
 }
 
+/**
+ * The device project as an encrypted account can store it, with any embedded
+ * import referenced instead. The open editor takes the same conversion, so an
+ * edit made while the save runs, and its undo history, descend from it.
+ */
+async function withReferencedImports(
+  local: ProjectDocument,
+  app: AdoptedProjectIdentityState
+): Promise<ProjectDocument> {
+  const converted = await referenceEmbeddedImports(local);
+  if (converted === local) return local;
+  for (;;) {
+    const manager = app.manager();
+    const live = manager?.document;
+    if (!manager || live?.projectId !== local.projectId) return converted;
+    const next = await referenceEmbeddedImports(live);
+    // An edit landed while the bytes were stored: convert that one instead.
+    if (app.manager() !== manager || manager.document !== live) continue;
+    if (next !== live) {
+      manager.document = next;
+      app.setDoc(next);
+    }
+    return converted;
+  }
+}
+
 /** Saves one device project and reconciles retry responses against its account ID. */
 export async function adoptLocalProject(
   projectId: string,
   app: LocalProjectAdoptionState
 ): Promise<AdoptLocalProjectResult> {
-  const local = await loadLocalProject(projectId);
-  if (!local) {
+  const stored = await loadLocalProject(projectId);
+  if (!stored) {
     return { state: 'missing' };
   }
+  let local = stored;
   try {
     const response = await api.adoptProject(local, app.accountUserId, {
-      sourceArtifactIds: importArtifactIds(local)
+      sourceArtifactIds: importArtifactIds(local),
+      forEncryption: async () =>
+        (local = await withReferencedImports(local, app))
     });
     // The device project's content moves under the account's id: if it
     // must stay encrypted, so must that project, before anything moves.
@@ -650,7 +680,13 @@ export async function adoptLocalProject(
       carryEncryptionRequirement(projectId, accountProjectId, {
         account: true
       });
-      const remote = await api.loadProject(accountProjectId);
+      const accountCopy = await api.loadProject(accountProjectId);
+      // The device copy was converted for an encrypted save, but an earlier
+      // plaintext one is what answered: compare both in the same form.
+      const remote =
+        local === stored
+          ? accountCopy
+          : await referenceEmbeddedImports(accountCopy);
       let accountLocal: ProjectDocument;
       try {
         accountLocal = await transferAdoptedProjectIdentity(local, remote, app);

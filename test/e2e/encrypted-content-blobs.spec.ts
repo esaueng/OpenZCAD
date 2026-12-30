@@ -299,6 +299,114 @@ test('imports a STEP file into an encrypted project and resolves it in a fresh b
 });
 
 /**
+ * The public library builds this model with its STEP file embedded in the
+ * document, a form encrypted projects refuse: "Save to my account" answered
+ * that they "cannot hold files embedded in the document yet", for a file the
+ * user never imported. The save now stores the file as an encrypted blob, the
+ * save state the library left on the device can still be restored, and a
+ * fresh browser rebuilds the bin.
+ */
+test('saves a library model to an encrypted account and opens it in a fresh browser', async ({
+  page,
+  browser
+}) => {
+  test.setTimeout(180_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const contentWrites = watchPlaintextContentWrites(page);
+  const server = createE2eeServer({ projectsEnabled: true });
+  await serveAccount(page, server);
+
+  await page.goto('/');
+  const seeded = await seedE2eeDevice(page, server);
+  const settings = await openEncryptionSettings(page);
+  const toggle = settings.getByRole('checkbox', {
+    name: 'Encrypt new projects'
+  });
+  await expect(toggle).toBeEnabled();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(settings).toHaveCount(0);
+
+  await page.goto('/models/gridfinity-bin');
+  await page
+    .getByRole('button', { name: 'Open in editor' })
+    .click({ timeout: SYNC_BUDGET_MS });
+  await expectBodyCount(page, 1, SYNC_BUDGET_MS);
+  expect(count(server, 'SELECT COUNT(*) AS n FROM projects')).toBe(0);
+
+  await page
+    .getByRole('button', { name: 'Save to my account', exact: true })
+    .click();
+  const saved = page.getByRole('status', { name: 'Saved', exact: true });
+  await expect(saved).toBeVisible({ timeout: SYNC_BUDGET_MS });
+  await expectBodyCount(page, 1);
+  const sources = () =>
+    count(
+      server,
+      "SELECT COUNT(*) AS n FROM e2ee_content_blobs WHERE kind = 'import-source'"
+    );
+  expect(sources()).toBe(1);
+
+  // The library's own save state still embeds the file on this device.
+  const versions = () =>
+    count(server, 'SELECT MAX(document_version) AS n FROM projects');
+  const beforeRestore = versions();
+  const row = page.locator('.revision-row', { hasText: 'Bin' }).last();
+  await row.hover();
+  await row.getByRole('button', { name: 'Restore Bin' }).click();
+  await expect(page.getByRole('contentinfo')).toContainText('Restored');
+  await expect
+    .poll(versions, { timeout: SYNC_BUDGET_MS })
+    .toBeGreaterThan(beforeRestore);
+  await expect(saved).toBeVisible({ timeout: SYNC_BUDGET_MS });
+  await expectBodyCount(page, 1);
+  // The same bytes, so the same blob.
+  expect(sources()).toBe(1);
+
+  const stored = [...server.objects.values()]
+    .map((bytes) => Buffer.from(bytes).toString('latin1'))
+    .join('\n');
+  expect(stored).not.toContain('ISO-10303-21');
+  expect((await contentWrites()).plaintext).toEqual([]);
+
+  const fresh = await browser.newContext();
+  try {
+    const second = await fresh.newPage();
+    second.on('pageerror', (error) => errors.push(error.message));
+    await serveAccount(second, server);
+    await second.goto('/');
+    await writeDevice(second, seeded.device);
+    await second.reload();
+    const card = second.locator('.start-tile-project', {
+      hasText: 'Gridfinity bin'
+    });
+    await expect(card).toBeVisible({ timeout: SYNC_BUDGET_MS });
+    // Whether the first browser's view is offered to resume depends on a
+    // timer; the modal hides the status bar, so answer it either way.
+    const resume = second.getByRole('dialog', {
+      name: 'Resume where you left off?'
+    });
+    await second.addLocatorHandler(
+      resume,
+      async () => {
+        await resume
+          .getByRole('button', { name: 'Open with default view' })
+          .click();
+      },
+      { times: 1 }
+    );
+    await card.locator('.start-tile-open').click();
+    await expectBodyCount(second, 1, SYNC_BUDGET_MS);
+    await expect(second.getByText(/could not be fetched/)).toHaveCount(0);
+  } finally {
+    await fresh.close();
+  }
+  expect(errors).toEqual([]);
+});
+
+/**
  * ADR-024 Phase 4, slice 4-8: Duplicate on the shelf copies an end-to-end
  * encrypted project in the browser. The page decrypts the verified head,
  * builds the copy with the ordinary builders and writes its first version
