@@ -1,3 +1,4 @@
+import { assertCloudFunctionsEnabledOnDevice } from './cloudMode';
 import { DEPLOYMENT_REALM } from './deploymentRealm';
 import { desktopFetch, isDesktopApp } from './desktopBridge';
 import { isIosShell } from './nativeShell';
@@ -25,6 +26,8 @@ export async function sendPrintOrder(
   const path =
     '/api/print-orders?model=' +
     encodeURIComponent(exactModelPath(model, values));
+  // Again here: another tab can turn them off while the part is exported.
+  assertCloudFunctionsEnabledOnDevice();
   const response = await desktopFetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },

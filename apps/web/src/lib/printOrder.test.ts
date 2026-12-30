@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CLOUD_FUNCTIONS_STORAGE_KEY } from './cloudMode';
 import { defaultsFor, modelAtPath } from './publicModels';
 
 const model = modelAtPath('/models/hammer-holder')!;
@@ -47,6 +48,21 @@ describe('print orders', () => {
     expect(link.pathname).toBe('/models/hammer-holder');
     expect(Object.fromEntries(link.searchParams)).toEqual(values);
     expect(init).toMatchObject({ method: 'POST', body: 'ISO-10303-21;' });
+  });
+
+  it('are not sent once another tab turned cloud features off', async () => {
+    const { sendPrintOrder } = await load({ hostname: 'zcad.app' });
+    const fetcher = vi.fn();
+    vi.stubGlobal('fetch', fetcher);
+    localStorage.setItem(CLOUD_FUNCTIONS_STORAGE_KEY, 'false');
+    try {
+      await expect(
+        sendPrintOrder(model, values, 'ISO', new AbortController().signal)
+      ).rejects.toThrow('Cloud features are disabled');
+    } finally {
+      localStorage.removeItem(CLOUD_FUNCTIONS_STORAGE_KEY);
+    }
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it('pass on what the server says went wrong', async () => {

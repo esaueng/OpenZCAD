@@ -130,6 +130,13 @@ describe('POST /api/print-orders', () => {
     ['an ambiguous size', sentPath('hammer-holder') + '&opening=50'],
     // From a page of another version, whose defaults may be others.
     ['sizes left out', '/models/hammer-holder?opening=40'],
+    [
+      'a made-up name covering two missing sizes',
+      sentPath('hammer-holder').replace(
+        /opening=[^&]+&reach=[^&]+/,
+        'opening%2Creach=40'
+      )
+    ],
     ['a size this version does not have', sentPath('hammer-holder') + '&tilt=5']
   ])('refuses %s', async (_case, model) => {
     const { env, createPart } = hosted();

@@ -64,13 +64,10 @@ export async function createPrintOrder(
     throw new HttpError(400, 'This model can’t be ordered as a print.');
   // A page from another version may know this part by other dimensions; filling
   // those in here would describe a different part from the file it sends.
-  const sent = [...new URLSearchParams(search).keys()].sort().join();
+  const sent = [...new URLSearchParams(search).keys()];
   if (
-    sent !==
-    model.fields
-      .map((f) => f.key)
-      .sort()
-      .join()
+    sent.length !== model.fields.length ||
+    model.fields.some((f) => !sent.includes(f.key))
   )
     throw new HttpError(
       400,
