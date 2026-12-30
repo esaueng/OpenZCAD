@@ -13,6 +13,15 @@
   background: var(--color-bg);
 }
 
+/* The library's page, empty until loading it takes long enough to mention. */
+.startup-screen.is-library {
+  background: var(--color-surface);
+}
+
+.is-library .startup-card {
+  animation: startup-detail-in var(--dur-slow) 400ms var(--ease-out) backwards;
+}
+
 .startup-card {
   display: grid;
   /* minmax(0, …) so a long part name ellipsizes instead of widening the card. */

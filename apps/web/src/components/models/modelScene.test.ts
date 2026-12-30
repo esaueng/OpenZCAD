@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Matrix4, Vector3 } from 'three';
+import { GreaterDepth, Matrix4, Vector3 } from 'three';
 import type * as Three from 'three';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { toBodyId, type GeometryBodyRepresentation } from '@openzcad/shared';
 
 /** Stands in for WebGL, which happy-dom does not have. */
@@ -23,7 +24,7 @@ const fake = vi.hoisted(() => {
       scene.updateMatrixWorld();
       const materials = new Set<Three.Material>();
       const corners: Three.Vector3[] = [];
-      scene.traverse((node) => {
+      scene.traverseVisible((node) => {
         const { material, geometry } = node as Partial<Three.Mesh>;
         const at = geometry?.attributes.position;
         if (at && !('isLineSegments2' in node))
@@ -221,6 +222,41 @@ describe('ModelScene', () => {
     expect(fake.draws[1]!.materials).toEqual(fake.draws[0]!.materials);
     scene.dispose();
     expect(fake.freed).toEqual(fake.draws[1]!.materials);
+  });
+
+  it('dashes the edges behind a face on request, on later solids too', () => {
+    const scene = new ModelScene(
+      document.createElement('canvas'),
+      false,
+      () => undefined
+    );
+    const lines = () => {
+      const all = [...fake.draws.at(-1)!.materials].filter(
+        (m) => m instanceof LineMaterial
+      );
+      const [hidden] = all.filter((m) => m.depthFunc === GreaterDepth);
+      return { all, hidden, outline: all.find((m) => m !== hidden)! };
+    };
+    scene.show({ bodies: [plate(10)] }, false);
+    draw();
+    expect(lines().all).toHaveLength(1);
+    scene.showHiddenLines(true);
+    draw();
+    const { hidden, outline } = lines();
+    expect(hidden!.dashed).toBe(true);
+    // Together they draw each edge once: one in front of faces, one behind.
+    expect(hidden!.uniforms.depthBias).toEqual(outline.uniforms.depthBias);
+    scene.show({ bodies: [plate(20)] }, false);
+    draw();
+    const larger = lines().hidden!;
+    expect(larger).not.toBe(hidden);
+    expect(larger.dashSize).toBeCloseTo(2 * hidden!.dashSize, 5);
+    scene.showHiddenLines(false);
+    draw();
+    expect(lines().all).toHaveLength(1);
+    scene.dispose();
+    expect(fake.freed).toContain(hidden);
+    expect(fake.freed).toContain(larger);
   });
 
   it('shows all of a part that shrinks in one direction only', () => {

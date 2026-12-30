@@ -1,7 +1,7 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { writeLayoutPreference } from '../lib/layoutPreference';
-import { StartupScreen } from './StartupScreen';
+import { LibraryStartupScreen, StartupScreen } from './StartupScreen';
 
 describe('startup screen', () => {
   afterEach(() => {
@@ -87,6 +87,29 @@ describe('startup screen', () => {
     const status = screen.getByRole('status', { name: 'Restoring workspace' });
     expect(status).toHaveTextContent('Restoring workspace');
     expect(status).toHaveTextContent('Loading your last project');
+  });
+
+  it('says nothing of a workspace while the public library loads', () => {
+    render(<LibraryStartupScreen />);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Loading model library'
+    );
+    expect(screen.queryByText('Restoring workspace')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('asks for the picture of the model being opened, at its own sizes only', () => {
+    const asked = () =>
+      [...document.head.querySelectorAll('link[rel="preload"]')].map((link) =>
+        link.getAttribute('href')
+      );
+    history.replaceState(null, '', '/models/spacer?width=30');
+    render(<LibraryStartupScreen />);
+    expect(asked()).toEqual([]);
+    history.replaceState(null, '', '/models/spacer');
+    render(<LibraryStartupScreen />);
+    expect(asked()).toEqual(['/models/spacer.webp']);
+    history.replaceState(null, '', '/');
   });
 
   it('shows the offline notice in place of the stage', () => {
