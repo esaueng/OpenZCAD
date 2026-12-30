@@ -8,6 +8,7 @@ import {
   assemblyInterferenceOperands,
   assertStorableDocument,
   convertDocumentUnits,
+  gearMeshGearOfBody,
   listParameters,
   setParameter
 } from '@openzcad/document-core';
@@ -118,6 +119,34 @@ describe('public library solids', () => {
             expect(solved.values.get('wheel-joint')?.[0]).toBeCloseTo(
               -position / 2
             );
+            const draft = await buildPublicModel(
+              model,
+              values,
+              toUserId('local'),
+              (candidate) => adapter.syncDocument(candidate),
+              undefined,
+              true
+            );
+            const volume = (from: typeof part, id: string) => {
+              const { bodyId } = from.assembly!.components.find(
+                (c) => c.id === id
+              )!;
+              const body = from.derived.bodyRepresentations[bodyId]!;
+              if (!('volume' in body)) throw new Error('Missing solid volume');
+              return body.volume;
+            };
+            // A timing mark is 1 mm deep, and leaves the gear a gear.
+            for (const [id, teeth, radius] of [
+              ['pinion', 20, 2.5],
+              ['wheel', 40, 3]
+            ] as const) {
+              expect(volume(draft.document, id) - volume(part, id)).toBeCloseTo(
+                Math.PI * radius ** 2,
+                3
+              );
+              const { bodyId } = set.components.find((c) => c.id === id)!;
+              expect(gearMeshGearOfBody(part, bodyId)).toMatchObject({ teeth });
+            }
           }
           if (model.slug === 'arbor-press') {
             for (const id of ['ram', 'handle', 'foot']) {

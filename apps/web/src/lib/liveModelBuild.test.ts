@@ -203,6 +203,27 @@ describe('live model build', () => {
     expect(t.kinds()).toEqual(['preview', 'exact', 'preview']);
   });
 
+  it('leaves the slow timing marks out of what a drag draws', async () => {
+    const t = setup();
+    const values = await t.request('spur-gear-drive');
+    await t.calls[0]!.finish();
+    expect(t.frames).toMatchObject([{ values }]);
+    expect(t.kinds()).toEqual(['preview', 'exact']);
+    await t.calls[1]!.finish();
+    const [built] = t.builds;
+    if (!built || !('seed' in built)) throw new Error('Nothing was built');
+    const [draft, exact] = t.calls.map((call) => call.document);
+    const marks = ({ nodes }: ProjectDocument) =>
+      Object.values(nodes).filter(
+        (node) => node.kind === 'feature' && node.name === 'Timing mark'
+      ).length;
+    // What is downloaded and opened in the editor is the last, not the draft.
+    expect([draft!, exact!, built.seed.document].map(marks)).toEqual([0, 2, 2]);
+    expect(built.seed.document.assembly?.components).toEqual(
+      exact!.assembly?.components
+    );
+  });
+
   it('goes quiet when the page closes', async () => {
     const t = setup();
     await t.request('spacer');

@@ -19,6 +19,7 @@ import { libraryGroup } from '../../lib/libraryMetrics';
 import { trackLibrary, trackUsage } from '../../lib/analytics';
 import { saveCadTextFile } from '../../lib/desktopBridge';
 import { buildAssemblyView } from '../../lib/assembly/assemblyView';
+import { assemblyRecipes } from '../../lib/assemblyRecipes';
 import PrintablesPage from './PrintablesPage';
 import ModelFieldRow from './ModelFieldRow';
 import ModelStage from './ModelStage';
@@ -28,10 +29,10 @@ import type { LibraryHost } from './ModelLibrary';
 
 /** The solids to draw: all of them, or one component of an assembly. */
 function viewOf(
+  model: PublicModel,
   { document, bodies }: LiveFrame,
   selectedId: string,
-  exploded: boolean,
-  travel: number
+  exploded: boolean
 ): ModelView {
   // Explode offsets are only drawn, never applied to the saved document or
   // sent to the exporter.
@@ -44,7 +45,14 @@ function viewOf(
       exploded
     });
   const assembly = solve(new Map());
-  if (!assembly) return { bodies };
+  if (!assembly || model.category !== 'Assemblies') return { bodies };
+  const travel = model.fields.find((f) => f.motion)?.max ?? 0;
+  const marks = new Map(
+    assemblyRecipes[model.slug]().flatMap(({ id, mark }) => {
+      const part = document.assembly?.components.find((c) => c.id === id);
+      return part && mark ? [[part.bodyId, mark]] : [];
+    })
+  );
   const driver = document.assembly?.joints.find(({ kind }) => kind !== 'rigid');
   return {
     bodies: bodies.filter(
@@ -52,6 +60,7 @@ function viewOf(
         !selectedId || assembly.componentByBody.get(bodyId) === selectedId
     ),
     matrices: assembly.matrices,
+    marks,
     motion: () =>
       [0, 1 / 3, 2 / 3, 1].map(
         (part) =>
@@ -108,7 +117,6 @@ export default function ModelCustomizer({
     built?.values === values && built.owner === owner ? built : null;
   const seed = current && 'seed' in current ? current.seed : null;
   const error = current && 'error' in current ? current.error : '';
-  const travel = model.fields.find((f) => f.motion)?.max ?? 0;
   const print = model.category === 'Printables';
   const assembly = model.category === 'Assemblies';
   const components = seed?.document.assembly?.components;
@@ -116,8 +124,8 @@ export default function ModelCustomizer({
   // The list to choose from stays put while a solid is rebuilt.
   const parts = frame?.document.assembly?.components;
   const view = useMemo(
-    () => (frame ? viewOf(frame, selectedId, exploded, travel) : null),
-    [frame, selectedId, exploded, travel]
+    () => (frame ? viewOf(model, frame, selectedId, exploded) : null),
+    [model, frame, selectedId, exploded]
   );
 
   useEffect(() => {

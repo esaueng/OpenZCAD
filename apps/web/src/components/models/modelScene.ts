@@ -2,10 +2,12 @@ import type { BodyId, GeometryBodyRepresentation } from '@openzcad/shared';
 import {
   aimCameraKey,
   createCameraKeyLight,
+  createFatLine,
   createObjectForBody,
   createStudioEnvironment,
   createStudioHemisphereLight,
   sameBodyRenderGeometry,
+  SELECTION_SEMANTICS,
   STUDIO_RIG,
   syncFatLineResolution
 } from '@openzcad/viewport';
@@ -19,6 +21,8 @@ import { currentRenderProfile } from '../viewer/renderProfile';
 export interface ModelView {
   bodies: readonly GeometryBodyRepresentation[];
   matrices?: Placement;
+  /** Dark dots painted on top faces, where the finished part has a dimple. */
+  marks?: ReadonlyMap<BodyId, { x: number; y: number; diameter: number }>;
   /** Placements from one end of an assembly's motion to the other. */
   motion?: () => Placement[];
 }
@@ -209,6 +213,10 @@ export class ModelScene {
   private install(body: GeometryBodyRepresentation) {
     const holder = new THREE.Group();
     holder.matrixAutoUpdate = false;
+    const resolution = {
+      width: this.canvas.clientWidth,
+      height: this.canvas.clientHeight
+    };
     const { topology } = body;
     holder.add(
       createObjectForBody(
@@ -218,10 +226,27 @@ export class ModelScene {
         topology?.edges.length
           ? { ...body, topology: { ...topology, edges: [] } }
           : body,
-        { width: this.canvas.clientWidth, height: this.canvas.clientHeight },
+        resolution,
         {}
       )
     );
+    const mark = this.view.marks?.get(body.bodyId);
+    if (mark) {
+      const { edge: color, edgeWidth: linewidth } = SELECTION_SEMANTICS.idle;
+      const circle = new THREE.Path()
+        .absarc(0, 0, mark.diameter / 2, 0, 2 * Math.PI)
+        .getPoints(64)
+        .map(({ x, y }) => new THREE.Vector3(x, y, 0));
+      const dot = new THREE.Mesh(
+        new THREE.CircleGeometry(mark.diameter / 2, 64),
+        new THREE.MeshBasicMaterial({ color })
+      );
+      // Outlined as a dimple is, so cutting one makes no difference here.
+      dot.add(createFatLine(circle, { color, linewidth, resolution }));
+      // Clear of the face, so neither shows through the other.
+      dot.position.set(mark.x, mark.y, body.bbox.max.z + 0.05);
+      holder.add(dot);
+    }
     this.model.add(holder);
     return holder;
   }

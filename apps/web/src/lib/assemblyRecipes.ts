@@ -28,6 +28,12 @@ export interface LibraryPart {
   name: string;
   color: string;
   shape: ReturnType<typeof recipe> | Omit<GearInput, 'name'>;
+  /**
+   * A dimple 1 mm deep in the top face, `top` high, that shows a part of many
+   * equal teeth turning. The page paints it on and leaves it out of drafts,
+   * since cutting it takes longer than making the gear.
+   */
+  mark?: { x: number; y: number; top: Dimension; diameter: number };
   placement?: ReturnType<typeof place>;
   explode: Vector3;
   // The first part grounds the assembly. Other parts are fixed to it unless
@@ -67,7 +73,9 @@ function drive(): LibraryPart[] {
     };
   }
   // Pitch radii 20 and 40 mm. A half-tooth of phase at the wheel puts
-  // its gap on the pinion's first tooth along the line of centres.
+  // its gap on the pinion's first tooth along the line of centres, where the
+  // two marks meet.
+  const top = '6.6 + face_w';
   return [
     {
       id: 'base',
@@ -91,6 +99,7 @@ function drive(): LibraryPart[] {
       color: gold,
       explode: { x: -24, y: -14, z: 30 },
       shape: gear(20, 0, 0),
+      mark: { x: 12.5, y: 0, top, diameter: 5 },
       motion: spin
     },
     {
@@ -99,6 +108,7 @@ function drive(): LibraryPart[] {
       color: blue,
       explode: { x: 12, y: 14, z: 46 },
       shape: gear(40, 60, 4.5),
+      mark: { x: 29, y: 0, top, diameter: 6 },
       motion: { ...spin, origin: { x: 60, y: 0, z: 0 } }
     }
   ];
