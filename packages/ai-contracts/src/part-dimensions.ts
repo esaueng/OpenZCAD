@@ -95,6 +95,8 @@ export interface PartDimensionMenu {
    * belongs to and nothing else. Empty when nothing can change it by itself.
    */
   alone: string[][];
+  /** Picked round faces no row sizes, such as a hole a formula drives. */
+  unmeasured: number;
 }
 
 export interface PartDimensionScope {
@@ -736,6 +738,9 @@ function describeFeatureDimension(
     members: [{ candidate, key }],
     faces: new Set(),
     maker: feature.featureId,
+    // One fillet can round many edges.
+    shared:
+      'edgeHashes' in feature.data && feature.data.edgeHashes.length !== 1,
     group: info.groups
       ? `${owner}|${info.groups}|${key}|${nameStem(feature.name)}`
       : null,
@@ -1581,15 +1586,6 @@ function menuScope(
   };
 }
 
-/** A picked round face and what made it. Native dimensions list no faces. */
-interface PickedRound {
-  diameter: number;
-  /** Its feature, and the features and sketch objects its lineage names. */
-  makers: ReadonlySet<string>;
-  /** A pattern or mirror copies its feature, so copies change with it. */
-  repeated: boolean;
-}
-
 function isRepeated(document: ProjectDocument, featureId: string): boolean {
   return listFeaturesInOrder(document).some((feature) => {
     const data = feature.data;
@@ -1606,8 +1602,13 @@ function isRepeated(document: ProjectDocument, featureId: string): boolean {
 
 /** One picked face or edge, as dimensions can be matched to it. */
 interface PickedFace {
+  /** Null for an edge, which no dimension is matched to. */
   face: string | null;
-  round: PickedRound | null;
+  diameter?: number;
+  /** What made it: its feature, and what its lineage names. */
+  makers: ReadonlySet<string>;
+  /** A pattern or mirror copies its feature, so copies change with it. */
+  repeated: boolean;
 }
 
 function pickOf(
@@ -1615,27 +1616,27 @@ function pickOf(
   picked: CadSelectionContext['topologies'][number]
 ): PickedFace {
   if (picked.kind !== 'face' || picked.hash === undefined)
-    return { face: null, round: null };
+    return { face: null, makers: new Set(), repeated: false };
   const face = ownEntry(
     document.derived.bodyRepresentations,
     picked.bodyId
   )?.topology?.faces.find((item) => item.hash === picked.hash);
-  const diameter = face?.geometry?.diameter;
   // A pattern's copy names the feature it copies in its lineage.
-  const makers = new Set([
-    String(face?.reference?.producingFeatureId ?? ''),
-    ...(face?.reference?.lineageName.split('.') ?? [])
-  ]);
+  const makers = new Set(
+    face?.reference
+      ? [
+          String(face.reference.producingFeatureId),
+          ...face.reference.lineageName.split('.')
+        ]
+      : []
+  );
   return {
     face: faceKey(String(picked.bodyId), Number(picked.hash)),
-    round:
-      diameter === undefined
-        ? null
-        : {
-            diameter,
-            makers,
-            repeated: [...makers].some((id) => isRepeated(document, id))
-          }
+    ...(face?.geometry?.diameter === undefined
+      ? {}
+      : { diameter: face.geometry.diameter }),
+    makers,
+    repeated: [...makers].some((id) => isRepeated(document, id))
   };
 }
 
@@ -1643,9 +1644,10 @@ function pickOf(
 function measuresRound(
   document: ProjectDocument,
   dimension: MeasuredDimension,
-  round: PickedRound
+  { diameter }: PickedFace
 ): boolean {
   if (
+    diameter === undefined ||
     dimension.faces.size > 0 ||
     !['holes', 'size'].includes(dimension.aspect) ||
     dimension.unit !== document.units
@@ -1654,8 +1656,8 @@ function measuresRound(
   const named = (word: string) =>
     dimension.names.some((name) => name.includes(word));
   return named('diameter')
-    ? sameValue(round.diameter, dimension.value)
-    : named('radius') && sameValue(round.diameter / 2, dimension.value);
+    ? sameValue(diameter, dimension.value)
+    : named('radius') && sameValue(diameter / 2, dimension.value);
 }
 
 export function createPartDimensionMenu(
@@ -1669,28 +1671,30 @@ export function createPartDimensionMenu(
   const onFace = (dimension: MeasuredDimension, { face }: PickedFace) =>
     face !== null && dimension.faces.has(face);
   /** The picked face was made by exactly what this dimension sizes. */
-  const traced = (dimension: MeasuredDimension, { round }: PickedFace) =>
-    round !== null &&
+  const traced = (dimension: MeasuredDimension, pick: PickedFace) =>
     dimension.maker !== undefined &&
-    round.makers.has(dimension.maker) &&
-    measuresRound(document, dimension, round);
+    pick.makers.has(dimension.maker) &&
+    // A hole has a depth too; every face of a fillet is the fillet's.
+    (dimension.aspect === 'edges' || measuresRound(document, dimension, pick));
   /** Changing this one dimension changes what was picked and nothing else. */
   const isolates = (dimension: MeasuredDimension, pick: PickedFace) =>
     onFace(dimension, pick) ||
-    (traced(dimension, pick) && !dimension.shared && !pick.round!.repeated);
-  const pickedNative = new Set(
-    picks.flatMap((pick) => {
-      const made = groups.filter((group) =>
-        group.parts.some((part) => traced(part, pick))
-      );
-      if (made.length > 0 || !pick.round) return made;
-      // A face no feature claims is known by its size, if only one has it.
-      const alike = groups.filter((group) =>
-        measuresRound(document, group, pick.round!)
-      );
-      return alike.length === 1 ? alike : [];
-    })
-  );
+    (traced(dimension, pick) && !dimension.shared && !pick.repeated);
+  /** The groups each pick belongs to. */
+  const pickedGroups = picks.map((pick) => {
+    const own = groups.filter(
+      (group) =>
+        onFace(group, pick) || group.parts.some((part) => traced(part, pick))
+    );
+    // Its size alone tells only when nothing says what made it: a hole that a
+    // formula drives must not stand for another one of the same size.
+    if (own.length > 0 || pick.makers.size > 0) return own;
+    const alike = groups.filter((group) =>
+      measuresRound(document, group, pick)
+    );
+    return alike.length === 1 ? alike : [];
+  });
+  const selected = new Set(pickedGroups.flat());
 
   const rows: Array<{
     dimension: MeasuredDimension;
@@ -1700,9 +1704,7 @@ export function createPartDimensionMenu(
   }> = groups.map((dimension) => ({
     dimension,
     label: finishedLabel(dimension.label, dimension.count),
-    selected:
-      pickedNative.has(dimension) ||
-      picks.some((pick) => onFace(dimension, pick)),
+    selected: selected.has(dimension),
     alone: false
   }));
   // One picked hole of four: usually all four are meant, sometimes only it.
@@ -1779,6 +1781,10 @@ export function createPartDimensionMenu(
     scope,
     complete: rows.length <= MAX_PART_DIMENSIONS,
     skippedRelational: measured.skippedRelational,
+    unmeasured: picks.filter(
+      (pick, index) =>
+        pick.diameter !== undefined && pickedGroups[index]!.length === 0
+    ).length,
     alone: picks.map((pick) =>
       rows
         .slice(0, MAX_PART_DIMENSIONS)

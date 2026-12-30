@@ -15,6 +15,7 @@ import {
 } from '@openzcad/ai-contracts';
 import {
   createProjectDocument,
+  filletEdges,
   importStepBody,
   listFeaturesInOrder,
   listParameters,
@@ -625,16 +626,142 @@ describe('answering a parameterize request without a model', () => {
         data: { constraintKind: 'equal', a: a!, b: b! }
       }
     ];
-    for (const { selection } of roundFaces(sketched, 6))
-      expect(plan(sketched, only, selection)).toMatchObject({
-        kind: 'explain'
-      });
+    // One circle holds the size and shares it; the other only takes it over,
+    // so there is nothing of its own to bind. Neither is changed.
+    expect(
+      roundFaces(sketched, 6)
+        .map(({ selection }) => plan(sketched, only, selection).kind)
+        .sort()
+    ).toEqual(['ask', 'explain']);
     // The relation stores a radius, and is still the hole's size.
     for (const text of [
       'parameterize the hole radius',
       'parameterize the hole diameter'
     ])
       expect(names(plan(sketched, text))).toContain('hole_radius');
+  });
+
+  it('never takes a picked hole for another of the same size', async () => {
+    // A formula drives the first hole; the third has the size it works out to.
+    const drawn = await drawnPlate(adapter, undefined, ['2 + 3', 6, 5]);
+    const [driven, free] = listFeaturesInOrder(drawn)
+      .filter((feature) => feature.data.featureKind === 'hole')
+      .map(({ featureId }) => featureId);
+    const picksOf = (...features: Array<string | undefined>) => ({
+      ...none,
+      topologies: [...roundFaces(drawn, 5), ...roundFaces(drawn, 6)]
+        .filter(({ feature }) => features.includes(feature))
+        .flatMap(({ selection }) => selection.topologies)
+    });
+    for (const text of [
+      'parameterize the selected holes',
+      'parameterize these holes'
+    ]) {
+      const result = plan(drawn, text, picksOf(driven, free));
+      expect(edited(drawn, result)).toMatchObject([{ featureId: free }]);
+      expect(result).toMatchObject({
+        proposal: {
+          assumptions: expect.arrayContaining([
+            expect.stringContaining('left out')
+          ]) as string[]
+        }
+      });
+    }
+    // Picked by itself it has nothing to bind, so the user is asked.
+    for (const text of [
+      'parameterize this hole',
+      'parameterize the selected hole',
+      'parameterize only the selected hole'
+    ])
+      expect(plan(drawn, text, picksOf(driven))).toMatchObject({
+        kind: 'ask',
+        preamble: expect.stringContaining('cannot tie') as string
+      });
+  });
+
+  it('keeps to the selection when the words also name the part', () => {
+    const picked = roundFaces(plate, 5.5)[0]!.selection;
+    expect(
+      edited(
+        plate,
+        plan(plate, 'parameterize only the selected hole of this part', picked)
+      )
+    ).toHaveLength(1);
+    expect(
+      plan(plate, 'parameterize this hole on the imported part', picked)
+    ).toMatchObject({
+      kind: 'ask',
+      questions: [{ id: PARAMETERIZE_EXTENT_QUESTION }]
+    });
+    for (const text of [
+      'parameterize only the selected hole of this part',
+      'parameterize the selected hole',
+      'parameterize this hole'
+    ])
+      expect(plan(plate, text)).toMatchObject({
+        kind: 'explain',
+        message: expect.stringContaining('Select the one you mean') as string
+      });
+    // Words that point at no feature still mean all of them.
+    for (const text of [
+      'parameterize the holes of this part',
+      'parameterize these holes',
+      'parameterize the holes of the selected part',
+      'make this part parametric so that hole sizes can change'
+    ])
+      expect(names(plan(plate, text))).toEqual(
+        expect.arrayContaining(['hole_diameter', 'hole_diameter_2'])
+      );
+  });
+
+  it('knows a native fillet by its face', async () => {
+    const filleted = async (groups: number[][]) => {
+      let document = await drawnPlate(adapter);
+      const upright = document.derived.bodyRepresentations[
+        document.bodyOrder.at(-1)!
+      ]!.topology!.edges.filter(
+        (edge) =>
+          edge.curve?.type === 'LINE' && Math.abs((edge.length ?? 0) - 6) < 1e-6
+      );
+      for (const [index, group] of groups.entries()) {
+        document = filletEdges(document, {
+          name: `Fillet ${index + 1}`,
+          targetBodyId: document.bodyOrder.at(-1)!,
+          edgeHashes: group.map((edge) => upright[edge]!.hash),
+          size: 2
+        }).document;
+        document.derived = await adapter.syncDocument(document);
+        expect(document.derived.warnings).toEqual([]);
+      }
+      return document;
+    };
+    const two = await filleted([[0], [1]]);
+    const faces = roundFaces(two, 4);
+    expect(faces).toHaveLength(2);
+    for (const { feature, selection } of faces) {
+      expect(
+        edited(
+          two,
+          plan(two, 'parameterize only the selected fillet', selection)
+        )
+      ).toMatchObject([{ featureId: feature }]);
+      expect(plan(two, 'parameterize this fillet', selection)).toMatchObject({
+        kind: 'ask',
+        questions: [{ id: PARAMETERIZE_EXTENT_QUESTION }]
+      });
+    }
+    // One fillet that rounds two edges has one radius for both.
+    const shared = await filleted([[0, 1]]);
+    const { selection } = roundFaces(shared, 4)[0]!;
+    expect(
+      plan(shared, 'parameterize only the selected fillet', selection)
+    ).toMatchObject({
+      kind: 'explain',
+      message: expect.stringContaining('shares its size') as string
+    });
+    expect(
+      edited(shared, plan(shared, 'parameterize this fillet', selection))
+    ).toHaveLength(1);
   });
 
   it('asks for a selection when only the selected one is meant', () => {

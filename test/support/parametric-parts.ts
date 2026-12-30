@@ -14,7 +14,11 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toUserId,
+  type ParamValue,
+  type ProjectDocument
+} from '@openzcad/shared';
 import {
   RemusKernel,
   remusTranslators
@@ -159,11 +163,13 @@ async function rebuilt(
 /**
  * The most ordinary ZCAD part: a rectangle drawn with the Rectangle tool (and
  * no dimension typed), extruded, with two equal holes. They go through the
- * plate unless `holeDepth` says how deep they stop.
+ * plate unless `holeDepth` says how deep they stop. `diameters` makes other
+ * holes: two at the ends, then one in the middle.
  */
 export async function drawnPlate(
   adapter: ExactKernelAdapter,
-  holeDepth?: number
+  holeDepth?: number,
+  diameters: readonly ParamValue[] = [5, 5]
 ): Promise<ProjectDocument> {
   const manager = new CommandManager(
     createProjectDocument('Drawn plate', toUserId('test_user'))
@@ -187,7 +193,8 @@ export async function drawnPlate(
     }
   ]);
   // On a face looking along Z, `v` runs along X.
-  for (const [index, v] of [-30, 30].entries()) {
+  for (const [index, diameter] of diameters.entries()) {
+    const v = [-30, 30, 0][index]!;
     const bodyId = document.bodyOrder.at(-1)!;
     const top = document.derived.bodyRepresentations[
       bodyId
@@ -203,7 +210,7 @@ export async function drawnPlate(
         faceHash: top.hash,
         faceReference: top.reference,
         style: 'simple',
-        diameter: 5,
+        diameter,
         ...(holeDepth === undefined
           ? { depthMode: 'through' as const }
           : { depthMode: 'blind' as const, depth: holeDepth }),

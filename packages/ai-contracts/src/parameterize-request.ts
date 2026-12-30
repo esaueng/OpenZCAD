@@ -64,6 +64,11 @@ export interface ParameterizeRequest {
   faces: boolean;
   /** "The hole diameter": how wide the holes are, not how deep. */
   across: boolean;
+  /**
+   * Whether the words point at a selected feature: "the selected hole" needs
+   * a selection, "these holes" may also be all there are.
+   */
+  points: 'yes' | 'maybe' | 'no';
   /** "Only the selected one": its equals are not meant. */
   alone: boolean;
   /**
@@ -231,8 +236,32 @@ const NAMES_THE_SIZE = new RegExp(
   String.raw`\b(?:${VERB}|(?:${NOUN})\s+for)\s+(?:(?:just|only)\s+)?the\s+(?:main\s+|basic\s+)?size\b`
 );
 
-const WHOLE_WORD =
-  /^(?:part|parts|body|bodies|model|design|object|piece|component|solid|step|stp|file|everything|whole|entire|fully|completely|assembly)$/;
+const PART_NOUN = String.raw`(?:part|parts|body|bodies|model|design|object|piece|component|solid|step|stp|file|assembly)`;
+const WHOLE_WORD = new RegExp(
+  String.raw`^(?:${PART_NOUN}|everything|whole|entire|fully|completely)$`
+);
+/** Where the selected feature is: "the selected hole of this part". */
+const ON_THE_PART = new RegExp(
+  String.raw`\b(?:of|on|in|from)\s+(?:(?:the|this|that|my|our|its)\s+)?(?:(?:imported|selected|whole|entire|step)\s+)*${PART_NOUN}\b`,
+  'g'
+);
+const POINTS =
+  /\b(selected|picked|highlighted|this|that|these|those)\s+(?:(?:selected|picked|highlighted|single|two|three|four|equal|round|small|big|large)\s+)*([a-z]+)/g;
+
+function pointsAtFeature(words: string): ParameterizeRequest['points'] {
+  const found = [...words.replace(/\bso that\b/g, 'so').matchAll(POINTS)]
+    .filter(
+      ([, , noun]) =>
+        targetOf(noun) !== undefined ||
+        /^(?:ones?|faces?|surfaces?)$/.test(noun!)
+    )
+    .map(([phrase, word]) =>
+      /^th[eo]se$/.test(word!) && !/selected|picked|highlighted/.test(phrase)
+        ? 'maybe'
+        : 'yes'
+    );
+  return found.includes('yes') ? 'yes' : (found[0] ?? 'no');
+}
 
 const FILLER = new Set(
   `a able add adjustable adjust all also an and any app appropriate are as at auto automatic automatically be
@@ -313,7 +342,10 @@ export function readParameterizeRequest(
     );
   // A number, a name in quotes or a formula is something to read, not skip.
   if (/[\d"“”`=_*+/]/.test(words)) plain = false;
-  for (const word of words.split(/[^a-z']+/).filter(Boolean)) {
+  const points = pointsAtFeature(words);
+  // "The selected hole of this part" is still that hole.
+  const read = points === 'no' ? words : words.replace(ON_THE_PART, ' ');
+  for (const word of read.split(/[^a-z']+/).filter(Boolean)) {
     if (parameterWord.test(word)) continue;
     if (WHOLE_WORD.test(word)) {
       whole = true;
@@ -347,6 +379,7 @@ export function readParameterizeRequest(
     allParts,
     faces,
     across,
+    points,
     alone,
     plain
   };
@@ -789,6 +822,20 @@ function nothingToBind(
 const measureOf = (row: PartDimension): string =>
   row.label.slice(row.label.lastIndexOf(': ') + 1);
 
+const NOTHING_SELECTED =
+  'Nothing that fits is selected. Select the one you mean in the viewport, then ask again.';
+const UNTRACED =
+  'I cannot tie what is selected to one size that can become a parameter.';
+/** Features with faces of their own, so a pick tells which one is meant. */
+const HAS_OWN_FACE: ReadonlySet<Target> = new Set([
+  'holes',
+  'diameter',
+  'radius',
+  'fillets',
+  'chamfers',
+  'edges'
+]);
+
 /** A row for one picked member of a group of equal features. */
 const standsAlone = (row: PartDimension): boolean =>
   row.label.startsWith(ONLY_SELECTED_LABEL);
@@ -875,6 +922,7 @@ export function planParameterize(
     kind: 'propose',
     proposal: proposalForDimensions(menu, rows, notes)
   });
+  const recommended = menu.dimensions.filter((row) => row.recommended);
   /**
    * The rows that drive the picked features and nothing else; null when one
    * of them cannot change by itself, which no choice of rows may hide.
@@ -887,17 +935,29 @@ export function planParameterize(
     const own = rows.filter((row) => ids.has(row.id));
     return own.length > 0 ? own : null;
   };
+  /** What is selected has no row, so the user chooses instead of the app. */
+  const offerInstead = (): ParameterizePlan => {
+    const groups = aspectGroups(recommended);
+    return groups.length > 0
+      ? askForAspects(groups, `${UNTRACED} These are what I can offer.`)
+      : {
+          kind: 'explain',
+          message: `${UNTRACED} A formula may already drive it.`
+        };
+  };
   /** "Only the selected one": exactly that feature, or say why not. */
   const proposeAlone = (rows: readonly PartDimension[]): ParameterizePlan => {
     const own = separateRows(rows);
     if (own) return propose(own);
-    return {
-      kind: 'explain',
-      message:
-        rows.length > 0
-          ? 'I cannot make only what is selected a parameter: part of it has no size of its own, or shares its size with others that would change too. Select one at a time, or ask again without "only".'
-          : 'Nothing that fits is selected. Select the one you mean in the viewport, then ask again.'
-    };
+    if (rows.length > 0)
+      return {
+        kind: 'explain',
+        message:
+          'I cannot make only what is selected a parameter: part of it has no size of its own, or shares its size with others that would change too. Select one at a time, or ask again without "only".'
+      };
+    return scoped.topologies.length > 0
+      ? offerInstead()
+      : { kind: 'explain', message: NOTHING_SELECTED };
   };
   /** Proposes the rows, after asking whether one picked feature means all. */
   const proposeExtent = (rows: readonly PartDimension[]): ParameterizePlan => {
@@ -929,7 +989,6 @@ export function planParameterize(
       ? proposeAlone(rows)
       : propose(together);
   };
-  const recommended = menu.dimensions.filter((row) => row.recommended);
   const opening = menu.dimensions.find((row) => row.aspect === 'opening');
 
   const aspects = answer(PARAMETERIZE_ASPECT_QUESTION);
@@ -965,6 +1024,16 @@ export function planParameterize(
       picked.length > 0
         ? picked
         : menu.dimensions.filter((row) => !standsAlone(row));
+    const pointed =
+      request.points !== 'no' &&
+      !request.whole &&
+      request.targets.some((target) => HAS_OWN_FACE.has(target));
+    if (pointed && menu.unmeasured > 0) {
+      if (picked.length === 0) return offerInstead();
+      notes.push(
+        'Part of the selection has no size that can become a parameter, or a formula already drives it, so it is left out.'
+      );
+    }
     const missing: Target[] = [];
     const chosen = new Set<PartDimension>();
     for (const target of request.targets) {
@@ -989,12 +1058,16 @@ export function planParameterize(
         : { kind: 'explain', message: absent };
     }
     const rows = menu.dimensions.filter((row) => chosen.has(row));
-    if (request.alone && !request.whole) {
-      if (picked.length > 0) return proposeAlone(rows);
-      // Without a selection, "only this hole" is clear when there is one.
-      if (rows.reduce((total, row) => total + row.count, 0) > 1)
-        return proposeAlone([]);
-    }
+    if (picked.length > 0) {
+      if (request.alone) return proposeAlone(rows);
+    } else if (
+      !request.whole &&
+      // Without a fitting pick, "this hole" is clear when there is one.
+      rows.reduce((total, row) => total + row.count, 0) > 1 &&
+      (request.alone ||
+        (pointed && (request.points === 'yes' || scoped.topologies.length > 0)))
+    )
+      return proposeAlone([]);
     return rows.length <= MAX_UNASKED_PARAMETERS * 2
       ? proposeExtent(rows)
       : byModel;
