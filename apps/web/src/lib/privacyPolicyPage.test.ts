@@ -92,7 +92,7 @@ describe('privacy policy page', () => {
     expect(document.querySelector('h1')?.textContent?.trim()).toBe(
       'Privacy policy'
     );
-    expect(pageText()).toContain('Effective December 22, 2026');
+    expect(pageText()).toContain('Effective December 30, 2026');
     // The security policy refuses analytics the edge could inject, and the
     // page says so instead of saying it allows them.
     expect(pageText()).toContain('blocks every other third-party script');
@@ -388,6 +388,24 @@ describe('privacy policy page', () => {
   // Paid plans are not on sale yet (docs/plans/welcome-and-plans.md). The
   // policy names Stripe as their payment processor ahead of launch, in the
   // future tense; when checkout ships, rewrite section 13 in the present tense.
+  it('says what buying a printed part sends, where the button links', () => {
+    renderPolicy();
+    const heading = document.getElementById('printed-parts')!;
+    const said = heading.nextElementSibling!.textContent.replace(/\s+/g, ' ');
+    expect(said).toContain('STEP file, its name and its dimensions');
+    expect(said).toContain(
+      'order on esaulabs.com, and pay on a page run by Stripe'
+    );
+    const customizer = readFileSync(
+      resolve(WEB_ROOT, 'src/components/models/ModelCustomizer.tsx'),
+      'utf8'
+    );
+    expect(customizer).toContain('/privacy#printed-parts');
+    // The policy quotes the button.
+    const label = /“(Buy this print[^”]+)”/.exec(said)![1]!;
+    expect(customizer).toContain(label);
+  });
+
   it('names Stripe as the payment processor for paid plans', () => {
     renderPolicy();
     const payments = sectionText('payments').replace(/\s+/g, ' ');

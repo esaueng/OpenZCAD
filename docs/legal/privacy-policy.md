@@ -18,10 +18,8 @@ Michigan, United States (one sentence in section 1, the only place to edit).
 
 ## Placeholders
 
-None left. The effective date (December 22, 2026, for the beta service, the
-iPhone and iPad app, emails about our terms, comments, connected AI agents,
-the second cookie and device use) is at the top of the page;
-update it whenever the policy changes.
+None left. The effective date (December 30, 2026, for buying printed parts)
+is at the top of the page; update it whenever the policy changes.
 `apps/web/src/lib/privacyPolicyPlaceholders.test.ts` ("FILL IN BEFORE MERGE")
 fails in `pnpm test:web` while any placeholder in square brackets and capitals
 remains in the page, and passes once none do.

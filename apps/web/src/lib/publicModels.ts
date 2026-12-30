@@ -676,6 +676,17 @@ export function dimensionsFromSearch(
   return values;
 }
 
+/**
+ * As `modelPath`, but naming every dimension, so it means the same part in a
+ * version of the app whose defaults differ.
+ */
+export function exactModelPath(model: PublicModel, values: ModelValues) {
+  const query = new URLSearchParams(
+    model.fields.map((f) => [f.key, String(Number(values[f.key]))])
+  );
+  return '/models/' + model.slug + '?' + query.toString();
+}
+
 export function modelPath(model: PublicModel, values?: ModelValues) {
   const query = new URLSearchParams();
   for (const f of model.fields) {

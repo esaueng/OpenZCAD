@@ -131,6 +131,7 @@ export const REQUEST_LIMITS = {
   /**
    * Email and desktop sign-in starts, per address, before reading the body
    * or attempting Turnstile or D1. The slower login controls stay behind it.
+   * Parts sent to Esau Labs to print use a separate key in this binding.
    */
   DESKTOP_START_LIMITER: 10,
   /** Anonymous assistant proposals (development only), per address. */

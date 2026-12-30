@@ -583,7 +583,7 @@ test('turning a gear leaves the plate it runs on in place', async ({
   expect((await corner()).equals(before.corner)).toBe(true);
 });
 
-test('a stock holder opens a custom rack without a custom purchase link', async ({
+test('a stock holder opens a custom rack, with nothing to buy off the hosted app', async ({
   page
 }) => {
   await stubAnonymousApi(page);
@@ -601,6 +601,69 @@ test('a stock holder opens a custom rack without a custom purchase link', async 
   expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
   await page.getByRole('button', { name: 'Open in editor' }).click();
   await expectBodyCount(page, 1, 30000);
+});
+
+test('a visitor buys a custom part as a print from the hosted app', async ({
+  page,
+  baseURL
+}) => {
+  // Only the hosted hostnames offer prints, so serve this build as one.
+  const site = 'https://zcad.app';
+  await page.route(site + '/**', async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    await route.fulfill({
+      response: await route.fetch({ url: baseURL + pathname + search })
+    });
+  });
+  await stubAnonymousApi(page);
+  const orders: { model: string | null; file: string }[] = [];
+  const orderPage = 'https://esaulabs.com/print/custom?part=20261230-a1';
+  await page.route('**/api/print-orders?*', async (route) => {
+    orders.push({
+      model: new URL(route.request().url()).searchParams.get('model'),
+      file: route.request().postData() ?? ''
+    });
+    await route.fulfill({ status: 201, json: { url: orderPage } });
+  });
+  await page.route('https://esaulabs.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<h1>Order</h1>' })
+  );
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(site + '/models/hammer-holder?opening=40');
+  const opening = page.getByRole('spinbutton', { name: 'Handle clearance' });
+  const buy = page.getByRole('button', { name: /Buy this print/ });
+  // The solid itself; the lines before it carry the time.
+  const solid = (step: string) => step.slice(step.indexOf('DATA;'));
+  await expect(buy).toBeEnabled({ timeout: 30_000 });
+  const first = solid(await download(page, 'STEP', 'hammer-holder'));
+  await opening.fill('38.5');
+  await expect(buy).toBeEnabled({ timeout: 30_000 });
+  const chosen = solid(await download(page, 'STEP', 'hammer-holder'));
+  expect(chosen).not.toBe(first);
+  expect((await buy.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await expect(
+    page
+      .locator('p', { hasText: 'sends the part’s STEP file' })
+      .getByRole('link')
+  ).toHaveAttribute('href', '/privacy#printed-parts');
+  await buy.click();
+  await expect(page).toHaveURL(orderPage);
+  expect(orders).toHaveLength(1);
+  expect(orders[0]!.model).toMatch(
+    /^\/models\/hammer-holder\?opening=38\.5&reach=[\d.]+&/
+  );
+  expect(orders[0]!.file).toMatch(/^ISO-10303-21;/);
+  expect(orders[0]!.file.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  expect(solid(orders[0]!.file)).toBe(chosen);
+  await page.goBack();
+  await expect(opening).toHaveValue('38.5');
+  // The Printables designs keep their own shop pages, and assemblies have none.
+  await page.goto(site + '/models/walking-stick-foot');
+  await expect(
+    page.getByRole('link', { name: /Buy a print from Esau Labs/ })
+  ).toBeVisible();
+  await expect(buy).toHaveCount(0);
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('guests can inspect, share and export a divided magnetic bin with optional counts', async ({

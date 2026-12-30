@@ -96,7 +96,7 @@ cp apps/web/.dev.vars.example apps/web/.dev.vars
 pnpm dev:web
 ```
 
-The web app's **[Model library](https://beta.zcad.app/models)** at `/models` shows each model in live 3D that follows its sliders as they move. Anyone can copy a link with their dimensions and export STL or STEP without an account. **Open in editor** saves a new editable project on this device. Library links only encode dimensions of built-in models. They never include a saved project or a share token.
+The web app's **[Model library](https://beta.zcad.app/models)** at `/models` shows each model in live 3D that follows its sliders as they move. Anyone can copy a link with their dimensions and export STL or STEP without an account. **Open in editor** saves a new editable project on this device. Library links only encode dimensions of built-in models. They never include a saved project or a share token. On the hosted app, single parts can also be [bought as prints](docs/print-orders.md).
 
 Open the URL Vite prints. The start screen offers four built-in demos: **Mounting Bracket**, **Pipe Flange**, and **Heat Sink** each include revisions A → C so you can inspect how the model was built, and the **Scissors** assembly opens in Assemble with its pivot playing.
 

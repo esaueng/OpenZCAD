@@ -125,6 +125,11 @@
       "binding": "GLIMPSE",
       "service": "glimpse",
       "entrypoint": "OpenZCADStableIngest"
+    },
+    {
+      "binding": "ESAULABS",
+      "service": "esaulabs",
+      "entrypoint": "ZcadParts"
     }
   ],
   "assets": {

@@ -86,6 +86,12 @@
       "binding": "GLIMPSE",
       "service": "glimpse",
       "entrypoint": "OpenZCADIngest"
+    },
+    // Library parts to print (docs/print-orders.md). Deploy EsauLabs first.
+    {
+      "binding": "ESAULABS",
+      "service": "esaulabs",
+      "entrypoint": "ZcadParts"
     }
   ],
   // See docs/glimpse.md for consent controls and rollback.
