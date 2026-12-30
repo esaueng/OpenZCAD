@@ -46,7 +46,14 @@ export {
  * their editable model and assembly state without inventing design stages.
  */
 
-export type ExactSyncFn = (document: ProjectDocument) => Promise<DerivedState>;
+/**
+ * Builds a recipe's document. `complete` marks the finished one; the builds
+ * before it only find the edges its next stage needs.
+ */
+export type ExactSyncFn = (
+  document: ProjectDocument,
+  complete?: boolean
+) => Promise<DerivedState>;
 
 /**
  * A seeded demo: the finished document plus the document as it stood at each
@@ -437,7 +444,7 @@ export async function buildBracket(
     )
   ]);
 
-  return builder.finish(await syncExact(builder.document));
+  return builder.finish(await syncExact(builder.document, true));
 }
 
 // ---------------------------------------------------------------------------
@@ -702,7 +709,7 @@ export async function buildFlange(
     )
   ]);
 
-  return builder.finish(await syncExact(builder.document));
+  return builder.finish(await syncExact(builder.document, true));
 }
 
 // ---------------------------------------------------------------------------
@@ -832,7 +839,7 @@ export async function buildHeatSink(
     )
   ]);
 
-  return builder.finish(await syncExact(builder.document));
+  return builder.finish(await syncExact(builder.document, true));
 }
 
 async function buildScissors(

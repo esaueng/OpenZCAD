@@ -93,12 +93,12 @@ async function download(
   return readFile(await file.path(), 'utf8');
 }
 
-test('Printables links select the published solid for inspection, export and editing', async ({
-  page,
-  context
+const store = 'https://esaulabs.com/print/';
+
+test('Printables designs link to their source and order pages', async ({
+  page
 }) => {
   await stubAnonymousApi(page);
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.setViewportSize({ width: 375, height: 812 });
   const button = (name: string) =>
     page.getByRole('button', { name, exact: true });
@@ -110,7 +110,6 @@ test('Printables links select the published solid for inspection, export and edi
   await page.getByRole('link', { name: /Walking Stick Foot/ }).click();
   await expect(button('25 mm')).toHaveAttribute('aria-pressed', 'true');
   const order = page.getByRole('link', { name: /Buy a print from Esau Labs/ });
-  const store = 'https://esaulabs.com/print/';
   await expect(order).toHaveAttribute('target', '_blank');
   await expect(order).toHaveAttribute('rel', 'noopener noreferrer');
   await expect(order).toHaveAttribute(
@@ -132,7 +131,18 @@ test('Printables links select the published solid for inspection, export and edi
   await expect(button('STEP')).toBeEnabled({ timeout: 30000 });
   await expect(page.getByText(/3rd-generation/)).toBeVisible();
   await expect(order).toHaveAttribute('href', store + 'apple-tv-4k-wall-mount');
+});
 
+test('a Printables link selects the published solid for inspection, export and editing', async ({
+  page,
+  context
+}) => {
+  await stubAnonymousApi(page);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width: 375, height: 812 });
+  const button = (name: string) =>
+    page.getByRole('button', { name, exact: true });
+  const order = page.getByRole('link', { name: /Buy a print from Esau Labs/ });
   const path = '/models/hammer-holder-wall-mount';
   await page.goto(path + '?size=41');
   await expect(page.getByText('Choose an available size.')).toBeVisible();
@@ -144,9 +154,9 @@ test('Printables links select the published solid for inspection, export and edi
     'href',
     store + 'hammer-holder-wall-mount?size=36'
   );
-  await button('3D view').click();
-  const canvas = page.locator('.print-stage canvas');
-  await expect(canvas).toBeVisible();
+  const canvas = page.locator('.is-live canvas');
+  await expect(canvas).toBeVisible({ timeout: 30000 });
+  await expect(button('3D view')).toHaveAttribute('aria-pressed', 'true');
   await canvas.press('ArrowRight');
   await button('Reset view').click();
   await button('46 mm').click();
@@ -228,11 +238,11 @@ test('a guest can share and export only the current valid dimensions', async ({
   const stl = page.getByRole('button', { name: 'STL', exact: true });
   await expect(width).toHaveAttribute('aria-invalid', 'true');
   await expect(stl).toBeDisabled();
-  await page.getByRole('button', { name: 'Reset' }).click();
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
   await expect(width).toHaveValue('100');
   await expect(stl).toBeEnabled({ timeout: 30_000 });
-  const preview = page.locator('.model-stage img');
-  const original = await preview.getAttribute('src');
+  const size = page.locator('.stage-size');
+  await expect(size).toHaveText(/^100 × /);
   await width.fill('25');
   await expect(stl).toBeDisabled();
   await expect(
@@ -240,7 +250,7 @@ test('a guest can share and export only the current valid dimensions', async ({
   ).toBeDisabled();
   await width.fill('123.5');
   await expect(stl).toBeEnabled({ timeout: 30_000 });
-  expect(await preview.getAttribute('src')).not.toBe(original);
+  await expect(size).toHaveText(/^123.5 × /);
   await page.getByRole('button', { name: 'Copy link' }).click();
   await expect(
     page.getByText('Link copied with these dimensions.')
@@ -335,6 +345,65 @@ test('opening the same recipe twice preserves both editable local projects', asy
   await expectBodyCount(page, 1, 30_000);
 });
 
+test('a model opens in live 3D and follows a slider while it moves', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.goto('/models');
+  let loads = 0;
+  page.on('load', () => loads++);
+  await page.getByRole('button', { name: 'Storage' }).click();
+  await page.getByRole('searchbox').fill('tray');
+  await page.getByRole('link', { name: /Parts tray/ }).click();
+  await expect(page.locator('.is-live canvas')).toBeVisible({
+    timeout: 30_000
+  });
+  const size = page.locator('.stage-size');
+  await expect(size).toHaveText(/^100 × /);
+
+  const slider = page.getByRole('slider', { name: 'Adjust width' });
+  const track = (await slider.boundingBox())!;
+  const y = track.y + track.height / 2;
+  await page.mouse.move(track.x + track.width / 2, y);
+  await page.mouse.down();
+  // The button stays down: each new size is drawn during the drag.
+  await page.mouse.move(track.x + 1, y, { steps: 4 });
+  const width = page.getByRole('spinbutton', { name: 'Width', exact: true });
+  await expect(size).toHaveText(
+    new RegExp('^' + (await width.inputValue()) + ' × ')
+  );
+  const small = await size.textContent();
+  await page.mouse.move(track.x + track.width - 1, y, { steps: 4 });
+  await expect(size).toHaveText(
+    new RegExp('^' + (await width.inputValue()) + ' × ')
+  );
+  expect(await size.textContent()).not.toBe(small);
+  await page.mouse.up();
+  await expect(
+    page.getByRole('button', { name: 'STL', exact: true })
+  ).toBeEnabled({ timeout: 30_000 });
+
+  // The library's own pages share one document, and one geometry kernel.
+  await page.goBack();
+  await expect(page.getByRole('searchbox')).toHaveValue('tray');
+  await expect(page.getByRole('button', { name: 'Storage' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await page.goForward();
+  await expect(page.getByRole('heading', { name: 'Parts tray' })).toBeVisible();
+  expect(loads).toBe(0);
+  await expect(page.locator('.is-live canvas')).toBeVisible({
+    timeout: 30_000
+  });
+  await page.getByRole('button', { name: 'Open in editor' }).click();
+  await expectBodyCount(page, 1, 30_000);
+  await page.goBack();
+  await expect(
+    page.getByRole('heading', { name: 'Model library' })
+  ).toBeVisible();
+});
+
 test('Back to projects shows the shelf even with a remembered editor', async ({
   page
 }) => {
@@ -370,16 +439,19 @@ test('a guest can pose, explode, export and open a complete linear slide', async
   await page.getByRole('link', { name: /Linear slide/ }).click();
   const step = page.getByRole('button', { name: 'STEP', exact: true });
   await expect(step).toBeEnabled({ timeout: 30_000 });
-  const image = page.locator('.model-stage img');
-  const initial = await image.getAttribute('src');
+  const canvas = page.locator('.is-live canvas');
+  await expect(canvas).toBeVisible();
+  const initial = await canvas.screenshot();
   const travel = page.getByRole('spinbutton', { name: 'Travel' });
   await travel.fill('61');
   await expect(step).toBeDisabled();
   await page.getByRole('slider', { name: 'Adjust travel' }).press('End');
   await expect(travel).toHaveValue('60');
   await expect(step).toBeEnabled();
-  const extended = await image.getAttribute('src');
-  expect(extended).not.toBe(initial);
+  await expect
+    .poll(async () => (await canvas.screenshot()).equals(initial))
+    .toBe(false);
+  const extended = await canvas.screenshot();
   await page.getByRole('button', { name: 'Copy link' }).click();
   await expect(
     page.getByText('Link copied with these dimensions.')
@@ -390,7 +462,9 @@ test('a guest can pose, explode, export and open a complete linear slide', async
 
   await page.getByRole('button', { name: 'Exploded' }).click();
   await expect(step).toBeEnabled();
-  expect(await image.getAttribute('src')).not.toBe(extended);
+  await expect
+    .poll(async () => (await canvas.screenshot()).equals(extended))
+    .toBe(false);
   expect(
     await page
       .locator('.model-library')
@@ -433,10 +507,11 @@ test('a stock holder opens a custom rack without a custom purchase link', async 
   await stubAnonymousApi(page);
   await page.goto('/models/hammer-holder-wall-mount?size=46');
   await page.getByRole('link', { name: /Customize the fit/ }).click();
-  await expect(page.getByLabel('Handle clearance')).toHaveValue('46');
+  const setting = (name: string) => page.getByRole('spinbutton', { name });
+  await expect(setting('Handle clearance')).toHaveValue('46');
   await expect(page.locator('.print-order')).toHaveCount(0);
-  await page.getByLabel('Hammer count').fill('2');
-  await page.getByLabel('Handle clearance').fill('38.5');
+  await setting('Hammer count').fill('2');
+  await setting('Handle clearance').fill('38.5');
   await expect(page.getByText(/Hammer centers are 153.5/)).toBeVisible();
   const step = await download(page, 'STEP', 'hammer-holder');
   expect(step.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
@@ -469,11 +544,10 @@ test('guests can inspect, share and export a divided magnetic bin with optional 
   await page
     .getByRole('checkbox', { name: 'Share anonymous library counts' })
     .check();
-  await page.getByLabel('Depth in grid units').fill('2');
-  await page.getByLabel('Compartment rows').fill('3');
-  await expect(page.getByText(/83.5 × 83.5 × 42 mm/)).toBeVisible();
-  await page.getByRole('button', { name: 'Rotate in 3D' }).click();
-  await page.locator('.print-stage canvas').press('ArrowUp');
+  await page.getByRole('spinbutton', { name: 'Depth in grid units' }).fill('2');
+  await page.getByRole('spinbutton', { name: 'Compartment rows' }).fill('3');
+  await expect(page.locator('.stage-size')).toHaveText('83.5 × 83.5 × 42 mm');
+  await page.locator('.is-live canvas').press('ArrowUp');
   await page.getByRole('button', { name: 'Copy link' }).click();
   await expect(page.getByText(/Link copied with/)).toBeVisible();
   const url = await page.evaluate(() => navigator.clipboard.readText());

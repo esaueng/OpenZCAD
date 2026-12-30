@@ -1,7 +1,5 @@
-import { Suspense, useState, type ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactNode } from 'react';
 import { ArrowUpRight, Box, Image, ShoppingBag } from 'lucide-react';
-import type { DemoSeed } from '../../lib/demos';
-import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 import {
   printablesModels,
   type PrintablesModel
@@ -9,40 +7,33 @@ import {
 import { trackLibrary } from '../../lib/analytics';
 import { libraryGroup } from '../../lib/libraryMetrics';
 import { modelPath, type ModelValues } from '../../lib/publicModels';
-
-export const PrintViewer = lazyWithStaleChunkNotice(
-  () => import('./PrintViewer')
-);
+import ModelStage from './ModelStage';
 
 export default function PrintablesPage({
   model,
-  seed,
+  stage,
   values,
   pending,
-  loading,
   edit,
   copyButton,
   actions
 }: {
   model: PrintablesModel;
-  seed: DemoSeed | null;
+  stage: Pick<
+    ComponentProps<typeof ModelStage>,
+    'view' | 'busy' | 'status' | 'unmatched'
+  >;
   values: ModelValues;
   pending: boolean;
-  loading: boolean;
   edit: (values: ModelValues) => void;
   copyButton: ReactNode;
   actions: ReactNode;
 }) {
-  const [inspect, setInspect] = useState(false);
+  const [photo, setPhoto] = useState(false);
   const field = model.fields[0];
   const selected = model.files.find(
     (file) => file.mm === null || String(file.mm) === values.size
   );
-  const body =
-    seed &&
-    Object.values(seed.document.derived.bodyRepresentations).find(
-      (b) => !b.consumed
-    );
   const other = printablesModels.filter((m) => m.slug !== model.slug);
   return (
     <>
@@ -53,48 +44,32 @@ export default function PrintablesPage({
       </div>
       <div className="model-detail print-detail">
         <div>
-          <div className="model-stage print-stage">
-            {inspect ? (
-              body ? (
-                <Suspense fallback={<span>Loading 3D view…</span>}>
-                  <PrintViewer
-                    body={body}
-                    reverse={model.slug === 'hammer-holder-wall-mount'}
-                  />
-                </Suspense>
-              ) : (
-                <span>
-                  {loading ? 'Loading 3D view…' : '3D view unavailable'}
-                </span>
-              )
-            ) : (
-              <img
-                src={'/models/' + model.slug + '.webp'}
-                alt={model.photo}
-                width={1248}
-                height={832}
-              />
-            )}
+          <ModelStage
+            {...stage}
+            fitKey={model.slug}
+            reverse={model.slug === 'hammer-holder-wall-mount'}
+            still={{ src: '/models/' + model.slug + '.webp', alt: model.photo }}
+            showStill={photo}
+          >
             <div className="model-views" role="group" aria-label="Model view">
               <button
                 type="button"
-                aria-pressed={!inspect}
-                onClick={() => setInspect(false)}
-              >
-                <Image size={16} />
-                Photo
-              </button>
-              <button
-                type="button"
-                aria-pressed={inspect}
-                disabled={!body}
-                onClick={() => setInspect(true)}
+                aria-pressed={!photo}
+                onClick={() => setPhoto(false)}
               >
                 <Box size={16} />
                 3D view
               </button>
+              <button
+                type="button"
+                aria-pressed={photo}
+                onClick={() => setPhoto(true)}
+              >
+                <Image size={16} />
+                Photo
+              </button>
             </div>
-          </div>
+          </ModelStage>
           <div className="print-credit">
             <a
               className="model-link"

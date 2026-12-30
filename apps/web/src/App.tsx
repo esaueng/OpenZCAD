@@ -795,6 +795,7 @@ import {
   nativeSignIn,
   NativeShellError
 } from './lib/nativeShell';
+import { isModelLibraryPath } from './lib/modelLibraryPath';
 import { oneTapAppApprovalFromSearch } from './lib/appSignInApproval';
 import {
   meshProducerAtClick,
@@ -4055,14 +4056,14 @@ export function App() {
   };
   // Public model URLs take precedence over reopening the last private file.
   // Existing invitation and shared-link navigation retain their own handling.
-  const [modelPath, setModelPath] = useState(() => {
-    if (isDesktopApp() || isIosShell()) return null;
-    const path = window.location.pathname.replace(/\/+$/, '');
-    return !pendingInvitationToken &&
+  const [browsingModels, setBrowsingModels] = useState(() => {
+    return (
+      !isDesktopApp() &&
+      !isIosShell() &&
+      !pendingInvitationToken &&
       pendingShareToken === null &&
-      (path === '/models' || path.startsWith('/models/'))
-      ? path
-      : null;
+      isModelLibraryPath(window.location.pathname)
+    );
   });
   // The active-project pointer is synchronous knowledge. Reading it lazily
   // lets the first render choose a stable restore surface instead of mounting
@@ -4076,7 +4077,7 @@ export function App() {
       startupProjectId:
         !pendingInvitationToken &&
         pendingShareToken === null &&
-        !modelPath &&
+        !browsingModels &&
         appSettings.general.reopenLastProject
           ? pointer.activeProjectId
           : null
@@ -20281,7 +20282,7 @@ export function App() {
   }
 
   function leaveModelLibrary() {
-    setModelPath(null);
+    setBrowsingModels(false);
     window.history.replaceState(null, '', '/');
   }
 
@@ -43462,15 +43463,25 @@ export function App() {
   const sharingAvailable =
     accountOffered && cloudFunctionsEnabled && projectSharingPreferenceEnabled;
 
-  const libraryPath =
+  const libraryOpen =
+    browsingModels &&
     !doc &&
     !sharedInvitation &&
     !pendingInvitationToken &&
-    pendingShareToken === null
-      ? modelPath
-      : null;
+    pendingShareToken === null;
+  // The library's pages share one document. Going back to one after leaving
+  // for the editor or the shelf loads it, as it would from another document.
+  useEffect(() => {
+    if (libraryOpen || isDesktopApp() || isIosShell()) return;
+    const back = () => {
+      if (isModelLibraryPath(window.location.pathname))
+        window.location.reload();
+    };
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, [libraryOpen]);
   usePageTitle(
-    sharePage || libraryPath
+    sharePage || libraryOpen
       ? null
       : pageTitle({
           projectName: doc ? shownProjectName(doc.name) : null,
@@ -43657,11 +43668,10 @@ export function App() {
     </Suspense>
   ) : null;
 
-  if (libraryPath) {
+  if (libraryOpen) {
     return (
       <Suspense fallback={<StartupScreen />}>
         <LazyModelLibrary
-          path={libraryPath}
           geometry={geometry}
           owner={session?.userId ?? localUserId}
           ready={startupState === 'ready'}

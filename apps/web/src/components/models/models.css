@@ -192,24 +192,158 @@
   min-height: 0;
   min-width: 0;
 }
-.model-stage span {
-  position: absolute;
-  padding: 6px 10px;
-  background: var(--color-surface);
-  border-radius: var(--radius-sm);
-  font-size: 14px;
-}
-.model-stage:has(span) img {
-  opacity: 0.33;
-}
 .model-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(315px, 31%);
   gap: clamp(25px, 4vw, 60px);
 }
-.model-detail .model-stage {
+.model-library main:focus {
+  outline: none;
+}
+
+/* The live view. The picture and the canvas share one box and one framing
+   (partThumbnail.ts), so the solid takes the picture's place where it was. */
+.model-detail .live-stage {
   aspect-ratio: auto;
-  min-height: 350px;
+  height: clamp(320px, 66dvh, 600px);
+  align-self: start;
+  position: sticky;
+  top: 20px;
+}
+.live-stage canvas,
+.model-detail .live-stage img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.live-stage:has(.model-views) :is(canvas, img) {
+  height: calc(100% - 50px);
+}
+.live-stage canvas {
+  cursor: grab;
+  opacity: 0;
+  transition: opacity 160ms ease-out;
+}
+.live-stage canvas:active {
+  cursor: grabbing;
+}
+.live-stage canvas:focus-visible {
+  outline-offset: -4px;
+}
+.live-stage.is-live canvas {
+  opacity: 1;
+}
+.live-stage.is-unmatched canvas {
+  opacity: 0.33;
+}
+.live-stage:has(img) canvas {
+  opacity: 0;
+}
+.stage-note,
+.stage-size {
+  position: absolute;
+  padding: 4px 10px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 14px;
+}
+.stage-note {
+  top: 12px;
+  left: 12px;
+}
+/* Most solids land well within this; a note for each would only flicker. */
+.stage-note.is-late {
+  animation: stage-note-in 120ms 400ms backwards;
+}
+@keyframes stage-note-in {
+  from {
+    opacity: 0;
+  }
+}
+.model-library .stage-size {
+  left: 12px;
+  bottom: 12px;
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
+}
+.model-library .stage-reset {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.model-library .stage-reset:hover {
+  background: var(--color-surface-hover);
+}
+
+.model-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  padding-block: 8px;
+  border-top: 1px solid var(--color-border);
+}
+.model-settings .model-field label {
+  display: block;
+  padding: 0;
+  border: 0;
+}
+.model-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  padding-inline: 8px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.model-value:focus-within {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.model-value:has([aria-invalid='true']) {
+  border-color: var(--color-error);
+}
+.model-value span {
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+.model-settings .model-value input {
+  width: 54px;
+  min-height: 34px;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+.model-value input::-webkit-inner-spin-button {
+  display: none;
+}
+.model-slider {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.model-settings .model-slider small {
+  display: block;
+  margin: 0;
+  min-width: 2.6ch;
+  font-variant-numeric: tabular-nums;
+}
+.model-slider small:last-child {
+  text-align: right;
 }
 .model-settings h2 {
   margin-top: 0;
@@ -225,15 +359,7 @@
   color: var(--color-text-muted);
 }
 .model-settings input {
-  width: 102px;
-  min-height: 40px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  padding: 8px;
   text-align: right;
-}
-.model-settings input[aria-invalid='true'] {
-  border-color: var(--color-error);
 }
 .model-actions {
   display: grid;
@@ -253,6 +379,16 @@
 }
 .model-actions button:hover:enabled {
   background: var(--color-surface-hover);
+}
+/* Off for the moment each new solid takes. Dimming waits, so the buttons
+   hold still while a slider moves. */
+.model-actions button,
+.model-heading .model-link {
+  transition: opacity 120ms;
+}
+.model-actions button:disabled,
+.model-heading .model-link:disabled {
+  transition-delay: 400ms;
 }
 .model-actions button:last-child {
   grid-column: 1 / -1;
@@ -305,9 +441,8 @@
     grid-template-columns: 1fr;
     gap: 16px;
   }
-  .model-detail .model-stage {
-    min-height: 0;
-    aspect-ratio: 1.85;
+  .model-detail .live-stage {
+    height: clamp(200px, 38dvh, 420px);
   }
   .model-heading {
     margin-bottom: 14px;
@@ -315,9 +450,22 @@
   .model-settings label {
     padding-block: 5px;
   }
-  .model-settings small {
+  .model-settings label small {
     display: inline-block;
     margin-inline-start: 7px;
+  }
+  /* The model stays in sight above the sliders that change it. */
+  .model-detail > .live-stage {
+    top: 0;
+    z-index: 1;
+    margin-inline: -4.35%;
+    border-radius: 0;
+  }
+  .model-settings input[type='range'] {
+    min-height: 44px;
+  }
+  .model-field {
+    row-gap: 0;
   }
 }
 @media (max-width: 540px) {
@@ -370,17 +518,22 @@
   background-color: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  padding: 6px;
+  /* Room at the end for the arrow, which the browser draws over the text. */
+  padding: 6px 24px 6px 10px;
 }
-@media (max-width: 760px) {
-  .model-stage:has(.model-views) {
-    aspect-ratio: 1.45;
+/* A window this short has no room to hold the model above the settings. */
+@media (max-height: 520px) {
+  .model-detail .live-stage {
+    position: relative;
+    top: 0;
+    height: 300px;
   }
 }
 .model-settings input[type='range'] {
   display: block;
   width: 100%;
-  margin: -8px 0 4px;
+  min-height: 28px;
+  margin: 0;
   padding: 0;
   border: none;
   accent-color: var(--color-accent);
@@ -391,44 +544,28 @@
   grid-template-columns: minmax(0, 1fr) minmax(340px, 34%);
   align-items: start;
 }
-.model-detail .model-stage.print-stage {
+.print-detail > div:first-child:not(.live-stage) {
+  position: sticky;
+  top: 20px;
+}
+.model-detail.print-detail .live-stage {
+  position: relative;
+  top: 0;
+  height: auto;
   aspect-ratio: 1.5;
-  min-height: 0;
-  padding: 0;
 }
 .model-stage.print-card img,
-.model-stage.print-stage img {
+.print-detail .live-stage img {
   object-fit: cover;
 }
-.print-stage canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: calc(100% - 50px);
-  cursor: grab;
+.model-detail.print-detail .live-stage img {
+  height: 100%;
 }
-.print-stage canvas:active {
-  cursor: grabbing;
-}
-.print-stage canvas:focus-visible {
-  outline-offset: -4px;
-}
-.print-stage .model-views button,
-.print-stage .print-view-reset {
+.print-detail .model-views button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-}
-.print-stage .print-view-reset {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  width: 38px;
-  height: 38px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
 }
 .print-credit {
   display: flex;
@@ -536,6 +673,9 @@
   }
   .model-detail.print-detail {
     gap: 18px;
+  }
+  .print-detail > div:first-child:not(.live-stage) {
+    position: static;
   }
   .print-more {
     margin-top: 20px;

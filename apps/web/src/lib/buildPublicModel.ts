@@ -12,6 +12,7 @@ import {
   createId,
   solveAssembly,
   type AssemblyFrame,
+  type FeatureWarning,
   type UserId
 } from '@openzcad/shared';
 import {
@@ -38,6 +39,14 @@ import {
   type PublicModel
 } from './publicModels';
 
+/** A feature that failed or was refused leaves an incomplete solid. */
+export function requireBuilt(warnings: readonly FeatureWarning[] = []) {
+  const failure = warnings.find(
+    (w) => w.kind === 'build-failed' || w.kind === 'refusal'
+  );
+  if (failure) throw new Error(failure.message);
+}
+
 /** Each build starts with a fresh document id, even for the three examples.
  * It never reads, resets or edits a user's working example. */
 export async function buildPublicModel(
@@ -53,12 +62,9 @@ export async function buildPublicModel(
     if (!validDimension(f, value)) throw new Error('Check the dimensions.');
     if (!f.motion) dimensions[f.key] = Number(value);
   }
-  const checked: ExactSyncFn = async (document) => {
-    const derived = await sync(document);
-    const failure = derived.featureWarnings?.find(
-      (w) => w.kind === 'build-failed' || w.kind === 'refusal'
-    );
-    if (failure) throw new Error(failure.message);
+  const checked: ExactSyncFn = async (document, complete) => {
+    const derived = await sync(document, complete);
+    requireBuilt(derived.featureWarnings);
     return derived;
   };
   if (model.slug === 'gridfinity-bin') {
@@ -78,7 +84,7 @@ export async function buildPublicModel(
         'Bin color'
       )
     ]);
-    return b.finish(await checked(b.document));
+    return b.finish(await checked(b.document, true));
   }
   if (model.category === 'Printables') {
     const { mm, file, base } = printFile(model, values);
@@ -126,7 +132,7 @@ export async function buildPublicModel(
       )
     );
     b.stage('Import Esau Labs design', 'Original', steps);
-    return b.finish(await checked(b.document));
+    return b.finish(await checked(b.document, true));
   }
   switch (model.slug) {
     case 'mounting-bracket':
@@ -149,7 +155,7 @@ export async function buildPublicModel(
       )
     );
     await buildHammerRack(b, checked, hammers!, model.name);
-    return b.finish(await checked(b.document));
+    return b.finish(await checked(b.document, true));
   }
   b.stage(
     'Define dimensions',
@@ -168,7 +174,7 @@ export async function buildPublicModel(
       false
     );
   }
-  return b.finish(await checked(b.document));
+  return b.finish(await checked(b.document, true));
 }
 
 // The number of fork pairs sets the feature tree. All lengths stay editable

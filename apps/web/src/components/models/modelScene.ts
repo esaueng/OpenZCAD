@@ -1,0 +1,307 @@
+import type { BodyId, GeometryBodyRepresentation } from '@openzcad/shared';
+import {
+  aimCameraKey,
+  clearGroup,
+  createCameraKeyLight,
+  createObjectForBody,
+  createStudioEnvironment,
+  createStudioHemisphereLight,
+  keepProgram,
+  sameBodyRenderGeometry,
+  STUDIO_RIG,
+  syncFatLineResolution
+} from '@openzcad/viewport';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { createThumbnailCamera, zoomToAssembly } from '../../lib/partThumbnail';
+import { reducesMotion } from '../../lib/reducedMotion';
+import { currentRenderProfile } from '../viewer/renderProfile';
+
+/** What a library page shows: solids, and where an assembly places them. */
+export interface ModelView {
+  bodies: readonly GeometryBodyRepresentation[];
+  matrices?: ReadonlyMap<BodyId, number[]>;
+}
+
+/**
+ * How far the model's radius may leave the one the camera was set for. Inside
+ * this band a size change is seen as one; past it the camera follows.
+ */
+const GROWN = 1.12;
+const SHRUNK = 0.6;
+/** Time constant of the camera following a resized model, in ms. */
+const FOLLOW_MS = 70;
+/**
+ * Two animation frames in a row this far apart, in ms, end animation: a
+ * device drawing without a GPU can spend a second on each, and momentum
+ * would hold the page for twenty of them after every turn.
+ */
+const SLOW_FRAME_MS = 120;
+
+interface Part {
+  body: GeometryBodyRepresentation;
+  holder: THREE.Group;
+}
+
+/**
+ * One canvas, one camera and one set of lights for as long as a model page is
+ * open. New solids replace the old ones in place, so the view a visitor
+ * turned the model to survives every change of its settings. Draws on demand.
+ */
+export class ModelScene {
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly model = new THREE.Group();
+  private readonly key = createCameraKeyLight();
+  private readonly environment: THREE.Texture | null;
+  private readonly camera = createThumbnailCamera(new THREE.Box3());
+  private readonly orbit: OrbitControls;
+  private readonly observer: ResizeObserver;
+  private readonly bounds = new THREE.Box3();
+  private parts: Part[] = [];
+  private view: ModelView = { bodies: [] };
+  private radius = 1;
+  /** The radius the camera's distance was last set for; 0 before the first. */
+  private framed = 0;
+  /** Zoom that fills the stage, before the correction for a tall one. */
+  private fill = 1;
+  /** Distance the camera is easing to. */
+  private goal: number | null = null;
+  private request = 0;
+  private drawnAt = 0;
+  /** The last draw asked for this one: something is animating. */
+  private animating = false;
+  private slowFrames = 0;
+  private still = reducesMotion(undefined);
+
+  /** Throws where WebGL is unavailable. */
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    /** Opens on the far side: the open side of a wall mount, say. */
+    private readonly reverse: boolean,
+    private readonly onDraw: () => void
+  ) {
+    const profile = currentRenderProfile();
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: profile.antialias,
+      alpha: true
+    });
+    // The catalog card's rig, so its picture and this view agree.
+    this.renderer.toneMapping = STUDIO_RIG.toneMapping;
+    this.renderer.toneMappingExposure = STUDIO_RIG.toneMappingExposure * 1.08;
+    this.environment = profile.environment
+      ? createStudioEnvironment(this.renderer)
+      : null;
+    this.scene.environment = this.environment;
+    this.scene.environmentIntensity = STUDIO_RIG.environmentIntensity;
+    const sky = createStudioHemisphereLight();
+    if (!this.environment)
+      sky.intensity = STUDIO_RIG.hemisphereWithoutEnvironment;
+    const fixed = new THREE.DirectionalLight(
+      '#ffffff',
+      STUDIO_RIG.shadowKeyIntensity
+    );
+    fixed.position.set(80, -100, 140);
+    this.scene.add(sky, this.key, fixed, this.model);
+
+    this.orbit = new OrbitControls(this.camera, canvas);
+    this.orbit.enablePan = false;
+    this.orbit.enableDamping = !this.still;
+    this.orbit.dampingFactor = 0.12;
+    // A finger moving up or down the page scrolls it; sideways turns the
+    // model, and that drag may then go any way. Two fingers zoom.
+    canvas.style.touchAction = 'pan-y';
+    this.orbit.addEventListener('change', this.invalidate);
+    // A visitor's own zoom wins over a camera still following.
+    this.orbit.addEventListener('start', this.stopFollowing);
+    canvas.addEventListener('webglcontextrestored', this.invalidate);
+    this.observer = new ResizeObserver(this.resize);
+    this.observer.observe(canvas);
+  }
+
+  /** Draws `view`; `refit` frames it anew along the current direction. */
+  show(view: ModelView, refit: boolean) {
+    const old = this.parts;
+    this.view = view;
+    this.parts = view.bodies.map((body) => {
+      const same = old.findIndex(
+        (part) =>
+          part.body === body ||
+          (part.body.color === body.color &&
+            sameBodyRenderGeometry(part.body, body))
+      );
+      const holder =
+        same < 0 ? this.install(body) : old.splice(same, 1)[0]!.holder;
+      const matrix = view.matrices?.get(body.bodyId);
+      if (matrix) holder.matrix.fromArray(matrix);
+      else holder.matrix.identity();
+      holder.updateMatrixWorld(true);
+      return { body, holder };
+    });
+    for (const { holder } of old) this.remove(holder);
+    if (!this.parts.length) return;
+
+    this.bounds.makeEmpty();
+    for (const { holder } of this.parts) this.bounds.expandByObject(holder);
+    const sphere = this.bounds.getBoundingSphere(new THREE.Sphere());
+    this.radius = Math.max(sphere.radius, 0.001);
+    // Turning always happens about the model's own middle, wherever a change
+    // of size has moved it.
+    this.camera.position.add(sphere.center).sub(this.orbit.target);
+    this.orbit.target.copy(sphere.center);
+    if (!this.framed || refit) this.fit(!this.framed);
+    else if (
+      this.radius > this.framed * GROWN ||
+      this.radius < this.framed * SHRUNK
+    ) {
+      this.goal =
+        ((this.goal ?? this.orbit.getDistance()) * this.radius) / this.framed;
+      this.framed = this.radius;
+      this.limitZoom();
+    }
+    this.invalidate();
+  }
+
+  /** Back to the angle the model opened at, framed whole. */
+  reset() {
+    this.fit(true);
+    this.invalidate();
+  }
+
+  turn(left: number, up: number) {
+    this.orbit.rotateLeft(left);
+    this.orbit.rotateUp(up);
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.request);
+    this.observer.disconnect();
+    this.orbit.dispose();
+    this.canvas.removeEventListener('webglcontextrestored', this.invalidate);
+    for (const { holder } of this.parts) this.remove(holder);
+    this.parts = [];
+    this.environment?.dispose();
+    this.renderer.dispose();
+  }
+
+  private install(body: GeometryBodyRepresentation) {
+    const holder = new THREE.Group();
+    holder.matrixAutoUpdate = false;
+    holder.add(
+      createObjectForBody(
+        body,
+        { width: this.canvas.clientWidth, height: this.canvas.clientHeight },
+        {}
+      )
+    );
+    // Every solid of a model is drawn in the same materials. Their programs
+    // stay linked from one frame of a slider to the next.
+    holder.traverse((node) => {
+      const { material } = node as THREE.Mesh;
+      for (const entry of Array.isArray(material) ? material : [material])
+        if (entry) keepProgram(entry);
+    });
+    this.model.add(holder);
+    return holder;
+  }
+
+  private remove(holder: THREE.Group) {
+    this.model.remove(holder);
+    clearGroup(holder);
+  }
+
+  private fit(home: boolean) {
+    const ideal = createThumbnailCamera(this.bounds);
+    const { target } = this.orbit;
+    const from = (home ? ideal : this.camera).position.clone().sub(target);
+    if (home && this.reverse) from.set(-from.x, -from.y, from.z);
+    from.setLength(ideal.position.distanceTo(target));
+    this.camera.position.copy(target).add(from);
+    this.camera.lookAt(target);
+    this.framed = this.radius;
+    this.goal = null;
+    this.fill = 1;
+    this.applyZoom();
+    if (this.view.matrices) {
+      const before = this.camera.zoom;
+      zoomToAssembly(this.camera, this.view.bodies, this.view.matrices);
+      this.fill = this.camera.zoom / before;
+    }
+    this.limitZoom();
+  }
+
+  private limitZoom() {
+    const distance =
+      this.goal ?? this.camera.position.distanceTo(this.orbit.target);
+    this.orbit.minDistance = Math.min(
+      this.radius * 1.1,
+      this.orbit.getDistance()
+    );
+    this.orbit.maxDistance = Math.max(distance * 2.5, this.orbit.getDistance());
+  }
+
+  private applyZoom() {
+    this.camera.zoom = Math.min(1, this.camera.aspect) * this.fill;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private readonly stopFollowing = () => {
+    this.goal = null;
+  };
+
+  private readonly invalidate = () => {
+    if (!this.request) this.request = requestAnimationFrame(this.draw);
+  };
+
+  private readonly resize = () => {
+    const { clientWidth: width, clientHeight: height } = this.canvas;
+    if (!width || !height) return;
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+    this.renderer.setSize(width, height, false);
+    syncFatLineResolution(this.model, width, height);
+    this.camera.aspect = width / height;
+    this.applyZoom();
+    // Resizing clears the canvas; waiting for a frame would show it empty.
+    cancelAnimationFrame(this.request);
+    this.draw(performance.now());
+  };
+
+  private readonly draw = (now: number) => {
+    this.request = 0;
+    const gap = Math.max(0, now - this.drawnAt);
+    const elapsed = Math.min(50, gap);
+    this.drawnAt = now;
+    if (!this.parts.length) return;
+    const { camera, orbit } = this;
+    this.slowFrames =
+      this.animating && gap > SLOW_FRAME_MS ? this.slowFrames + 1 : 0;
+    if (this.slowFrames > 1) {
+      this.still = true;
+      orbit.enableDamping = false;
+    }
+    if (this.goal !== null) {
+      const offset = camera.position.clone().sub(orbit.target);
+      const distance = offset.length();
+      const next = this.still
+        ? this.goal
+        : distance +
+          (this.goal - distance) * (1 - Math.exp(-elapsed / FOLLOW_MS));
+      const arrived = Math.abs(next - this.goal) < this.goal * 0.002;
+      offset.setLength(arrived ? this.goal : next);
+      camera.position.copy(orbit.target).add(offset);
+      if (arrived) this.goal = null;
+      this.invalidate();
+    }
+    // Reports a change while a drag's momentum lasts, which draws again.
+    orbit.update();
+    this.animating = this.request !== 0;
+    const distance = orbit.getDistance();
+    camera.near = Math.max(distance - this.radius * 2, distance / 1000);
+    camera.far = distance + this.radius * 4;
+    camera.updateProjectionMatrix();
+    aimCameraKey(this.key, camera.quaternion);
+    this.renderer.render(this.scene, camera);
+    this.onDraw();
+  };
+}

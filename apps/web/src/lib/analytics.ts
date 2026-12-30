@@ -182,7 +182,8 @@ export function trackLibrary(
   return true;
 }
 
-export function trackLibraryView(bucket: string) {
+/** `landing`: the page this document was opened at, which has its referrer. */
+export function trackLibraryView(bucket: string, landing = true) {
   if (
     !hasLibraryConsent() ||
     !canSendBrowserAnalytics() ||
@@ -191,7 +192,7 @@ export function trackLibraryView(bucket: string) {
     return false;
   trackLibrary('library_view', bucket);
   try {
-    const source = new URL(document.referrer);
+    const source = new URL(landing ? document.referrer : '');
     if (
       ['https://printables.com', 'https://www.printables.com'].includes(
         source.origin
@@ -199,7 +200,7 @@ export function trackLibraryView(bucket: string) {
     )
       trackLibrary('library_printables', bucket);
   } catch {
-    /* Empty or withheld referrer. */
+    /* Empty or withheld referrer, or a page opened from within the library. */
   }
   try {
     // Updating the day must never restore a choice withdrawn in another tab.

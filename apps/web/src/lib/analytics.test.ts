@@ -336,6 +336,7 @@ describe('library counts', () => {
       referrer: 'https://www.printables.com/model/secret?width=55'
     });
     analytics.trackLibraryView('rack');
+    analytics.trackLibraryView('bin', false);
     analytics.trackLibrary('library_order', 'rack');
     analytics.trackLibraryView('secret.step');
     expect(
@@ -344,7 +345,8 @@ describe('library counts', () => {
       )
     ).toEqual([
       { event: 'library_view', bucket: 'rack' },
-      { event: 'library_printables', bucket: 'rack' }
+      { event: 'library_printables', bucket: 'rack' },
+      { event: 'library_view', bucket: 'bin' }
     ]);
     expect(send.mock.calls[0]![1]).toMatchObject({
       credentials: 'omit',
