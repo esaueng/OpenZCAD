@@ -404,6 +404,55 @@ test('a model opens in live 3D and follows a slider while it moves', async ({
   ).toBeVisible();
 });
 
+test('a count slider keeps up with the pointer and settles on a notch', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/models/gridfinity-bin');
+  const slider = page.getByRole('slider', {
+    name: 'Adjust width in grid units'
+  });
+  const width = page.getByRole('spinbutton', { name: 'Width in grid units' });
+  await expect(page.locator('.is-live canvas')).toBeVisible({
+    timeout: 30_000
+  });
+  const row = page.locator('.model-field').filter({ has: slider });
+  const middle = async (selector: string, nth = 0) => {
+    const box = (await row.locator(selector).nth(nth).boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const from = await middle('.slider-handle');
+  const next = await middle('.slider-notch', 2);
+  const gap = next.x - from.x;
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + gap * 0.45, from.y, { steps: 6 });
+  // Between two notches: the handle is under the pointer, the size is not yet.
+  await expect
+    .poll(async () => (await middle('.slider-handle')).x)
+    .toBeGreaterThan(from.x + gap * 0.3);
+  await expect(width).toHaveValue('2');
+  await page.mouse.move(from.x + gap * 0.7, from.y, { steps: 4 });
+  await expect(width).toHaveValue('3');
+  await page.mouse.up();
+  await expect
+    .poll(async () => Math.abs((await middle('.slider-handle')).x - next.x))
+    .toBeLessThan(1);
+  // Focused for the arrow keys, with no ring until one is used.
+  await expect(slider).toBeFocused();
+  const ring = () =>
+    row
+      .locator('.slider-handle')
+      .evaluate((el) => getComputedStyle(el).boxShadow.split('rgb').length - 1);
+  await expect.poll(ring).toBe(1);
+  await page.keyboard.press('ArrowRight');
+  await expect(width).toHaveValue('4');
+  await expect.poll(ring).toBe(2);
+  await row.locator('.slider-mark', { hasText: '1' }).click();
+  await expect(width).toHaveValue('1');
+});
+
 test('Back to projects shows the shelf even with a remembered editor', async ({
   page
 }) => {
@@ -538,7 +587,10 @@ test('guests can inspect, share and export a divided magnetic bin with optional 
   await page.goto('/models/gridfinity-bin?magnets=2');
   const stl = page.getByRole('button', { name: 'STL', exact: true });
   await expect(stl).toBeDisabled();
-  await page.getByLabel('Magnet pockets').selectOption('1');
+  const magnets = page
+    .getByRole('radiogroup', { name: 'Magnet pockets' })
+    .getByRole('radio', { name: 'Include' });
+  await magnets.check();
   await expect(stl).toBeEnabled({ timeout: 30000 });
   expect(metrics).toEqual([]);
   await page
@@ -567,7 +619,7 @@ test('guests can inspect, share and export a divided magnetic bin with optional 
       .evaluate((el) => el.scrollWidth <= el.clientWidth)
   ).toBe(true);
   await page.goto(url);
-  await expect(page.getByLabel('Magnet pockets')).toHaveValue('1');
+  await expect(magnets).toBeChecked();
   await page.getByRole('button', { name: 'Open in editor' }).click();
   await expectBodyCount(page, 1, 30000);
   await expect.poll(() => metrics).toContain('library_editor bin');

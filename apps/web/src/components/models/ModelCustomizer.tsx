@@ -369,25 +369,34 @@ export default function ModelCustomizer({
           </h2>
           {model.fields.map((f) =>
             f.key === 'magnets' ? (
-              <label key={f.key}>
+              <div key={f.key} className="model-choice">
                 <span>
-                  Magnet pockets
-                  <small>Four per cell for 6 × 2 mm magnets</small>
+                  {f.label}
+                  <small>Four 6 × 2 mm per cell</small>
                 </span>
-                <select
+                <div
+                  className="oz-segmented"
+                  role="radiogroup"
                   aria-label={f.label}
-                  required
-                  value={values[f.key] ?? ''}
-                  disabled={!!pending}
-                  onChange={(e) => edit({ ...values, magnets: e.target.value })}
                 >
-                  <option value="" disabled>
-                    Choose
-                  </option>
-                  <option value="0">None</option>
-                  <option value="1">Include</option>
-                </select>
-              </label>
+                  {[
+                    ['0', 'None'],
+                    ['1', 'Include']
+                  ].map(([value, label]) => (
+                    <label key={value}>
+                      <input
+                        type="radio"
+                        name={f.key}
+                        value={value}
+                        checked={values[f.key] === value}
+                        disabled={!!pending}
+                        onChange={() => edit({ ...values, magnets: value! })}
+                      />
+                      <span className="oz-segment">{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
             ) : (
               <ModelFieldRow
                 key={f.key}
