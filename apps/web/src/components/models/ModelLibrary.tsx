@@ -214,7 +214,14 @@ function Arriving({ model, search }: { model: PublicModel; search: string }) {
         <p>{model.description}</p>
       </div>
       <div className={print ? 'model-detail print-detail' : 'model-detail'}>
-        <div className="model-stage live-stage" aria-busy="true">
+        <div
+          className={
+            'model-stage live-stage' +
+            // The same room below the picture as with an assembly's buttons.
+            (model.category === 'Assemblies' ? ' has-views' : '')
+          }
+          aria-busy="true"
+        >
           {pictured && (
             <img
               src={'/models/' + model.slug + '.webp'}

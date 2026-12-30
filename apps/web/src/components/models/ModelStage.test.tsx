@@ -62,6 +62,7 @@ describe('ModelStage', () => {
     change(loaded);
     draw();
     expect(stage).toHaveClass('is-live');
+    expect(stage.firstElementChild).toBe(picture);
     // Gone from sight once the solid covers it (models.css), not before.
     expect(picture).toBeInTheDocument();
     expect(stage).not.toHaveClass('shows-still');

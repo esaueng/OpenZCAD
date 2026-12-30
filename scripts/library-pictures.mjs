@@ -139,7 +139,13 @@ async function take(page, slug) {
   );
 }
 
-const queue = asked.length ? asked : await slugs();
+const all = await slugs();
+const others = asked.filter((slug) => !all.includes(slug));
+if (others.length) {
+  await browser.close();
+  throw new Error('No picture to take of: ' + others.join(', '));
+}
+const queue = asked.length ? asked : all;
 await Promise.all(
   Array.from({ length: PAGES }, async () => {
     const page = await context.newPage();

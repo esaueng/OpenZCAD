@@ -441,6 +441,47 @@ test('a model page opens without a flash of another screen or an empty stage', a
   expect(seen).not.toContain('empty');
 });
 
+test('the settings arrive without moving the picture or dimming a control', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  let arrive = () => {};
+  const held = new Promise<void>((resolve) => (arrive = resolve));
+  await page.route('**/assets/ModelCustomizer*.js', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('/models/linear-slide');
+  const picture = page.locator('.live-stage img');
+  await expect(picture).toBeVisible();
+  await expect(page.locator('.model-views')).toHaveCount(0);
+  const before = await picture.boundingBox();
+  arrive();
+  await expect(page.locator('.model-views')).toBeVisible();
+  expect(await picture.boundingBox()).toEqual(before);
+  // Each is off until the model is drawn, which is usually sooner than this.
+  const dimmed = await page
+    .locator('.model-library :is(button, select)')
+    .evaluateAll((controls) =>
+      controls
+        .filter((control) => {
+          const twin = control.cloneNode(true) as HTMLButtonElement;
+          const at = (disabled: boolean, ms: number) => {
+            twin.disabled = disabled;
+            getComputedStyle(twin).getPropertyValue('opacity');
+            for (const fade of twin.getAnimations()) fade.currentTime = ms;
+            return getComputedStyle(twin).opacity;
+          };
+          control.after(twin);
+          const seen = [at(true, 300), at(false, 5000), at(true, 300)];
+          twin.remove();
+          return seen.some((opacity) => opacity !== '1');
+        })
+        .map((control) => control.textContent)
+    );
+  expect(dimmed).toEqual([]);
+});
+
 test('a model is drawn where its picture was, with hidden lines on request', async ({
   page
 }) => {
@@ -476,19 +517,24 @@ test('a model is drawn where its picture was, with hidden lines on request', asy
     await expect(page.locator('.is-live canvas')).toBeVisible({
       timeout: 30_000
     });
+    // The model alone: the switch looks different when it is on.
+    await page.addStyleTag({
+      content: `.live-stage * { transition: none !important; }
+        .live-stage > :not(canvas, img) { opacity: 0 !important; }`
+    });
     const toggle = page.getByRole('button', { name: 'Hidden lines' });
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     const stage = page.locator('.live-stage');
     const plain = await stage.screenshot();
+    const isPlain = async () => (await stage.screenshot()).equals(plain);
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-    await expect
-      .poll(async () => (await stage.screenshot()).equals(plain))
-      .toBe(false);
+    await expect.poll(isPlain).toBe(false);
+    await toggle.click();
+    await expect.poll(isPlain).toBe(true);
     await page.addStyleTag({
       content: `html, body, body * { background: none !important; }
-        .live-stage > :not(canvas, img) { display: none !important; }
-        .live-stage * { transition: none !important; }`
+        .live-stage > :not(canvas, img) { display: none !important; }`
     });
     const solid = await outline();
     await page.addStyleTag({

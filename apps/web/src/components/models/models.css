@@ -45,8 +45,16 @@
   outline: 2px solid var(--color-accent);
   outline-offset: 3px;
 }
-.model-library button:disabled {
+.model-library :is(button, select):disabled {
   cursor: default;
+  /* Off for the moment each new solid takes. Dimming waits, so they all
+     hold still while a slider moves, and while a page opens. */
+  transition: opacity 120ms 400ms;
+}
+@starting-style {
+  .model-library :is(button, select):disabled {
+    opacity: 1;
+  }
 }
 .model-library .model-brand,
 .model-library .model-link {
@@ -218,7 +226,7 @@
   width: 100%;
   height: 100%;
 }
-.live-stage:has(.model-views) :is(canvas, img) {
+.live-stage:is(.has-views, :has(.model-views)) :is(canvas, img) {
   height: calc(100% - 50px);
 }
 .live-stage canvas {
@@ -240,6 +248,10 @@
 }
 .live-stage.shows-still canvas {
   opacity: 0;
+}
+/* Over the picture, but not to be turned until it is in sight. */
+.live-stage:is(:not(.is-live), .shows-still) canvas {
+  pointer-events: none;
 }
 /* Stays behind the solid until that has faded in, so the stage never
    empties in between. */
@@ -572,19 +584,6 @@
 }
 .model-actions button:hover:enabled {
   background: var(--color-surface-hover);
-}
-/* Off for the moment each new solid takes. Dimming waits, so the buttons
-   hold still while a slider moves, and while a page opens. */
-:is(.model-actions button, .model-heading .model-link, .print-order) {
-  transition: opacity 120ms;
-}
-:is(.model-actions button, .model-heading .model-link, .print-order):disabled {
-  transition-delay: 400ms;
-}
-@starting-style {
-  :is(.model-actions button, .model-heading .model-link, .print-order) {
-    opacity: 1;
-  }
 }
 .model-actions button:last-child {
   grid-column: 1 / -1;

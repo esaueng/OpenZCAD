@@ -101,6 +101,7 @@ export default function ModelStage({
       }
       aria-busy={busy}
     >
+      {still && <img src={still.src} alt={still.alt} decoding="sync" />}
       <canvas
         ref={canvas}
         tabIndex={covered ? -1 : 0}
@@ -120,7 +121,6 @@ export default function ModelStage({
           e.preventDefault();
         }}
       />
-      {still && <img src={still.src} alt={still.alt} decoding="sync" />}
       {note ? (
         <span
           // Most models are up before a word about loading could be read.
