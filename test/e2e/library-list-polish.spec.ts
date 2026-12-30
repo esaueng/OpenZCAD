@@ -121,6 +121,48 @@ test(
   }
 );
 
+// 30 Dec 2026 screen recording: a shared project's mark covered part of the
+// row's 52px preview.
+test('a shared row’s mark stands clear of its preview', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openLibrary(page, false);
+  await page.route('**/api/projects', (route) =>
+    route.fulfill({
+      json: {
+        projects: projects.map((project, index) =>
+          index === 0
+            ? {
+                ...project,
+                sharing: { role: 'owner', memberCount: 1, linkCount: 0 }
+              }
+            : index === 1
+              ? { ...project, sharing: { role: 'viewer' } }
+              : project
+        )
+      }
+    })
+  );
+  await page.reload();
+  await page.getByRole('button', { name: 'List' }).click();
+  for (const [name, label] of [
+    ['Lid', 'Shared'],
+    ['Bracket A', 'Shared with you']
+  ] as const) {
+    const row = page.locator('.start-tile-project', { hasText: name });
+    const mark = row.getByRole('img', { name: label, exact: true });
+    await expect(mark).toBeVisible();
+    const box = (await mark.boundingBox())!;
+    const preview = (await row.locator('.start-tile-thumb').boundingBox())!;
+    expect(box.x).toBeGreaterThan(preview.x + preview.width);
+    // On the date's line, in the same column.
+    const date = (await row.locator('.start-tile-when time').boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(date.x);
+    expect(
+      Math.abs(box.y + box.height / 2 - (date.y + date.height / 2))
+    ).toBeLessThan(3);
+  }
+});
+
 // 15 Nov 2026 screen recording: a list row's actions menu opened under the
 // rows after it. The pointer that opened it kept the row lifted (a hover
 // transform), which trapped the menu's z-index inside the row, so the rows
