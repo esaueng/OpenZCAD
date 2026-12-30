@@ -209,16 +209,19 @@ describe('live model build', () => {
     await t.calls[0]!.finish();
     expect(t.frames).toMatchObject([{ values }]);
     expect(t.kinds()).toEqual(['preview', 'exact']);
-    // The first may be replaced and never completed; the last is downloaded.
-    const marks = t.calls.map(
-      ({ document }) =>
-        Object.values(document.nodes).filter(
-          (node) => node.kind === 'feature' && node.name === 'Timing mark'
-        ).length
-    );
     await t.calls[1]!.finish();
-    expect(marks).toEqual([0, 2]);
-    expect(t.builds.at(-1)).toHaveProperty('seed');
+    const [built] = t.builds;
+    if (!built || !('seed' in built)) throw new Error('Nothing was built');
+    const [draft, exact] = t.calls.map((call) => call.document);
+    const marks = ({ nodes }: ProjectDocument) =>
+      Object.values(nodes).filter(
+        (node) => node.kind === 'feature' && node.name === 'Timing mark'
+      ).length;
+    // What is downloaded and opened in the editor is the last, not the draft.
+    expect([draft!, exact!, built.seed.document].map(marks)).toEqual([0, 2, 2]);
+    expect(built.seed.document.assembly?.components).toEqual(
+      exact!.assembly?.components
+    );
   });
 
   it('goes quiet when the page closes', async () => {
