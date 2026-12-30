@@ -501,6 +501,39 @@ test('a guest can pose, explode, export and open a complete linear slide', async
   ]);
 });
 
+test('turning a gear leaves the plate it runs on in place', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  await page.goto('/models/spur-gear-drive');
+  const canvas = page.locator('.is-live canvas');
+  await expect(canvas).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: 'STEP' })).toBeEnabled({
+    timeout: 30_000
+  });
+  const { x, y, width, height } = (await canvas.boundingBox())!;
+  const look = (left: number, top: number, w: number, h: number) =>
+    page.screenshot({
+      // Past the view's fade in.
+      animations: 'disabled',
+      clip: {
+        x: Math.round(x + left * width),
+        y: Math.round(y + top * height),
+        width: Math.round(w * width),
+        height: Math.round(h * height)
+      }
+    });
+  // Below the lowest teeth.
+  const corner = () => look(0.45, 0.78, 0.35, 0.1);
+  const gears = () => look(0.2, 0.2, 0.6, 0.5);
+  const before = { corner: await corner(), gears: await gears() };
+  await page.getByRole('spinbutton', { name: 'Pinion angle' }).fill('45');
+  await expect
+    .poll(async () => (await gears()).equals(before.gears))
+    .toBe(false);
+  expect((await corner()).equals(before.corner)).toBe(true);
+});
+
 test('a stock holder opens a custom rack without a custom purchase link', async ({
   page
 }) => {

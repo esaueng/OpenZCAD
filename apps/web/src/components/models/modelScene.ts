@@ -18,8 +18,12 @@ import { currentRenderProfile } from '../viewer/renderProfile';
 /** What a library page shows: solids, and where an assembly places them. */
 export interface ModelView {
   bodies: readonly GeometryBodyRepresentation[];
-  matrices?: ReadonlyMap<BodyId, number[]>;
+  matrices?: Placement;
+  /** Placements from one end of an assembly's motion to the other. */
+  motion?: () => Placement[];
 }
+
+type Placement = ReadonlyMap<BodyId, number[]>;
 
 /**
  * How far the model's radius may leave the one the camera was set for. Inside
@@ -55,7 +59,9 @@ export class ModelScene {
   private readonly camera = createThumbnailCamera(new THREE.Box3());
   private readonly orbit: OrbitControls;
   private readonly observer: ResizeObserver;
+  /** The room the model takes, wherever its moving parts go. */
   private readonly bounds = new THREE.Box3();
+  private placements: (Placement | undefined)[] = [];
   private parts: Part[] = [];
   /** Replaced solids, off the scene but not yet freed. */
   private retired: THREE.Group[] = [];
@@ -123,6 +129,7 @@ export class ModelScene {
   /** Draws `view`; `refit` frames it anew along the current direction. */
   show(view: ModelView, refit: boolean) {
     const old = this.parts;
+    let changed = refit;
     this.view = view;
     this.parts = view.bodies.map((body) => {
       const same = old.findIndex(
@@ -131,6 +138,7 @@ export class ModelScene {
           (part.body.color === body.color &&
             sameBodyRenderGeometry(part.body, body))
       );
+      if (same < 0) changed = true;
       const holder =
         same < 0 ? this.install(body) : old.splice(same, 1)[0]!.holder;
       const matrix = view.matrices?.get(body.bodyId);
@@ -143,10 +151,12 @@ export class ModelScene {
       this.model.remove(holder);
       this.retired.push(holder);
     }
-    if (!this.parts.length) return;
+    this.invalidate();
+    // Parts that only move leave the camera alone. Were it to follow them,
+    // whatever they move on would seem to slide about instead.
+    if (!this.parts.length || !(changed || old.length)) return;
 
-    this.bounds.makeEmpty();
-    for (const { holder } of this.parts) this.bounds.expandByObject(holder);
+    this.measure();
     const sphere = this.bounds.getBoundingSphere(new THREE.Sphere());
     this.radius = Math.max(sphere.radius, 0.001);
     // Turning always happens about the model's own middle, wherever a change
@@ -163,7 +173,6 @@ export class ModelScene {
       this.framed = this.radius;
       this.limitZoom();
     }
-    this.invalidate();
   }
 
   /** Back to the angle the model opened at, framed whole. */
@@ -227,6 +236,28 @@ export class ModelScene {
     this.retired = [];
   }
 
+  /**
+   * Goes by the vertices: a box turned with its part takes up to 1.4 times
+   * the room the part does.
+   */
+  private measure() {
+    const point = new THREE.Vector3();
+    const matrix = new THREE.Matrix4();
+    this.placements = this.view.motion?.() ?? [this.view.matrices];
+    this.bounds.makeEmpty();
+    for (const placement of this.placements)
+      for (const { body } of this.parts) {
+        const { vertices } = body.mesh;
+        const place = placement?.get(body.bodyId);
+        if (place) matrix.fromArray(place);
+        else matrix.identity();
+        for (let i = 0; i < vertices.length; i += 3)
+          this.bounds.expandByPoint(
+            point.fromArray(vertices, i).applyMatrix4(matrix)
+          );
+      }
+  }
+
   private fit(home: boolean) {
     const ideal = createThumbnailCamera(this.bounds);
     const { target } = this.orbit;
@@ -239,11 +270,16 @@ export class ModelScene {
     this.goal = null;
     this.fill = 1;
     this.applyZoom();
-    if (this.view.matrices) {
-      const before = this.camera.zoom;
-      zoomToAssembly(this.camera, this.view.bodies, this.view.matrices);
-      this.fill = this.camera.zoom / before;
-    }
+    const { zoom } = this.camera;
+    const fills = this.placements.map((placement) => {
+      if (!placement) return 1;
+      this.camera.zoom = zoom;
+      this.camera.updateProjectionMatrix();
+      zoomToAssembly(this.camera, this.view.bodies, placement);
+      return this.camera.zoom / zoom;
+    });
+    this.fill = Math.min(...fills);
+    this.applyZoom();
     this.limitZoom();
   }
 

@@ -1,16 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Matrix4, Vector3 } from 'three';
 import type * as Three from 'three';
 import { toBodyId, type GeometryBodyRepresentation } from '@openzcad/shared';
 
 /** Stands in for WebGL, which happy-dom does not have. */
 const fake = vi.hoisted(() => {
-  const draws: { materials: Set<Three.Material>; freed: number }[] = [];
+  const draws: {
+    materials: Set<Three.Material>;
+    freed: number;
+    camera: Three.PerspectiveCamera;
+  }[] = [];
   const freed = new Set<Three.Material>();
   class FakeRenderer {
     setPixelRatio() {}
     setSize() {}
     dispose() {}
-    render(scene: Three.Scene) {
+    render(scene: Three.Scene, camera: Three.PerspectiveCamera) {
+      // As the real one does before it draws.
+      camera.updateMatrixWorld();
       const materials = new Set<Three.Material>();
       scene.traverse((node) => {
         const { material } = node as Partial<Three.Mesh>;
@@ -19,7 +26,7 @@ const fake = vi.hoisted(() => {
       });
       for (const material of materials)
         material.addEventListener('dispose', () => freed.add(material));
-      draws.push({ materials, freed: freed.size });
+      draws.push({ materials, freed: freed.size, camera: camera.clone() });
     }
   }
   return { draws, freed, FakeRenderer };
@@ -127,6 +134,47 @@ describe('ModelScene', () => {
     draw();
     expect(fake.draws[1]!.materials).toEqual(fake.draws[0]!.materials);
     expect(fake.freed.size).toBe(0);
+    scene.dispose();
+  });
+
+  it('keeps the camera still while parts move, with room for all of it', () => {
+    const scene = new ModelScene(
+      document.createElement('canvas'),
+      false,
+      () => undefined
+    );
+    const base = plate(10);
+    const arm = { ...plate(20), bodyId: toBodyId('body_arm') };
+    const turned = (angle: number) =>
+      new Map([
+        [base.bodyId, new Matrix4().toArray()],
+        [arm.bodyId, new Matrix4().makeRotationZ(angle).toArray()]
+      ]);
+    const motion = () => [0, 1, 2, 3].map(turned);
+    for (const angle of [0, 1, 2, 3]) {
+      scene.show(
+        { bodies: [base, arm], matrices: turned(angle), motion },
+        false
+      );
+      draw();
+    }
+    expect(fake.draws).toHaveLength(4);
+    const { camera } = fake.draws[0]!;
+    for (const [angle, drawn] of fake.draws.entries()) {
+      for (const [i, element] of drawn.camera.matrixWorld.elements.entries())
+        expect(element).toBeCloseTo(camera.matrixWorld.elements[i]!, 9);
+      expect(drawn.camera.zoom).toBe(camera.zoom);
+      const placed = new Matrix4().makeRotationZ(angle);
+      for (const corner of [
+        [20, 0, 0],
+        [0, 20, 0]
+      ]) {
+        const { x, y } = new Vector3(...corner)
+          .applyMatrix4(placed)
+          .project(camera);
+        expect(Math.max(Math.abs(x), Math.abs(y))).toBeLessThan(0.95);
+      }
+    }
     scene.dispose();
   });
 });
