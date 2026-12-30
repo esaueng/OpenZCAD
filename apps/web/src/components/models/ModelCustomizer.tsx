@@ -30,24 +30,33 @@ import type { LibraryHost } from './ModelLibrary';
 function viewOf(
   { document, bodies }: LiveFrame,
   selectedId: string,
-  exploded: boolean
+  exploded: boolean,
+  travel: number
 ): ModelView {
   // Explode offsets are only drawn, never applied to the saved document or
   // sent to the exporter.
-  const assembly = buildAssemblyView(document, {
-    overrides: new Map(),
-    placementOverrides: new Map(),
-    selectedJointId: null,
-    jointTool: null,
-    exploded
-  });
+  const solve = (overrides: Map<string, number[]>) =>
+    buildAssemblyView(document, {
+      overrides,
+      placementOverrides: new Map(),
+      selectedJointId: null,
+      jointTool: null,
+      exploded
+    });
+  const assembly = solve(new Map());
   if (!assembly) return { bodies };
+  const driver = document.assembly?.joints.find(({ kind }) => kind !== 'rigid');
   return {
     bodies: bodies.filter(
       ({ bodyId }) =>
         !selectedId || assembly.componentByBody.get(bodyId) === selectedId
     ),
-    matrices: assembly.matrices
+    matrices: assembly.matrices,
+    motion: () =>
+      [0, 1 / 3, 2 / 3, 1].map(
+        (part) =>
+          solve(new Map(driver && [[driver.id, [part * travel]]]))!.matrices
+      )
   };
 }
 
@@ -99,6 +108,7 @@ export default function ModelCustomizer({
     built?.values === values && built.owner === owner ? built : null;
   const seed = current && 'seed' in current ? current.seed : null;
   const error = current && 'error' in current ? current.error : '';
+  const travel = model.fields.find((f) => f.motion)?.max ?? 0;
   const print = model.category === 'Printables';
   const assembly = model.category === 'Assemblies';
   const components = seed?.document.assembly?.components;
@@ -106,8 +116,8 @@ export default function ModelCustomizer({
   // The list to choose from stays put while a solid is rebuilt.
   const parts = frame?.document.assembly?.components;
   const view = useMemo(
-    () => (frame ? viewOf(frame, selectedId, exploded) : null),
-    [frame, selectedId, exploded]
+    () => (frame ? viewOf(frame, selectedId, exploded, travel) : null),
+    [frame, selectedId, exploded, travel]
   );
 
   useEffect(() => {
@@ -370,25 +380,34 @@ export default function ModelCustomizer({
           </h2>
           {model.fields.map((f) =>
             f.key === 'magnets' ? (
-              <label key={f.key}>
+              <div key={f.key} className="model-choice">
                 <span>
-                  Magnet pockets
-                  <small>Four per cell for 6 × 2 mm magnets</small>
+                  {f.label}
+                  <small>Four 6 × 2 mm per cell</small>
                 </span>
-                <select
+                <div
+                  className="oz-segmented"
+                  role="radiogroup"
                   aria-label={f.label}
-                  required
-                  value={values[f.key] ?? ''}
-                  disabled={!!pending}
-                  onChange={(e) => edit({ ...values, magnets: e.target.value })}
                 >
-                  <option value="" disabled>
-                    Choose
-                  </option>
-                  <option value="0">None</option>
-                  <option value="1">Include</option>
-                </select>
-              </label>
+                  {[
+                    ['0', 'None'],
+                    ['1', 'Include']
+                  ].map(([value, label]) => (
+                    <label key={value}>
+                      <input
+                        type="radio"
+                        name={f.key}
+                        value={value}
+                        checked={values[f.key] === value}
+                        disabled={!!pending}
+                        onChange={() => edit({ ...values, magnets: value! })}
+                      />
+                      <span className="oz-segment">{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
             ) : (
               <ModelFieldRow
                 key={f.key}

@@ -288,26 +288,29 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 2px 12px;
-  padding-block: 8px;
-  border-top: 1px solid var(--color-border);
+  column-gap: 12px;
+  padding-block: 7px 3px;
 }
 .model-settings .model-field label {
   display: block;
   padding: 0;
-  border: 0;
 }
 .model-value {
   display: flex;
   align-items: baseline;
   gap: 4px;
   padding-inline: 8px;
-  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-2);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
 }
+@media (hover: hover) {
+  .model-value:hover {
+    border-color: var(--color-border-strong);
+  }
+}
 .model-value:focus-within {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 1px;
+  border-color: var(--color-accent);
 }
 .model-value:has([aria-invalid='true']) {
   border-color: var(--color-error);
@@ -318,8 +321,8 @@
 }
 .model-settings .model-value input {
   width: 54px;
-  min-height: 34px;
-  padding: 4px 0;
+  min-height: 30px;
+  padding: 3px 0;
   border: 0;
   outline: 0;
   box-shadow: none;
@@ -329,29 +332,194 @@
 .model-value input::-webkit-inner-spin-button {
   display: none;
 }
+
+/* The whole block takes the pointer: rail, notches and their numbers. */
 .model-slider {
+  --handle: 20px;
+  --settle: 200ms var(--ease-emphasized);
+  position: relative;
   grid-column: 1 / -1;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
+  padding: 11px calc(var(--handle) / 2) 0;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  /* Up and down still scrolls the page from here. */
+  touch-action: pan-y;
 }
-.model-settings .model-slider small {
-  display: block;
+.model-slider.is-held {
+  /* Catching up with a press elsewhere on the rail. */
+  --settle: 90ms ease-out;
+  cursor: grabbing;
+}
+.model-slider.is-keeping-up {
+  --settle: 0s;
+}
+.model-slider:has(:disabled) {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+/* There for the keyboard and screen readers; what shows is drawn below. */
+.model-settings .model-slider input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
-  min-width: 2.6ch;
-  font-variant-numeric: tabular-nums;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
 }
-.model-slider small:last-child {
-  text-align: right;
+.slider-rail {
+  position: relative;
+  height: 6px;
+}
+.slider-track {
+  position: absolute;
+  inset: 0 calc(var(--handle) / -2);
+  overflow: hidden;
+  background: var(--color-border-strong);
+  border-radius: var(--radius-sm);
+}
+/* Full length and slid into place, so it moves with the handle exactly and
+   keeps its round end. */
+.slider-fill {
+  position: absolute;
+  inset: 0 calc(var(--handle) / 2);
+  background: var(--color-accent);
+  box-shadow: calc(var(--handle) / -2) 0 var(--color-accent);
+  transform: translateX(calc((var(--at) - 1) * 100%));
+  transition: transform var(--settle);
+}
+/* The handle rides its right end: sticking out on the left, it cannot make the
+   page any wider. */
+.slider-carriage {
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc((var(--at) - 1) * 100%));
+  transition: transform var(--settle);
+}
+.slider-handle {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  width: var(--handle);
+  height: var(--handle);
+  margin: calc(var(--handle) / -2);
+  background: var(--color-accent);
+  /* A gap of the page around it keeps it apart from the fill. */
+  box-shadow: 0 0 0 3px var(--color-surface);
+  border-radius: 50%;
+  transition:
+    transform 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out);
+}
+@media (hover: hover) {
+  .model-slider:hover:not(:has(:disabled)) .slider-handle {
+    transform: scale(1.1);
+  }
+}
+.model-slider.is-held .slider-handle {
+  transform: scale(1.2);
+}
+.is-unset .slider-handle {
+  background: var(--color-text-dim);
+}
+.is-unset .slider-fill {
+  visibility: hidden;
+}
+.model-slider.by-keyboard input:focus-visible ~ .slider-rail .slider-handle {
+  box-shadow:
+    0 0 0 3px var(--color-surface),
+    0 0 0 5px var(--color-accent);
+}
+.slider-notch {
+  position: absolute;
+  top: 1px;
+  left: calc(var(--at) * 100%);
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  background: var(--color-text-dim);
+  border-radius: 50%;
+}
+.slider-notch.is-passed {
+  background: var(--color-on-accent);
+}
+.slider-scale {
+  position: relative;
+  height: 27px;
+}
+.slider-mark {
+  position: absolute;
+  top: 9px;
+  left: calc(var(--at) * 100%);
+  transform: translateX(-50%);
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-subtle);
+}
+.slider-mark.is-current {
+  color: var(--color-text);
+  font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-slider,
+  .model-slider.is-held {
+    --settle: 0s;
+  }
+  .slider-handle {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .slider-track {
+    border: 1px solid CanvasText;
+  }
+  .slider-fill,
+  .slider-handle {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}
+
+.model-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-block: 10px;
+}
+.model-choice .oz-segmented {
+  flex: none;
+}
+.model-settings .model-choice label {
+  position: relative;
+  padding: 0;
+}
+.model-settings .model-choice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.model-choice .oz-segment {
+  min-height: 32px;
+  padding-inline: 12px;
+  font-size: 14px;
 }
 .model-settings h2 {
   margin-top: 0;
 }
 .model-settings label {
-  border-top: 1px solid var(--color-border);
   padding-block: 10px;
   gap: 8px;
+}
+.model-field + p {
+  margin-top: 10px;
 }
 .model-settings small {
   display: block;
@@ -450,10 +618,6 @@
   .model-settings label {
     padding-block: 5px;
   }
-  .model-settings label small {
-    display: inline-block;
-    margin-inline-start: 7px;
-  }
   /* The model stays in sight above the sliders that change it. */
   .model-detail > .live-stage {
     top: 0;
@@ -461,11 +625,18 @@
     margin-inline: -4.35%;
     border-radius: 0;
   }
-  .model-settings input[type='range'] {
-    min-height: 44px;
+  .model-slider {
+    --handle: 26px;
+    padding-top: 15px;
   }
-  .model-field {
-    row-gap: 0;
+  .slider-scale {
+    height: 31px;
+  }
+  .slider-mark {
+    top: 13px;
+  }
+  .model-choice .oz-segment {
+    min-height: 40px;
   }
 }
 @media (max-width: 540px) {
@@ -528,16 +699,6 @@
     top: 0;
     height: 300px;
   }
-}
-.model-settings input[type='range'] {
-  display: block;
-  width: 100%;
-  min-height: 28px;
-  margin: 0;
-  padding: 0;
-  border: none;
-  accent-color: var(--color-accent);
-  cursor: pointer;
 }
 
 .model-detail.print-detail {

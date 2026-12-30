@@ -16,12 +16,21 @@
  */
 import type { Dispatch, SetStateAction } from 'react';
 import type { CommandManager } from '@openzcad/command-system';
-import { withoutDerivedProjection } from '@openzcad/document-core';
-import type { ProjectDocument, ProjectSummary, UserId } from '@openzcad/shared';
+import {
+  createSavedRevision,
+  withoutDerivedProjection
+} from '@openzcad/document-core';
+import type {
+  ProjectCheckpointAuthor,
+  ProjectDocument,
+  ProjectSummary,
+  UserId
+} from '@openzcad/shared';
 import {
   api,
   ApiError,
   carryEncryptionRequirement,
+  retryWhileStorageCleanupPending,
   isProjectDocumentUnavailableError
 } from './api';
 import type { CloudProjectAutosave } from './cloudProjectAutosave';
@@ -40,6 +49,8 @@ import { resolveProjectConflict } from './conflictResolution';
 import { errorMessage } from './errors';
 import {
   chooseProjectDocument,
+  projectDescendsFrom,
+  projectsHaveSameCanonicalContent,
   loadLastSyncedVersion,
   loadLocalProject,
   loadLocalProjectOrganizationSnapshot,
@@ -92,6 +103,11 @@ export interface AccountGestureHost {
     remote: ProjectDocument,
     local: ProjectDocument
   ): Promise<ProjectDocument>;
+  /**
+   * False once another tab owns the project a conflict is being settled for:
+   * from then on that tab settles it, from its own copy.
+   */
+  holdsProject?(): boolean;
   collaboration: Pick<
     CollaborationClientState,
     'role' | 'useRemoteVersion' | 'keepLocalVersion'
@@ -247,6 +263,85 @@ export async function saveAllToAccount(
 }
 
 /**
+ * The encrypted room writes independently of the autosave queue. Its ack
+ * may arrive after we sealed this checkpoint. Only the verified account
+ * document can prove that a newer fence still names the same work, or an
+ * earlier edit this work was built on. `refused` leaves every other account
+ * copy to `reconcileAccountConflict`, which asks only about a divergence.
+ */
+export async function saveAccountCheckpoint(
+  input: {
+    projectId: ProjectDocument['projectId'];
+    expectedVersion: number;
+    document: ProjectDocument;
+  },
+  reason: string,
+  author: ProjectCheckpointAuthor,
+  encrypted: boolean,
+  readDocument: () => ProjectDocument | null
+): Promise<ProjectDocument | 'refused' | null> {
+  if (!readDocument()) return null;
+  const { projectId, document } = input;
+  const minted = createSavedRevision(
+    withoutDerivedProjection(document),
+    reason,
+    author
+  );
+  const savedRevisionId = minted.revisions.at(-1)!.revisionId;
+  const write = (expectedVersion: number) =>
+    retryWhileStorageCleanupPending(
+      () =>
+        api.saveRevision({
+          projectId,
+          expectedVersion,
+          document: minted,
+          reason,
+          savedRevisionId
+        }),
+      () => Boolean(readDocument())
+    );
+  if (!encrypted) return write(input.expectedVersion);
+
+  let fence = input.expectedVersion;
+  // The room holds at most two of this page's edits: one in flight and the
+  // newest behind it. Each can land ahead of the save once.
+  for (let retries = 2; ; retries -= 1) {
+    try {
+      return await write(fence);
+    } catch (error) {
+      const conflict =
+        error instanceof ApiError &&
+        error.status === 409 &&
+        error.code === 'REVISION_CONFLICT';
+      // A missing response can also hide a committed revision. Look for
+      // its id, but only retry a definite refusal, never an uncertain write.
+      const lostResponse =
+        error instanceof TypeError ||
+        error instanceof SyntaxError ||
+        (error instanceof ApiError && error.status >= 500 && !error.code);
+      if (!conflict && !lostResponse) throw error;
+      if (!readDocument()) return null;
+      const remote = await api.loadProject(projectId);
+      if (!readDocument()) return null;
+      if (
+        remote.checkpoints.some((point) => point.revisionId === savedRevisionId)
+      )
+        return remote;
+      if (!conflict) throw error;
+      if (
+        retries === 0 ||
+        !(
+          projectsHaveSameCanonicalContent(document, remote) ||
+          projectDescendsFrom(document, remote)
+        )
+      )
+        return 'refused';
+      fence = remote.version;
+    }
+  }
+}
+
+/**
  * Settles a conflict the account raised (`raiseAccountConflict`): reads the
  * account copy and its lineage, takes or sends the copy that plainly stands,
  * and asks the user only about a true divergence. With `recheck`, replaces
@@ -270,10 +365,23 @@ export async function reconcileAccountConflict(
       current === recheck.conflict ? null : current
     );
   };
+  const handedOver = () => {
+    if (host.holdsProject?.() !== false) return false;
+    // The tab that has the project asks about its own copy. The question
+    // being replaced is about a copy already superseded here: answering it
+    // would put that copy over the other tab's work.
+    if (recheck) {
+      host.setAccountConflict((current) =>
+        current === recheck.conflict ? null : current
+      );
+    }
+    return true;
+  };
   let remote: ProjectDocument;
   try {
     remote = await api.loadProject(projectId);
   } catch (error) {
+    if (handedOver()) return;
     // Unanswered, the question still stands, but about this document:
     // re-showing the copy from before the room choice let "Keep mine"
     // write that superseded copy over the account.
@@ -293,6 +401,7 @@ export async function reconcileAccountConflict(
     );
     return;
   }
+  if (handedOver()) return;
   host.clearAccountUnavailable();
   host.setCloudAvailable(true);
   host.remoteVersions.set(projectId, remote.version);
@@ -304,6 +413,7 @@ export async function reconcileAccountConflict(
   const lastSyncedVersion = await loadLastSyncedVersion(projectId).catch(
     () => null
   );
+  if (handedOver()) return;
   const outcome = chooseProjectDocument(
     localDocument,
     remote,
@@ -311,6 +421,7 @@ export async function reconcileAccountConflict(
   );
   if (outcome.choice === 'remote') {
     await host.acceptAccountDocument(outcome.document, localDocument);
+    if (handedOver()) return;
     retireOpenConflict();
     host.setSaveState('synced');
     if (!recheck) {
@@ -341,11 +452,13 @@ export async function reconcileAccountConflict(
         },
         localDocument
       );
+      if (handedOver()) return;
       retireOpenConflict();
       host.setSaveState('synced');
       if (!recheck) host.setStatus('Synced with your account.');
       return;
     } catch (error) {
+      if (handedOver()) return;
       if (!(error instanceof ApiError && error.status === 409)) {
         host.setStatus(
           `${errorMessage(error, 'Could not sync with your account.')} Your work remains saved on this device.`
@@ -354,6 +467,7 @@ export async function reconcileAccountConflict(
       }
       // The account moved again under the push: a divergence after all.
       remote = await api.loadProject(projectId).catch(() => remote);
+      if (handedOver()) return;
     }
   }
   host.projectAutosave()?.haltForConflict(projectId);
