@@ -1602,8 +1602,13 @@ export function createPartDimensionMenu(
     dimension === pickedRound ||
     [...dimension.faces].some((face) => picked.has(face));
 
-  const rows = groups.map((dimension) => ({
-    dimension: dimension,
+  const rows: Array<{
+    dimension: MeasuredDimension;
+    label: string;
+    selected: boolean;
+    alone: boolean;
+  }> = groups.map((dimension) => ({
+    dimension,
     label: finishedLabel(dimension.label, dimension.count),
     selected: isPicked(dimension),
     alone: false

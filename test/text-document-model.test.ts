@@ -973,7 +973,7 @@ describe('the same edit through the production expansion', () => {
     const circleId = sketchNode(manager.document, sketchId).objectIds[0]!;
     expect(profile).toMatchObject({
       samplePoint: { x: 0, y: 0 },
-      regionFingerprint: expect.any(String) as string,
+      regionFingerprint: expect.any(Number) as number,
       sourceArea: expect.closeTo(100 * Math.PI, 6) as number,
       sourceEntityIds: [circleId]
     });
