@@ -1,7 +1,4 @@
-import type {
-  E2eeProjectEnvelopeRecord,
-  E2eeKeyArchivesResponse
-} from '@openzcad/shared';
+import type { E2eeProjectEnvelopeRecord } from '@openzcad/shared';
 import type { ProjectInfoBody } from '@openzcad/crypto';
 import { isRateLimitError } from '../rateLimit';
 import {
@@ -14,6 +11,20 @@ import {
   type ProjectMemberLists
 } from './projectGroups';
 import { SHELF_PAGE, type ShelfItem } from './shelfProtocol';
+
+/**
+ * A page answers every current read of a card or none of them, so a card
+ * that ends up read individually never pays for the same read twice.
+ */
+function complete(item: ShelfItem): boolean {
+  return (
+    !!item.group?.group &&
+    !!item.authority?.authority &&
+    Array.isArray(item.leaves?.leaves) &&
+    !!item.keys?.wraps?.length &&
+    !!item.archives?.archives?.length
+  );
+}
 
 /** Each pass belongs to one open account view. Start a page only when a
  * verification slot reaches it. The first four visible cards needn't wait
@@ -70,46 +81,39 @@ export function shelfVerifier(
     const item = items?.find(
       (entry) => entry?.projectId === projectId && entry.keyEpoch === keyEpoch
     );
-    if (!item) return individually(record);
+    if (!item || !complete(item)) return individually(record);
     // Only this info envelope's exact reads. Historical pages, another
     // epoch, and key recovery always use the ordinary transport.
-    let archive: Promise<E2eeKeyArchivesResponse> | undefined;
     const api: ProjectGroupsApi = {
       ...fresh,
       leaves: async (id) => {
         requireCurrent();
-        return (id === projectId && item.leaves) || fresh.leaves(id);
+        return id === projectId ? item.leaves : fresh.leaves(id);
       },
       group: async (id) => {
         requireCurrent();
-        return (id === projectId && item.group) || fresh.group(id);
+        return id === projectId ? item.group : fresh.group(id);
       },
       authority: async (id) => {
         requireCurrent();
-        return (id === projectId && item.authority) || fresh.authority!(id);
+        return id === projectId ? item.authority : fresh.authority!(id);
       },
       keys: async (id, q) => {
         requireCurrent();
-        return (
-          (id === projectId &&
-            q?.keyEpoch === keyEpoch &&
-            q?.purpose === 'project-key' &&
-            q.after === undefined &&
-            item.keys) ||
-          fresh.keys(id, q)
-        );
+        return id === projectId &&
+          q?.keyEpoch === keyEpoch &&
+          q.purpose === 'project-key' &&
+          q.after === undefined
+          ? item.keys
+          : fresh.keys(id, q);
       },
       archives: async (id, q) => {
         requireCurrent();
-        if (
-          id !== projectId ||
-          q?.keyEpoch !== keyEpoch ||
-          q?.after !== undefined
-        )
-          return fresh.archives(id, q);
-        return (archive ??= item.archives
-          ? Promise.resolve(item.archives)
-          : fresh.archives(id, q));
+        return id === projectId &&
+          q?.keyEpoch === keyEpoch &&
+          q.after === undefined
+          ? item.archives
+          : fresh.archives(id, q);
       }
     };
     const store = createEncryptedProjectStore({

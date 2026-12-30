@@ -6,6 +6,7 @@ import {
   type ShelfItem
 } from '../apps/web/src/lib/e2ee/shelfProtocol';
 import { commitProjectGroup } from '../apps/web/src/lib/e2ee/projectGroups';
+import { memoryProjectAuthorityStore } from '../apps/web/src/lib/e2ee/projectAuthorityStore';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import { verifyShelfEntries } from '../apps/web/src/lib/e2ee/progressiveShelf';
 import { isRateLimitError } from '../apps/web/src/lib/rateLimit';
@@ -248,29 +249,120 @@ it('uses the individual routes on an older Worker and drops late pages', async (
   expect(calls).toHaveLength(1);
 });
 
-it.each(['authority', 'group', 'leaves', 'keys', 'archives'] as const)(
-  'names a pinned card whose page carries a malformed %s',
-  async (field) => {
-    const { d, records, verify } = await fixture();
+it('names a card whose page is malformed for one page more than individual reads', async () => {
+  const { d, records, verify, ctx } = await fixture();
+  const record = records[0]!;
+  const calls: string[] = [];
+  let spoil: (item: ShelfItem) => unknown = (item) => item;
+  d.answer = async (path, _, response) => {
+    calls.push(path);
+    if (!path.startsWith(SHELF_PATH)) return response;
+    const data = (await response.json()) as { items: ShelfItem[] };
+    return Response.json({ ...data, items: data.items.map(spoil) });
+  };
+  const cold = async (read: ReturnType<typeof verify>) => {
+    forgetAllProjectKeys();
+    calls.length = 0;
+    expect((await read(record)).name).toMatch(/^Card /);
+    return calls.length;
+  };
+  const direct = await cold(
+    createEncryptedProjectStore({ ...ctx, groups: { ...ctx.groups } }).info
+      .verify
+  );
+  expect(await cold(verify())).toBe(1);
+  const fields = ['authority', 'group', 'leaves', 'keys', 'archives'] as const;
+  const spoiled: (typeof spoil)[] = [
+    (item) => ({ ...item, authority: null, keys: null, archives: {} }),
+    ...fields.flatMap((field) =>
+      [undefined, null, {}, [], 'x', 7, { [field]: {} }].map(
+        (value) => (item: ShelfItem) => ({ ...item, [field]: value })
+      )
+    ),
+    // Well formed, and refused only by the checks themselves.
+    (item) => ({
+      ...item,
+      archives: {
+        ...item.archives,
+        archives: [{ ...item.archives.archives[0]!, signature: 'AAAA' }]
+      }
+    }),
+    (item) => ({
+      ...item,
+      authority: {
+        authority: { ...item.authority.authority!, signature: 'AAAA' }
+      }
+    })
+  ];
+  for (spoil of spoiled)
+    expect(await cold(verify()), String(spoil)).toBeLessThanOrEqual(direct + 1);
+});
+
+it.each(['batched', 'individual'] as const)(
+  'keeps refusing an older authority after a %s read verified a newer one and then failed',
+  async (transport) => {
+    const { d, records, ctx } = await fixture(1);
     const record = records[0]!;
-    expect((await verify()(record)).name).toMatch(/^Card /);
-    const calls: string[] = [];
-    let malformed: unknown;
+    const { projectId } = record;
+    const earlier = await d.groups.api.authority!(projectId);
+    await commitProjectGroup(d.groups, projectId);
+    const later = await d.groups.api.authority!(projectId);
+    expect(later.authority!.sequence).toBeGreaterThan(
+      earlier.authority!.sequence
+    );
+    const authorityStore = memoryProjectAuthorityStore();
+    const pinned = async () =>
+      (await authorityStore.read(OWNER, projectId)).accepted?.authority
+        .sequence;
+    const unsigned = (archives: ShelfItem['archives']) => ({
+      ...archives,
+      archives: [{ ...archives.archives[0]!, signature: 'AAAA' }]
+    });
+    let newest = false;
     d.answer = async (path, _, response) => {
-      calls.push(path);
-      if (!path.startsWith(SHELF_PATH)) return response;
-      const data = (await response.json()) as { items: ShelfItem[] };
-      return Response.json({
-        ...data,
-        items: data.items.map((item) => ({ ...item, [field]: malformed }))
-      });
+      if (path.startsWith(SHELF_PATH)) {
+        const data = (await response.json()) as { items: ShelfItem[] };
+        return Response.json({
+          ...data,
+          items: data.items.map((item) => ({
+            ...item,
+            authority: later,
+            archives: unsigned(item.archives)
+          }))
+        });
+      }
+      if (path.endsWith('/authority'))
+        return Response.json(newest ? later : earlier);
+      return newest && path.includes('/keys/archives')
+        ? Response.json(
+            unsigned((await response.json()) as ShelfItem['archives'])
+          )
+        : response;
     };
-    for (malformed of [{}, [], 'x', 7, { [field]: {} }]) {
+    // A page load: nothing remembered but the durable authority pin.
+    const load = (batched: boolean) => {
       forgetAllProjectKeys();
-      expect((await verify()(record)).name).toMatch(/^Card /);
-    }
-    // At most one page and one individual pass each time.
-    expect(calls.length).toBeLessThanOrEqual(5 * 7);
+      const view = { ...ctx, groups: { ...ctx.groups, authorityStore } };
+      const individually = createEncryptedProjectStore(view).info.verify;
+      return batched
+        ? shelfVerifier(
+            records,
+            view,
+            () => ({ lists: async () => [] }),
+            () => {},
+            individually
+          )
+        : individually;
+    };
+    expect((await load(false)(record)).name).toBe('Card 0');
+    expect(await pinned()).toBe(earlier.authority!.sequence);
+    newest = transport === 'individual';
+    await expect(load(transport === 'batched')(record)).rejects.toThrow();
+    // Both of its signatures verified, so the pin moved, and stays.
+    expect(await pinned()).toBe(later.authority!.sequence);
+    newest = false;
+    await expect(load(false)(record)).rejects.toThrow();
+    expect(await pinned()).toBe(later.authority!.sequence);
   }
 );
 
