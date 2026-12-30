@@ -36,7 +36,7 @@ import {
   type ProviderWatchdog
 } from './assistantStreamWatchdog';
 import { matchesAssistantSchema } from './assistantJsonSchema';
-import { unwrappedJsonReply } from './assistantReplyText';
+import { assistantReplyJson } from './assistantReplyText';
 import {
   PARAMETERIZE_INSTRUCTIONS,
   parameterizeMenuText,
@@ -1444,7 +1444,7 @@ async function translateOpenRouterChatCompletion(
             .map((part) => part.text as string)
             .join('')
         : undefined;
-  const text = rawText === undefined ? undefined : unwrappedJsonReply(rawText);
+  const text = rawText === undefined ? undefined : assistantReplyJson(rawText);
   const upstreamResponseId = safeDiagnosticIdentifier(root?.id);
   const finishReason =
     typeof choice?.finish_reason === 'string'

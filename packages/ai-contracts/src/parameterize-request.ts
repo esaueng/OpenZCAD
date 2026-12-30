@@ -62,6 +62,10 @@ export interface ParameterizeRequest {
   allParts: boolean;
   /** The words point at picked faces. */
   faces: boolean;
+  /** "The hole diameter": how wide the holes are, not how deep. */
+  across: boolean;
+  /** "Only the selected one": its equals are not meant. */
+  alone: boolean;
   /**
    * Every word was understood. Otherwise something in it (a name to use, a
    * new size, "the left arm") needs a reader that knows language.
@@ -109,8 +113,11 @@ const REFUSES = new RegExp(
 const WONDERS =
   /^(?:how|why|what|whats|what's|which|when|where|who|is|are|does|do|did|has|have|explain|describe|tell)\b/;
 
-const NAMED_SOON = String.raw`(?!(?:\s+(?!and\b|then\b)[\w'-]+){0,8}?\s+(?:${NOUN}|${ADJECTIVE}|${VERB}))`;
-const SOON = String.raw`(?!(?:\s+(?!and\b|then\b)[\w'-]+){0,8}?\s+(?:${NOUN}))`;
+// "Add a few parameters" makes parameters; "create a box with parameters" makes
+// a box, so the words between may not turn to something else.
+const GAP = String.raw`(?!(?:and|then|with|using|from|by|via|whose|that|which|driven)\b)[\w'-]+`;
+const NAMED_SOON = String.raw`(?!(?:\s+${GAP}){0,8}?\s+(?:${NOUN}|${ADJECTIVE}|${VERB}))`;
+const SOON = String.raw`(?!(?:\s+${GAP}){0,8}?\s+(?:${NOUN}))`;
 const OPENS = String.raw`(?:^|[.;,!?:]\s*|\b(?:and|then|also|plus|after|afterwards|before|while|but|please|can you|could you|to|now|next|first)\s+)`;
 
 /**
@@ -122,7 +129,12 @@ const OTHER_WORK: readonly RegExp[] = [
     String.raw`${OPENS}(?:build|design|model|draw|sketch|construct)\s+(?:a|an|some|two|three|four|\d)`
   ),
   new RegExp(
-    String.raw`${OPENS}(?:add|create|make|insert|put)\s+(?:a|an|some|another|two|three|four|\d+)\b${SOON}`
+    String.raw`(?:${OPENS}(?:add|create|make|insert|put|generate|introduce|define)|\b(?:want|need|like|give me|get me))\s+(?:a|an|some|another|two|three|four|\d+)\b${SOON}`
+  ),
+  // A new size for the part, or work done with the parameters it has.
+  /\b(?:longer|shorter|wider|narrower|taller|higher|lower|thicker|thinner|deeper|shallower|bigger|larger|smaller)\b/,
+  new RegExp(
+    String.raw`\b(?:using|with|from|by|via)\s+(?:(?:the|my|our|its|these|those)\s+)?(?:existing|current|same|other)\s+(?:${NOUN})`
   ),
   new RegExp(
     String.raw`${OPENS}(?:drill|cut|extrude|revolve|shell|hollow|mirror|delete|remove|move|rotate|scale|split|join|merge|combine|export|copy|duplicate|replace|engrave|emboss|subtract|union|simplify|thicken)\b(?!\s+(?:depth|height|distance|size|width|angle)s?\b)${NAMED_SOON}`
@@ -219,10 +231,10 @@ const WHOLE_WORD =
 const FILLER = new Set(
   `a able add adjustable adjust all also an and any app appropriate are as at auto automatic automatically be
   best body both by can change changeable clean control convert could create define dimension dimensions do drive driving each easily
-  editable edit every expose extract feature features find for from fully generate geometry get give go good
-  great hello help hey hi i id im i'm imported import in intelligently into introduce it its it's just key kindly
+  editable edit every expose extract feature features few find for from fully generate geometry get give go good
+  great hello help hey hi highlighted i id im i'm imported import in intelligently into introduce it its it's just key kindly
   let lets let's like main make maker me meaningful measurement measurements modify more my name named names
-  native need needed new nice now of ok okay on only or our out please properly put quickly quick
+  native need needed new nice now of ok okay on only or our out picked please properly put quickly quick
   relevant resize resizable select selected selecting selection sensible sensibly set should size sizes smart smartly so
   some something suggest suitable that the their them then there these they thing this those to turn up us use
   useful using value values want we what whatever will with would you your i'd id'd`
@@ -240,6 +252,15 @@ function normalized(text: string): string {
     .trim();
 }
 
+/** What the parameters are for: "so I can make it longer later". */
+const PURPOSE =
+  /\b(?:so\s+(?:that\s+)?(?:i|we|you|they|people|customers?|users?|it|others)|for when\s+(?:i|we|you|they))\b[^.;!?]*/g;
+
+const asksOtherWork = (words: string): boolean => {
+  const work = words.replace(PURPOSE, ' ');
+  return OTHER_WORK.some((pattern) => pattern.test(work));
+};
+
 /**
  * The request when `text` only asks for parameters on what already exists;
  * null for anything else, including a request that also asks for other work.
@@ -254,7 +275,7 @@ export function readParameterizeRequest(
     WONDERS.test(words) ||
     REFUSES.test(words) ||
     !ASKS.some((pattern) => pattern.test(words)) ||
-    OTHER_WORK.some((pattern) => pattern.test(words))
+    asksOtherWork(words)
   )
     return null;
   const targets = new Set<Target>();
@@ -265,6 +286,10 @@ export function readParameterizeRequest(
   const parameterWord = new RegExp(
     String.raw`^(?:${VERB}|${NOUN}|${ADJECTIVE}|${STEM}[a-z]{0,7}i[sz]ed)$`
   );
+  const alone =
+    /\b(?:only|just)\s+(?:the\s+)?(?:(?:selected|picked|highlighted)|(?:this|that)(?:\s+(?:one|single))?)\b/.test(
+      words
+    );
   // A number, a name in quotes or a formula is something to read, not skip.
   if (/[\d"“”`=_*+/]/.test(words)) plain = false;
   for (const word of words.split(/[^a-z']+/).filter(Boolean)) {
@@ -281,8 +306,11 @@ export function readParameterizeRequest(
     }
     const target = targetOf(word);
     if (target) targets.add(target);
-    else if (!FILLER.has(word)) plain = false;
+    // "One hole" is a choice to make; "only the selected one" is made.
+    else if (!FILLER.has(word) && !(alone && word === 'one')) plain = false;
   }
+  const across =
+    targets.has('holes') && (targets.has('diameter') || targets.has('radius'));
   // "hole diameter" and "wall thickness" name one thing, not two.
   for (const [target, by] of COVERED)
     if (by.some((other) => targets.has(other))) targets.delete(target);
@@ -292,7 +320,15 @@ export function readParameterizeRequest(
   if (/\boverall (?:length|width|height|thickness)\b/.test(words))
     targets.delete('size');
   if (targets.size === 0 && NAMES_THE_SIZE.test(words)) targets.add('size');
-  return { targets: [...targets], whole, allParts, faces, plain };
+  return {
+    targets: [...targets],
+    whole,
+    allParts,
+    faces,
+    across,
+    alone,
+    plain
+  };
 }
 
 /**
@@ -305,8 +341,7 @@ export function continuesParameterizeRequest(
   history: readonly AssistantHistoryTurn[] = []
 ): boolean {
   if (readParameterizeRequest(prompt)) return true;
-  if (OTHER_WORK.some((pattern) => pattern.test(normalized(prompt))))
-    return false;
+  if (asksOtherWork(normalized(prompt))) return false;
   let index = history.length - 1;
   if (history[index]?.role !== 'assistant') return false;
   let questioned = false;
@@ -729,6 +764,10 @@ function nothingToBind(
   };
 }
 
+/** A row for one picked member of a group of equal features. */
+const standsAlone = (row: PartDimension): boolean =>
+  row.label.startsWith(ONLY_SELECTED_LABEL);
+
 /** Every dimension worth a parameter, without asking; null when there is none. */
 export function createWholePartProposal(
   document: ProjectDocument,
@@ -811,6 +850,39 @@ export function planParameterize(
     kind: 'propose',
     proposal: proposalForDimensions(menu, rows, notes)
   });
+  /** Proposes the rows, after asking whether one picked feature means all. */
+  const proposeExtent = (rows: readonly PartDimension[]): ParameterizePlan => {
+    const alone = rows.filter(standsAlone);
+    const together = rows.filter((row) => !standsAlone(row));
+    if (alone.length === 0) return propose(together);
+    const equal = Math.max(...together.map((row) => row.count), 0);
+    const all = `All ${equal} equal ones`;
+    const extent =
+      answer(PARAMETERIZE_EXTENT_QUESTION) ??
+      (request.alone ? ONLY_SELECTED_LABEL : undefined);
+    if (extent === undefined)
+      return {
+        kind: 'ask',
+        preamble: '',
+        questions: [
+          {
+            id: PARAMETERIZE_EXTENT_QUESTION,
+            prompt: `There are ${equal} equal ones on this part. What should the parameter drive?`,
+            options: [
+              { label: all, value: all },
+              { label: ONLY_SELECTED_LABEL, value: ONLY_SELECTED_LABEL }
+            ],
+            allowFreeText: false,
+            unit: null
+          }
+        ]
+      };
+    return propose(
+      extent === ONLY_SELECTED_LABEL
+        ? [...together.filter((row) => row.count === 1), ...alone]
+        : together
+    );
+  };
   const recommended = menu.dimensions.filter((row) => row.recommended);
   const opening = menu.dimensions.find((row) => row.aspect === 'opening');
 
@@ -843,12 +915,19 @@ export function planParameterize(
     const picked = request.whole
       ? []
       : menu.dimensions.filter((row) => row.selected);
-    const pool = picked.length > 0 ? picked : menu.dimensions;
+    const pool =
+      picked.length > 0
+        ? picked
+        : menu.dimensions.filter((row) => !standsAlone(row));
     const missing: Target[] = [];
     const chosen = new Set<PartDimension>();
     for (const target of request.targets) {
-      const rows = targetRows(pool, target);
-      const best = rows.filter((row) => row.recommended);
+      const named = targetRows(pool, target);
+      const rows =
+        target === 'holes' && request.across
+          ? named.filter((row) => /diameter/i.test(row.label))
+          : named;
+      const best = rows.filter((row) => row.recommended || standsAlone(row));
       if (rows.length === 0) missing.push(target);
       (best.length > 0 ? best : rows).forEach((row) => chosen.add(row));
     }
@@ -862,40 +941,27 @@ export function planParameterize(
         : { kind: 'explain', message: absent };
     }
     const rows = menu.dimensions.filter((row) => chosen.has(row));
-    return rows.length <= MAX_UNASKED_PARAMETERS * 2 ? propose(rows) : byModel;
+    if (
+      request.alone &&
+      picked.length === 0 &&
+      !request.whole &&
+      rows.reduce((total, row) => total + row.count, 0) > 1
+    )
+      return {
+        kind: 'explain',
+        message:
+          'Nothing that fits is selected. Select the one you mean in the viewport, then ask again.'
+      };
+    return rows.length <= MAX_UNASKED_PARAMETERS * 2
+      ? proposeExtent(rows)
+      : byModel;
   }
 
   const selectedRows = request.whole
     ? []
     : menu.dimensions.filter((row) => row.selected && row.aspect !== 'opening');
   if (selectedRows.length > 0) {
-    const alone = selectedRows.filter((row) =>
-      row.label.startsWith(ONLY_SELECTED_LABEL)
-    );
-    const together = selectedRows.filter((row) => !alone.includes(row));
-    const extent = answer(PARAMETERIZE_EXTENT_QUESTION);
-    const equal = Math.max(...together.map((row) => row.count), 0);
-    const all = `All ${equal} equal ones`;
-    const single = ONLY_SELECTED_LABEL;
-    if (alone.length > 0 && extent === undefined)
-      return {
-        kind: 'ask',
-        preamble: '',
-        questions: [
-          {
-            id: PARAMETERIZE_EXTENT_QUESTION,
-            prompt: `There are ${equal} equal ones on this part. What should the parameter drive?`,
-            options: [
-              { label: all, value: all },
-              { label: single, value: single }
-            ],
-            allowFreeText: false,
-            unit: null
-          }
-        ]
-      };
-    const narrowed = extent === single ? alone : together;
-    return propose(narrowed.length > 0 ? narrowed : selectedRows);
+    return proposeExtent(selectedRows);
   }
   // A picked face without a size of its own.
   if (request.faces) return byModel;

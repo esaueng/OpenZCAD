@@ -3,7 +3,7 @@ import {
   anthropicUsesLegacyThinking,
   type AssistantReasoningEffort
 } from '@openzcad/shared';
-import { unwrappedJsonReply } from './assistantReplyText';
+import { assistantReplyJson } from './assistantReplyText';
 
 export class AnthropicModelConfigurationError extends Error {}
 
@@ -119,7 +119,7 @@ export function translateAnthropicStream(
       if (typeof reason === 'string') stopReason = reason;
     } else if (event?.type === 'message_stop') {
       stopped = true;
-      output = unwrappedJsonReply(output);
+      output = assistantReplyJson(output);
       const valid = stopReason === 'end_turn' && validateText(output);
       // Validate the entire CAD reply before exposing any generated output.
       // Small delta frames also stay within the existing SSE parser's bounds.

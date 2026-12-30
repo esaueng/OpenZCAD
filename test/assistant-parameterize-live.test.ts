@@ -40,7 +40,8 @@ const MODELS = (
   .split(',')
   .map((model) => model.trim())
   .filter(Boolean);
-const AT_ONCE = 6;
+const AT_ONCE = 8;
+const REPLY_LIMIT_MS = 30_000;
 
 /** What the user must end up with: parameter values, or no proposal. */
 interface Case {
@@ -159,6 +160,18 @@ const commandFetch = (model: string): typeof fetch =>
     });
   };
 
+/** One reply that never ends is a miss, not a stalled run. */
+const inTime = <T>(reply: Promise<T>): Promise<T> =>
+  Promise.race([
+    reply,
+    new Promise<never>((_resolve, reject) => {
+      setTimeout(
+        () => reject(new Error(`No reply in ${REPLY_LIMIT_MS / 1000} s.`)),
+        REPLY_LIMIT_MS
+      ).unref();
+    })
+  ]);
+
 async function ask(
   model: string,
   document: ProjectDocument,
@@ -192,7 +205,16 @@ async function ask(
     .filter(Boolean)
     .at(-1);
   if (!text) throw new Error(JSON.stringify(events.at(-1)).slice(0, 300));
-  return parseAssistantReply(JSON.parse(text));
+  try {
+    return parseAssistantReply(JSON.parse(text));
+  } catch (error) {
+    throw new Error(
+      `${(error as Error).message} Reply: ${text.slice(0, 400)}`,
+      {
+        cause: error
+      }
+    );
+  }
 }
 
 describe('the requests put to live models', () => {
@@ -248,16 +270,21 @@ describe.runIf(process.env.PARAMETERIZE_EVAL)('live models', () => {
     async (model) => {
       if (COMMAND) vi.stubGlobal('fetch', commandFetch(model));
       const replies = new Map<Case, AssistantReply | Error>();
+      const seconds: string[] = [];
       const queue = [...CASES];
       await Promise.all(
         Array.from({ length: AT_ONCE }, async () => {
           for (let next = queue.shift(); next; next = queue.shift()) {
             const item = next;
+            const started = Date.now();
             replies.set(
               item,
-              await ask(model, parts[item.part], item.prompt).catch(
+              await inTime(ask(model, parts[item.part], item.prompt)).catch(
                 (error: Error) => error
               )
+            );
+            seconds.push(
+              `${((Date.now() - started) / 1000).toFixed(1)} s ${item.prompt}`
             );
           }
         })
@@ -271,7 +298,7 @@ describe.runIf(process.env.PARAMETERIZE_EVAL)('live models', () => {
         if (found) problems.push(`${item.prompt}: ${found}`);
       }
       console.info(
-        `${model}: ${CASES.length - problems.length} of ${CASES.length}`
+        `${model}: ${CASES.length - problems.length} of ${CASES.length}\n${seconds.join('\n')}`
       );
       expect(problems).toEqual([]);
     },

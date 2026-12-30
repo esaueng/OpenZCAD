@@ -158,10 +158,12 @@ async function rebuilt(
 
 /**
  * The most ordinary ZCAD part: a rectangle drawn with the Rectangle tool (and
- * no dimension typed), extruded, with two equal holes and rounded edges.
+ * no dimension typed), extruded, with two equal holes. They go through the
+ * plate unless `holeDepth` says how deep they stop.
  */
 export async function drawnPlate(
-  adapter: ExactKernelAdapter
+  adapter: ExactKernelAdapter,
+  holeDepth?: number
 ): Promise<ProjectDocument> {
   const manager = new CommandManager(
     createProjectDocument('Drawn plate', toUserId('test_user'))
@@ -202,7 +204,9 @@ export async function drawnPlate(
         faceReference: top.reference,
         style: 'simple',
         diameter: 5,
-        depthMode: 'through',
+        ...(holeDepth === undefined
+          ? { depthMode: 'through' as const }
+          : { depthMode: 'blind' as const, depth: holeDepth }),
         position: { u: 0, v },
         positionAnchor: 'outer-centroid'
       })

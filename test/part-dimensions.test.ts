@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createCadDocumentDigest,
   createPartDimensionMenu,
+  expandDimensionBindings,
   parseAssistantReply,
   type CadPatchProposal,
   type CadSelectionContext
@@ -377,6 +378,33 @@ describe('forgiving a small model', () => {
       120 * 80 * 8 - Math.PI * 100 * 8 - 4 * Math.PI * 3.5 ** 2 * 8,
       4
     );
+  });
+
+  it('refuses a binding whose dimension has a new size since the review', async () => {
+    const drawn = await drawnPlate(adapter);
+    const row = createPartDimensionMenu(drawn, none).dimensions.find(
+      (item) => item.name === 'hole_diameter'
+    )!;
+    const proposal = reply(drawn, [
+      { dimension: row.id, name: 'hole_diameter' }
+    ]);
+    const changed = structuredClone(drawn);
+    for (const feature of listFeaturesInOrder(changed))
+      if (feature.data.featureKind === 'hole') feature.data.diameter = 7;
+    expect(() => expandDimensionBindings(changed, proposal)).toThrow(
+      /has changed/
+    );
+    expect(() => expandDimensionBindings(drawn, proposal)).not.toThrow();
+  });
+
+  it('labels a feature whose own name holds a number sign', async () => {
+    const drawn = structuredClone(await drawnPlate(adapter));
+    for (const [index, feature] of listFeaturesInOrder(drawn).entries())
+      feature.name = `Part # ${index}`;
+    const labels = rows(drawn).map((row) => row.label);
+    expect(labels.join()).not.toContain('undefined');
+    expect(labels.join()).not.toContain('\u0001');
+    expect(labels.some((label) => label.includes('Part # '))).toBe(true);
   });
 
   it('refuses a binding once the measured part has changed', async () => {

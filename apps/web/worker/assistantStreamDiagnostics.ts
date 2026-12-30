@@ -1,5 +1,5 @@
 import { parseAssistantReply } from '@openzcad/ai-contracts';
-import { unwrappedJsonReply } from './assistantReplyText';
+import { assistantReplyJson } from './assistantReplyText';
 
 const MAX_CAPTURED_OUTPUT_BYTES = 8 * 1024 * 1024;
 const MAX_FRAMING_BUFFER_BYTES = 64 * 1024;
@@ -395,7 +395,7 @@ function classifyFailure(
   }
   let decoded: unknown;
   try {
-    decoded = JSON.parse(unwrappedJsonReply(state.output)) as unknown;
+    decoded = JSON.parse(assistantReplyJson(state.output)) as unknown;
   } catch {
     return 'invalid_json';
   }
@@ -670,7 +670,7 @@ export function gateAssistantResponse(
     if (!state.captureComplete) return unverified;
     // Checked and forwarded as one text: what the client parses is what the
     // gate read, with or without a fence around it.
-    const output = unwrappedJsonReply(state.output);
+    const output = assistantReplyJson(state.output);
     const rejection = check(output);
     if (rejection) {
       console.warn('AI reply rejected by the Worker:', {
@@ -702,21 +702,23 @@ export function gateAssistantResponse(
     };
   };
 
+  /** Whether the client got anything, which is what earns another `pull`. */
   const drain = (
     controller: ReadableStreamDefaultController<Uint8Array>,
     blocks: string[]
-  ) => {
+  ): boolean => {
     let forward = '';
     for (const block of blocks) {
       const result = handleBlock(block);
       if ('final' in result) {
         if (forward) controller.enqueue(encoder.encode(forward));
         finish(controller, result.final, result.outcome);
-        return;
+        return true;
       }
       forward += result.forward;
     }
     if (forward) controller.enqueue(encoder.encode(forward));
+    return forward !== '';
   };
 
   return new ReadableStream<Uint8Array>({
@@ -751,10 +753,10 @@ export function gateAssistantResponse(
           finish(controller, UNVERIFIED_STREAM_EVENT, 'provider_error');
           return;
         }
-        if (blocks.length > 0) {
-          drain(controller, blocks);
-          return;
-        }
+        // A chunk holding only `: OPENROUTER PROCESSING` forwards nothing. A
+        // stream is not pulled again until it enqueues, so returning here
+        // would leave the reply hanging for good: read on instead.
+        if (blocks.length > 0 && drain(controller, blocks)) return;
       }
     },
     cancel(reason) {

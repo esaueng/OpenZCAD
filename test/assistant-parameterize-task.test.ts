@@ -27,7 +27,7 @@ import {
   ASSISTANT_SCHEMA_KEYWORDS,
   matchesAssistantSchema
 } from '../apps/web/worker/assistantJsonSchema';
-import { unwrappedJsonReply } from '../apps/web/worker/assistantReplyText';
+import { assistantReplyJson } from '../apps/web/worker/assistantReplyText';
 import { PARAMETERIZE_INSTRUCTIONS } from '../apps/web/worker/parameterizeTask';
 import { loadRemusTranslators } from '../packages/kernel-adapter/src/remus-runtime';
 import { importedPlate } from './support/parametric-parts';
@@ -73,6 +73,16 @@ const holes = {
   questions: null,
   message: null,
   readings: null
+};
+
+/** The same choice as the short task's own schema has it. */
+const binding = { dimension: 'd4', name: 'hole_diameter', value: null };
+const short = {
+  reply: {
+    kind: 'add_parameters',
+    operations: [binding],
+    message: 'hole_diameter will drive the four equal holes.'
+  }
 };
 
 const streamed = (text: string) =>
@@ -168,12 +178,27 @@ describe('the short parameterize task', () => {
     };
     visit(body.text.format.schema);
     expect(body.text.format.strict).toBe(true);
-    expect(matchesAssistantSchema(holes, body.text.format.schema)).toBe(true);
-    const invented = structuredClone(holes);
-    invented.proposal.operations[0]!.dimension = 'd99';
+    expect(matchesAssistantSchema(short, body.text.format.schema)).toBe(true);
+    const invented = structuredClone(short);
+    invented.reply.operations[0]!.dimension = 'd99';
     expect(matchesAssistantSchema(invented, body.text.format.schema)).toBe(
       false
     );
+    // A kind without its list is what small models sent when they could.
+    for (const reply of [
+      { kind: 'add_parameters', operations: [], message: 'Adds one.' },
+      { kind: 'add_parameters', message: 'Adds one.' },
+      { kind: 'ask', questions: [], message: 'Which?' }
+    ])
+      expect(matchesAssistantSchema({ reply }, body.text.format.schema)).toBe(
+        false
+      );
+    expect(
+      matchesAssistantSchema(
+        { reply: { kind: 'not_in_list', message: 'No slot here.' } },
+        body.text.format.schema
+      )
+    ).toBe(true);
   });
 
   it('stays on the task while the user answers its questions', async () => {
@@ -234,6 +259,93 @@ describe('the short parameterize task', () => {
     );
   });
 
+  it('turns the short reply into the kind it filled in', async () => {
+    const replyTo = async (reply: unknown) =>
+      parseAssistantReply(
+        JSON.parse(
+          finalText(
+            (
+              await sent(
+                request('parameterize the corner holes'),
+                JSON.stringify({ reply })
+              )
+            ).events
+          )
+        )
+      );
+    expect(await replyTo(short.reply)).toMatchObject({
+      kind: 'patch',
+      proposal: {
+        summary: short.reply.message,
+        preserveGeometry: true,
+        operations: [{ kind: 'bind_dimension', dimension: 'd4', value: null }]
+      }
+    });
+    expect(
+      await replyTo({
+        ...short.reply,
+        operations: [{ ...binding, value: '6' }]
+      })
+    ).toMatchObject({ proposal: { preserveGeometry: false } });
+    const question = {
+      id: 'which',
+      prompt: 'Which hole?',
+      options: [{ label: 'Corner holes', value: 'd4' }],
+      allowFreeText: true,
+      unit: null
+    };
+    expect(
+      await replyTo({ kind: 'ask', message: 'Two fit.', questions: [question] })
+    ).toMatchObject({
+      kind: 'questions',
+      preamble: 'Two fit.',
+      questions: [{ id: 'q1', prompt: 'Which hole?' }]
+    });
+    // One option without a value is no reason to lose the question.
+    expect(
+      await replyTo({
+        kind: 'ask',
+        message: '',
+        questions: [
+          { ...question, options: [{ label: 'None of these', value: '' }, {}] }
+        ]
+      })
+    ).toMatchObject({
+      kind: 'questions',
+      questions: [
+        { options: [{ label: 'None of these', value: 'None of these' }] }
+      ]
+    });
+    expect(
+      await replyTo({ kind: 'not_in_list', message: 'No slot here.' })
+    ).toEqual({ kind: 'message', message: 'No slot here.' });
+    // Nothing at all still tells the user what to do next.
+    expect(await replyTo({ kind: 'add_parameters' })).toMatchObject({
+      kind: 'message',
+      message: expect.stringContaining('Select the face or hole') as string
+    });
+  });
+
+  it('lets a short reply name no other operation', async () => {
+    const { events } = await sent(
+      request('parameterize the corner holes'),
+      JSON.stringify({
+        reply: {
+          ...short.reply,
+          operations: [
+            { ...binding, kind: 'add_mirror', source: { key: 'made up' } }
+          ]
+        }
+      })
+    );
+    const text = finalText(events);
+    expect(text).not.toContain('add_mirror');
+    expect(text).not.toContain('made up');
+    expect(parseAssistantReply(JSON.parse(text))).toMatchObject({
+      proposal: { operations: [{ kind: 'bind_dimension' }] }
+    });
+  });
+
   it('completes a small model’s reply from the list', async () => {
     // A fence, an upper-case id, a spaced name and missing keys: the errors
     // small models make while choosing the right row.
@@ -265,6 +377,41 @@ describe('the short parameterize task', () => {
       }
     ]);
   });
+});
+
+describe('a provider that keeps the connection alive', () => {
+  it('reads on past chunks that hold only comments', async () => {
+    // OpenRouter sends these while a model starts, each often its own chunk.
+    // The reply used to hang for good on the first one that arrived alone.
+    const reply = await streamed(JSON.stringify(holes)).text();
+    const chunks = [
+      ': OPENROUTER PROCESSING\n\n',
+      ': OPENROUTER PROCESSING\n\n',
+      reply,
+      'data: [DONE]\n\n'
+    ];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async (_url: RequestInfo | URL, _init?: RequestInit) =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                const chunk = chunks.shift();
+                if (chunk === undefined) controller.close();
+                else controller.enqueue(new TextEncoder().encode(chunk));
+              }
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+      )
+    );
+    const response = await streamAssistantProposal(
+      request('parameterize the corner holes'),
+      { OPENROUTER_API_KEY: 'test-key', AI_MODEL: 'anthropic/claude-haiku-5.5' }
+    );
+    expect(JSON.parse(finalText(await response.text()))).toEqual(holes);
+  }, 5_000);
 });
 
 describe('the task on the other provider routes', () => {
@@ -361,7 +508,7 @@ describe('reading JSON a model wrapped', () => {
     ['[1]', '[1]'],
     ['{"a":', '{"a":']
   ])('reads %j', (text, expected) => {
-    expect(unwrappedJsonReply(text)).toBe(expected);
+    expect(assistantReplyJson(text)).toBe(expected);
   });
 
   it('still refuses a switched-off operation inside a fence', async () => {

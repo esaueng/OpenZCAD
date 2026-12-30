@@ -49,7 +49,9 @@ describe('reading a parameterize request', () => {
     'Add sensible parameters to the imported part',
     'I want this parameterized',
     'parameterize everything',
-    'make this parametric so I can change the size'
+    'make this parametric so I can change the size',
+    'add a few sensible parameters to this part',
+    'create a set of parameters for this part'
   ])('takes "%s" as the whole part', (text) => {
     expect(readParameterizeRequest(text)).toMatchObject({
       targets: [],
@@ -91,6 +93,8 @@ describe('reading a parameterize request', () => {
     'parameterize the hole diameter and call it bore',
     'parameterize the length and set it to 120',
     'parameterize the outer diameter',
+    'parameterize one hole',
+    'make this parametric so I can make it longer later',
     'parameterize the corner holes',
     'parameterize the holes on the corners',
     'parameterize the holes at each corner',
@@ -121,6 +125,12 @@ describe('reading a parameterize request', () => {
     'add 4 holes around the perimeters',
     'add a parameter called foo = 5',
     'set the hole_diameter parameter to 6',
+    'create a box with parameters',
+    'I want a bracket with parameters for length and width',
+    'generate a plate using parameters',
+    'add a hole driven by a parameter',
+    'make the box longer using the existing parameters',
+    'give the holes a taper with the current parameters',
     'the part is already parameterized, add a hole',
     ''
   ])('does not take "%s"', (text) => {
@@ -406,6 +416,61 @@ describe('answering a parameterize request without a model', () => {
     expect(names(plan(plate, 'parameterize this part', picked))).toHaveLength(
       5
     );
+  });
+
+  it('drives one hole when only the selected one is meant', () => {
+    const bodyId = plate.bodyOrder[0]!;
+    const hash = plate.derived.bodyRepresentations[
+      bodyId
+    ]!.topology!.faces.find((face) => face.geometry?.diameter === 5.5)!.hash;
+    const picked: CadSelectionContext = {
+      ...none,
+      topologies: [{ bodyId, kind: 'face', hash, topologyId: `face:${hash}` }]
+    };
+    const edits = (result: ParameterizePlan) => {
+      if (result.kind !== 'propose') throw new Error(JSON.stringify(result));
+      return expandDimensionBindings(plate, result.proposal).operations.length;
+    };
+    // The declaration and one hole, not the declaration and four.
+    for (const text of [
+      'parameterize only the selected hole',
+      'parameterize just this hole',
+      'parameterize only the selected one'
+    ])
+      expect(edits(plan(plate, text, picked))).toBe(2);
+    // Said without "only" it could mean either, so it is asked, and answered.
+    expect(plan(plate, 'parameterize the selected hole', picked)).toMatchObject(
+      { kind: 'ask', questions: [{ id: PARAMETERIZE_EXTENT_QUESTION }] }
+    );
+    for (const [value, count] of [
+      ['All 4 equal ones', 5],
+      ['Only the selected one', 2]
+    ] as const)
+      expect(
+        edits(
+          plan(plate, 'parameterize the selected hole', picked, [
+            { questionId: PARAMETERIZE_EXTENT_QUESTION, value }
+          ])
+        )
+      ).toBe(count);
+    expect(plan(plate, 'parameterize only the selected hole')).toMatchObject({
+      kind: 'explain',
+      message: expect.stringContaining('Select the one you mean') as string
+    });
+  });
+
+  it('leaves the depth alone when the hole diameter is asked for', async () => {
+    const blind = await drawnPlate(adapter, 3);
+    expect(names(plan(blind, 'parameterize the hole diameter'))).toEqual([
+      'hole_diameter'
+    ]);
+    expect(names(plan(blind, 'parameterize the radius of the holes'))).toEqual([
+      'hole_diameter'
+    ]);
+    expect(names(plan(blind, 'parameterize the holes'))).toEqual([
+      'hole_diameter',
+      'hole_depth'
+    ]);
   });
 
   it('measures a part it has not analysed yet before answering', () => {

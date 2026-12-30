@@ -1260,7 +1260,7 @@ function describeImportedDimension(
       return {
         ...base,
         aspect: 'holes',
-        label: 'Diameter of # through hole',
+        label: `Diameter of ${COUNTED} through hole`,
         names: ['hole_diameter'],
         group: `${bodyId}|through|${directionKey(axis)}`
       };
@@ -1269,7 +1269,7 @@ function describeImportedDimension(
       return {
         ...base,
         aspect: 'holes',
-        label: 'Diameter of # blind hole',
+        label: `Diameter of ${COUNTED} blind hole`,
         names: ['hole_diameter', 'blind_hole_diameter'],
         group: `${bodyId}|blind|${directionKey(edit.sourceAxisDirection)}`
       };
@@ -1279,8 +1279,8 @@ function describeImportedDimension(
         aspect: 'holes',
         label:
           key === 'boreDiameter'
-            ? 'Bore diameter of # counterbored hole'
-            : 'Counterbore diameter of # counterbored hole',
+            ? `Bore diameter of ${COUNTED} counterbored hole`
+            : `Counterbore diameter of ${COUNTED} counterbored hole`,
         names:
           key === 'boreDiameter'
             ? ['hole_diameter', 'counterbored_hole_diameter']
@@ -1293,8 +1293,8 @@ function describeImportedDimension(
         aspect: 'holes',
         label:
           key === 'boreDiameter'
-            ? 'Bore diameter of # countersunk hole'
-            : 'Countersink diameter of # countersunk hole',
+            ? `Bore diameter of ${COUNTED} countersunk hole`
+            : `Countersink diameter of ${COUNTED} countersunk hole`,
         names:
           key === 'boreDiameter'
             ? ['hole_diameter', 'countersunk_hole_diameter']
@@ -1305,7 +1305,7 @@ function describeImportedDimension(
       return {
         ...base,
         aspect: 'edges',
-        label: 'Radius of # rounded edge',
+        label: `Radius of ${COUNTED} rounded edge`,
         names: ['fillet_radius'],
         group: `${bodyId}|blend`
       };
@@ -1340,15 +1340,18 @@ function grouped(
   return result;
 }
 
+/** Where a label takes its count. Never `#`, which a feature name may hold. */
+const COUNTED = '\u0001';
+
 function finishedLabel(label: string, count: number): string {
-  if (!label.includes('#'))
+  if (!label.includes(COUNTED))
     return count > 1
       ? `${label.replace(/^[^:]*: /, '')} of ${count} equal features`.replace(
           /^./,
           (first) => first.toUpperCase()
         )
       : label;
-  const [before, noun] = label.split(' # ') as [string, string];
+  const [before, noun] = label.split(` ${COUNTED} `) as [string, string];
   return count === 1
     ? `${before} the ${noun}`
     : `${before} ${plural(count, noun)}`;
@@ -1877,7 +1880,12 @@ export function expandDimensionBindings(
     const dimension = source
       ? lookup(source.scope).find((item) => dimensionKey(item) === source.key)
       : undefined;
-    if (!source || !dimension)
+    if (
+      !source ||
+      !dimension ||
+      // Reviewed at one size, so never applied at another.
+      !sameValue(source.value, dimension.value)
+    )
       throw new Error(
         `The measured dimension "${source?.label ?? binding.dimension}" has changed or is no longer available. Ask again to measure the part as it is now.`
       );
