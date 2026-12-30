@@ -1565,6 +1565,73 @@ describe('the invitee’s signed acceptance', () => {
     }
   );
 
+  it.each(['first', 'returning'])(
+    'never waits for its own %s join while verifying a newer epoch another device saw',
+    async (kind) => {
+      const w = world();
+      const setup = await published(w);
+      const { projectId, laptop, ownerCtx, inviteeCtx, invitee } = setup;
+      const desktop = emailDevice(w, other, 'other_desktop', {
+        members: [owner]
+      });
+      const desktopCtx = invitationsOf(w, desktop);
+      if (kind === 'returning') {
+        expect((await syncInvitations(ownerCtx)).added).toHaveLength(1);
+        expect(await joinWelcomedProjects(inviteeCtx)).toEqual([projectId]);
+        await removeMember(laptop.groups, projectId, OTHER);
+        await inviteToEncryptedProject(
+          ownerCtx,
+          projectId,
+          INVITEE_EMAIL,
+          'editor'
+        );
+        await acceptEncryptedInvitation(inviteeCtx, w.mail.at(-1)!.token);
+        expect(await publishInvitationKeyPackages(inviteeCtx)).toHaveLength(1);
+      }
+      expect(await publishInvitationKeyPackages(desktopCtx)).toHaveLength(1);
+      const [listed] = (await projectInvitations(ownerCtx, projectId)).filter(
+        (entry) => entry.record.completedAt === null
+      );
+      await addInvitedMember(ownerCtx, listed!.record, {
+        confirmedIdentity: otherIdentity()
+      });
+      // The desktop joins and processes a later Commit, so the account's
+      // endpoint is past the epoch the laptop's Welcome joins.
+      expect(await joinWelcomedProjects(desktopCtx)).toEqual([projectId]);
+      await commitProjectGroup(laptop.groups, projectId);
+      await catchUpProjectGroup(desktop.groups, projectId);
+      forgetAllProjectKeys();
+      let withheld = 0;
+      invitee.answer = async (path, init, response) => {
+        if ((init.method ?? 'GET') !== 'GET' || !/\/keys(\?|$)/.test(path))
+          return response;
+        withheld++;
+        return Response.json({ wraps: [] });
+      };
+      const settled = await Promise.race([
+        joinProjectByWelcome(invitee.groups, projectId).then(
+          () => 'joined',
+          () => 'refused'
+        ),
+        new Promise((resolve) => setTimeout(() => resolve('hung'), 10_000))
+      ]);
+      expect(settled).toBe('refused');
+      expect(withheld).toBeGreaterThan(0);
+      // The same page joins once the server answers again.
+      delete invitee.answer;
+      expect(await joinWelcomedProjects(inviteeCtx)).toEqual([projectId]);
+      expect(
+        (
+          await inviteeCtx.groups.sessions.status({
+            projectId,
+            userId: OTHER,
+            deviceId: 'other_laptop'
+          })
+        ).epoch
+      ).toBe(groupEpoch(w.srv, projectId));
+    }
+  );
+
   it('never adds back someone removed from the project without the owner’s confirmation', async () => {
     const w = world();
     const { projectId, laptop, ownerCtx, inviteeCtx } = await published(w);

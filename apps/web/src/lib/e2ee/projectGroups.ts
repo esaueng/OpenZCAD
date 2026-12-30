@@ -419,6 +419,12 @@ export interface ProjectGroupAccount {
 export interface ProjectGroupContext {
   /** A shelf read must leave its snapshot before any key recovery or join. */
   readonly recoveryContext?: ProjectGroupContext;
+  /**
+   * Set while a Welcome join verifies the history it joins, to the context
+   * that join runs in: a key it lacks must not be looked for by joining,
+   * since that shares the running join's outcome and would wait for itself.
+   */
+  readonly joiningContext?: ProjectGroupContext;
   readonly authorityStore?: ProjectAuthorityStore;
   readonly api: ProjectGroupsApi;
   readonly sessions: MlsProjectSessions;
@@ -1793,7 +1799,7 @@ export async function projectKeyForEpoch(
   if (first) return remember(first);
   if (ctx.recoveryContext)
     return projectKeyForEpoch(ctx.recoveryContext, projectId, keyEpoch);
-  if (await syncOwnSession(ctx, projectId, keyEpoch)) {
+  if (!ctx.joiningContext && (await syncOwnSession(ctx, projectId, keyEpoch))) {
     const synced = unlockedProjectKey(userId, projectId, keyEpoch);
     if (synced) return synced;
     const again = await wrapped();
@@ -2987,7 +2993,12 @@ async function joinByWelcomeOnce(
   const keyEpoch = group.keyEpochBase + epoch;
   let history: History;
   const archive = async (key: Uint8Array) => {
-    history = await loadHistory(ctx, projectId, group, { epoch, key });
+    history = await loadHistory(
+      { ...ctx, joiningContext: ctx },
+      projectId,
+      group,
+      { epoch, key }
+    );
     return { initialGroupInfo: history.anchor, epochRecords: history.records };
   };
   const verify = (material: EpochMaterial) => {
@@ -4735,8 +4746,8 @@ export async function epochAuthority(
       ])
     ]);
     // Facts outlive the transport that supplied their bytes: a shelf read
-    // shares its account view's, so no pass replays a history twice.
-    const view = ctx.recoveryContext ?? ctx;
+    // or a join shares its account view's, so no pass replays a history twice.
+    const view = ctx.recoveryContext ?? ctx.joiningContext ?? ctx;
     const cache =
       verifiedEpochs.get(view) ?? new Map<string, VerifiedEpochAuthority>();
     verifiedEpochs.set(view, cache);

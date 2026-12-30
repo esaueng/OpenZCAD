@@ -1253,7 +1253,8 @@ describe('inviting a verified contact to an encrypted project (#1465 review)', (
     const ctx: InvitationContext = {
       groups: {
         account: alice.account,
-        device: alice.account.device
+        device: alice.account.device,
+        api: {}
       } as unknown as ProjectGroupContext,
       api: {
         async create(_projectId: string, request: E2eeCreateInvitationRequest) {
