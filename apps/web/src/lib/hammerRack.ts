@@ -191,11 +191,12 @@ export async function buildHammerRack(
       commands.setParameter({ name, expression, ids: createParameterIds() }),
       commands.setParameterDescription({ name, description })
     ]),
+    // Short and without punctuation, so the parameter list shows it as the name.
     commands.setParameterDescription({
       name: 'spacing',
       description: ears
-        ? 'Screw spacing on this plate, which always keeps its ears'
-        : 'Screw spacing, limited to fit this plate'
+        ? 'Screw spacing with fixed ears'
+        : 'Screw spacing within the plate'
     })
   ]);
 

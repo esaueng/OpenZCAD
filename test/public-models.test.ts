@@ -22,6 +22,7 @@ import {
   buildPublicModel,
   movePublicAssembly
 } from '../apps/web/src/lib/buildPublicModel';
+import { parameterDisplayName } from '../apps/web/src/lib/parameterDisplayName';
 import { customHammerSettings } from '../apps/web/src/lib/printablesModels';
 import {
   defaultsFor,
@@ -426,8 +427,13 @@ describe('public library solids', () => {
       expect(await width('42')).toBeCloseTo(64, 4);
       expect(await width('43')).toBeCloseTo(92, 4);
       expect(await width('90')).toBeCloseTo(112, 4);
-      const spacingNote = (document: ProjectDocument) =>
-        listParameters(document).find((p) => p.name === 'spacing')!.description;
+      // As the editor's parameter list names it.
+      const spacingLabel = (document: ProjectDocument) =>
+        parameterDisplayName(
+          'spacing',
+          listParameters(document).find((p) => p.name === 'spacing')!
+            .description
+        );
       // In the editor a rack keeps the layout it was made with, and says so.
       const eared = (await build(custom, { spacing: '43' })).document;
       const kept = measure(
@@ -437,7 +443,7 @@ describe('public library solids', () => {
       );
       close(kept.size, [96, 50, 48]);
       expect(kept.screws[1]![0]! - kept.screws[0]![0]!).toBeCloseTo(43, 4);
-      expect(spacingNote(eared)).toContain('keeps its ears');
+      expect(spacingLabel(eared)).toBe('Screw spacing with fixed ears');
       const { document, volume, size } = await build(custom);
       const { screws, ...apart } = measure(
         await adapter.syncDocument(
@@ -447,7 +453,7 @@ describe('public library solids', () => {
       expect(apart.volume).toBeCloseTo(volume, 2);
       close(apart.size, size);
       expect(screws[1]![0]! - screws[0]![0]!).toBeCloseTo(42, 4);
-      expect(spacingNote(document)).toContain('limited to fit');
+      expect(spacingLabel(document)).toBe('Screw spacing within the plate');
     }, 60_000);
   });
 });
