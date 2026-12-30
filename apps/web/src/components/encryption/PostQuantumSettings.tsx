@@ -32,6 +32,7 @@ import {
   readRecoveryKey,
   type Shared
 } from './flow';
+import { RecoveryKeyInput } from './RecoveryKeyInput';
 
 /**
  * ADR-024 amendment 2026-12-02 says exactly this for a switched account.
@@ -808,13 +809,11 @@ function RecoveryKeyField({
   return (
     <div className="encryption-key-field">
       <label htmlFor={fieldId}>{label}</label>
-      <input
+      <RecoveryKeyInput
         id={fieldId}
         value={value}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? errorId : undefined}
-        autoComplete="off"
-        spellCheck={false}
         placeholder="XXXX-XXXX-…"
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {

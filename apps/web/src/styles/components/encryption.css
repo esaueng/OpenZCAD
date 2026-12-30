@@ -1,15 +1,11 @@
-/* Settings › Encryption. Loaded with the section's lazy chunk; everything
-   else on the page comes from settings.css. */
+/* Encryption's settings, dialogs and codes. Not in app.css: it loads with the
+   components that import it, so one that uses a class here needs an import of
+   its own unless everything that renders it has one.
+   `scripts/check-css-classes.mjs` checks. */
 
 .encryption-settings {
   display: grid;
   gap: var(--sp-5);
-}
-
-.encryption-loading {
-  margin: 0;
-  padding: var(--sp-3) var(--sp-4);
-  color: var(--color-text-muted);
 }
 
 /* "I saved my recovery key": an acknowledgement, so a checkbox (I80). */
@@ -254,8 +250,28 @@
   line-height: 1.5;
 }
 
+/* A status with nothing to say yet takes no row, and stays announced. */
+.encryption-dialog-body > [role='status']:empty {
+  position: absolute;
+}
+
 .encryption-dialog-body strong {
   color: var(--color-text);
+}
+
+/* The code to compare with the person being trusted: this dialog covers the
+   row it was read from. */
+.encryption-dialog-code {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+
+.encryption-dialog-code > span {
+  color: var(--color-text-muted);
+  font-size: var(--fs-xs);
 }
 
 /* What losing every way in costs (I80): said plainly, not as an error. */
@@ -311,6 +327,22 @@
 .encryption-key-field input {
   width: 100%;
   font-family: var(--font-mono);
+}
+
+/* A whole recovery key and the button that shows it. */
+.recovery-key-input {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.recovery-key-input > input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.recovery-key-input > button {
+  flex: none;
 }
 
 .encryption-key-field small {

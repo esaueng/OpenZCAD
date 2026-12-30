@@ -55,6 +55,7 @@ import {
   readRecoveryKey,
   type Shared
 } from './flow';
+import { RecoveryKeyInput } from './RecoveryKeyInput';
 
 /** What losing every way in costs, said the same way wherever it matters. */
 export const LOSS_SENTENCE =
@@ -192,13 +193,11 @@ function ConfirmKeyStep({
   return (
     <div className="encryption-key-field">
       <label htmlFor={id}>Confirm recovery key</label>
-      <input
+      <RecoveryKeyInput
         id={id}
         value={typed}
         aria-invalid={mismatch || undefined}
         aria-describedby={mismatch ? `${id}-error` : `${id}-hint`}
-        autoComplete="off"
-        spellCheck={false}
         autoFocus
         onChange={(event) => onTyped(event.target.value)}
         onKeyDown={(event) => {
@@ -1100,11 +1099,9 @@ export function ReplaceRecoveryKeyDialog({
           />
           <div className="encryption-key-field">
             <label htmlFor={oldId}>Current recovery key (optional)</label>
-            <input
+            <RecoveryKeyInput
               id={oldId}
               value={oldTyped}
-              autoComplete="off"
-              spellCheck={false}
               onChange={(event) => setOldTyped(event.target.value)}
             />
             <small>Signs the hand-over to your new key, if you have it.</small>

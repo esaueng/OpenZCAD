@@ -129,4 +129,96 @@ describe('the authorize dialog', () => {
       )
     ).toBeVisible();
   });
+
+  it('shows the code to compare, since it covers the row that has it', () => {
+    render(
+      <AuthorizeDialog
+        busy={false}
+        run={testRun()}
+        onClose={vi.fn()}
+        request={{
+          title: 'Confirm this person',
+          contactCode: '24680 13579',
+          actionLabel: 'Confirm',
+          passkey: true,
+          work: async () => undefined
+        }}
+      />
+    );
+    expect(screen.getByLabelText('Their contact code')).toHaveTextContent(
+      '24680 13579'
+    );
+  });
+
+  it('hides the key as it is typed until asked to show it', () => {
+    render(
+      <AuthorizeDialog
+        busy={false}
+        run={testRun()}
+        onClose={vi.fn()}
+        request={{
+          title: 'Unlock this device',
+          actionLabel: 'Unlock this device',
+          passkey: false,
+          work: async () => undefined
+        }}
+      />
+    );
+    const field = screen.getByLabelText('Recovery key');
+    fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
+    // A password field, not dots drawn over text a screen reader still reads;
+    // `one-time-code` keeps browsers from offering to save it.
+    expect(field).toHaveAttribute('type', 'password');
+    expect(field).toHaveAttribute('autocomplete', 'one-time-code');
+    fireEvent.click(screen.getByRole('button', { name: 'Show key' }));
+    expect(field).toHaveAttribute('type', 'text');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide key' }));
+    expect(field).toHaveAttribute('type', 'password');
+    expect(field).toHaveValue('ABCD-EFGH');
+  });
+
+  it('says it is working until the work ends, whichever way it was confirmed', async () => {
+    const key = await generateRecoveryKey();
+    let fail: (error: Error) => void = () => {};
+    const work = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        })
+    );
+    render(
+      <AuthorizeDialog
+        busy={false}
+        run={testRun()}
+        onClose={vi.fn()}
+        request={{
+          title: 'Confirm this person',
+          actionLabel: 'Confirm',
+          passkey: true,
+          work
+        }}
+      />
+    );
+    // The same element throughout, or its first message can go unannounced.
+    const status = screen.getByRole('status');
+    expect(status).toBeEmptyDOMElement();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm with passkey' })
+    );
+    expect(status).toHaveTextContent('passkey prompt');
+    fail(new Error('canceled'));
+    await waitFor(() => expect(status).toBeEmptyDOMElement());
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Use recovery key instead' })
+    );
+    fireEvent.change(screen.getByLabelText('Recovery key'), {
+      target: { value: key.formatted }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    expect(status).toHaveTextContent('Working on it');
+    await waitFor(() => expect(work).toHaveBeenCalledTimes(2));
+    fail(new Error('offline'));
+    await waitFor(() => expect(status).toBeEmptyDOMElement());
+  });
 });

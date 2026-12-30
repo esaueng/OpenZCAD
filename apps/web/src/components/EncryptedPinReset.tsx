@@ -21,6 +21,7 @@ import {
   useEncryptedPins,
   type PinResetTarget
 } from './encryptedPinsState';
+import '../styles/components/encryption.css';
 
 export { pinProblemText, useEncryptedPins, type PinResetTarget };
 

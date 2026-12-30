@@ -372,12 +372,12 @@ export async function addSharedMember(
   // browser adds them by an MLS Commit.
   await alice.getByRole('button', { name: /Open project sharing/ }).click();
   await dialog
-    .getByRole('group', { name: 'Confirm The person who accepted' })
+    .getByRole('group', { name: 'Confirm this person' })
     .getByRole('button', { name: 'Confirm' })
     .click({ timeout: COMMIT_BUDGET_MS });
   await signWith(
     alice,
-    'Confirm The person who accepted',
+    'Confirm this person',
     world.aliceRecoveryKey,
     'Confirm'
   );

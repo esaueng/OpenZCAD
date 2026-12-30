@@ -219,6 +219,9 @@ which fails when an element carries only class names no stylesheet defines —
 the defect that shipped an unstyled Hole face list, three dead export spinners
 and a bare viewport fallback in one release, none of which a type or unit test
 can see. `node scripts/check-css-classes.mjs` runs the same check on its own.
+It also fails an element styled only by a stylesheet that components import
+(`encryption.css`, `models.css`) when some way to render it does not load that
+file, as when Share opened the encryption dialogs unstyled.
 An element styled entirely from a parent, a child, or a wrapper component
 belongs in `UNSTYLED_ALLOWANCES` in that script together with the reason; an
 entry that stops matching fails as stale, so the list cannot quietly rot.

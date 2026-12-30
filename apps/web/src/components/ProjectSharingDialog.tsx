@@ -56,6 +56,7 @@ import {
 import type { OwnerInvitation, PersonTrust } from '../lib/e2ee/invitations';
 import type { UnlockAuthorization } from '../lib/e2ee/accountKeys';
 import type { AuthorizeRequest } from './encryption/AuthorizeDialog';
+import '../styles/components/encryption.css';
 import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
 import { useEncryptionStatus } from '../lib/e2ee/encryptionStatus';
 import { describeFailure, type PlainFailure } from '../lib/plainFailure';
@@ -1627,7 +1628,8 @@ export function ProjectSharingDialog({
                                       ? () =>
                                           void askSignature({
                                             title: `Trust ${who}'s new keys`,
-                                            body: 'This signs that you trust their new keys, on every device of yours, and then adds them. It does not verify them: compare codes for that.',
+                                            body: 'This signs that you trust their new keys, on every device of yours, and then adds them. It does not verify them: for that, compare this code with them.',
+                                            contactCode: acceptor.code,
                                             actionLabel: 'Trust new keys',
                                             work: async (authorization) => {
                                               await encryptedClient.trustNewKeys!(
@@ -1666,7 +1668,7 @@ export function ProjectSharingDialog({
                               personalInfoVisible && acceptor.email
                                 ? acceptor.email
                                 : null;
-                            const who = named ?? 'The person who accepted';
+                            const who = named ?? 'this person';
                             const id = invitation.record.invitationId;
                             return (
                               <li key={id} className="sharing-confirm-row">
@@ -1749,7 +1751,8 @@ export function ProjectSharingDialog({
                                             // confirmation, then the Add.
                                             void askSignature({
                                               title: `Confirm ${who}`,
-                                              body: `${who} accepted your invitation. Confirming signs that you trust their keys, on every device of yours, then adds them. It does not verify them: compare codes for that.`,
+                                              body: `${named ?? 'Someone'} accepted your invitation to ${projectName ?? 'this project'} as ${ROLE_ARTICLES[statement.role]}. Confirming signs that you trust their keys, on every device of yours, then adds them. It does not verify them: for that, compare this code with them.`,
+                                              contactCode: acceptor.code,
                                               actionLabel: 'Confirm',
                                               work: async (authorization) => {
                                                 await encryptedClient.confirmAdd!(
