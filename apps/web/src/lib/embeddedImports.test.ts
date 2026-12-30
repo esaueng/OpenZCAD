@@ -20,6 +20,7 @@ import { hasEmbeddedImportPayloads } from '@openzcad/persistence';
 import {
   createId,
   PROJECT_DOCUMENT_SCHEMA_VERSION,
+  PROJECT_FORMAT_UNSUPPORTED_CODE,
   toProjectId,
   toUserId,
   type CreateProjectRequest,
@@ -38,7 +39,10 @@ import {
   adoptLocalProject,
   type LocalProjectAdoptionState
 } from './projectIdentityTransfer';
+import { trackProjectStorage } from './projectTabOwnership';
 import { prepareSaveStateRestore } from './saveStateRestore';
+import { withLockManager } from '../test/fakeLockManager';
+import { workspaceStorageClaim } from '../test/workspaceStorageClaim';
 
 const { store, encryptedModule } = vi.hoisted(() => {
   const store = { loadProject: vi.fn(), saveProjectDocument: vi.fn() };
@@ -61,14 +65,31 @@ const INDICES = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3];
 
 /** What the plaintext create sent, as the account stored it. */
 const plaintextCreates: CreateProjectRequest[] = [];
-const network = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+/** The account's answers; `adoptedAs` is an encrypted project it holds. */
+const account: { encryptsNew: boolean; adoptedAs: string | null } = {
+  encryptsNew: false,
+  adoptedAs: null
+};
+const refusal = (code: string, projectId: string) =>
+  Response.json({ error: code, code, projectId }, { status: 409 });
+const network = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   if (init?.method === 'POST') {
     const request = JSON.parse(init.body as string) as CreateProjectRequest;
     plaintextCreates.push(request);
+    if (account.adoptedAs) return refusal('ALREADY_ADOPTED', account.adoptedAs);
     const document = request.document!;
     return Response.json({ project: summary(document), document });
   }
-  return Response.json({ enabled: false, userId: ACCOUNT });
+  if (
+    account.adoptedAs &&
+    (input as string).endsWith(`/api/projects/${account.adoptedAs}`)
+  )
+    return refusal(PROJECT_FORMAT_UNSUPPORTED_CODE, account.adoptedAs);
+  return Response.json({
+    enabled: false,
+    userId: ACCOUNT,
+    libraryEncrypted: account.encryptsNew
+  });
 });
 
 beforeEach(() => {
@@ -79,6 +100,8 @@ beforeEach(() => {
 
 afterEach(() => {
   plaintextCreates.length = 0;
+  account.encryptsNew = false;
+  account.adoptedAs = null;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -127,6 +150,15 @@ function adoptionState(
     acceptAccountDocument: async (remote) => remote,
     ...overrides
   };
+}
+
+/** `document` after a rename, as another tab of this device saves it. */
+function renamed(document: ProjectDocument, name: string): ProjectDocument {
+  const other = new CommandManager(document);
+  other.execute(
+    commandFactories.renameNode({ nodeId: document.rootNodeId, name })
+  );
+  return other.document;
 }
 
 /** The encrypted create: refuses embedded files, and echoes what it stored. */
@@ -336,6 +368,58 @@ describe('saving a library model to an encrypted account', () => {
     expect(outcome.state).toBe('already-adopted');
   });
 
+  it('recognises its own save once the account stopped encrypting new projects', async () => {
+    const stored = encryptedAccount();
+    account.encryptsNew = true;
+    const { document: part } = libraryPart('Bin');
+    await saveLocalProject(part);
+    const create =
+      encryptedModule.createEncryptedProject.getMockImplementation()!;
+    encryptedModule.createEncryptedProject.mockImplementationOnce(
+      async (request) => {
+        await create(request);
+        throw new TypeError('Failed to fetch');
+      }
+    );
+    await expect(
+      adoptLocalProject(part.projectId, adoptionState())
+    ).rejects.toThrow('Failed to fetch');
+
+    account.encryptsNew = false;
+    account.adoptedAs = stored[0]!.projectId;
+    store.loadProject.mockResolvedValue(stored[0]!);
+    const retried = await adoptLocalProject(part.projectId, adoptionState());
+    expect(retried.state).toBe('already-adopted');
+    const moved = await loadLocalProject(account.adoptedAs);
+    expect(await hasEmbeddedImportPayloads(moved!)).toBe(false);
+  });
+
+  it('references what another tab saved while the account answered', async () => {
+    const stored = encryptedAccount();
+    const { document: part } = libraryPart('Bin');
+    await saveLocalProject(part);
+    rememberEncryptedProject(part.projectId);
+    const { createEncryptedProject } = encryptedModule;
+    const create = createEncryptedProject.getMockImplementation()!;
+    createEncryptedProject.mockImplementation(async (request) => {
+      await saveLocalProject(renamed(part, 'Renamed in another tab'));
+      return create(request);
+    });
+
+    const outcome = await adoptLocalProject(part.projectId, adoptionState());
+
+    expect(outcome.state).toBe('adopted');
+    const moved = (await loadLocalProject(stored[0]!.projectId))!;
+    expect(moved.name).toBe('Renamed in another tab');
+    expect(moved.ownerUserId).toBe(ACCOUNT);
+    expect(moved.editHistory?.actorUserId).toBe(ACCOUNT);
+    expect(await hasEmbeddedImportPayloads(moved)).toBe(false);
+    expect(importSourceChecksums(moved).size).toBe(1);
+    const reopened = new CommandManager(moved, ACCOUNT);
+    reopened.undo();
+    expect(reopened.document.name).toBe('Bin');
+  });
+
   it('leaves a plaintext save to split the file out by itself', async () => {
     const { document: part } = libraryPart('Bin');
     await saveLocalProject(part);
@@ -348,28 +432,48 @@ describe('saving a library model to an encrypted account', () => {
 });
 
 describe('restoring a save state that embeds a file', () => {
-  /** A device save state from before the project was encrypted. */
-  async function restored(encrypted: boolean) {
-    const manager = libraryPart('Bin');
-    const saved = createCheckpoint(manager.document, 'Bin');
+  /** A project open here, with a save state from before it was encrypted. */
+  async function opened(encrypted: boolean) {
+    withLockManager();
+    const saved = createCheckpoint(libraryPart('Bin').document, 'Bin');
     await saveLocalProject(saved);
     const current = await referenceEmbeddedImports(saved);
+    await saveLocalProject(current);
     if (encrypted) rememberEncryptedProject(current.projectId);
-    const editor = new CommandManager(current);
     const snapshot = await loadLocalSaveState(
       saved.projectId,
       saved.checkpoints.at(-1)!.checkpointId
     );
     expect(await hasEmbeddedImportPayloads(snapshot!)).toBe(true);
-    editor.applyDocumentEdit(
-      await prepareSaveStateRestore(current, snapshot!, 'Restored'),
-      'Restored'
-    );
-    return editor;
+    const claim = await workspaceStorageClaim(current.projectId);
+    const editor = new CommandManager(current);
+    return {
+      current,
+      editor,
+      restore: () =>
+        prepareSaveStateRestore(current, snapshot!, 'Restored', {
+          claim: claim.read,
+          isCurrent: () => editor.document === current
+        })
+    };
+  }
+
+  /** Runs `work` while the restore is hashing the save state's file. */
+  function whileReferencing(work: () => Promise<void>) {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockImplementationOnce(async (algorithm, data) => {
+        spy.mockRestore();
+        await work();
+        return digest(algorithm, data);
+      });
+    return spy;
   }
 
   it('references it in an encrypted project, through undo and redo', async () => {
-    const editor = await restored(true);
+    const { editor, restore } = await opened(true);
+    editor.applyDocumentEdit((await restore())!, 'Restored');
     expect(editor.document.featureOrder).toHaveLength(1);
     expect(await hasEmbeddedImportPayloads(editor.document)).toBe(false);
     editor.undo();
@@ -378,7 +482,41 @@ describe('restoring a save state that embeds a file', () => {
   });
 
   it('restores it as saved in a plaintext project', async () => {
-    const editor = await restored(false);
+    const { editor, restore } = await opened(false);
+    editor.applyDocumentEdit((await restore())!, 'Restored');
     expect(await hasEmbeddedImportPayloads(editor.document)).toBe(true);
+  });
+
+  it('writes nothing over what another tab saved while the file was referenced', async () => {
+    const { current, restore } = await opened(true);
+    const theirs = renamed(current, 'Renamed in another tab');
+    whileReferencing(async () => {
+      const other = trackProjectStorage(current.projectId, {
+        onAnswered: () => undefined,
+        onPromoted: () => undefined
+      });
+      await other.ownership.settled;
+      expect(await other.takeOver()).toBe(true);
+      await saveLocalProject(theirs);
+    });
+
+    expect(await restore()).toBeNull();
+    expect(await loadLocalProject(current.projectId)).toEqual(theirs);
+  });
+
+  it('writes nothing over an edit made here while the file was referenced', async () => {
+    const { current, editor, restore } = await opened(true);
+    whileReferencing(async () => {
+      editor.execute(
+        commandFactories.renameNode({
+          nodeId: current.rootNodeId,
+          name: 'Renamed meanwhile'
+        })
+      );
+      await saveLocalProject(editor.document);
+    });
+
+    expect(await restore()).toBeNull();
+    expect(await loadLocalProject(current.projectId)).toEqual(editor.document);
   });
 });

@@ -17,6 +17,7 @@ import {
   saveLocalProject
 } from './localProjectStore';
 import { prepareSaveStateRestore } from './saveStateRestore';
+import { workspaceStorageClaim } from '../test/workspaceStorageClaim';
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
@@ -55,11 +56,14 @@ describe('a restore, all the way through the device store', () => {
       created.projectId,
       firstSave.checkpoints.at(-1)!.checkpointId
     );
-    const restored = await prepareSaveStateRestore(
+    const claim = await workspaceStorageClaim(created.projectId);
+    const restored = (await prepareSaveStateRestore(
       manager.document,
       snapshot!,
-      'Restored'
-    );
+      'Restored',
+      { claim: claim.read, isCurrent: () => true }
+    ))!;
+    claim.giveUp();
     manager.applyDocumentEdit(restored, 'Restored');
     await saveLocalProject(manager.document);
 
@@ -106,13 +110,17 @@ describe('a restore, all the way through the device store', () => {
     );
     const before = manager.document;
     await saveLocalProject(before);
-    const next = await prepareSaveStateRestore(
+    const next = (await prepareSaveStateRestore(
       before,
       privatePoint,
       'Restored device point',
-      true,
-      editor
-    );
+      {
+        claim: () => null,
+        isCurrent: () => true,
+        deviceOnlyHistory: true,
+        actorUserId: editor
+      }
+    ))!;
     // Writing the private way back must never replace the live project head.
     expect(await loadLocalProject(created.projectId)).toEqual(before);
     manager.applyDocumentEdit(next, 'Restored device point');

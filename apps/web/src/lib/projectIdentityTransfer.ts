@@ -27,7 +27,12 @@ import {
 } from './accountImportSources';
 import { referenceEmbeddedImports } from './embeddedImports';
 import { listLocalOnlyImportSources } from './importArchival';
-import { ApiError, api, carryEncryptionRequirement } from './api';
+import {
+  ApiError,
+  api,
+  carryEncryptionRequirement,
+  isEncryptedProject
+} from './api';
 import { withSavedVersion } from './projectShelf';
 
 import { archiveArtifact as archiveArtifactBody } from './archiveArtifact';
@@ -150,16 +155,29 @@ export function retainPreviousAccountProject(
   );
 }
 
+/** This device stored a newer copy than the one being moved; nothing moved. */
+class NewerLocalProjectError extends Error {
+  constructor(readonly stored: ProjectDocument) {
+    super('This device has a newer copy of the project being moved.');
+    this.name = 'NewerLocalProjectError';
+  }
+}
+
 /**
  * Moves the same local model and companion records in one durable
  * transaction. `beforeCommit` runs synchronously after the transaction's
  * last read, with every write queued and none committed; a throw aborts
- * the whole move.
+ * the whole move. A newer stored copy moves in place of `source`, unless
+ * `refuseNewer` hands it back for the caller to prepare first.
  */
 export function rekeyLocalProject(
   source: ProjectDocument,
   targetProjectId: string,
-  options: { retainSource?: boolean; beforeCommit?: () => void } = {}
+  options: {
+    retainSource?: boolean;
+    beforeCommit?: () => void;
+    refuseNewer?: boolean;
+  } = {}
 ): Promise<ProjectDocument> {
   if (source.projectId === targetProjectId) return Promise.resolve(source);
   const singleStores = [
@@ -206,8 +224,10 @@ export function rekeyLocalProject(
         ProjectDocument | undefined;
       // The live manager may be ahead of its debounced autosave; an already
       // durable later edit must win over an older network snapshot as well.
-      const latest =
-        stored && stored.version > source.version ? stored : source;
+      const newer = stored && stored.version > source.version;
+      if (newer && options.refuseNewer)
+        throw new NewerLocalProjectError(stored);
+      const latest = newer ? stored : source;
       const reidentified = localizeImportedSourceArtifacts(
         reidentifyProjectDocument(latest, toProjectId(targetProjectId))
       );
@@ -375,6 +395,32 @@ export interface AdoptedProjectIdentityState {
   setArtifacts: ProjectListUpdate<ArtifactRecord>;
 }
 
+/**
+ * {@link rekeyLocalProject} to the account's project. Another tab can save the
+ * device project after this one was referenced for an encrypted account, with
+ * its files still embedded: that copy is referenced too before it moves, or
+ * the account would refuse every later save of it.
+ */
+async function rekeyToAccount(
+  source: ProjectDocument,
+  remote: ProjectDocument,
+  options: { retainSource: boolean; beforeCommit: () => void }
+): Promise<ProjectDocument> {
+  const refuseNewer = isEncryptedProject(remote.projectId);
+  for (;;) {
+    try {
+      return await rekeyLocalProject(
+        withAccountOwner(source, remote.ownerUserId),
+        remote.projectId,
+        { ...options, refuseNewer }
+      );
+    } catch (error) {
+      if (!(error instanceof NewerLocalProjectError)) throw error;
+      source = await referenceEmbeddedImports(error.stored);
+    }
+  }
+}
+
 /** Moves this device's existing work to the account's acknowledged identity. */
 async function transferAdoptedProjectIdentity(
   local: ProjectDocument,
@@ -384,12 +430,9 @@ async function transferAdoptedProjectIdentity(
   if (local.projectId === remote.projectId) return local;
   const sourceId = local.projectId;
   const current = app.manager()?.document;
-  const transferred = await rekeyLocalProject(
-    withAccountOwner(
-      current?.projectId === sourceId ? current : local,
-      remote.ownerUserId
-    ),
-    remote.projectId,
+  const transferred = await rekeyToAccount(
+    current?.projectId === sourceId ? current : local,
+    remote,
     {
       retainSource: retainPreviousAccountProject(
         local,
@@ -681,8 +724,11 @@ export async function adoptLocalProject(
         account: true
       });
       const accountCopy = await api.loadProject(accountProjectId);
-      // The device copy was converted for an encrypted save, but an earlier
-      // plaintext one is what answered: compare both in the same form.
+      // Compare both in the same form. An earlier encrypted save can answer a
+      // plaintext one, once the account stopped encrypting new projects; and
+      // an earlier plaintext save can answer an encrypted one.
+      if (local === stored && isEncryptedProject(accountProjectId))
+        local = await withReferencedImports(local, app);
       const remote =
         local === stored
           ? accountCopy
