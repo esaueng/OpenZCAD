@@ -5,6 +5,7 @@ import {
   validDimension,
   type ModelField
 } from '../../lib/publicModels';
+import ModelSlider from './ModelSlider';
 
 /** One setting: a slider for feel, and a box for the exact size. */
 export default function ModelFieldRow({
@@ -40,25 +41,20 @@ export default function ModelFieldRow({
         />
         {unit && <span aria-hidden="true">{unit.trim()}</span>}
       </div>
-      <div className="model-slider">
-        <small>{field.min}</small>
-        <input
-          type="range"
-          aria-label={'Adjust ' + field.label.toLowerCase()}
-          aria-valuetext={valid ? value + unit : 'Not set'}
-          min={field.min}
-          max={field.max}
-          step={sliderStep(field)}
-          // Out of range, the handle waits where Reset would put it.
-          value={valid ? value : field.initial}
-          disabled={disabled}
-          // Some browsers report 10.1 as 10.100000000000001.
-          onChange={(e) =>
-            onChange(String(Number(Number(e.target.value).toFixed(2))))
-          }
-        />
-        <small>{field.max}</small>
-      </div>
+      <ModelSlider
+        label={'Adjust ' + field.label.toLowerCase()}
+        min={field.min}
+        max={field.max}
+        step={sliderStep(field)}
+        notched={!!field.integer}
+        // Out of range, the handle waits where Reset would put it.
+        value={valid ? Number(value) : field.initial}
+        text={value}
+        valueText={valid ? value + unit : 'Not set'}
+        unset={!valid}
+        disabled={disabled}
+        onChange={onChange}
+      />
     </div>
   );
 }
