@@ -1828,8 +1828,9 @@ describe('assistant integration', () => {
     const body = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string) as {
       messages: Array<{ content: string }>;
     };
+    // This request names no operations, as an older tab's does.
     expect(body.messages[0]?.content).toContain(
-      JSON.stringify(assistantReplySchemaFor({}))
+      JSON.stringify(assistantReplySchemaFor({}, []))
     );
   });
 

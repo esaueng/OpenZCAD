@@ -3,6 +3,7 @@
  * it is applied rather than trusted on the strength of its summary sentence.
  */
 import {
+  describeBindDimension,
   describeCadPatchOperation,
   isLocalBodyRef,
   normalizeLocalId,
@@ -115,6 +116,10 @@ export function describeOperation(operation: CadPatchOperation): string {
       return `Separate the measured raised profiles of ${describeBodyRef(operation.targetBodyId)}, shown by ${operation.parameter}`;
     case 'use_edit_candidate':
       return `Measured parameter controls on ${describeBodyRef(operation.targetBodyId)}, at their current values`;
+    case 'bind_dimension':
+      return describeBindDimension(operation);
+    case 'set_sketch_relation':
+      return `${operation.constraintId === null ? 'Add' : 'Set'} a driving ${operation.relation.constraintKind} in a sketch`;
     case 'set_parameter':
       return `Set ${operation.name} = ${operation.expression}`;
     case 'rename_parameter':
@@ -260,7 +265,11 @@ export function summarizeOperations(
   return operations.reduce<ProposalOperationSummary>(
     (totals, operation) => ({
       parameters:
-        totals.parameters + (operation.kind === 'set_parameter' ? 1 : 0),
+        totals.parameters +
+        (operation.kind === 'set_parameter' ||
+        operation.kind === 'bind_dimension'
+          ? 1
+          : 0),
       // A split leaves two live bodies where its target was.
       bodies:
         totals.bodies +
@@ -271,7 +280,9 @@ export function summarizeOperations(
             : 0),
       edits:
         totals.edits +
-        (operation.kind === 'set_parameter' || operationCreatesBody(operation)
+        (operation.kind === 'set_parameter' ||
+        operation.kind === 'bind_dimension' ||
+        operationCreatesBody(operation)
           ? 0
           : 1)
     }),

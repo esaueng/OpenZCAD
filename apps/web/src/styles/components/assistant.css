@@ -925,6 +925,13 @@
   border-color: var(--color-accent);
 }
 
+/* One of several picked options: filled, so a set reads at a glance. */
+.assistant-chip.picked {
+  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-accent) 22%, var(--color-surface));
+  border-color: var(--color-accent);
+}
+
 .assistant-chip-input {
   display: inline-flex;
   align-items: center;

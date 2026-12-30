@@ -12,7 +12,7 @@
  */
 
 export type AssistantProgressStage =
-  'reading' | 'drafting' | 'asking' | 'answering';
+  'reading' | 'measuring' | 'drafting' | 'asking' | 'answering';
 
 export interface AssistantProgress {
   stage: AssistantProgressStage;
@@ -107,6 +107,7 @@ export function readAssistantProgress(raw: string): AssistantProgress {
 
 const STAGE_LABEL: Record<AssistantProgressStage, string> = {
   reading: 'Reading the model',
+  measuring: 'Measuring the part',
   drafting: 'Drafting a change',
   asking: 'Working out what it needs to know',
   answering: 'Writing a reply'

@@ -15,6 +15,7 @@ import {
   type ParameterNode,
   type ParamValue,
   type ProjectDocument,
+  type SketchConstraintData,
   type SketchNode,
   type SketchObjectData,
   type Vector3,
@@ -36,18 +37,22 @@ const NUMERIC_LITERAL =
   /^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eE][+-]?\d+)?$/;
 const PARAMETER_NAME = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
-interface CandidateParameter {
+export interface CandidateParameter {
   key: string;
   baseName: string;
   expression: string;
 }
 
-interface ParameterCandidate {
+export interface ParameterCandidate {
   parameters: CandidateParameter[];
   imported: boolean;
   /** Lower values rebuild first when several new exact edits share a body. */
   bindOrder?: number;
-  bind(parameterNames: ReadonlyMap<string, string>): CadPatchOperation;
+  /**
+   * The edit that writes one value per key. A key left unbound takes its own
+   * literal, so one diameter of a counterbore can move while the other stays.
+   */
+  bind(values: ReadonlyMap<string, ParamValue>): CadPatchOperation;
 }
 
 function listFeaturesInOrder(document: ProjectDocument): FeatureNode[] {
@@ -66,7 +71,7 @@ function listFeaturesInOrder(document: ProjectDocument): FeatureNode[] {
   return [...ordered, ...byId.values()];
 }
 
-function findSketch(
+export function findSketch(
   document: ProjectDocument,
   sketchId: string
 ): SketchNode | undefined {
@@ -82,7 +87,9 @@ function listParameters(document: ProjectDocument): ParameterNode[] {
   );
 }
 
-function literalExpression(value: ParamValue | undefined): string | null {
+export function literalExpression(
+  value: ParamValue | undefined
+): string | null {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? String(value) : null;
   }
@@ -99,7 +106,7 @@ function isZeroLiteral(expression: string): boolean {
   return Math.abs(Number(expression)) <= Number.EPSILON;
 }
 
-function parameterBase(...parts: string[]): string {
+export function parameterBase(...parts: string[]): string {
   let name = parts
     .map((part) => part.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))
     .join('_')
@@ -119,7 +126,7 @@ function parameterBase(...parts: string[]): string {
   return PARAMETER_NAME.test(name) ? name : `dimension_${name}`;
 }
 
-function uniqueParameterName(base: string, used: Set<string>): string {
+export function uniqueParameterName(base: string, used: Set<string>): string {
   let candidate = base;
   let suffix = 2;
   while (used.has(candidate) || !PARAMETER_NAME.test(candidate)) {
@@ -289,7 +296,7 @@ function suppressedScopeSource(feature: FeatureNode): BodyId | null {
 }
 
 /** Walks the canonical history backwards from one or more result bodies. */
-function featureScopeForBodies(
+export function featureScopeForBodies(
   document: ProjectDocument,
   bodyIds: readonly BodyId[]
 ): Set<FeatureId> {
@@ -476,6 +483,74 @@ function featureCandidate(
   };
 }
 
+/** Every sketch object a relation names, whichever slot names it. */
+export function constraintObjectIds(data: SketchConstraintData): string[] {
+  switch (data.constraintKind) {
+    case 'coincident':
+    case 'distance':
+      return [data.a.objectId, data.b.objectId];
+    case 'horizontal':
+    case 'vertical':
+    case 'radius':
+    case 'lock-entity':
+      return [data.objectId];
+    case 'parallel':
+    case 'perpendicular':
+    case 'equal':
+    case 'tangent':
+    case 'concentric':
+    case 'angle':
+      return [data.a, data.b];
+    case 'midpoint':
+      return [data.point.objectId, data.line];
+    case 'symmetric':
+      return [data.a.objectId, data.b.objectId, data.axis];
+    case 'point-on-object':
+      return [data.point.objectId, data.objectId];
+    case 'lock':
+      return [data.point.objectId];
+    case 'pattern':
+      return [
+        data.source,
+        ...data.instances.map((instance) => instance.objectId),
+        data.layout.kind === 'linear'
+          ? data.layout.direction
+          : data.layout.pivot.objectId
+      ];
+    case 'offset':
+      return data.pairs.flatMap((pair) => [pair.source, pair.copy]);
+    default:
+      data satisfies never;
+      return [];
+  }
+}
+
+/**
+ * Whether a relation may already decide an object's own field. The solver
+ * writes solved numbers back into the object, so a parameter bound to such a
+ * field would be fought by the relation or overwritten by the next solve.
+ */
+function relationGoverns(
+  sketch: SketchNode,
+  objectId: string,
+  field: string
+): boolean {
+  return (sketch.constraints ?? []).some(({ data }) => {
+    if (!constraintObjectIds(data).includes(objectId)) return false;
+    // Placing a circle's centre says nothing about its size.
+    return field === 'radius'
+      ? ![
+          'coincident',
+          'distance',
+          'concentric',
+          'midpoint',
+          'symmetric',
+          'lock'
+        ].includes(data.constraintKind)
+      : true;
+  });
+}
+
 function sketchCandidates(
   document: ProjectDocument,
   feature: FeatureNode
@@ -506,7 +581,10 @@ function sketchCandidates(
       return;
     }
     for (const field of Object.keys(data)) {
-      if (!sketchObjectExposesDimension(data, field)) {
+      if (
+        !sketchObjectExposesDimension(data, field) ||
+        relationGoverns(sketch, objectId, field)
+      ) {
         continue;
       }
       const expression = literalExpression(
@@ -626,8 +704,9 @@ function nativeCandidates(
         } else if (data.operation.kind === 'set-face-distance') {
           add(featureCandidate(feature, 'distance', data.operation.distance));
         } else if (data.operation.kind === 'resize-imported-blind-hole') {
+          // The kernel refuses a changed depth here, and a changed counterbore
+          // depth or countersink angle below: those stay measured only.
           add(featureCandidate(feature, 'diameter', data.operation.diameter));
-          add(featureCandidate(feature, 'depth', data.operation.depth));
         } else if (data.operation.kind === 'resize-imported-counterbore') {
           add(
             featureCandidate(
@@ -643,13 +722,6 @@ function nativeCandidates(
               data.operation.counterboreDiameter
             )
           );
-          add(
-            featureCandidate(
-              feature,
-              'counterboreDepth',
-              data.operation.counterboreDepth
-            )
-          );
         } else if (data.operation.kind === 'resize-imported-countersink') {
           add(
             featureCandidate(
@@ -663,13 +735,6 @@ function nativeCandidates(
               feature,
               'sinkDiameter',
               data.operation.sinkDiameter
-            )
-          );
-          add(
-            featureCandidate(
-              feature,
-              'angleRadians',
-              data.operation.angleRadians
             )
           );
         } else if (data.operation.kind === 'resize-cylindrical-face') {
@@ -1286,6 +1351,23 @@ function importedFaceDistanceCandidates(
   return candidates;
 }
 
+/** Every literal dimension of the bodies, features or sketches in scope. */
+export function collectParameterCandidates(
+  document: ProjectDocument,
+  selection: CadSelectionContext
+): { candidates: ParameterCandidate[]; skippedRelational: number } {
+  const native = nativeCandidates(document, featureScope(document, selection));
+  return {
+    candidates: [
+      ...native.candidates,
+      ...importedFaceDistanceCandidates(document, selection),
+      ...importedThroughHoleCandidates(document, selection),
+      ...importedBlendCandidates(document, selection)
+    ],
+    skippedRelational: native.skippedRelational
+  };
+}
+
 /**
  * Creates a provider-free assistant proposal from exact document state.
  * Language-model output never supplies topology here: names and bindings are
@@ -1296,14 +1378,8 @@ export function createAutoParameterizeProposal(
   document: ProjectDocument,
   selection: CadSelectionContext
 ): CadPatchProposal | null {
-  const scope = featureScope(document, selection);
-  const native = nativeCandidates(document, scope);
-  const allCandidates = [
-    ...native.candidates,
-    ...importedFaceDistanceCandidates(document, selection),
-    ...importedThroughHoleCandidates(document, selection),
-    ...importedBlendCandidates(document, selection)
-  ].filter((candidate) => {
+  const native = collectParameterCandidates(document, selection);
+  const allCandidates = native.candidates.filter((candidate) => {
     const faces = selection.topologies.filter((item) => item.kind === 'face');
     if (!candidate.imported || faces.length === 0) return true;
     const operation = candidate.bind(

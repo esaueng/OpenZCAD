@@ -540,9 +540,15 @@ export async function preflightCadPatch(
    */
   solve?: SolveSketch
 ): Promise<ExactPatchPreflight> {
-  const analyses = proposal.operations.flatMap((op) =>
-    op.kind === 'use_edit_candidate' && op.analysis ? [op.analysis] : []
-  );
+  const analyses = proposal.operations.flatMap((op) => {
+    const analysis =
+      op.kind === 'use_edit_candidate'
+        ? op.analysis
+        : op.kind === 'bind_dimension'
+          ? op.source?.scope.analysis
+          : null;
+    return analysis ? [analysis] : [];
+  });
   const uniqueAnalyses = [
     ...new Map(
       analyses.map((analysis) => [JSON.stringify(analysis), analysis])

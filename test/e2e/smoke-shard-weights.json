@@ -10,6 +10,7 @@
   "assembly-joint-fields.spec.ts": 20,
   "assembly-step-roundtrip.spec.ts": 11,
   "assembly.spec.ts": 152,
+  "assistant-parameterize.spec.ts": 9,
   "boolean-card-repick.spec.ts": 44,
   "boolean-selection.spec.ts": 11,
   "bore-rest-validation.spec.ts": 51,

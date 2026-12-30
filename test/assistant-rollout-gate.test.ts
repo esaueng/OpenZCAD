@@ -20,6 +20,7 @@ import { streamAssistantReply } from '../apps/web/src/lib/assistantStream';
  * enforcing its flag.
  */
 const UNGATED_OPERATION_KINDS = [
+  'bind_dimension',
   'use_edit_candidate',
   'set_parameter',
   'rename_parameter',
