@@ -589,6 +589,11 @@ export function SharedWithYouDialog({
             </p>
           ) : phase.state === 'confirm' ? (
             <p role="status">Join it in Settings › Encryption › Invitations.</p>
+          ) : phase.state === 'ready' ? (
+            <p role="alert">
+              This device hasn’t finished sending its keys. It will try again
+              automatically.
+            </p>
           ) : (
             <p role="status">Waiting for {who}’s device to add you…</p>
           )}

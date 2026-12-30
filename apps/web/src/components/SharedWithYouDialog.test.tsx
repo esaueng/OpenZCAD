@@ -329,6 +329,19 @@ describe('SharedWithYouDialog', () => {
     );
   });
 
+  it('shows an unfinished publication until this device sends its keys', async () => {
+    loadEncryption.mockResolvedValue(ready);
+    acceptEncryptedInvitation.mockResolvedValue({ invitation, linked: true });
+    syncInvitationsNow.mockResolvedValue(listed('ready'));
+    landing();
+    expect((await screen.findByRole('alert')).textContent).toMatch(
+      /try again automatically/
+    );
+    act(() => passListener!(listed()));
+    expect(await screen.findByText(/device to add you…/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('keeps its place while Settings covers it', async () => {
     loadEncryption.mockResolvedValue(ready);
     acceptEncryptedInvitation.mockResolvedValue({ invitation, linked: true });

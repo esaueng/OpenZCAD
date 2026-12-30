@@ -52,6 +52,7 @@
  * keep refusing encrypted projects; an encrypted invitation's token is
  * unknown to them.
  */
+import { parseGroupInfoContext } from '../src/lib/e2ee/mls/epochRoles';
 import {
   MAX_PROJECT_INVITATION_BYTES,
   E2eeError,
@@ -1173,14 +1174,35 @@ async function publishKeyPackage(
       claimed_at: string | null;
       consumed_at: string | null;
     }>();
+  // A completed Add survives both kinds of departure, including ones
+  // before this release. Retire its single-use row only after the account
+  // is absent from both the access mirror and the current MLS roles.
+  let departed: string | undefined;
   if (existing?.consumed_at) {
-    refuse(
-      409,
-      'E2EE_KEY_PACKAGE_CONSUMED',
-      'This device was already added to the project.'
-    );
+    const group = await db
+      .prepare(
+        `SELECT group_info FROM e2ee_project_groups
+       WHERE project_id = ? AND group_info_epoch = epoch
+         AND NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)`
+      )
+      .bind(projectId, projectId, userId)
+      .first<{ group_info: string }>();
+    if (group && existing.key_package_hash !== hash) {
+      const roles = parseGroupInfoContext(
+        fromBase64Url(group.group_info)
+      ).roles;
+      if (!roles.users.some((user) => user.userId === userId))
+        departed = group.group_info;
+    }
+    if (!departed) {
+      refuse(
+        409,
+        'E2EE_KEY_PACKAGE_CONSUMED',
+        'This device was already added to the project.'
+      );
+    }
   }
-  if (!existing) {
+  if (!existing || departed) {
     const devices = await db
       .prepare(
         `SELECT COUNT(*) AS count FROM e2ee_key_packages
@@ -1204,7 +1226,38 @@ async function publishKeyPackage(
     );
   }
   const now = new Date(nowMs).toISOString();
-  const [stored] = await runBatch(db, [
+  const retire = departed
+    ? ['e2ee_welcomes', 'e2ee_key_packages'].map((table) =>
+        db
+          .prepare(
+            `DELETE FROM ${table}
+       WHERE project_id = ? AND user_id = ? AND device_id = ? AND key_package_hash = ?
+         AND ${authorization.sql}
+         AND NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)
+         AND EXISTS (SELECT 1 FROM e2ee_project_groups WHERE project_id = ?
+           AND group_info_epoch = epoch AND group_info = ?)
+         AND EXISTS (SELECT 1 FROM e2ee_invitations WHERE invitation_id = ?
+           AND project_id = ? AND accepted_by_user_id = ? AND ${OPEN_ACCEPTED})`
+          )
+          .bind(
+            projectId,
+            userId,
+            deviceId,
+            existing!.key_package_hash,
+            ...authorization.binds,
+            projectId,
+            userId,
+            projectId,
+            departed,
+            invitationId,
+            projectId,
+            userId,
+            nowMs
+          )
+      )
+    : [];
+  const results = await runBatch(db, [
+    ...retire,
     db
       .prepare(
         `INSERT INTO e2ee_key_packages
@@ -1251,6 +1304,7 @@ async function publishKeyPackage(
         userId
       )
   ]);
+  const stored = results.at(-1);
   if ((stored?.meta?.changes ?? 0) !== 1) {
     refuse(
       401,

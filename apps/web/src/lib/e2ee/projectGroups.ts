@@ -419,6 +419,12 @@ export interface ProjectGroupAccount {
 export interface ProjectGroupContext {
   /** A shelf read must leave its snapshot before any key recovery or join. */
   readonly recoveryContext?: ProjectGroupContext;
+  /**
+   * Set while a Welcome join verifies the history it joins, to the context
+   * that join runs in: a key it lacks must not be looked for by joining,
+   * since that shares the running join's outcome and would wait for itself.
+   */
+  readonly joiningContext?: ProjectGroupContext;
   readonly authorityStore?: ProjectAuthorityStore;
   readonly api: ProjectGroupsApi;
   readonly sessions: MlsProjectSessions;
@@ -1397,6 +1403,10 @@ async function syncOwnSession(
   try {
     if (!(await ctx.sessions.leaf(ref))) return false;
     const status = await ctx.sessions.status(ref);
+    // The previous session cannot catch up through its own removal.
+    if (await ctx.sessions.hasReturn(ref, status.signatureKey)) {
+      if (await joinProjectByWelcome(ctx, projectId)) return true;
+    }
     if (!status.inGroup) {
       if (status.removed || status.pendingRejoin) return false;
       return (await joinProjectByWelcome(ctx, projectId)) !== null;
@@ -1789,7 +1799,7 @@ export async function projectKeyForEpoch(
   if (first) return remember(first);
   if (ctx.recoveryContext)
     return projectKeyForEpoch(ctx.recoveryContext, projectId, keyEpoch);
-  if (await syncOwnSession(ctx, projectId, keyEpoch)) {
+  if (!ctx.joiningContext && (await syncOwnSession(ctx, projectId, keyEpoch))) {
     const synced = unlockedProjectKey(userId, projectId, keyEpoch);
     if (synced) return synced;
     const again = await wrapped();
@@ -2956,9 +2966,11 @@ async function joinByWelcomeOnce(
   const ref = refOf(ctx, device, projectId);
   if (!ctx.api.welcome || !(await ctx.sessions.leaf(ref))) return null;
   const status = await ctx.sessions.status(ref);
-  if (status.inGroup || status.removed || status.pendingRejoin) return null;
+  const returning = await ctx.sessions.hasReturn(ref, status.signatureKey);
+  if (!returning && (status.inGroup || status.removed || status.pendingRejoin))
+    return null;
   // A provisional join a reload interrupted starts again from the Welcome.
-  if (status.pendingJoin || status.pendingArchive) {
+  if (!returning && (status.pendingJoin || status.pendingArchive)) {
     await ctx.sessions.discardJoin(ref);
   }
   let welcome: E2eeWelcomeResponse['welcome'];
@@ -2970,6 +2982,7 @@ async function joinByWelcomeOnce(
   }
   const group = await fetchGroup(ctx, projectId);
   const epoch = welcome.epoch + 1;
+  if (returning && status.epoch !== null && epoch <= status.epoch) return null;
   if (!Number.isSafeInteger(epoch) || epoch < 1 || epoch > group.epoch) {
     throw new ProjectGroupError(
       'server-mismatch',
@@ -2977,43 +2990,62 @@ async function joinByWelcomeOnce(
     );
   }
   const directory = await directoryFor(ctx, projectId, group);
-  await ctx.sessions.beginJoin(ref, directory, bytes(welcome.welcome));
-  let history: History;
-  try {
-    // Untrusted until completeJoin: it only opens the archives.
-    const joinedKey = await ctx.sessions.archiveKey(ref);
-    history = await loadHistory(ctx, projectId, group, {
-      epoch,
-      key: joinedKey
-    });
-    await ctx.sessions.completeJoin(ref, directory, {
-      initialGroupInfo: history.anchor,
-      epochRecords: history.records
-    });
-  } catch (error) {
-    await ctx.sessions.discardJoin(ref).catch(() => undefined);
-    throw error;
-  }
-  const material = await ctx.sessions.epochMaterial(ref);
   const keyEpoch = group.keyEpochBase + epoch;
-  if (
-    material.epoch !== epoch ||
-    !sameBytes(material.projectKey, history.keys.get(keyEpoch)!) ||
-    !sameBytes(
-      groupInfoContextBytes(material.groupInfo),
-      history.authority.groupContext
-    )
-  ) {
-    throw new ProjectGroupError(
-      'server-mismatch',
-      `The Welcome did not join epoch ${epoch}.`
+  let history: History;
+  const archive = async (key: Uint8Array) => {
+    history = await loadHistory(
+      { ...ctx, joiningContext: ctx },
+      projectId,
+      group,
+      { epoch, key }
     );
+    return { initialGroupInfo: history.anchor, epochRecords: history.records };
+  };
+  const verify = (material: EpochMaterial) => {
+    if (
+      material.epoch !== epoch ||
+      !sameBytes(material.projectKey, history.keys.get(keyEpoch)!) ||
+      !sameBytes(
+        groupInfoContextBytes(material.groupInfo),
+        history.authority.groupContext
+      )
+    ) {
+      throw new ProjectGroupError(
+        'server-mismatch',
+        `The Welcome did not join epoch ${epoch}.`
+      );
+    }
+  };
+  let material: EpochMaterial;
+  if (returning) {
+    material = await ctx.sessions.joinReturning(
+      ref,
+      status.signatureKey,
+      directory,
+      bytes(welcome.welcome),
+      archive,
+      verify
+    );
+  } else {
+    await ctx.sessions.beginJoin(ref, directory, bytes(welcome.welcome));
+    try {
+      await ctx.sessions.completeJoin(
+        ref,
+        directory,
+        await archive(await ctx.sessions.archiveKey(ref))
+      );
+    } catch (error) {
+      await ctx.sessions.discardJoin(ref).catch(() => undefined);
+      throw error;
+    }
+    material = await ctx.sessions.epochMaterial(ref);
+    verify(material);
   }
   const joined = await ctx.sessions.status(ref);
   if (joined.roles) {
     knownRoles.set(rolesId(ctx, projectId, keyEpoch), joined.roles);
   }
-  for (const [historic, key] of history.keys) {
+  for (const [historic, key] of history!.keys) {
     rememberProjectKey(ctx.account.userId, projectId, historic, key);
   }
   await publishSessionAuthority(ctx, projectId, group.keyEpochBase);
@@ -4714,8 +4746,8 @@ export async function epochAuthority(
       ])
     ]);
     // Facts outlive the transport that supplied their bytes: a shelf read
-    // shares its account view's, so no pass replays a history twice.
-    const view = ctx.recoveryContext ?? ctx;
+    // or a join shares its account view's, so no pass replays a history twice.
+    const view = ctx.recoveryContext ?? ctx.joiningContext ?? ctx;
     const cache =
       verifiedEpochs.get(view) ?? new Map<string, VerifiedEpochAuthority>();
     verifiedEpochs.set(view, cache);

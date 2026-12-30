@@ -881,6 +881,38 @@ describe('encrypted invitations (slice 5-3a)', () => {
     ).toBe(409);
   });
 
+  it('keeps consumed packages while a leave has revoked access but MLS still lists the account', async () => {
+    const { srv, mailbox, laptop, projectId, add } = await readyToAdd();
+    const body = await heldCommit(laptop, projectId);
+    expect((await commit(srv, projectId, { ...body, add })).status).toBe(200);
+    srv.db
+      .prepare(
+        'DELETE FROM project_members WHERE project_id = ? AND user_id = ?'
+      )
+      .run(projectId, OTHER);
+    const { value, response } = await invite(srv, projectId);
+    expect(response.status).toBe(201);
+    expect((await accept(srv, tokenOf(mailbox))).status).toBe(200);
+    const rejected = await publish(
+      srv,
+      projectId,
+      value.invitationId,
+      'other_laptop',
+      8
+    );
+    expect(rejected.status).toBe(409);
+    expect(await json(rejected)).toMatchObject({
+      code: 'E2EE_KEY_PACKAGE_CONSUMED'
+    });
+    expect(
+      rows(
+        srv,
+        'SELECT device_id FROM e2ee_welcomes WHERE project_id = ?',
+        projectId
+      )
+    ).toHaveLength(2);
+  });
+
   it('refuses a Commit whose membership change does not match the claimed KeyPackages', async () => {
     const { srv, laptop, projectId, add } = await readyToAdd();
     const body = await heldCommit(laptop, projectId);
