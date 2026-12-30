@@ -8,13 +8,15 @@ import {
   assemblyInterferenceOperands,
   assertStorableDocument,
   convertDocumentUnits,
+  listParameters,
   setParameter
 } from '@openzcad/document-core';
 import {
   assemblyExplodeOffset,
   solveAssembly,
   toUserId,
-  type DerivedState
+  type DerivedState,
+  type ProjectDocument
 } from '@openzcad/shared';
 import {
   buildPublicModel,
@@ -424,7 +426,18 @@ describe('public library solids', () => {
       expect(await width('42')).toBeCloseTo(64, 4);
       expect(await width('43')).toBeCloseTo(92, 4);
       expect(await width('90')).toBeCloseTo(112, 4);
-      // In the editor the plate of a rack without ears cannot grow them.
+      const spacingNote = (document: ProjectDocument) =>
+        listParameters(document).find((p) => p.name === 'spacing')!.description;
+      // In the editor a rack keeps the layout it was made with, and says so.
+      const eared = (await build(custom, { spacing: '43' })).document;
+      const kept = measure(
+        await adapter.syncDocument(
+          setParameter(eared, { name: 'opening', expression: '40' })
+        )
+      );
+      close(kept.size, [96, 50, 48]);
+      expect(kept.screws[1]![0]! - kept.screws[0]![0]!).toBeCloseTo(43, 4);
+      expect(spacingNote(eared)).toContain('keeps its ears');
       const { document, volume, size } = await build(custom);
       const { screws, ...apart } = measure(
         await adapter.syncDocument(
@@ -434,6 +447,7 @@ describe('public library solids', () => {
       expect(apart.volume).toBeCloseTo(volume, 2);
       close(apart.size, size);
       expect(screws[1]![0]! - screws[0]![0]!).toBeCloseTo(42, 4);
+      expect(spacingNote(document)).toContain('limited to fit');
     }, 60_000);
   });
 });

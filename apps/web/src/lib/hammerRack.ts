@@ -152,8 +152,9 @@ function frontOutline(
 
 /**
  * The feature tree follows the number of hammers and whether the screws need
- * ears outside the arms. Every length stays editable in the project; a rack
- * made without ears stops its screws at the last place that fits.
+ * ears outside the arms, and is settled when the rack is made. Every length
+ * stays editable in the project: a rack made with ears then keeps them, and one
+ * made without stops its screws at the last place that fits.
  */
 export async function buildHammerRack(
   b: DemoBuilder,
@@ -190,14 +191,12 @@ export async function buildHammerRack(
       commands.setParameter({ name, expression, ids: createParameterIds() }),
       commands.setParameterDescription({ name, description })
     ]),
-    ...(ears
-      ? []
-      : [
-          commands.setParameterDescription({
-            name: 'spacing',
-            description: 'Screw spacing, limited to fit this plate'
-          })
-        ])
+    commands.setParameterDescription({
+      name: 'spacing',
+      description: ears
+        ? 'Screw spacing on this plate, which always keeps its ears'
+        : 'Screw spacing, limited to fit this plate'
+    })
   ]);
 
   // One solid with the side view, across the whole width, is cut to the front
