@@ -3,6 +3,7 @@ import type { PlaneBasis } from '@openzcad/geometry';
 import type {
   BodyId,
   DerivedBodyRepresentation,
+  GeometryBodyRepresentation,
   ProjectDocument
 } from '@openzcad/shared';
 import { currentRenderProfile } from '../components/viewer/renderProfile';
@@ -122,6 +123,38 @@ export function createThumbnailCamera(
   camera.lookAt(sphere.center);
   camera.updateProjectionMatrix();
   return camera;
+}
+
+/**
+ * The empty space between separated components can dominate the bounding
+ * sphere. Fits the projected assembly itself, keeping a margin on all sides.
+ */
+export function zoomToAssembly(
+  camera: THREE.PerspectiveCamera,
+  bodies: readonly GeometryBodyRepresentation[],
+  matrices: ReadonlyMap<BodyId, number[]>
+): void {
+  camera.updateMatrixWorld();
+  const clip = new THREE.Matrix4().multiplyMatrices(
+    camera.projectionMatrix,
+    camera.matrixWorldInverse
+  );
+  const point = new THREE.Vector3();
+  let extent = 0;
+  for (const body of bodies) {
+    const pose = matrices.get(body.bodyId);
+    if (!pose) continue;
+    const matrix = clip.clone().multiply(new THREE.Matrix4().fromArray(pose));
+    const vertices = body.mesh.vertices;
+    for (let i = 0; i < vertices.length; i += 3) {
+      point.fromArray(vertices, i).applyMatrix4(matrix);
+      extent = Math.max(extent, Math.abs(point.x), Math.abs(point.y));
+    }
+  }
+  if (extent > 0) {
+    camera.zoom *= 0.89 / extent;
+    camera.updateProjectionMatrix();
+  }
 }
 
 function hasThumbnailMesh(body: DerivedBodyRepresentation): boolean {
@@ -322,33 +355,7 @@ export function renderThumbnailFrame(
       bounds.expandByObject(object);
     }
     const camera = createThumbnailCamera(bounds);
-    // The empty space between separated components can dominate the bounding
-    // sphere. Fit the projected assembly itself, keeping a margin on all sides.
-    if (matrices) {
-      camera.updateMatrixWorld();
-      const clip = new THREE.Matrix4().multiplyMatrices(
-        camera.projectionMatrix,
-        camera.matrixWorldInverse
-      );
-      const point = new THREE.Vector3();
-      let extent = 0;
-      for (const body of visibleBodies) {
-        const pose = matrices.get(body.bodyId);
-        if (!pose) continue;
-        const matrix = clip
-          .clone()
-          .multiply(new THREE.Matrix4().fromArray(pose));
-        const vertices = body.mesh.vertices;
-        for (let i = 0; i < vertices.length; i += 3) {
-          point.fromArray(vertices, i).applyMatrix4(matrix);
-          extent = Math.max(extent, Math.abs(point.x), Math.abs(point.y));
-        }
-      }
-      if (extent > 0) {
-        camera.zoom = 0.89 / extent;
-        camera.updateProjectionMatrix();
-      }
-    }
+    if (matrices) zoomToAssembly(camera, visibleBodies, matrices);
     aimCameraKey(cameraKey, camera.quaternion);
 
     renderer.render(scene, camera);

@@ -336,6 +336,24 @@ describe('saveFile', () => {
     expect(click).toHaveBeenCalledOnce();
   });
 
+  it('downloads nothing for a page left before the sheet was refused', async () => {
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+    const left = new AbortController();
+    const { win } = touchWindow({
+      share: () => {
+        left.abort();
+        return Promise.reject(new DOMException('', 'DataError'));
+      }
+    });
+    await expect(
+      saveFile('spacer.step', new Blob(['x']), win, left.signal)
+    ).resolves.toBe('cancelled');
+    expect(click).not.toHaveBeenCalled();
+    click.mockRestore();
+  });
+
   it('downloads on a mouse, or where files cannot be shared', async () => {
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')

@@ -220,17 +220,19 @@ export function modelRecipe(slug: RecipeSlug): ReturnType<typeof recipe> {
         ...corners([10, width + ' - 10'], [8, 54]).map(({ x, y }) =>
           hole(x, y, '7', 'mount_d')
         ),
-        cut('Header passage', round('passage_d', width + ' + 2'), -1, 31, 16, {
-          x: 0,
-          y: 90,
-          z: 0
-        }),
         ...[0, 1, 2, 3].flatMap((i) => {
           const x = '12 + ' + i + ' * pitch';
           return [
             cut('Outlet', round('port_d', 15), x, 31, 16),
             cut('Outlet counterbore', round('port_d + 4', 5), x, 31, 26)
           ];
+        }),
+        // Last, so the four outlets are not each cut from the cross-drilled
+        // wall: that rebuilt its intersections eight times over.
+        cut('Header passage', round('passage_d', width + ' + 2'), -1, 31, 16, {
+          x: 0,
+          y: 90,
+          z: 0
         })
       );
     }

@@ -617,6 +617,42 @@ export function validDimension(field: ModelField, value: string): boolean {
   );
 }
 
+/** The unit a field is typed in; none for a count. */
+export function fieldUnit(field: ModelField): string {
+  if (field.motion === 'deg') return '°';
+  return field.integer ? '' : ' mm';
+}
+
+/**
+ * The coarsest round step that lands on both ends and the initial size, so
+ * dragging gives sizes a person would type, without visible jumps. Any other
+ * size in range can still be typed.
+ */
+export function sliderStep({
+  min,
+  max,
+  initial,
+  integer,
+  motion
+}: ModelField): number {
+  if (integer) return 1;
+  const lands = (step: number, value: number) =>
+    Math.abs(value / step - Math.round(value / step)) < 1e-6;
+  return (
+    (motion ? [0.5, 0.1] : [1, 0.5, 0.1]).find(
+      (step) =>
+        (max - min) / step >= 30 &&
+        lands(step, max - min) &&
+        lands(step, initial - min)
+    ) ?? 0.05
+  );
+}
+
+/** Whether these are the sizes the catalog picture was drawn at. */
+export function isDefault(model: PublicModel, values: ModelValues): boolean {
+  return model.fields.every((f) => Number(values[f.key]) === f.initial);
+}
+
 export function modelAtPath(path: string) {
   return publicModels.find((model) => path === '/models/' + model.slug);
 }

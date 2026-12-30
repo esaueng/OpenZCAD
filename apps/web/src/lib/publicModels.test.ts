@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   defaultsFor,
   dimensionsFromSearch,
+  fieldUnit,
+  isDefault,
   modelAtPath,
   modelPath,
   publicModels,
+  sliderStep,
   validDimension
 } from './publicModels';
 
@@ -65,4 +68,46 @@ describe('public model links', () => {
       expect(values.bore_r).toBe('12');
     }
   );
+});
+
+describe('model sliders', () => {
+  const fields = publicModels
+    .filter((model) => model.category !== 'Printables')
+    .flatMap((model) =>
+      model.fields.map((field) => ({
+        name: model.slug + ' ' + field.key,
+        field
+      }))
+    );
+  it.each(fields)('$name reaches both ends and its default', ({ field }) => {
+    const step = sliderStep(field);
+    for (const value of [field.max, field.initial]) {
+      const steps = (value - field.min) / step;
+      expect(Math.abs(steps - Math.round(steps))).toBeLessThan(1e-6);
+    }
+    if (field.integer) expect(step).toBe(1);
+    // Fine enough to feel continuous under a finger.
+    else expect((field.max - field.min) / step).toBeGreaterThanOrEqual(30);
+  });
+
+  it('names units and recognizes the default sizes', () => {
+    const drive = modelAtPath('/models/spur-gear-drive')!;
+    const units = Object.fromEntries(
+      drive.fields.map((f) => [f.key, fieldUnit(f)])
+    );
+    expect(units.position).toBe('°');
+    expect(Object.values(units)).toContain(' mm');
+    const bin = modelAtPath('/models/gridfinity-bin')!;
+    expect(fieldUnit(bin.fields[0])).toBe('');
+
+    const defaults = defaultsFor(bin);
+    const [first] = bin.fields;
+    expect(isDefault(bin, defaults)).toBe(true);
+    expect(
+      isDefault(bin, { ...defaults, [first.key]: first.initial + '.0' })
+    ).toBe(true);
+    expect(
+      isDefault(bin, { ...defaults, [first.key]: String(first.max) })
+    ).toBe(false);
+  });
 });

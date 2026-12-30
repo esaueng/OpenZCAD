@@ -1,53 +1,65 @@
 import { Copy, Download, RotateCcw, ArrowRight } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import type { DemoSeed } from '../../lib/demos';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  buildPublicModel,
-  movePublicAssembly
-} from '../../lib/buildPublicModel';
+  createLiveModelBuild,
+  type LiveBuild,
+  type LiveFrame
+} from '../../lib/liveModelBuild';
 import {
   defaultsFor,
   dimensionsFromSearch,
+  fieldUnit,
+  isDefault,
   modelPath,
   validDimension,
   type ModelValues,
   type PublicModel
 } from '../../lib/publicModels';
 import { libraryGroup } from '../../lib/libraryMetrics';
-import { PrintViewer } from './PrintablesPage';
 import { trackLibrary, trackUsage } from '../../lib/analytics';
 import { saveCadTextFile } from '../../lib/desktopBridge';
-import { panelAssemblyView } from '../../lib/assembly/assemblyView';
-import { renderPartThumbnail } from '../../lib/partThumbnail';
+import { buildAssemblyView } from '../../lib/assembly/assemblyView';
 import PrintablesPage from './PrintablesPage';
+import ModelFieldRow from './ModelFieldRow';
+import ModelStage from './ModelStage';
+import type { ModelView } from './modelScene';
 import { printFile } from '../../lib/printablesModels';
 import type { LibraryHost } from './ModelLibrary';
 
-type Build = { values: ModelValues; owner: string } & (
-  { seed: DemoSeed } | { error: string }
-);
-
-async function drawPreview(
-  seed: DemoSeed,
+/** The solids to draw: all of them, or one component of an assembly. */
+function viewOf(
+  { document, bodies }: LiveFrame,
   selectedId: string,
   exploded: boolean
-) {
-  const doc = seed.document;
-  const view = panelAssemblyView(doc, {
+): ModelView {
+  // Explode offsets are only drawn, never applied to the saved document or
+  // sent to the exporter.
+  const assembly = buildAssemblyView(document, {
     overrides: new Map(),
     placementOverrides: new Map(),
     selectedJointId: null,
     jointTool: null,
     exploded
   });
-  const bodies = Object.values(doc.derived.bodyRepresentations).filter(
-    (body) =>
-      !body.consumed &&
-      (!selectedId || view?.componentByBody.get(body.bodyId) === selectedId)
+  if (!assembly) return { bodies };
+  return {
+    bodies: bodies.filter(
+      ({ bodyId }) =>
+        !selectedId || assembly.componentByBody.get(bodyId) === selectedId
+    ),
+    matrices: assembly.matrices
+  };
+}
+
+/** Outside size of a single part, to 0.1 mm. */
+function overallSize({ bodies }: LiveFrame): string | null {
+  const box = bodies.length === 1 && bodies[0]?.bbox;
+  if (!box) return null;
+  return (
+    (['x', 'y', 'z'] as const)
+      .map((axis) => Number((box.max[axis] - box.min[axis]).toFixed(1)))
+      .join(' × ') + ' mm'
   );
-  const image = await renderPartThumbnail(bodies, undefined, view?.matrices);
-  if (!image) throw new Error('The preview could not be drawn.');
-  return image;
 }
 
 export default function ModelCustomizer({
@@ -66,148 +78,61 @@ export default function ModelCustomizer({
   const changed = model.fields.some(
     (f) => Number(values[f.key]) !== Number(initial.current[f.key])
   );
-  const [inspect, setInspect] = useState(false);
-  const generator =
-    model.slug === 'gridfinity-bin' || model.slug === 'hammer-holder';
-  const [built, setBuilt] = useState<Build>();
+  const [frame, setFrame] = useState<LiveFrame>();
+  const [built, setBuilt] = useState<LiveBuild>();
   const [selectedId, setSelectedId] = useState('');
   const [exploded, setExploded] = useState(false);
-  const [preview, setPreview] = useState<{
-    seed: DemoSeed;
-    selectedId: string;
-    exploded: boolean;
-    image: string;
-  }>();
   const [message, setMessage] = useState('');
   const [pending, setPending] = useState('');
-  const [retry, setRetry] = useState(0);
-  const source = useRef<{
-    model: PublicModel;
-    seed: DemoSeed;
-    values: ModelValues;
-  } | null>(null);
   const worker = useRef(geometry);
   worker.current = geometry;
+  const live = useRef<ReturnType<typeof createLiveModelBuild> | null>(null);
+  // Library pages share one document, so leaving this one has to stop an
+  // export or an editor copy still under way: neither may land on the next.
+  const page = useRef<AbortController | null>(null);
   const invalid = model.fields.find(
     (f) => !validDimension(f, values[f.key] ?? '')
   );
-  // A change invalidates the previous export synchronously, even during debounce.
+  // A change invalidates the previous export at once. The view follows as
+  // each solid lands; only the settled one can be downloaded or opened.
   const current =
     built?.values === values && built.owner === owner ? built : null;
   const seed = current && 'seed' in current ? current.seed : null;
+  const error = current && 'error' in current ? current.error : '';
   const print = model.category === 'Printables';
   const assembly = model.category === 'Assemblies';
   const components = seed?.document.assembly?.components;
   const selected = components?.find((part) => part.id === selectedId);
-  const drawn =
-    seed &&
-    (print ||
-      (preview?.seed === seed &&
-        preview.selectedId === selectedId &&
-        preview.exploded === exploded));
+  // The list to choose from stays put while a solid is rebuilt.
+  const parts = frame?.document.assembly?.components;
+  const view = useMemo(
+    () => (frame ? viewOf(frame, selectedId, exploded) : null),
+    [frame, selectedId, exploded]
+  );
+
   useEffect(() => {
-    if (drawn && changed && !customized.current) {
+    const builder = createLiveModelBuild({
+      geometry: () => worker.current,
+      onFrame: setFrame,
+      onBuilt: setBuilt
+    });
+    const visit = new AbortController();
+    live.current = builder;
+    page.current = visit;
+    return () => {
+      builder.dispose();
+      visit.abort();
+    };
+  }, []);
+  useEffect(() => {
+    if (invalid) live.current?.cancel();
+    else live.current?.request({ model, values, owner });
+  }, [model, values, owner, invalid]);
+  useEffect(() => {
+    if (seed && changed && !customized.current) {
       customized.current = trackLibrary('library_customize', group);
     }
-  }, [drawn, changed, group]);
-  const body =
-    inspect &&
-    seed &&
-    Object.values(seed.document.derived.bodyRepresentations).find(
-      (b) => !b.consumed
-    );
-  const error = current && 'error' in current ? current.error : '';
-  useEffect(() => {
-    if (invalid) return;
-    const base = source.current;
-    if (
-      assembly &&
-      base?.model === model &&
-      base.seed.document.ownerUserId === owner &&
-      model.fields.every(
-        (f) => f.motion || base.values[f.key] === values[f.key]
-      )
-    ) {
-      try {
-        const seed = movePublicAssembly(base.seed, Number(values.position));
-        setBuilt({ values, owner, seed });
-      } catch {
-        setBuilt({ values, owner, error: 'Could not set this position.' });
-      }
-      return;
-    }
-    const controller = new AbortController();
-    const { signal } = controller;
-    const build = async () => {
-      try {
-        const seed = await buildPublicModel(
-          model,
-          values,
-          owner,
-          (candidate) =>
-            worker.current.syncOnce(candidate, undefined, undefined, {
-              signal
-            }),
-          (path) => fetch(path, { signal })
-        );
-        if (signal.aborted) return;
-        const bodies = Object.values(
-          seed.document.derived.bodyRepresentations
-        ).filter((b) => !b.consumed);
-        if (assembly) {
-          const parts = seed.document.assembly?.components;
-          const ids = new Set(parts?.map((part) => part.bodyId));
-          if (
-            !parts ||
-            parts.length < 2 ||
-            parts.length !== ids.size ||
-            ids.size !== bodies.length ||
-            bodies.some((body) => !ids.has(body.bodyId) || !body.exportableStep)
-          )
-            throw new Error('Every component needs a complete solid.');
-        } else if (bodies.length !== 1)
-          throw new Error('This part needs one complete solid.');
-        if (assembly) source.current = { model, seed, values };
-        setBuilt({ values, owner, seed });
-      } catch (e) {
-        if (!signal.aborted)
-          setBuilt({
-            values,
-            owner,
-            error:
-              e instanceof Error ? e.message : 'Could not build this model.'
-          });
-      }
-    };
-    const timer = setTimeout(() => void build(), 220);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [model, values, owner, invalid, retry, assembly]);
-
-  // Switching views reuses the exact solids. Explode offsets are only drawn,
-  // never applied to the saved document or sent to the exporter.
-  useEffect(() => {
-    if (!seed || print) return;
-    let cancelled = false;
-    void drawPreview(seed, selectedId, exploded).then(
-      (image) => {
-        if (!cancelled) setPreview({ seed, selectedId, exploded, image });
-      },
-      (e: unknown) => {
-        if (!cancelled)
-          setBuilt({
-            values,
-            owner,
-            error: e instanceof Error ? e.message : 'Could not draw this model.'
-          });
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [seed, selectedId, exploded, values, owner, print]);
+  }, [seed, changed, group]);
 
   function edit(next: ModelValues) {
     setValues(next);
@@ -215,7 +140,8 @@ export default function ModelCustomizer({
   }
 
   async function act(action: 'stl' | 'step' | 'open' | 'copy') {
-    if (!seed || !drawn || pending || (selectedId && !selected)) return;
+    const left = page.current?.signal;
+    if (!left || !seed || pending || (selectedId && !selected)) return;
     setPending(action);
     setMessage('');
     try {
@@ -227,8 +153,7 @@ export default function ModelCustomizer({
           print ? 'Model link copied.' : 'Link copied with these dimensions.'
         );
       } else if (action === 'open') {
-        await onOpen(seed);
-        trackLibrary('library_editor', group);
+        if (await onOpen(seed, left)) trackLibrary('library_editor', group);
       } else {
         const name =
           (print
@@ -245,9 +170,11 @@ export default function ModelCustomizer({
             allShownBodies: !selected,
             bodySelection: !!selected,
             units: 'mm',
-            fileName: name
+            fileName: name,
+            signal: left
           }
         );
+        left.throwIfAborted();
         if (
           !('text' in result) ||
           !result.text ||
@@ -257,7 +184,7 @@ export default function ModelCustomizer({
           (result.bodyCount !== undefined && result.bodyCount !== expected)
         )
           throw new Error('Check the model in the editor before exporting.');
-        if (await saveCadTextFile(name, action, result.text)) {
+        if (await saveCadTextFile(name, action, result.text, left)) {
           setMessage('Exported ' + name);
           trackLibrary(
             action === 'stl' ? 'library_stl' : 'library_step',
@@ -268,6 +195,7 @@ export default function ModelCustomizer({
         }
       }
     } catch (e) {
+      if (left.aborted) return;
       if (action === 'stl' || action === 'step') trackUsage('export_failed');
       setMessage(
         e instanceof Error
@@ -278,12 +206,21 @@ export default function ModelCustomizer({
       setPending('');
     }
   }
-  const disabled = !drawn || Boolean(pending);
+  const disabled = !seed || Boolean(pending);
   function statusText() {
     if (invalid) {
-      return print
-        ? 'Choose an available size.'
-        : 'Check ' + invalid.label.toLowerCase() + ' against the range above.';
+      if (print) return 'Choose an available size.';
+      return (
+        invalid.label +
+        (invalid.integer
+          ? ' must be a whole number from '
+          : ' must be a number from ') +
+        invalid.min +
+        ' to ' +
+        invalid.max +
+        fieldUnit(invalid) +
+        '.'
+      );
     }
     if (error) return error;
     if (print && !seed) return 'Loading the STEP file…';
@@ -336,9 +273,9 @@ export default function ModelCustomizer({
           type="button"
           className="model-link"
           onClick={() => {
-            source.current = null;
             setBuilt(undefined);
-            setRetry((n) => n + 1);
+            live.current?.reset();
+            live.current?.request({ model, values, owner });
           }}
         >
           Try again
@@ -346,14 +283,25 @@ export default function ModelCustomizer({
       )}
     </>
   );
+  const busy = !invalid && !error && frame?.values !== values;
+  const stage = {
+    view,
+    busy,
+    unmatched: Boolean(invalid || error),
+    status:
+      invalid || error
+        ? 'Check ' + (print ? 'the size' : 'dimensions')
+        : frame
+          ? null
+          : 'Loading 3D view…'
+  };
   if (print)
     return (
       <PrintablesPage
         model={model}
         values={values}
-        seed={seed}
+        stage={stage}
         pending={!!pending}
-        loading={!invalid && !error && !seed}
         edit={edit}
         copyButton={copyButton}
         actions={actions}
@@ -367,39 +315,20 @@ export default function ModelCustomizer({
         <p>{model.description}</p>
       </div>
       <div className="model-detail">
-        <div
-          className={inspect ? 'model-stage print-stage' : 'model-stage'}
-          aria-busy={!drawn && !invalid && !error}
+        <ModelStage
+          {...stage}
+          fitKey={selectedId + (exploded ? ' exploded' : '')}
+          // The picture shows the default sizes, so it stands in for no other.
+          still={
+            isDefault(model, values)
+              ? {
+                  src: '/models/' + model.slug + '.webp',
+                  alt: model.name + ' preview'
+                }
+              : undefined
+          }
+          size={frame && overallSize(frame)}
         >
-          {body && <PrintViewer body={body} reverse={false} />}
-          {!inspect && preview && (
-            <img
-              src={preview.image}
-              alt={
-                (selected?.name ?? model.name) +
-                (exploded ? ' exploded view' : ' preview')
-              }
-              width="720"
-              height="400"
-            />
-          )}
-          {(!seed || !preview) && (
-            <span>
-              {invalid || error ? 'Check dimensions' : 'Building model…'}
-            </span>
-          )}
-          {generator && (
-            <div className="model-views">
-              <button
-                type="button"
-                aria-pressed={inspect}
-                onClick={() => setInspect(!inspect)}
-                disabled={!drawn}
-              >
-                {inspect ? 'Show preview' : 'Rotate in 3D'}
-              </button>
-            </div>
-          )}
           {assembly && (
             <div
               className="model-views"
@@ -413,7 +342,7 @@ export default function ModelCustomizer({
                   aria-pressed={
                     !selectedId && exploded === (label === 'Exploded')
                   }
-                  disabled={!seed || !!pending}
+                  disabled={!frame || !!pending}
                   onClick={() => {
                     setSelectedId('');
                     setExploded(label === 'Exploded');
@@ -425,7 +354,7 @@ export default function ModelCustomizer({
               ))}
             </div>
           )}
-        </div>
+        </ModelStage>
         <div className="model-settings">
           <h2>
             {assembly ? 'Assembly settings' : 'Dimensions'}{' '}
@@ -438,19 +367,6 @@ export default function ModelCustomizer({
               <RotateCcw size={14} /> Reset
             </button>
           </h2>
-          {model.slug === 'gridfinity-bin' && !invalid && (
-            <p aria-live="polite">
-              <strong>
-                {42 * Number(values.wide) - 0.5} ×{' '}
-                {42 * Number(values.deep) - 0.5} × {7 * Number(values.high)} mm
-              </strong>
-              {' · '}
-              {Number(values.columns) * Number(values.rows)}{' '}
-              {values.columns === '1' && values.rows === '1'
-                ? 'compartment'
-                : 'compartments'}
-            </p>
-          )}
           {model.fields.map((f) =>
             f.key === 'magnets' ? (
               <label key={f.key}>
@@ -473,28 +389,13 @@ export default function ModelCustomizer({
                 </select>
               </label>
             ) : (
-              <label key={f.key}>
-                <span>
-                  {f.label}
-                  <small>
-                    {f.min}–{f.max}
-                    {f.motion === 'deg' ? '°' : f.integer ? '' : ' mm'}
-                  </small>
-                </span>
-                <input
-                  type="number"
-                  min={f.min}
-                  max={f.max}
-                  step={f.integer ? 1 : 'any'}
-                  inputMode={f.integer ? 'numeric' : 'decimal'}
-                  required
-                  value={values[f.key] ?? ''}
-                  aria-label={f.label}
-                  aria-invalid={!validDimension(f, values[f.key] ?? '')}
-                  disabled={!!pending}
-                  onChange={(e) => edit({ ...values, [f.key]: e.target.value })}
-                />
-              </label>
+              <ModelFieldRow
+                key={f.key}
+                field={f}
+                value={values[f.key] ?? ''}
+                disabled={!!pending}
+                onChange={(value) => edit({ ...values, [f.key]: value })}
+              />
             )
           )}
           {model.slug === 'gridfinity-bin' && (
@@ -529,39 +430,13 @@ export default function ModelCustomizer({
               </a>
             </p>
           )}
-          {model.fields
-            .filter((f) => f.motion)
-            .map((f) => (
-              <input
-                key={f.key}
-                type="range"
-                aria-label={'Adjust ' + f.label.toLowerCase()}
-                min={f.min}
-                max={f.max}
-                step="any"
-                value={
-                  validDimension(f, values[f.key] ?? '')
-                    ? values[f.key]
-                    : f.initial
-                }
-                disabled={!!pending}
-                onChange={(e) =>
-                  edit({
-                    ...values,
-                    [f.key]: String(
-                      Math.round(Number(e.target.value) * 10) / 10
-                    )
-                  })
-                }
-              />
-            ))}
           {assembly && (
             <label>
               Download
               <select
                 aria-label="Download scope"
                 value={selectedId}
-                disabled={!components || !!pending}
+                disabled={!parts || !!pending}
                 onChange={(e) => {
                   setSelectedId(e.target.value);
                   setExploded(false);
@@ -569,9 +444,9 @@ export default function ModelCustomizer({
                 }}
               >
                 <option value="">
-                  Whole assembly{components && ' (' + components.length + ')'}
+                  Whole assembly{parts && ' (' + parts.length + ')'}
                 </option>
-                {components?.map((part) => (
+                {parts?.map((part) => (
                   <option key={part.id} value={part.id}>
                     {part.name}
                   </option>
