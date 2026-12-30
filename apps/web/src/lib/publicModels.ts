@@ -42,14 +42,14 @@ export const publicModels = [
     name: 'Custom hammer holder',
     category: 'Workshop',
     description:
-      'Fit a wall rack to your handles and mounting holes. Raised stops keep the heads on the forks.',
+      'Our curved-arm wall mount, resized to your handle, hammer head and screws. Holds one to three hammers.',
     fields: [
       field('opening', 'Handle clearance', 36, 18, 65),
-      field('reach', 'Clear depth', 42, 22, 85),
-      field('arm', 'Arm thickness', 10, 6, 16),
-      field('spacing', 'Screw spacing', 46, 20, 180),
+      field('reach', 'Clear depth', 34, 22, 85),
+      field('arm', 'Arm width', 14, 6, 16),
+      field('spacing', 'Screw spacing', 30, 20, 180),
       field('hole_d', 'Screw hole diameter', 5, 3, 9),
-      field('corner_r', 'Corner radius', 6, 1, 10),
+      field('corner_r', 'Corner radius', 14, 2, 16),
       field('hammers', 'Hammer count', 1, 1, 3, true)
     ]
   },

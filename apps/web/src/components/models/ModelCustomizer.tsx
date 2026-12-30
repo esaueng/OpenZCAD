@@ -328,6 +328,7 @@ export default function ModelCustomizer({
         <ModelStage
           {...stage}
           fitKey={selectedId + (exploded ? ' exploded' : '')}
+          reverse={model.slug === 'hammer-holder'}
           // The picture shows the default sizes, so it stands in for no other.
           still={
             isDefault(model, values)
@@ -426,7 +427,7 @@ export default function ModelCustomizer({
           {model.slug === 'hammer-holder' && (
             <p>
               Allow clearance around the widest part of the handle. Check that
-              the head spans both forks.
+              the head rests on both arms.
               {Number(values.hammers) > 1 && !invalid && (
                 <>
                   {' '}

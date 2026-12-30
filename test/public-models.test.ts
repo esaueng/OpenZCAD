@@ -6,18 +6,29 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import {
   assemblyInterferenceOperands,
-  assertStorableDocument
+  assertStorableDocument,
+  convertDocumentUnits,
+  listParameters,
+  setParameter
 } from '@openzcad/document-core';
 import {
   assemblyExplodeOffset,
   solveAssembly,
-  toUserId
+  toUserId,
+  type DerivedState,
+  type ProjectDocument
 } from '@openzcad/shared';
 import {
   buildPublicModel,
   movePublicAssembly
 } from '../apps/web/src/lib/buildPublicModel';
-import { publicModels } from '../apps/web/src/lib/publicModels';
+import { parameterDisplayName } from '../apps/web/src/lib/parameterDisplayName';
+import { customHammerSettings } from '../apps/web/src/lib/printablesModels';
+import {
+  defaultsFor,
+  publicModels,
+  type ModelValues
+} from '../apps/web/src/lib/publicModels';
 import { meshEdgeUse } from './parity/mesh-probe';
 
 const assemblySize = {
@@ -165,19 +176,13 @@ describe('public library solids', () => {
           if (model.slug === 'hammer-holder') {
             const arm = Number(values.arm),
               n = Number(values.hammers);
-            const pair = Number(values.opening) + 2 * arm;
-            const w = Math.max(
-              Number(values.spacing) + 24,
-              n * pair + (n - 1) * 95 + 12
-            );
+            const inner = n * (Number(values.opening) + 2 * arm) + (n - 1) * 95;
+            const screws =
+              Number(values.spacing) + 2 * Number(values.hole_d) + 12;
+            const w = screws > inner ? Math.max(inner + 28, screws) : inner;
             expect(width).toBeCloseTo(w, 4);
-            expect(body.bbox.max.z).toBeCloseTo(Number(values.reach) + 13, 4);
-            const plate =
-              54 * w -
-              (4 - Math.PI) * Number(values.corner_r) ** 2 -
-              2 * Math.PI * (Number(values.hole_d) / 2) ** 2;
-            const fork = arm * arm * (Number(values.reach) + 6) + arm * 9 * 6;
-            expect(body.volume).toBeCloseTo(plate * 7 + 2 * n * fork, 3);
+            expect(body.bbox.max.y - body.bbox.min.y).toBeCloseTo(arm + 36, 4);
+            expect(body.bbox.max.z).toBeCloseTo(Number(values.reach) + 14, 4);
           } else {
             const cells = Number(values.wide) * Number(values.deep);
             const w = 42 * Number(values.wide) - 0.5,
@@ -252,4 +257,203 @@ describe('public library solids', () => {
       60_000
     );
   }
+
+  describe('custom hammer holder', () => {
+    const custom = publicModels.find((m) => m.slug === 'hammer-holder')!;
+    const published = publicModels.find(
+      (m) => m.slug === 'hammer-holder-wall-mount'
+    )!;
+    const build = async (
+      model: typeof custom | typeof published,
+      values: ModelValues = {}
+    ) => {
+      const { document } = await buildPublicModel(
+        model,
+        { ...defaultsFor(model), ...values },
+        toUserId('local'),
+        (candidate) => adapter.syncDocument(candidate),
+        async (path) =>
+          new Response(new Uint8Array(await readFile('apps/web/public' + path)))
+      );
+      return { document, ...measure(document.derived) };
+    };
+
+    function measure(derived: DerivedState) {
+      expect(derived.warnings).toEqual([]);
+      const bodies = Object.values(derived.bodyRepresentations).filter(
+        (b) => !b.consumed
+      );
+      expect(bodies).toHaveLength(1);
+      const body = bodies[0]!;
+      if (!('volume' in body)) throw new Error('Missing solid volume');
+      expect(meshEdgeUse(body.mesh.vertices, body.mesh.indices)).toMatchObject({
+        boundaryEdges: 0,
+        nonManifoldEdges: 0
+      });
+      const { min, max } = body.bbox;
+      // Screw axes, from the left edge and down from the top one.
+      const screws = body
+        .topology!.faces.filter(
+          ({ geometry: g }) =>
+            g?.surfaceType === 'cylinder' && Math.abs(g.radius! - 2.5) < 1e-6
+        )
+        .map((face) => face.geometry!.axisStart!)
+        .map((p) => [p.x - min.x, max.y - p.y])
+        .sort((a, b) => a[0]! - b[0]!);
+      return {
+        volume: body.volume,
+        size: [max.x - min.x, max.y - min.y, max.z - min.z],
+        screws
+      };
+    }
+    const close = (actual: number[], expected: number[]) =>
+      actual.forEach((n, i) => expect(n).toBeCloseTo(expected[i]!, 3));
+
+    it.each([36, 46, 56])(
+      'follows the published %s mm holder',
+      async (mm) => {
+        const [ours, theirs] = [
+          await build(custom, customHammerSettings(mm)),
+          await build(published, { size: String(mm) })
+        ];
+        // The larger published sizes also have 3 mm taller arms.
+        const taller = mm === 36 ? 0 : 3;
+        const [width, height, out] = theirs.size;
+        close(ours.size, [width!, height! - taller, out!]);
+        expect(ours.screws).toHaveLength(2);
+        ours.screws.forEach((at, i) => close(at, theirs.screws[i]!));
+        if (!taller)
+          expect(Math.abs(ours.volume / theirs.volume - 1)).toBeLessThan(0.01);
+      },
+      60_000
+    );
+
+    it.each([
+      ['a rack for one hammer', {}],
+      ['a rack for two hammers', { hammers: '2' }],
+      ['a rack with ears', { spacing: '90' }]
+    ])(
+      'keeps %s whole as its dimensions are edited',
+      async (_name, values: ModelValues) => {
+        const { document } = await build(custom, values);
+        for (const edit of [
+          { opening: '50', reach: '70' },
+          { arm: '8', corner_r: '2', hole_d: '4' }
+        ] as ModelValues[]) {
+          const edited = Object.entries(edit).reduce(
+            (next, [name, expression]) =>
+              setParameter(next, { name, expression }),
+            document
+          );
+          const rebuilt = measure(await adapter.syncDocument(edited));
+          const fresh = await build(custom, { ...values, ...edit });
+          close(rebuilt.size, fresh.size);
+          expect(rebuilt.volume).toBeCloseTo(fresh.volume, 2);
+        }
+      },
+      60_000
+    );
+
+    // Joining the arms to the plate one by one failed at all but the last.
+    it.each([
+      { arm: '7.6', corner_r: '4.4', hole_d: '3' },
+      { arm: '12', corner_r: '15' },
+      { arm: '16', corner_r: '15' },
+      { opening: '57.8', reach: '80', arm: '6.3', corner_r: '2.6' },
+      { opening: '65', reach: '85', arm: '6', corner_r: '2' }
+    ] as ModelValues[])(
+      'builds at %o',
+      async (values) => {
+        const { size } = await build(custom, values);
+        close(size.slice(1), [
+          Number(values.arm) + 36,
+          Number(values.reach ?? 34) + 14
+        ]);
+      },
+      60_000
+    );
+
+    it.each(['20', '19'])(
+      'keeps its rounded corners when edited down to a %s mm opening',
+      async (opening) => {
+        const { document } = await build(custom, {
+          opening: '40',
+          arm: '6',
+          hole_d: '3',
+          corner_r: '16'
+        });
+        const { size } = measure(
+          await adapter.syncDocument(
+            setParameter(document, { name: 'opening', expression: opening })
+          )
+        );
+        close(size, [Number(opening) + 12, 42, 48]);
+      },
+      60_000
+    );
+
+    it('refuses an edit that would drill both screws in one place', async () => {
+      const { document } = await build(custom, {
+        opening: '50',
+        arm: '6',
+        hole_d: '9',
+        corner_r: '4'
+      });
+      const { warnings } = await adapter.syncDocument(
+        setParameter(document, { name: 'opening', expression: '18' })
+      );
+      expect(warnings[0]).toContain('Screw holes');
+      expect(warnings[0]).toContain('must be at least 14');
+    }, 60_000);
+
+    it.each(['cm', 'inch'] as const)(
+      'keeps its shape in a project converted to %s',
+      async (unit) => {
+        const { document, volume } = await build(custom);
+        const converted = convertDocumentUnits(document, unit);
+        if (!converted.ok) throw new Error('Conversion refused');
+        const mm = unit === 'cm' ? 10 : 25.4;
+        expect(
+          measure(await adapter.syncDocument(converted.document)).volume *
+            mm ** 3
+        ).toBeCloseTo(volume, 1);
+      },
+      60_000
+    );
+
+    it('grows ears only for screws that do not fit between the arms', async () => {
+      const width = async (spacing: string) =>
+        (await build(custom, { spacing })).size[0];
+      expect(await width('42')).toBeCloseTo(64, 4);
+      expect(await width('43')).toBeCloseTo(92, 4);
+      expect(await width('90')).toBeCloseTo(112, 4);
+      // As the editor's parameter list names it.
+      const spacingLabel = (document: ProjectDocument) =>
+        parameterDisplayName(
+          'spacing',
+          listParameters(document).find((p) => p.name === 'spacing')!
+            .description
+        );
+      // In the editor a rack keeps the layout it was made with, and says so.
+      const eared = (await build(custom, { spacing: '43' })).document;
+      const kept = measure(
+        await adapter.syncDocument(
+          setParameter(eared, { name: 'opening', expression: '40' })
+        )
+      );
+      close(kept.size, [96, 50, 48]);
+      expect(kept.screws[1]![0]! - kept.screws[0]![0]!).toBeCloseTo(43, 4);
+      expect(spacingLabel(eared)).toBe('Screw spacing with fixed ears');
+      const { document, volume, size } = await build(custom);
+      const { screws, ...apart } = measure(
+        await adapter.syncDocument(
+          setParameter(document, { name: 'spacing', expression: '120' })
+        )
+      );
+      expect(apart.volume).toBeCloseTo(volume, 2);
+      close(apart.size, size);
+      expect(screws[1]![0]! - screws[0]![0]!).toBeCloseTo(42, 4);
+      expect(spacingLabel(document)).toBe('Screw spacing within the plate');
+    }, 60_000);
+  });
 });
