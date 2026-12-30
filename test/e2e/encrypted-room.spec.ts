@@ -287,3 +287,94 @@ test(
     }
   }
 );
+
+test('keeps a named save made while an encrypted room edit is syncing', async ({
+  browser
+}) => {
+  test.setTimeout(120_000);
+  const globals = installWorkerSocketGlobals();
+  const context = await browser.newContext();
+  try {
+    const server = createE2eeServer({ projectsEnabled: true });
+    const rooms = encryptedRooms(server);
+    const page = await browserOf(context, server, rooms, globals.serverSockets);
+    await page.goto('/');
+    await seedE2eeDevice(page, server, { label: 'Laptop' });
+    const settings = await openEncryptionSettings(page);
+    const toggle = settings.getByRole('checkbox', {
+      name: 'Encrypt new projects'
+    });
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await page.keyboard.press('Escape');
+    await page.getByLabel('Project name').fill('Room checkpoint');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await addBox(page);
+    await expect(
+      page.getByRole('status', { name: 'Saved', exact: true })
+    ).toBeVisible({ timeout: SYNC_BUDGET_MS });
+    const { id } = server.db.prepare('SELECT id FROM projects').get() as {
+      id: string;
+    };
+    await expect
+      .poll(() => rooms.rooms.get(id)?.values.get('room:e2ee:meta'), {
+        timeout: SYNC_BUDGET_MS
+      })
+      .toMatchObject({ schema: 1 });
+    // Hold the edit until the browser has sealed its save against the old
+    // fence, then commit the edit before the revision reaches the Worker.
+    const { room } = rooms.rooms.get(id)!;
+    const receive = room.webSocketMessage.bind(room);
+    let submit: (() => Promise<void>) | undefined;
+    room.webSocketMessage = async (socket, data) => {
+      if (
+        typeof data === 'string' &&
+        (JSON.parse(data) as { type?: string }).type === 'e2ee-document' &&
+        !submit
+      ) {
+        submit = () => receive(socket, data);
+        return;
+      }
+      await receive(socket, data);
+    };
+    await page.route(
+      '**/api/e2ee/projects/*/revisions',
+      async (route) => {
+        if (route.request().method() === 'POST') await submit!();
+        await route.fallback();
+      },
+      { times: 1 }
+    );
+    await addBox(page);
+    await expect
+      .poll(() => Boolean(submit), { timeout: SYNC_BUDGET_MS })
+      .toBe(true);
+    await page
+      .getByRole('group', { name: 'Workspace actions' })
+      .getByLabel(/^File/)
+      .click();
+    await page.getByRole('button', { name: /^Save revision as…/ }).click();
+    const dialog = page.getByRole('dialog', { name: 'Name this save' });
+    await dialog.getByLabel('Save name').fill('Two boxes');
+    const firstWrite = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/api/e2ee/projects/${id}/revisions`) &&
+        response.request().method() === 'POST'
+    );
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    expect((await firstWrite).status()).toBe(409);
+    const row = page.locator('.revision-row', { hasText: 'Two boxes' });
+    await expect(row).toHaveCount(1, { timeout: SYNC_BUDGET_MS });
+    await page.reload();
+    await expectBodyCount(page, 2);
+    await expect(row).toHaveCount(1, { timeout: SYNC_BUDGET_MS });
+    expect(
+      server.db
+        .prepare('SELECT COUNT(*) AS n FROM e2ee_project_revisions')
+        .get()
+    ).toMatchObject({ n: 1 });
+  } finally {
+    await context.close();
+    globals.restore();
+  }
+});

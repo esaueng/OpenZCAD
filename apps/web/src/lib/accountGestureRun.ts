@@ -16,12 +16,21 @@
  */
 import type { Dispatch, SetStateAction } from 'react';
 import type { CommandManager } from '@openzcad/command-system';
-import { withoutDerivedProjection } from '@openzcad/document-core';
-import type { ProjectDocument, ProjectSummary, UserId } from '@openzcad/shared';
+import {
+  createSavedRevision,
+  withoutDerivedProjection
+} from '@openzcad/document-core';
+import type {
+  ProjectCheckpointAuthor,
+  ProjectDocument,
+  ProjectSummary,
+  UserId
+} from '@openzcad/shared';
 import {
   api,
   ApiError,
   carryEncryptionRequirement,
+  retryWhileStorageCleanupPending,
   isProjectDocumentUnavailableError
 } from './api';
 import type { CloudProjectAutosave } from './cloudProjectAutosave';
@@ -40,6 +49,7 @@ import { resolveProjectConflict } from './conflictResolution';
 import { errorMessage } from './errors';
 import {
   chooseProjectDocument,
+  projectsHaveSameCanonicalContent,
   loadLastSyncedVersion,
   loadLocalProject,
   loadLocalProjectOrganizationSnapshot,
@@ -67,7 +77,7 @@ export interface AccountGestureHost {
   accountConflict(): ProjectConflict | null;
   setAccountConflict: Dispatch<SetStateAction<ProjectConflict | null>>;
   setCloudAvailable(available: boolean): void;
-  setSaveState(state: 'conflict' | 'synced'): void;
+  setSaveState(state: 'conflict' | 'synced' | 'local'): void;
   setStatus(message: string): void;
   setSyncRun: Dispatch<SetStateAction<SyncEntry[] | null>>;
   setProjects: Dispatch<SetStateAction<ProjectSummary[]>>;
@@ -244,6 +254,89 @@ export async function saveAllToAccount(
       ? `Saved ${countLabel(saved, 'project', 'projects')} to your account.`
       : `Saved ${countLabel(saved, 'project', 'projects')} · ${failed} could not be saved.`
   );
+}
+
+/**
+ * The encrypted room writes independently of the autosave queue. Its ack
+ * may arrive after we sealed this checkpoint. Only the verified account
+ * document can prove that a newer fence still names the same work.
+ */
+export async function saveAccountCheckpoint(
+  host: AccountGestureHost,
+  input: {
+    projectId: ProjectDocument['projectId'];
+    expectedVersion: number;
+    document: ProjectDocument;
+  },
+  reason: string,
+  author: ProjectCheckpointAuthor,
+  encrypted: boolean,
+  readDocument: () => ProjectDocument | null
+): Promise<ProjectDocument | 'refused' | null> {
+  if (!readDocument()) return null;
+  const { projectId, document } = input;
+  const minted = createSavedRevision(
+    withoutDerivedProjection(document),
+    reason,
+    author
+  );
+  const savedRevisionId = minted.revisions.at(-1)!.revisionId;
+  const write = (expectedVersion: number) =>
+    retryWhileStorageCleanupPending(
+      () =>
+        api.saveRevision({
+          projectId,
+          expectedVersion,
+          document: minted,
+          reason,
+          savedRevisionId
+        }),
+      () => Boolean(readDocument())
+    );
+  if (!encrypted) return write(input.expectedVersion);
+
+  let fence = input.expectedVersion;
+  for (const retryAllowed of [true, false]) {
+    try {
+      return await write(fence);
+    } catch (error) {
+      const conflict =
+        error instanceof ApiError &&
+        error.status === 409 &&
+        error.code === 'REVISION_CONFLICT';
+      // A missing response can also hide a committed revision. Look for
+      // its id, but only retry a definite refusal, never an uncertain write.
+      const lostResponse =
+        error instanceof TypeError ||
+        error instanceof SyntaxError ||
+        (error instanceof ApiError && error.status >= 500 && !error.code);
+      if (!conflict && !lostResponse) throw error;
+      if (!readDocument()) return null;
+      const remote = await api.loadProject(projectId);
+      const current = readDocument();
+      if (!current) return null;
+      if (
+        remote.checkpoints.some((point) => point.revisionId === savedRevisionId)
+      )
+        return remote;
+      if (!conflict) throw error;
+      if (!projectsHaveSameCanonicalContent(document, remote)) {
+        host.projectAutosave()?.haltForConflict(projectId);
+        host.setAccountConflict(
+          conflictFromDocuments(current, remote, 'account')
+        );
+        host.setSaveState('conflict');
+      } else if (retryAllowed) {
+        fence = remote.version;
+        continue;
+      } else {
+        host.setSaveState('local');
+      }
+      host.setStatus('Save point not made. Your work is saved on this device.');
+      return 'refused';
+    }
+  }
+  return null;
 }
 
 /**

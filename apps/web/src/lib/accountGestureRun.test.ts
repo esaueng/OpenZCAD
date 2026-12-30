@@ -55,8 +55,9 @@ const resolveProjectConflict = vi.fn(
   }
 );
 vi.mock('./conflictResolution', () => ({
-  resolveProjectConflict: (...args: Parameters<typeof resolveProjectConflict>) =>
-    resolveProjectConflict(...args)
+  resolveProjectConflict: (
+    ...args: Parameters<typeof resolveProjectConflict>
+  ) => resolveProjectConflict(...args)
 }));
 
 const { ApiError } = await import('./api');
@@ -124,9 +125,7 @@ function host(adopt?: (projectId: string) => Promise<AdoptLocalProjectResult>) {
     adoptLocalProject: vi.fn(
       adopt ?? (async () => ({ state: 'adopted' as const }))
     ),
-    acceptAccountDocument: vi.fn(
-      async (remote: ProjectDocument) => remote
-    ),
+    acceptAccountDocument: vi.fn(async (remote: ProjectDocument) => remote),
     collaboration: {
       role: null,
       useRemoteVersion: vi.fn(() => true),
@@ -238,16 +237,8 @@ describe('settling an account conflict after its module loads', () => {
   it('takes the account copy that already holds this version', async () => {
     loadProject.mockResolvedValue(local);
     const workspace = host();
-    await run.reconcileAccountConflict(
-      workspace,
-      local.projectId,
-      local,
-      null
-    );
-    expect(workspace.acceptAccountDocument).toHaveBeenCalledWith(
-      local,
-      local
-    );
+    await run.reconcileAccountConflict(workspace, local.projectId, local, null);
+    expect(workspace.acceptAccountDocument).toHaveBeenCalledWith(local, local);
     expect(workspace.setSaveState).toHaveBeenCalledWith('synced');
     expect(workspace.setStatus).toHaveBeenCalledWith(
       'Your account already holds this version.'
@@ -327,9 +318,7 @@ describe('resolving a conflict after its module loads', () => {
     expect(workspace.collaboration.useRemoteVersion).toHaveBeenCalledWith(
       remote.version
     );
-    expect(workspace.setStatus).toHaveBeenCalledWith(
-      'Using the live version.'
-    );
+    expect(workspace.setStatus).toHaveBeenCalledWith('Using the live version.');
   });
 
   it('refuses when the live version moved before the choice applied', async () => {
@@ -399,5 +388,129 @@ describe('the workspace loads the module inside each gesture’s failure path', 
     expect(app).not.toMatch(
       /^import (?!type )[^;]*from '\.\/lib\/accountGestureRun'/m
     );
+  });
+});
+
+describe('encrypted account checkpoints racing the room', () => {
+  const conflict = new ApiError(409, 'Moved', 'REVISION_CONFLICT');
+  const remote = { ...local, version: local.version + 1 };
+  const author = { userId: USER, device: 'Laptop' };
+  const failure = 'Save point not made. Your work is saved on this device.';
+  function save(
+    workspace: ReturnType<typeof host>,
+    read: () => ProjectDocument | null = () => local,
+    reason = 'Before drilling'
+  ) {
+    return run.saveAccountCheckpoint(
+      workspace,
+      {
+        projectId: local.projectId,
+        document: local,
+        expectedVersion: local.version
+      },
+      reason,
+      author,
+      true,
+      read
+    );
+  }
+
+  it.each(['Before drilling', 'Manual save'])(
+    'reuses one %s checkpoint on the verified room head',
+    async (reason) => {
+      saveRevision
+        .mockRejectedValueOnce(conflict)
+        .mockImplementationOnce(
+          async (input) => (input as { document: ProjectDocument }).document
+        );
+      loadProject.mockResolvedValue(remote);
+      const saved = await save(host(), () => local, reason);
+      expect(saveRevision).toHaveBeenCalledTimes(2);
+      const first = saveRevision.mock.calls[0]![0] as {
+        savedRevisionId: string;
+      };
+      expect(first).toMatchObject({ expectedVersion: local.version });
+      expect(saveRevision.mock.calls[1]![0]).toEqual({
+        ...first,
+        expectedVersion: remote.version
+      });
+      if (!saved || saved === 'refused') throw new Error('Checkpoint missing');
+      expect(
+        saved.checkpoints.filter(
+          (point) => point.revisionId === first.savedRevisionId
+        )
+      ).toEqual([expect.objectContaining({ reason, author })]);
+    }
+  );
+
+  it('asks about different work with the latest local edits and never retries', async () => {
+    const workspace = host();
+    const other = { ...remote, name: 'Other version' };
+    const edited = { ...local, name: 'Later edit' };
+    saveRevision.mockRejectedValue(conflict);
+    loadProject.mockResolvedValue(other);
+    await expect(save(workspace, () => edited)).resolves.toBe('refused');
+    expect(saveRevision).toHaveBeenCalledTimes(1);
+    expect(workspace.autosave.haltForConflict).toHaveBeenCalledWith(
+      local.projectId
+    );
+    expect(workspace.accountConflict()).toMatchObject({
+      localDocument: edited,
+      remoteDocument: other
+    });
+    expect(workspace.setStatus).toHaveBeenLastCalledWith(failure);
+  });
+
+  it('stops on the second refusal', async () => {
+    const workspace = host();
+    saveRevision.mockRejectedValue(conflict);
+    loadProject.mockResolvedValue(remote);
+    await expect(save(workspace)).resolves.toBe('refused');
+    expect(saveRevision).toHaveBeenCalledTimes(2);
+    expect(workspace.setStatus).toHaveBeenLastCalledWith(failure);
+  });
+
+  it.each([conflict, new TypeError('Lost response')])(
+    'recognizes a committed save despite %s',
+    async (error) => {
+      saveRevision.mockImplementationOnce(async (input) => {
+        loadProject.mockResolvedValue(
+          (input as { document: ProjectDocument }).document
+        );
+        throw error;
+      });
+      const saved = await save(host());
+      if (!saved || saved === 'refused') throw new Error('Checkpoint missing');
+      expect(saved.checkpoints.at(-1)).toMatchObject({
+        reason: 'Before drilling',
+        author
+      });
+      expect(saveRevision).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('leaves integrity refusals to the repair path without a retry', async () => {
+    const error = new ApiError(
+      503,
+      'Unverified head',
+      'PROJECT_DOCUMENT_UNAVAILABLE'
+    );
+    saveRevision.mockRejectedValue(error);
+    await expect(save(host())).rejects.toBe(error);
+    expect(loadProject).not.toHaveBeenCalled();
+    expect(saveRevision).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels if ownership changes during readback', async () => {
+    let current = true;
+    saveRevision.mockRejectedValue(conflict);
+    loadProject.mockImplementationOnce(async () => {
+      current = false;
+      return remote;
+    });
+    await expect(
+      save(host(), () => (current ? local : null))
+    ).resolves.toBeNull();
+    expect(saveRevision).toHaveBeenCalledTimes(1);
   });
 });

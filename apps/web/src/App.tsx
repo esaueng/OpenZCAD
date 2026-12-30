@@ -356,7 +356,6 @@ import {
 import {
   appendRevision,
   createCheckpoint,
-  createSavedRevision,
   diffSaveStates,
   type SaveStateDiff,
   createFeatureOnlyIds,
@@ -689,7 +688,6 @@ import {
   isEncryptedProject,
   isProjectDocumentUnavailableError,
   isProjectStorageCleanupPendingError,
-  retryWhileStorageCleanupPending,
   isProjectFormatUnsupportedError
 } from './lib/api';
 import { liveRevisionStatus } from './lib/liveRevisionStatus';
@@ -22824,9 +22822,12 @@ export function App() {
     projectId: string,
     localDocument: ProjectDocument,
     accountVersion: number | null,
-    recheck: { conflict: ProjectConflict; onSettled(): void } | null = null
+    recheck: { conflict: ProjectConflict; onSettled(): void } | null = null,
+    failedCheckpoint = false
   ) {
-    if (!recheck) {
+    const failure = 'Save point not made. Your work is saved on this device.';
+    if (failedCheckpoint) setStatus(failure);
+    else if (!recheck) {
       setStatus(
         accountVersion === null
           ? 'This project changed elsewhere. Your work is saved on this device.'
@@ -22852,8 +22853,10 @@ export function App() {
             );
           }
         );
+        const host = accountGestureHost();
+        if (failedCheckpoint) host.setStatus = () => setStatus(failure);
         await run?.reconcileAccountConflict(
-          accountGestureHost(),
+          host,
           projectId,
           localDocument,
           recheck
@@ -22980,9 +22983,18 @@ export function App() {
     // project: a cleanup that disposes the controller keeps the manager
     // reference, and a save outliving it must not write stale copies over
     // what the next owner saved.
+    const keyRevision = getKeySessionRevision();
+    const encryptedSave = Boolean(
+      session &&
+      !sharedAccountProject &&
+      isEncryptedProject(savingManager.document.projectId)
+    );
     const savingController = cloudProjectAutosaveRef.current;
     const isCurrentProject = () =>
       managerRef.current === savingManager &&
+      (!encryptedSave ||
+        (isCurrentKeySession(keyRevision) &&
+          sessionRef.current?.userId === session?.userId)) &&
       cloudProjectAutosaveRef.current === savingController;
     // Every device write below holds this project's claim until it lands,
     // as autosave's does; false (nothing written) once this tab no longer
@@ -23210,6 +23222,7 @@ export function App() {
         ensureCanSave()
           ? savingManager.document
           : null;
+      let checkpointRefused = false;
       const writeCheckpoint = async (input: {
         projectId: ProjectDocument['projectId'];
         expectedVersion: number;
@@ -23219,28 +23232,18 @@ export function App() {
         if (!(await saveOwned(savingDocument))) return null;
         if (!readDocument() || !isCurrentProject()) return null;
         accountWriteStarted = true;
-        // Minted here rather than by the API so the save point records its
-        // author; the API stores a save point it is handed as it is.
-        const trimmedReason = reason.trim();
-        const minted = createSavedRevision(
-          withoutDerivedProjection(savingDocument),
-          trimmedReason,
-          author
+        const run = await import('./lib/accountGestureRun');
+        const result = await run.saveAccountCheckpoint(
+          accountGestureHost(),
+          input,
+          reason.trim(),
+          author,
+          encryptedSave,
+          readDocument
         );
-        const savedRevisionId = minted.revisions.at(-1)!.revisionId;
-        // A save held back while earlier saves' copies are freed is retried
-        // here, account write only: the device copy is already saved, and
-        // edits may have saved newer device copies since.
-        return retryWhileStorageCleanupPending(
-          () =>
-            api.saveRevision({
-              ...input,
-              reason: trimmedReason,
-              document: minted,
-              savedRevisionId
-            }),
-          () => Boolean(readDocument()) && isCurrentProject()
-        );
+        if (result !== 'refused') return result;
+        checkpointRefused = true;
+        return null;
       };
       const currentDocument = readDocument();
       if (!currentDocument) return;
@@ -23255,6 +23258,7 @@ export function App() {
             expectedVersion,
             document: currentDocument
           });
+      if (checkpointRefused || !isCurrentProject()) return;
       if (!saved) {
         if (isCurrentProject()) {
           // A halted controller (before or during this save) puts back its
@@ -23280,6 +23284,16 @@ export function App() {
         }
         return;
       }
+      // A room ack during the write starts a new autosave epoch, so
+      // saveCheckpoint could not advance that epoch's fence itself.
+      if (
+        encryptedSave &&
+        controller &&
+        !controller.isHalted &&
+        !controller.hasPendingChanges &&
+        (controller.syncedVersion ?? -1) < saved.version
+      )
+        controller.adoptAccountVersion(saved.projectId, saved.version);
       remoteVersionsRef.current.set(saved.projectId, saved.version);
       await saveLastSyncedVersion(saved.projectId, saved.version);
       if (!isCurrentProject()) {
@@ -23308,6 +23322,7 @@ export function App() {
       if (savingManager.document.version === savingDocument.version) {
         showAccountEcho(restored);
       } else {
+        showAccountEcho(withEchoedSavePoints(savingManager.document, saved));
         await saveOwned(savingManager.document);
         if (!isCurrentProject()) return;
       }
@@ -23326,14 +23341,16 @@ export function App() {
         remoteVersionsRef.current.clear();
         endCloudSettingsSession();
       }
-      if (error instanceof ApiError && error.status === 409) {
+      if (!encryptedSave && error instanceof ApiError && error.status === 409) {
         // The account is plainly reachable — it is what refused the write — so
         // this is a divergence to resolve, not a connection to give up on.
         setSaveState('conflict');
         raiseAccountConflict(
           savingDocument.projectId,
           savingDocument,
-          currentVersionOf(error)
+          currentVersionOf(error),
+          null,
+          true
         );
         return;
       }
@@ -23342,7 +23359,7 @@ export function App() {
           savingDocument.projectId;
         setCloudAvailable(false);
         setSaveState('repair');
-        setStatus(ACCOUNT_COPY_REPAIR_STATUS);
+        setStatus('Save point not made. ' + ACCOUNT_COPY_REPAIR_STATUS);
         return;
       }
       // A local failure or a server refusal does not mean the account is
@@ -23364,7 +23381,7 @@ export function App() {
               : 'local'
       );
       setStatus(
-        `${errorMessage(error, 'Save failed')} ${savedOnDevice ? 'Saved on this device.' : 'Could not save on this device; keep this tab open and export your model.'}`
+        `${errorMessage(error, 'Save failed')} ${savedOnDevice ? 'Save point not made. Your work is saved on this device.' : 'Could not save on this device; keep this tab open and export your model.'}`
       );
     } finally {
       accountSavePendingRef.current = false;
