@@ -31,7 +31,10 @@ import ModelFieldRow from './ModelFieldRow';
 import ModelStage from './ModelStage';
 import type { ModelView } from './modelScene';
 import { printFile } from '../../lib/printablesModels';
-import { assertCloudFunctionsEnabled } from '../../lib/cloudMode';
+import {
+  assertCloudFunctionsEnabledOnDevice,
+  combineAbortSignals
+} from '../../lib/cloudMode';
 import { printOrdersOpen, sendPrintOrder } from '../../lib/printOrder';
 import type { LibraryHost } from './ModelLibrary';
 
@@ -198,6 +201,37 @@ export default function ModelCustomizer({
     return result.text;
   }
 
+  /** Hands the part to Esau Labs and goes to the page to order it on. */
+  async function buy(settled: NonNullable<typeof seed>, left: AbortSignal) {
+    assertCloudFunctionsEnabledOnDevice();
+    // The browser can keep a page someone has left and wake it on Back, where
+    // an order still under way would carry them off to the shop.
+    const gone = new AbortController();
+    const leave = () => gone.abort();
+    window.addEventListener('pagehide', leave);
+    const { signal, release } = combineAbortSignals([left, gone.signal]);
+    try {
+      const step = await exportFile(
+        'step',
+        settled,
+        model.slug + '.step',
+        signal
+      );
+      const url = await sendPrintOrder(model, values, step, signal);
+      signal.throwIfAborted();
+      trackLibrary('library_order', group);
+      // So Back returns to these dimensions, not the ones the page opened at.
+      history.replaceState(history.state, '', modelPath(model, values));
+      location.assign(url);
+      setMessage('Your part is ready to order at Esau Labs.');
+    } catch (e) {
+      if (!gone.signal.aborted) throw e;
+    } finally {
+      window.removeEventListener('pagehide', leave);
+      release();
+    }
+  }
+
   async function act(action: 'stl' | 'step' | 'open' | 'copy' | 'buy') {
     const left = page.current?.signal;
     if (!left || !seed || pending || (selectedId && !selected)) return;
@@ -214,15 +248,7 @@ export default function ModelCustomizer({
       } else if (action === 'open') {
         if (await onOpen(seed, left)) trackLibrary('library_editor', group);
       } else if (action === 'buy') {
-        assertCloudFunctionsEnabled();
-        const step = await exportFile('step', seed, model.slug + '.step', left);
-        const url = await sendPrintOrder(model, values, step, left);
-        left.throwIfAborted();
-        trackLibrary('library_order', group);
-        // So Back returns to these dimensions, not the ones the page opened at.
-        history.replaceState(history.state, '', modelPath(model, values));
-        location.assign(url);
-        setMessage('Your part is ready to order at Esau Labs.');
+        await buy(seed, left);
       } else {
         const name =
           (print

@@ -643,7 +643,9 @@ test('a visitor buys a custom part as a print from the hosted app', async ({
   await buy.click();
   await expect(page).toHaveURL(orderPage);
   expect(orders).toHaveLength(1);
-  expect(orders[0]!.model).toBe('/models/hammer-holder?opening=38.5');
+  expect(orders[0]!.model).toMatch(
+    /^\/models\/hammer-holder\?opening=38\.5&reach=[\d.]+&/
+  );
   expect(orders[0]!.file).toMatch(/^ISO-10303-21;/);
   expect(orders[0]!.file.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
   await page.goBack();

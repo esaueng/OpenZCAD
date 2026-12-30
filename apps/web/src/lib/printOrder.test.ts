@@ -41,9 +41,11 @@ describe('print orders', () => {
       url
     );
     const [input, init] = fetcher.mock.calls[0]!;
-    expect(input).toBe(
-      '/api/print-orders?model=%2Fmodels%2Fhammer-holder%3Fopening%3D40'
-    );
+    // Every dimension, so a server with other defaults can't mistake the part.
+    const sent = new URL(input as string, 'https://zcad.app').searchParams;
+    const link = new URL(sent.get('model')!, 'https://zcad.app');
+    expect(link.pathname).toBe('/models/hammer-holder');
+    expect(Object.fromEntries(link.searchParams)).toEqual(values);
     expect(init).toMatchObject({ method: 'POST', body: 'ISO-10303-21;' });
   });
 

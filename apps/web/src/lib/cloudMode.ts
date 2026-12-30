@@ -59,6 +59,16 @@ export function assertCloudFunctionsEnabled(): void {
 }
 
 /**
+ * As `assertCloudFunctionsEnabled`, but also refuses when another tab has
+ * turned cloud features off since this page loaded.
+ */
+export function assertCloudFunctionsEnabledOnDevice(): void {
+  if (!enabled || !readStoredCloudFunctionsEnabled()) {
+    throw new CloudFunctionsDisabledError();
+  }
+}
+
+/**
  * The offline switch's own signal, for a request with no caller-owned
  * cancellation. It holds nothing per request, so there is nothing to release.
  */

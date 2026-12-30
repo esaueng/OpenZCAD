@@ -3,7 +3,7 @@
 The model library's single parts have a **Buy this print from Esau Labs** button. It sends the part, at the dimensions on screen, to [Esau Labs](https://esaulabs.com), which prices, sells, prints and ships it. The six Printables designs link to their own shop pages instead. Assemblies have no button: each is several parts.
 
 1. The browser exports the settled solid as STEP, with the checks a download has, and posts it to `POST /api/print-orders?model=<library path>` (`apps/web/src/lib/printOrder.ts`).
-2. The Worker (`apps/web/worker/printOrders.ts`) allows 10 requests a minute per address and 4 MiB per file, and accepts only a library part with valid dimensions. It writes the name, file name and link itself. The link names every dimension, so it reopens the same part even if a default changes later.
+2. The Worker (`apps/web/worker/printOrders.ts`) allows 10 requests a minute per address and 4 MiB per file, and accepts only a library part with valid dimensions. The browser names every dimension, and a request with one missing or unknown is refused: the page is from a version that knows the part differently. The Worker writes the name, file name and link itself. The link names every dimension too, so it reopens the same part even if a default changes later.
 3. It calls `createPart` on `ZcadParts`, an entrypoint of the `esaulabs` Worker that only Workers in the same Cloudflare account can reach (the `ESAULABS` service binding). Esau Labs stores the file, checks everything again and answers with the path of an order page.
 4. The browser opens that page. Esau Labs measures and slices the stored file for the price and takes payment. OpenZCAD keeps nothing and learns nothing about the order.
 

@@ -1,7 +1,11 @@
 import { DEPLOYMENT_REALM } from './deploymentRealm';
 import { desktopFetch, isDesktopApp } from './desktopBridge';
 import { isIosShell } from './nativeShell';
-import { modelPath, type ModelValues, type PublicModel } from './publicModels';
+import {
+  exactModelPath,
+  type ModelValues,
+  type PublicModel
+} from './publicModels';
 
 /**
  * Whether this page can send a part to Esau Labs to print: the hosted web app
@@ -19,7 +23,8 @@ export async function sendPrintOrder(
   signal: AbortSignal
 ): Promise<string> {
   const path =
-    '/api/print-orders?model=' + encodeURIComponent(modelPath(model, values));
+    '/api/print-orders?model=' +
+    encodeURIComponent(exactModelPath(model, values));
   const response = await desktopFetch(path, {
     method: 'POST',
     headers: { 'content-type': 'application/octet-stream' },

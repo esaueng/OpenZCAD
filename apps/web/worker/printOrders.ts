@@ -1,6 +1,7 @@
 import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
 import {
   dimensionsFromSearch,
+  exactModelPath,
   modelAtPath,
   validDimension
 } from '../src/lib/publicModels';
@@ -61,6 +62,20 @@ export async function createPrintOrder(
     model.category === 'Assemblies'
   )
     throw new HttpError(400, 'This model can’t be ordered as a print.');
+  // A page from another version may know this part by other dimensions; filling
+  // those in here would describe a different part from the file it sends.
+  const sent = [...new URLSearchParams(search).keys()].sort().join();
+  if (
+    sent !==
+    model.fields
+      .map((f) => f.key)
+      .sort()
+      .join()
+  )
+    throw new HttpError(
+      400,
+      'This part has changed. Reload the page and try again.'
+    );
   const values = dimensionsFromSearch(model, search);
   if (model.fields.some((f) => !validDimension(f, values[f.key] ?? '')))
     throw new HttpError(400, 'Check the dimensions and try again.');
@@ -78,12 +93,8 @@ export async function createPrintOrder(
   )
     throw new HttpError(400, 'Send the part as a STEP file.');
 
-  // Every dimension, so the link still opens this part if a default changes.
   const link =
-    (env.PUBLIC_APP_ORIGIN?.trim() || origin) +
-    path +
-    '?' +
-    new URLSearchParams(values).toString();
+    (env.PUBLIC_APP_ORIGIN?.trim() || origin) + exactModelPath(model, values);
   let made: Awaited<ReturnType<PrintShop['createPart']>>;
   try {
     made = await shop.createPart({

@@ -5,7 +5,10 @@ import {
   type GeometryBodyRepresentation,
   type ProjectDocument
 } from '@openzcad/shared';
-import { setCloudFunctionsEnabled } from '../../lib/cloudMode';
+import {
+  CLOUD_FUNCTIONS_STORAGE_KEY,
+  setCloudFunctionsEnabled
+} from '../../lib/cloudMode';
 import { modelAtPath } from '../../lib/publicModels';
 import type { sendPrintOrder as SendPrintOrder } from '../../lib/printOrder';
 import type { LibraryHost } from './ModelLibrary';
@@ -120,6 +123,7 @@ describe('ModelCustomizer', () => {
     afterEach(() => {
       vi.restoreAllMocks();
       setCloudFunctionsEnabled(true);
+      localStorage.removeItem(CLOUD_FUNCTIONS_STORAGE_KEY);
       history.replaceState(null, '', '/');
     });
 
@@ -196,9 +200,30 @@ describe('ModelCustomizer', () => {
       expect(assign).not.toHaveBeenCalled();
     });
 
-    it('sends nothing while cloud features are off', async () => {
+    it('stops when the browser leaves the page but keeps it for Back', async () => {
       const t = await openPage();
-      setCloudFunctionsEnabled(false);
+      fireEvent.click(buy());
+      window.dispatchEvent(new Event('pagehide'));
+      t.exported.resolve(file);
+      await flush();
+      expect(sendPrintOrder).not.toHaveBeenCalled();
+      expect(assign).not.toHaveBeenCalled();
+      // Back on the page, everything still works.
+      sendPrintOrder.mockResolvedValue(page);
+      fireEvent.click(buy());
+      await flush();
+      expect(assign).toHaveBeenCalledExactlyOnceWith(page);
+    });
+
+    it.each([
+      ['here', () => setCloudFunctionsEnabled(false)],
+      [
+        'in another tab',
+        () => localStorage.setItem(CLOUD_FUNCTIONS_STORAGE_KEY, 'false')
+      ]
+    ])('sends nothing once cloud features are off %s', async (_where, off) => {
+      const t = await openPage();
+      off();
       fireEvent.click(buy());
       await flush();
       expect(t.exportModel).not.toHaveBeenCalled();

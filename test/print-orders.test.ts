@@ -2,13 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../apps/web/worker/index';
 import { MAX_PRINT_FILE_BYTES } from '../apps/web/worker/printOrders';
 import {
+  defaultsFor,
   dimensionsFromSearch,
+  exactModelPath,
   modelAtPath,
   publicModels
 } from '../apps/web/src/lib/publicModels';
 
 const STEP = 'ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n';
 const ORDER_PAGE = '/print/custom?part=20261230-' + 'a1'.repeat(16);
+
+/** What a page sends for a part: every dimension, `change` over the defaults. */
+function sentPath(slug: string, change: Record<string, string> = {}) {
+  const model = modelAtPath('/models/' + slug)!;
+  return exactModelPath(model, { ...defaultsFor(model), ...change });
+}
 
 type Part = { name: string; link: string; fileName: string; file: Uint8Array };
 
@@ -33,7 +41,7 @@ function hosted(answer: unknown = { ok: true, path: ORDER_PAGE }) {
 async function order(
   env: object,
   {
-    model = '/models/hammer-holder?opening=40',
+    model = sentPath('hammer-holder', { opening: '40' }),
     body = STEP,
     headers = {}
   }: {
@@ -104,7 +112,7 @@ describe('POST /api/print-orders', () => {
     );
     expect(parts).toHaveLength(38);
     for (const { slug } of parts)
-      expect((await order(env, { model: '/models/' + slug })).status).toBe(201);
+      expect((await order(env, { model: sentPath(slug) })).status).toBe(201);
     for (const [{ name, link }] of createPart.mock.calls) {
       expect(name.length).toBeLessThanOrEqual(80);
       expect(link.length).toBeLessThanOrEqual(480);
@@ -118,8 +126,11 @@ describe('POST /api/print-orders', () => {
     ['another site', 'https://example.com/models/spacer'],
     ['a Printables design', '/models/walking-stick-foot'],
     ['an assembly', '/models/spur-gear-drive'],
-    ['a size out of range', '/models/hammer-holder?opening=9999'],
-    ['an ambiguous size', '/models/hammer-holder?opening=40&opening=50']
+    ['a size out of range', sentPath('hammer-holder', { opening: '9999' })],
+    ['an ambiguous size', sentPath('hammer-holder') + '&opening=50'],
+    // From a page of another version, whose defaults may be others.
+    ['sizes left out', '/models/hammer-holder?opening=40'],
+    ['a size this version does not have', sentPath('hammer-holder') + '&tilt=5']
   ])('refuses %s', async (_case, model) => {
     const { env, createPart } = hosted();
     expect((await order(env, { model })).status).toBe(400);
