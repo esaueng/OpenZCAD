@@ -2030,13 +2030,14 @@ export async function publishInvitationKeyPackages(
     const prior = await sessions.leaf(ref);
     const status = prior && (await sessions.status(ref));
     let publication;
-    const returning =
+    let returning =
       status &&
       (status.inGroup ||
         status.removed ||
         status.pendingRejoin ||
         status.pendingJoin ||
-        status.pendingArchive);
+        status.pendingArchive ||
+        (await sessions.hasReturn(ref, status.signatureKey)));
     if (prior && returning) {
       // groupEpoch is only a hint. Even a forged denial can only stage
       // a second KeyPackage, never discard the existing session.
@@ -2063,9 +2064,8 @@ export async function publishInvitationKeyPackages(
         leaf: (await sessions.leaf(ref))!
       };
     }
-    const { keyPackage, leaf } = publication;
-    try {
-      await ctx.api.publishKeyPackage(record.projectId, {
+    const offer = ({ keyPackage, leaf }: typeof publication) =>
+      ctx.api.publishKeyPackage(record.projectId, {
         invitationId: record.invitationId,
         deviceId: device.deviceId,
         keyPackage: toBase64Url(keyPackage),
@@ -2074,6 +2074,26 @@ export async function publishInvitationKeyPackages(
           certification: toBase64Url(leaf.certification)
         }
       });
+    try {
+      try {
+        await offer(publication);
+      } catch (error) {
+        // An Add of an earlier membership used this leaf, and this device
+        // never opened its Welcome. The group takes a leaf once, so new keys
+        // are staged beside the old session, as for a returning one.
+        if (!isApiError(error, 'E2EE_LEAF_USED')) throw error;
+        returning = true;
+        const spent = publication.leaf.signatureKey;
+        await offer(
+          await sessions.returningKeyPackage(
+            ref,
+            device,
+            epoch,
+            prior?.signatureKey ?? spent,
+            spent
+          )
+        );
+      }
     } catch (error) {
       // A consumed row may belong to the previous membership. Do not
       // mark a returning device published until its new package lands.

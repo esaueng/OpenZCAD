@@ -31,6 +31,8 @@
  * - `POST /api/e2ee/projects/:id/key-packages` (the accepted invitee): one
  *   KeyPackage per project and certified device, with its certified leaf.
  *   Republishing replaces one that no Add consumed (and resets its claim).
+ *   A leaf an Add of an earlier membership registered is refused
+ *   (`E2EE_LEAF_USED`): the group never takes it again.
  * - `POST …/key-packages/claim` (owner): claims every unclaimed KeyPackage
  *   of the invitation in one statement. A claim is atomic and single use: a
  *   claimed KeyPackage is never handed out again.
@@ -1201,6 +1203,23 @@ async function publishKeyPackage(
         'This device was already added to the project.'
       );
     }
+  }
+  // An Add registers each leaf once, so the owner's could never land. Asked
+  // together with the membership: a member's registered leaf is in use.
+  const spent = await db
+    .prepare(
+      `SELECT 1 AS used FROM e2ee_project_leaves
+       WHERE project_id = ? AND leaf_key = ?
+         AND NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)`
+    )
+    .bind(projectId, leaf.leafKey, projectId, userId)
+    .first<{ used: number }>();
+  if (spent) {
+    refuse(
+      409,
+      'E2EE_LEAF_USED',
+      'This device’s keys for the project were already used. Publish new ones.'
+    );
   }
   if (!existing || departed) {
     const devices = await db

@@ -913,6 +913,68 @@ describe('encrypted invitations (slice 5-3a)', () => {
     ).toHaveLength(2);
   });
 
+  it('refuses a leaf an earlier membership used, and never calls a member’s used', async () => {
+    const { srv, mailbox, laptop, projectId, invitation, add } =
+      await readyToAdd();
+    const body = await heldCommit(laptop, projectId);
+    const refusal = async (response: Response) => [
+      response.status,
+      (await json(response)).code
+    ];
+    // The Add lands just before the leaf is looked up: the device it added
+    // must not start over with other keys.
+    const db = srv.env.DB as D1Database;
+    const prepare = db.prepare.bind(db);
+    let added = 0;
+    const spy = vi.spyOn(db, 'prepare').mockImplementation((sql) => {
+      const statement = prepare(sql);
+      if (!sql.includes('FROM e2ee_project_leaves')) return statement;
+      spy.mockRestore();
+      return {
+        bind: (...values: unknown[]) => ({
+          first: async () => {
+            added = (await commit(srv, projectId, { ...body, add })).status;
+            return statement.bind(...values).first();
+          }
+        })
+      } as unknown as D1PreparedStatement;
+    });
+    expect(
+      await refusal(
+        await publish(
+          srv,
+          projectId,
+          invitation.invitationId,
+          'other_laptop',
+          1
+        )
+      )
+    ).toEqual([409, 'E2EE_KEY_PACKAGE_CLAIMED']);
+    expect(added).toBe(200);
+
+    // Removed, its rows retired: the leaf stays spent, a new one is taken.
+    for (const table of [
+      'project_members',
+      'e2ee_welcomes',
+      'e2ee_key_packages'
+    ])
+      srv.db
+        .prepare(`DELETE FROM ${table} WHERE project_id = ? AND user_id = ?`)
+        .run(projectId, OTHER);
+    const { value } = await invite(srv, projectId);
+    expect((await accept(srv, tokenOf(mailbox))).status).toBe(200);
+    expect(
+      await refusal(
+        await publish(srv, projectId, value.invitationId, 'other_laptop', 1)
+      )
+    ).toEqual([409, 'E2EE_LEAF_USED']);
+    expect(rows(srv, 'SELECT * FROM e2ee_key_packages')).toEqual([]);
+    expect(
+      (await publish(srv, projectId, value.invitationId, 'other_laptop', 8))
+        .status
+    ).toBe(201);
+  });
+
   it('refuses a Commit whose membership change does not match the claimed KeyPackages', async () => {
     const { srv, laptop, projectId, add } = await readyToAdd();
     const body = await heldCommit(laptop, projectId);

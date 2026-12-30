@@ -532,13 +532,21 @@ export class MlsProjectSessions {
     });
   }
 
+  /**
+   * A KeyPackage beside the project's session, which holds `oldLeaf` and
+   * stays as it is. `spentLeaf` names one an Add used already: a staged
+   * session holding it makes way for a new one. It never joined (a join
+   * moves it into the project's place), so only a KeyPackage goes.
+   */
   async returningKeyPackage(
     ref: MlsProjectRef,
     device: CertifyingDevice,
     certifiedEpoch: number,
-    oldLeaf: Uint8Array
+    oldLeaf: Uint8Array,
+    spentLeaf?: Uint8Array
   ) {
     const slot = returnSlot(ref, oldLeaf);
+    const { current, guard } = this.sessionGuard();
     return this.exclusive(ref, async (locked) => {
       const leaf = await locked.leaf(ref);
       if (
@@ -548,6 +556,25 @@ export class MlsProjectSessions {
         device.deviceId !== ref.deviceId
       )
         throw new MlsSessionConflict();
+      const staged = await locked.store.loadSession(ref.userId, slot);
+      guard();
+      if (
+        staged &&
+        spentLeaf &&
+        sameBytes(staged.leaf.signatureKey, spentLeaf)
+      ) {
+        this.drop(JSON.stringify([ref.userId, slot]));
+        if (
+          !(await locked.store.deleteSessionIfCurrent(
+            ref.userId,
+            slot,
+            staged.revision,
+            current
+          ))
+        )
+          throw new MlsSessionConflict();
+        guard();
+      }
       const keyPackage = await locked.operate(ref, {
         slot,
         create: { device, certifiedEpoch },
