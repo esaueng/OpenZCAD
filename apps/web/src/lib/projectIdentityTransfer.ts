@@ -159,11 +159,11 @@ export function retainPreviousAccountProject(
   );
 }
 
-/** This device stored a newer copy than the one being moved; nothing moved. */
-class NewerLocalProjectError extends Error {
+/** The stored copy has to be prepared before it can move; nothing moved. */
+class StoredCopyRefusedError extends Error {
   constructor(readonly stored: ProjectDocument) {
-    super('This device has a newer copy of the project being moved.');
-    this.name = 'NewerLocalProjectError';
+    super('The stored copy of the project being moved was refused.');
+    this.name = 'StoredCopyRefusedError';
   }
 }
 
@@ -172,7 +172,7 @@ class NewerLocalProjectError extends Error {
  * transaction. `beforeCommit` runs synchronously after the transaction's
  * last read, with every write queued and none committed; a throw aborts
  * the whole move. A newer stored copy moves in place of `source`, unless
- * `refuseNewer` hands it back for the caller to prepare first.
+ * `refuseStored` hands it back for the caller to prepare first.
  */
 export function rekeyLocalProject(
   source: ProjectDocument,
@@ -180,7 +180,7 @@ export function rekeyLocalProject(
   options: {
     retainSource?: boolean;
     beforeCommit?: () => void;
-    refuseNewer?: boolean;
+    refuseStored?: (stored: ProjectDocument) => boolean;
   } = {}
 ): Promise<ProjectDocument> {
   if (source.projectId === targetProjectId) return Promise.resolve(source);
@@ -228,10 +228,10 @@ export function rekeyLocalProject(
         ProjectDocument | undefined;
       // The live manager may be ahead of its debounced autosave; an already
       // durable later edit must win over an older network snapshot as well.
-      const newer = stored && stored.version > source.version;
-      if (newer && options.refuseNewer)
-        throw new NewerLocalProjectError(stored);
-      const latest = newer ? stored : source;
+      if (stored && options.refuseStored?.(stored))
+        throw new StoredCopyRefusedError(stored);
+      const latest =
+        stored && stored.version > source.version ? stored : source;
       const reidentified = localizeImportedSourceArtifacts(
         reidentifyProjectDocument(latest, toProjectId(targetProjectId))
       );
@@ -421,21 +421,33 @@ async function rekeyToAccount(
 ): Promise<ProjectDocument> {
   const { projectId } = local;
   const encrypted = isEncryptedProject(remote.projectId);
-  let source = local;
+  // A newer stored copy, referenced, and the record it was read from.
+  let newer: ProjectDocument | null = null;
+  let read = '';
   for (;;) {
     const editor = encrypted
       ? await referenceOpenEditor(projectId, app)
       : app.manager();
-    const open = editor?.document;
-    if (open?.projectId === projectId && open.version >= source.version)
-      source = open;
+    const shown = editor?.document;
+    const open = shown?.projectId === projectId ? shown : null;
+    // A newer stored copy gives way only to a later edit: at its own version
+    // it can hold a save point the editor has not read.
+    const source: ProjectDocument =
+      newer && !(open && open.version > newer.version)
+        ? newer
+        : (open ?? local);
     try {
       return await rekeyLocalProject(
         withAccountOwner(source, remote.ownerUserId),
         remote.projectId,
         {
           retainSource: options.retainSource,
-          refuseNewer: encrypted,
+          // A save point leaves the version as it is, so another tab can add
+          // one while its copy is referenced: that record is read again.
+          refuseStored: (stored) =>
+            encrypted &&
+            (stored.version > source.version ||
+              (source === newer && JSON.stringify(stored) !== read)),
           beforeCommit: () => {
             options.beforeCommit();
             const now = app.manager();
@@ -449,9 +461,10 @@ async function rekeyToAccount(
         }
       );
     } catch (error) {
-      if (error instanceof NewerLocalProjectError)
-        source = await referenceEmbeddedImports(error.stored);
-      else if (!(error instanceof ProjectOpenedDuringMoveError)) throw error;
+      if (error instanceof StoredCopyRefusedError) {
+        read = JSON.stringify(error.stored);
+        newer = await referenceEmbeddedImports(error.stored);
+      } else if (!(error instanceof ProjectOpenedDuringMoveError)) throw error;
     }
   }
 }

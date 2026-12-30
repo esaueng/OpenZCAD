@@ -164,6 +164,18 @@ function renamed(document: ProjectDocument, name: string): ProjectDocument {
   return other.document;
 }
 
+/** Runs `work` while the next embedded file is being hashed. */
+function whileReferencing(work: () => Promise<void>): void {
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  const spy = vi
+    .spyOn(crypto.subtle, 'digest')
+    .mockImplementationOnce(async (algorithm, data) => {
+      spy.mockRestore();
+      await work();
+      return digest(algorithm, data);
+    });
+}
+
 /** The encrypted create: refuses embedded files, and echoes what it stored. */
 function encryptedAccount(): ProjectDocument[] {
   const stored: ProjectDocument[] = [];
@@ -579,6 +591,73 @@ describe('saving a library model to an encrypted account', () => {
     }
   );
 
+  it('keeps a save point another tab added when an older copy opens during the move', async () => {
+    const stored = encryptedAccount();
+    const part = libraryPart('Bin').document;
+    await saveLocalProject(part);
+    account.encryptsNew = true;
+    // Another tab saves an edit, then marks it: the version stays the same.
+    const edited = renamed(part, 'Renamed in another tab');
+    const marked = createCheckpoint(edited, 'Marked in another tab');
+    expect(marked.version).toBe(edited.version);
+    const { createEncryptedProject } = encryptedModule;
+    const create = createEncryptedProject.getMockImplementation()!;
+    let sent = false;
+    createEncryptedProject.mockImplementation(async (request) => {
+      await saveLocalProject(marked);
+      sent = true;
+      return create(request);
+    });
+    // The copy read before the save point opens once the move has begun.
+    let looks = 0;
+    let manager: CommandManager | null = null;
+    const outcome = await adoptLocalProject(
+      part.projectId,
+      adoptionState({
+        manager: () => {
+          if (sent && ++looks > 1) manager ??= new CommandManager(edited);
+          return manager;
+        }
+      })
+    );
+
+    expect(outcome.state).toBe('adopted');
+    const accountId = stored[0]!.projectId;
+    const editor = manager as unknown as CommandManager;
+    expect(editor.document.projectId).toBe(accountId);
+    for (const document of [
+      editor.document,
+      (await loadLocalProject(accountId))!
+    ]) {
+      expect(document.name).toBe('Renamed in another tab');
+      expect(document.checkpoints.at(-1)?.reason).toBe('Marked in another tab');
+      expect(await hasEmbeddedImportPayloads(document)).toBe(false);
+    }
+  });
+
+  it('keeps a save point another tab added while its copy was referenced', async () => {
+    const stored = encryptedAccount();
+    const part = libraryPart('Bin').document;
+    await saveLocalProject(part);
+    account.encryptsNew = true;
+    const edited = renamed(part, 'Renamed in another tab');
+    const marked = createCheckpoint(edited, 'Marked in another tab');
+    const { createEncryptedProject } = encryptedModule;
+    const create = createEncryptedProject.getMockImplementation()!;
+    createEncryptedProject.mockImplementation(async (request) => {
+      await saveLocalProject(edited);
+      whileReferencing(() => saveLocalProject(marked));
+      return create(request);
+    });
+
+    const outcome = await adoptLocalProject(part.projectId, adoptionState());
+
+    expect(outcome.state).toBe('adopted');
+    const moved = (await loadLocalProject(stored[0]!.projectId))!;
+    expect(moved.checkpoints.at(-1)?.reason).toBe('Marked in another tab');
+    expect(await hasEmbeddedImportPayloads(moved)).toBe(false);
+  });
+
   it('restores as before once a save to the account has failed', async () => {
     const { manager, restore } = await withEmbeddedSaveState();
     encryptedModule.createEncryptedProject.mockRejectedValue(
@@ -631,19 +710,6 @@ describe('restoring a save state that embeds a file', () => {
           isCurrent: () => editor.document === current
         })
     };
-  }
-
-  /** Runs `work` while the restore is hashing the save state's file. */
-  function whileReferencing(work: () => Promise<void>) {
-    const digest = crypto.subtle.digest.bind(crypto.subtle);
-    const spy = vi
-      .spyOn(crypto.subtle, 'digest')
-      .mockImplementationOnce(async (algorithm, data) => {
-        spy.mockRestore();
-        await work();
-        return digest(algorithm, data);
-      });
-    return spy;
   }
 
   it('references it in an encrypted project, through undo and redo', async () => {
