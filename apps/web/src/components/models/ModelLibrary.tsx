@@ -250,16 +250,13 @@ function LibraryConsent({
         Share anonymous library counts
       </label>
       <p>
-        Help improve the library with optional counts of public model views,
-        visits from Printables, changes, downloads, editor opens and Esau Labs
-        clicks. This browser remembers the last visit day to count returns. No
-        dimensions or identifiers are sent. Turn off here to clear the day.{' '}
+        Optional. No dimensions or identifiers are sent.{' '}
         <a href="/privacy#analytics">Privacy</a>
       </p>
       {failed && (
         <p role="status">
-          Could not save your choice. Counts are off on this page. Clear site
-          data to remove an earlier choice.
+          Choice not saved. Counts are off on this page. Clear site data to
+          remove an earlier choice.
         </p>
       )}
     </footer>

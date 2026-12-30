@@ -692,19 +692,22 @@
   margin-block: 8px 14px;
 }
 .library-consent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
   border-top: 1px solid var(--color-border);
-  margin-top: 42px;
-  padding-top: 18px;
-  font-size: 14px;
+  margin-top: 28px;
+  padding-top: 4px;
+  color: var(--color-text-muted);
+  font-size: 13px;
 }
 .library-consent label {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 600;
+  min-height: 44px;
 }
-.library-consent p {
-  max-width: 80ch;
-  margin: 6px 0;
-  color: var(--color-text-muted);
+.library-consent [role='status'] {
+  flex-basis: 100%;
 }
