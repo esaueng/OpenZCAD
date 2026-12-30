@@ -96,7 +96,7 @@ describe('StartScreen welcome and About', () => {
     );
     expect(localStorage.getItem(WELCOME_SEEN_STORAGE_KEY)).toBe('1');
     // About says where the content went.
-    expect(screen.getByText('The welcome is here')).toBeInTheDocument();
+    expect(screen.getByText('Find it here')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /About OpenZCAD/ }));
     const about = await screen.findByRole('dialog', { name: 'About OpenZCAD' });

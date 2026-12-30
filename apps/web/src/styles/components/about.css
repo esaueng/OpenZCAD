@@ -408,6 +408,9 @@
   border-radius: var(--radius-md);
   font-size: var(--fs-sm);
   text-align: left;
+  /* One line: the hint joins the label in a narrow column, and the row
+     must not grow under it. */
+  white-space: nowrap;
 }
 
 .start-about-button:hover {
