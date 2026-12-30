@@ -237,6 +237,32 @@ describe('the stylesheets a component can count on', () => {
     ).toEqual({ static: ['./dialog.css', './a', './c'], dynamic: ['./e'] });
   });
 
+  it('sees a lazy import past its comments and options', () => {
+    expect(
+      moduleImports(
+        [
+          "import(/* load dialog */ './a');",
+          "import(\n  // load dialog\n  './b'\n);",
+          "import('./c', { with: {} });"
+        ].join('\n')
+      )
+    ).toEqual({ static: [], dynamic: ['./a', './b', './c'] });
+  });
+
+  it('ignores an import or re-export of types alone, which the build erases', () => {
+    expect(
+      moduleImports(
+        [
+          "import { type A } from './a';",
+          "import {\n  type B,\n  type C\n} from './b';",
+          "export { type D } from './d';",
+          "import { type E, e } from './e';",
+          "import f, { type F } from './f';"
+        ].join('\n')
+      )
+    ).toEqual({ static: ['./e', './f'], dynamic: [] });
+  });
+
   // Share opened the encryption dialogs with none of their styles, because
   // only Settings, which opens them too, imported the stylesheet.
   it('flags a dialog that only one of its two openers brings styles for', () => {

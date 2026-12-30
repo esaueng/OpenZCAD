@@ -333,9 +333,9 @@ test(
       'grid'
     );
     await expect(sign.getByLabel('Their contact code')).toHaveText(shownCode);
-    await expect(sign.getByLabel('Recovery key')).toHaveCSS(
-      '-webkit-text-security',
-      'disc'
+    await expect(sign.getByLabel('Recovery key')).toHaveAttribute(
+      'type',
+      'password'
     );
     await signWith(
       alice,

@@ -194,13 +194,14 @@ export function AuthorizeDialog({
           ) : null}
         </div>
       ) : null}
-      {pending ? (
-        <p role="status">
-          {pending === 'passkey'
-            ? 'Follow your browser’s passkey prompt. This closes when it is done.'
-            : 'Working on it. This closes when it is done.'}
-        </p>
-      ) : null}
+      {/* Always here, so a screen reader is watching it when it fills in. */}
+      <p role="status">
+        {pending === 'passkey'
+          ? 'Follow your browser’s passkey prompt. This closes when it is done.'
+          : pending === 'recovery'
+            ? 'Working on it. This closes when it is done.'
+            : null}
+      </p>
     </EncryptionDialog>
   );
 }

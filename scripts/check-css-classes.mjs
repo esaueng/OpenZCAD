@@ -408,16 +408,19 @@ export const APP_ENTRY = 'apps/web/src/main.tsx';
 
 /**
  * The relative modules `source` names: `static` ones load with it, `dynamic`
- * ones when it asks. `import type` is erased, so it is neither.
+ * ones when it asks. The build erases `import type`, and an import or
+ * re-export of nothing but `type` names, so those are neither.
  */
 export function moduleImports(source) {
   const paths = (pattern) =>
     [...source.matchAll(pattern)].map((match) => match[1]);
   return {
     static: paths(
-      /^(?:import|export)\s+(?!type\b)(?:[\w$*{][^'"`;()]*?\sfrom\s+)?['"](\.[^'"]+)['"]/gm
+      /^(?:import|export)\s+(?!type\b|\{(?:\s*type\s+[^,}]+,?)+\s*\})(?:[\w$*{][^'"`;()]*?\sfrom\s+)?['"](\.[^'"]+)['"]/gm
     ),
-    dynamic: paths(/\bimport\(\s*['"](\.[^'"]+)['"]\s*\)/g)
+    dynamic: paths(
+      /\bimport\((?:\s|\/\*[\s\S]*?\*\/|\/\/.*\n)*['"](\.[^'"]+)['"]/g
+    )
   };
 }
 

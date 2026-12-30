@@ -250,6 +250,11 @@
   line-height: 1.5;
 }
 
+/* A status with nothing to say yet takes no row, and stays announced. */
+.encryption-dialog-body > [role='status']:empty {
+  position: absolute;
+}
+
 .encryption-dialog-body strong {
   color: var(--color-text);
 }

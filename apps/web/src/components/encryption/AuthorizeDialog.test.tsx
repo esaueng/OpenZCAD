@@ -166,12 +166,14 @@ describe('the authorize dialog', () => {
     );
     const field = screen.getByLabelText('Recovery key');
     fireEvent.change(field, { target: { value: 'ABCD-EFGH' } });
-    const masked = () => field.closest('[data-masked]');
-    expect(masked()).toHaveAttribute('data-masked', 'true');
+    // A password field, not dots drawn over text a screen reader still reads;
+    // `one-time-code` keeps browsers from offering to save it.
+    expect(field).toHaveAttribute('type', 'password');
+    expect(field).toHaveAttribute('autocomplete', 'one-time-code');
     fireEvent.click(screen.getByRole('button', { name: 'Show key' }));
-    expect(masked()).toHaveAttribute('data-masked', 'false');
+    expect(field).toHaveAttribute('type', 'text');
     fireEvent.click(screen.getByRole('button', { name: 'Hide key' }));
-    expect(masked()).toHaveAttribute('data-masked', 'true');
+    expect(field).toHaveAttribute('type', 'password');
     expect(field).toHaveValue('ABCD-EFGH');
   });
 
@@ -197,13 +199,15 @@ describe('the authorize dialog', () => {
         }}
       />
     );
-    expect(screen.queryByRole('status')).toBeNull();
+    // The same element throughout, or its first message can go unannounced.
+    const status = screen.getByRole('status');
+    expect(status).toBeEmptyDOMElement();
     fireEvent.click(
       screen.getByRole('button', { name: 'Confirm with passkey' })
     );
-    expect(screen.getByRole('status')).toHaveTextContent('passkey prompt');
+    expect(status).toHaveTextContent('passkey prompt');
     fail(new Error('canceled'));
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    await waitFor(() => expect(status).toBeEmptyDOMElement());
 
     fireEvent.click(
       screen.getByRole('button', { name: 'Use recovery key instead' })
@@ -212,9 +216,9 @@ describe('the authorize dialog', () => {
       target: { value: key.formatted }
     });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
-    expect(screen.getByRole('status')).toHaveTextContent('Working on it');
+    expect(status).toHaveTextContent('Working on it');
     await waitFor(() => expect(work).toHaveBeenCalledTimes(2));
     fail(new Error('offline'));
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    await waitFor(() => expect(status).toBeEmptyDOMElement());
   });
 });
