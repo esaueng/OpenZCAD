@@ -743,7 +743,18 @@ const lastShown = new WeakMap<ProjectSharingClient, ShownSharing>();
  * `ProjectConflictDialog`, whichever side raised it — a menu about who can
  * see a project is the wrong place to be asked which copy of it to keep.
  */
-export function ProjectSharingDialog({
+export function ProjectSharingDialog(props: ProjectSharingDialogProps) {
+  // Another account or project starts over: nothing one of them showed, or
+  // is still reading, reaches the other.
+  return (
+    <SharingDialog
+      key={`${props.projectId} ${props.currentUserId ?? ''}`}
+      {...props}
+    />
+  );
+}
+
+function SharingDialog({
   projectId,
   localProject = false,
   localImportSourceNames = [],
@@ -821,6 +832,9 @@ export function ProjectSharingDialog({
   // new to the account, and for Trust new keys. Never in the background.
   const [signature, setSignature] = useState<AuthorizeRequest | null>(null);
   const [signing, setSigning] = useState(false);
+  // Moves on with every read, and every action the owner starts: what a
+  // background read found before then is no longer news.
+  const readTurn = useRef(0);
   const askSignature = async (
     request: Omit<AuthorizeRequest, 'passkey' | 'work'> & {
       work(authorization: UnlockAuthorization): Promise<void>;
@@ -836,6 +850,7 @@ export function ProjectSharingDialog({
     options?: { onError?(message: string): void }
   ): Promise<boolean> => {
     setSigning(true);
+    readTurn.current++;
     try {
       await work();
       return true;
@@ -896,10 +911,6 @@ export function ProjectSharingDialog({
     [encryptedClient, currentUserId]
   );
 
-  // Moves on with every read and action the owner starts: what a background
-  // read found before then is no longer news.
-  const readTurn = useRef(0);
-
   const refresh = useCallback(
     async (source: 'hydrate' | 'action' = 'action') => {
       const isHydration = source === 'hydrate';
@@ -955,7 +966,7 @@ export function ProjectSharingDialog({
         setError(errorMessage(caught));
         if (isHydration && recalled) {
           // What was recalled could not be read again: it is not shown on.
-          lastShown.delete(client);
+          if (lastShown.get(client) === recalled) lastShown.delete(client);
           setSharing(null);
           setShareLinks([]);
           setEncryptedInvitations([]);
@@ -1073,7 +1084,7 @@ export function ProjectSharingDialog({
   const follow = useCallback(
     async (invitations: OwnerInvitation[]) => {
       if (following.current.busy) return;
-      const turn = readTurn.current;
+      const turn = ++readTurn.current;
       const nextSharing = await client.getProjectSharing(projectId);
       const trust = await readTrust(nextSharing.members);
       if (turn !== readTurn.current) return;

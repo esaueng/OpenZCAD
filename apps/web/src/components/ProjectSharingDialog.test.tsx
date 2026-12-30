@@ -354,7 +354,7 @@ describe('ProjectSharingDialog', () => {
     expect(screen.queryByText('Collaborator 1')).not.toBeInTheDocument();
   });
 
-  it('shows no other account the people of the one before', async () => {
+  it('shows no other account the people of the one before, open or opened again', async () => {
     const sharingClient = client();
     const dialog = (userId: UserId) => (
       <ProjectSharingDialog
@@ -368,14 +368,53 @@ describe('ProjectSharingDialog', () => {
         onClose={vi.fn()}
       />
     );
-    const first = render(dialog(owner));
+    const open = render(dialog(owner));
     expect(await screen.findByText('Collaborator 1')).toBeVisible();
-    first.unmount();
     vi.mocked(sharingClient.getProjectSharing).mockImplementation(
       () => new Promise<ProjectSharingResponse>(() => undefined)
     );
-    render(dialog(toUserId('user_someone_else')));
+    const other = toUserId('user_someone_else');
+    open.rerender(dialog(other));
     expect(screen.queryByText('Collaborator 1')).not.toBeInTheDocument();
+    open.unmount();
+    render(dialog(other));
+    expect(screen.queryByText('Collaborator 1')).not.toBeInTheDocument();
+  });
+
+  it('keeps what a newer opening read when an older one fails late', async () => {
+    const sharingClient = client();
+    const dialog = () => (
+      <ProjectSharingDialog
+        projectId="proj_late"
+        role="owner"
+        collaborationStatus="live"
+        lease={null}
+        currentUserId={owner}
+        client={sharingClient}
+        shareLinkClient={shareLinkClient()}
+        onClose={vi.fn()}
+      />
+    );
+    const settled = () =>
+      waitFor(() =>
+        expect(screen.getByRole('dialog')).toHaveAttribute('aria-busy', 'false')
+      );
+    const first = render(dialog());
+    await settled();
+    first.unmount();
+    let fail: (error: Error) => void = () => undefined;
+    vi.mocked(sharingClient.getProjectSharing).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject))
+    );
+    const closedEarly = render(dialog());
+    closedEarly.unmount();
+    const newer = render(dialog());
+    await settled();
+    newer.unmount();
+    await act(async () => fail(new Error('Offline.')));
+    render(dialog());
+    expect(screen.getByText('Collaborator 1')).toBeVisible();
+    await settled();
   });
 
   it('says why the top bar counts more than one when only you are here', () => {
@@ -1678,6 +1717,104 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
 
     unmount();
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('applies the newest news only, and none from before a signed confirmation', async () => {
+    const standing = (state: OwnerInvitation['state']): OwnerInvitation => ({
+      record: encryptedRecord('inv_order', { acceptedByUserId: invitee }),
+      state,
+      email: null,
+      statement: {
+        projectId: 'proj_encrypted',
+        role: 'editor'
+      } as OwnerInvitation['statement'],
+      acceptor: {
+        userId: invitee,
+        identityKeyHash: 'dd'.repeat(32),
+        code: '77777 88888',
+        email: null,
+        verified: false,
+        pinned: false
+      }
+    });
+    const sharingClient = client();
+    const none = {
+      ...(await sharingClient.getProjectSharing('proj_encrypted')),
+      members: [],
+      invitations: []
+    };
+    vi.mocked(sharingClient.getProjectSharing).mockResolvedValue(none);
+    type Watch = NonNullable<EncryptedSharingClient['watch']>;
+    const watching: Parameters<Watch>[1][] = [];
+    let confirmed: () => void = () => undefined;
+    const encrypted: EncryptedSharingClient = {
+      ...encryptedClient([standing('waiting-for-keys')]),
+      passkeyAvailable: vi.fn(async () => true),
+      confirmAdd: vi.fn(
+        () => new Promise<void>((resolve) => (confirmed = resolve))
+      ),
+      watch: vi.fn<Watch>((_projectId, options) => {
+        watching.push(options);
+        return () => undefined;
+      })
+    };
+    const user = userEvent.setup();
+    render(
+      <ProjectSharingDialog
+        projectId="proj_encrypted"
+        role="owner"
+        collaborationStatus="live"
+        lease={null}
+        currentUserId={owner}
+        client={sharingClient}
+        encrypted
+        encryptedClient={encrypted}
+        encryptedShareLinkClient={encryptedShareLinkClient()}
+        onClose={vi.fn()}
+      />
+    );
+    expect(await screen.findByText(/^Waiting for keys/)).toBeVisible();
+    const [watched] = watching;
+    let late: (value: ProjectSharingResponse) => void = () => undefined;
+    const delayNext = () =>
+      vi
+        .mocked(sharingClient.getProjectSharing)
+        .mockImplementationOnce(
+          () => new Promise((resolve) => (late = resolve))
+        );
+    // `hidden`: the signing dialog hides the panel under it from the reader.
+    const confirmRow = () =>
+      screen.queryByRole('group', {
+        name: 'Confirm this person',
+        hidden: true
+      });
+
+    // The older of two answers comes last.
+    delayNext();
+    act(() => watched!.heard([standing('waiting-for-keys')]));
+    await act(async () => watched!.heard([standing('confirm-new')]));
+    expect(confirmRow()).toBeVisible();
+    await act(async () => late(none));
+    expect(confirmRow()).toBeVisible();
+
+    // News from before the owner signs waits for the action's own read.
+    await user.click(
+      within(confirmRow()!).getByRole('button', { name: 'Confirm' })
+    );
+    const sign = await screen.findByRole('dialog', {
+      name: 'Confirm this person'
+    });
+    delayNext();
+    act(() => watched!.heard([standing('waiting-for-keys')]));
+    await user.click(
+      within(sign).getByRole('button', { name: 'Confirm with passkey' })
+    );
+    await waitFor(() => expect(encrypted.confirmAdd).toHaveBeenCalledOnce());
+    await act(async () => late(none));
+    expect(confirmRow()).toBeInTheDocument();
+    vi.mocked(encrypted.list).mockResolvedValue([]);
+    await act(async () => confirmed());
+    await waitFor(() => expect(confirmRow()).not.toBeInTheDocument());
   });
 
   it('lists invitations by where they stand, verifies, revokes and invites through MLS', async () => {
