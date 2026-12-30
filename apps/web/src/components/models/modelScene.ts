@@ -69,6 +69,8 @@ export class ModelScene {
   private radius = 1;
   /** The radius the camera's distance was last set for; 0 before the first. */
   private framed = 0;
+  /** The distance of the last fit, in proportion to the radius since. */
+  private base = 1;
   /** Distance that shows the whole model, whatever the visitor's own zoom. */
   private standoff = 1;
   /** Zoom that fills the stage, before the correction for a tall one. */
@@ -171,9 +173,9 @@ export class ModelScene {
       this.radius < this.framed * SHRUNK
     ) {
       const before = this.standoff;
-      this.standoff *= this.radius / this.framed;
+      this.base *= this.radius / this.framed;
       // A model that changes shape may need more room than its radius says.
-      this.standoff /= Math.min(1, this.slack(this.standoff));
+      this.standoff = this.base / Math.min(1, this.slack(this.base));
       this.goal =
         ((this.goal ?? this.orbit.getDistance()) * this.standoff) / before;
       this.framed = this.radius;
@@ -269,7 +271,7 @@ export class ModelScene {
     const { target } = this.orbit;
     const from = (home ? ideal : this.camera).position.clone().sub(target);
     if (home && this.reverse) from.set(-from.x, -from.y, from.z);
-    this.standoff = ideal.position.distanceTo(target);
+    this.base = this.standoff = ideal.position.distanceTo(target);
     from.setLength(this.standoff);
     this.camera.position.copy(target).add(from);
     this.camera.lookAt(target);
@@ -284,7 +286,7 @@ export class ModelScene {
 
   /**
    * How many times larger an assembly could be drawn from `distance`, along
-   * the current direction, and still fit at both ends of its motion.
+   * the current direction, and still fit wherever its parts go.
    */
   private slack(distance: number) {
     const camera = this.camera.clone();

@@ -220,10 +220,15 @@ describe('ModelScene', () => {
     for (let i = 0; i < 80 && frame; i++) draw();
     scene.show(view(65), true);
     draw();
-    expect(reach(fake.draws.at(-1)!)).toBeLessThan(0.95);
+    const before = reach(fake.draws.at(-1)!);
+    expect(before).toBeLessThan(0.95);
     scene.show(view(26), false);
     for (let i = 0; i < 80 && frame; i++) draw();
     expect(reach(fake.draws.at(-1)!)).toBeLessThan(1);
+    // And looks as it did once it is back to its first size.
+    scene.show(view(65), false);
+    for (let i = 0; i < 80 && frame; i++) draw();
+    expect(reach(fake.draws.at(-1)!)).toBeCloseTo(before, 2);
     scene.dispose();
   });
 });
