@@ -62,7 +62,11 @@ export interface LibraryHost {
   >;
   owner: UserId;
   ready: boolean;
-  onOpen: (seed: DemoSeed) => Promise<void>;
+  /**
+   * Whether the copy was opened. Nothing opens once `left` aborts: the
+   * visitor is on another page.
+   */
+  onOpen: (seed: DemoSeed, left: AbortSignal) => Promise<boolean>;
 }
 
 /**

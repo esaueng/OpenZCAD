@@ -87,6 +87,9 @@ export default function ModelCustomizer({
   const worker = useRef(geometry);
   worker.current = geometry;
   const live = useRef<ReturnType<typeof createLiveModelBuild> | null>(null);
+  // Library pages share one document, so leaving this one has to stop an
+  // export or an editor copy still under way: neither may land on the next.
+  const page = useRef<AbortController | null>(null);
   const invalid = model.fields.find(
     (f) => !validDimension(f, values[f.key] ?? '')
   );
@@ -113,8 +116,13 @@ export default function ModelCustomizer({
       onFrame: setFrame,
       onBuilt: setBuilt
     });
+    const visit = new AbortController();
     live.current = builder;
-    return () => builder.dispose();
+    page.current = visit;
+    return () => {
+      builder.dispose();
+      visit.abort();
+    };
   }, []);
   useEffect(() => {
     if (invalid) live.current?.cancel();
@@ -132,7 +140,8 @@ export default function ModelCustomizer({
   }
 
   async function act(action: 'stl' | 'step' | 'open' | 'copy') {
-    if (!seed || pending || (selectedId && !selected)) return;
+    const left = page.current?.signal;
+    if (!left || !seed || pending || (selectedId && !selected)) return;
     setPending(action);
     setMessage('');
     try {
@@ -144,8 +153,7 @@ export default function ModelCustomizer({
           print ? 'Model link copied.' : 'Link copied with these dimensions.'
         );
       } else if (action === 'open') {
-        await onOpen(seed);
-        trackLibrary('library_editor', group);
+        if (await onOpen(seed, left)) trackLibrary('library_editor', group);
       } else {
         const name =
           (print
@@ -162,9 +170,11 @@ export default function ModelCustomizer({
             allShownBodies: !selected,
             bodySelection: !!selected,
             units: 'mm',
-            fileName: name
+            fileName: name,
+            signal: left
           }
         );
+        left.throwIfAborted();
         if (
           !('text' in result) ||
           !result.text ||
@@ -185,6 +195,7 @@ export default function ModelCustomizer({
         }
       }
     } catch (e) {
+      if (left.aborted) return;
       if (action === 'stl' || action === 'step') trackUsage('export_failed');
       setMessage(
         e instanceof Error

@@ -1,12 +1,10 @@
 import type { BodyId, GeometryBodyRepresentation } from '@openzcad/shared';
 import {
   aimCameraKey,
-  clearGroup,
   createCameraKeyLight,
   createObjectForBody,
   createStudioEnvironment,
   createStudioHemisphereLight,
-  keepProgram,
   sameBodyRenderGeometry,
   STUDIO_RIG,
   syncFatLineResolution
@@ -59,6 +57,8 @@ export class ModelScene {
   private readonly observer: ResizeObserver;
   private readonly bounds = new THREE.Box3();
   private parts: Part[] = [];
+  /** Replaced solids, off the scene but not yet freed. */
+  private retired: THREE.Group[] = [];
   private view: ModelView = { bodies: [] };
   private radius = 1;
   /** The radius the camera's distance was last set for; 0 before the first. */
@@ -139,7 +139,10 @@ export class ModelScene {
       holder.updateMatrixWorld(true);
       return { body, holder };
     });
-    for (const { holder } of old) this.remove(holder);
+    for (const { holder } of old) {
+      this.model.remove(holder);
+      this.retired.push(holder);
+    }
     if (!this.parts.length) return;
 
     this.bounds.makeEmpty();
@@ -179,8 +182,9 @@ export class ModelScene {
     this.observer.disconnect();
     this.orbit.dispose();
     this.canvas.removeEventListener('webglcontextrestored', this.invalidate);
-    for (const { holder } of this.parts) this.remove(holder);
+    this.retired.push(...this.parts.map((part) => part.holder));
     this.parts = [];
+    this.discardRetired();
     this.environment?.dispose();
     this.renderer.dispose();
   }
@@ -188,27 +192,39 @@ export class ModelScene {
   private install(body: GeometryBodyRepresentation) {
     const holder = new THREE.Group();
     holder.matrixAutoUpdate = false;
+    const { topology } = body;
     holder.add(
       createObjectForBody(
-        body,
+        // The editor outlines a solid with analyzed edges in an overlay this
+        // page does not have. Without them its faces are outlined, as a
+        // draft's are, so both look the same here.
+        topology?.edges.length
+          ? { ...body, topology: { ...topology, edges: [] } }
+          : body,
         { width: this.canvas.clientWidth, height: this.canvas.clientHeight },
         {}
       )
     );
-    // Every solid of a model is drawn in the same materials. Their programs
-    // stay linked from one frame of a slider to the next.
-    holder.traverse((node) => {
-      const { material } = node as THREE.Mesh;
-      for (const entry of Array.isArray(material) ? material : [material])
-        if (entry) keepProgram(entry);
-    });
     this.model.add(holder);
     return holder;
   }
 
-  private remove(holder: THREE.Group) {
-    this.model.remove(holder);
-    clearGroup(holder);
+  /**
+   * Frees replaced solids once their successors have been drawn. Every solid
+   * uses the same few shader programs, and three.js unlinks one with its last
+   * material: freed any earlier, each step of a slider would link them again.
+   * Materials marked `keepProgram` are freed too, since three.js holds on to
+   * each custom line material until it is disposed.
+   */
+  private discardRetired() {
+    for (const holder of this.retired)
+      holder.traverse((node) => {
+        const { geometry, material } = node as Partial<THREE.Mesh>;
+        geometry?.dispose();
+        for (const entry of Array.isArray(material) ? material : [material])
+          entry?.dispose();
+      });
+    this.retired = [];
   }
 
   private fit(home: boolean) {
@@ -302,6 +318,7 @@ export class ModelScene {
     camera.updateProjectionMatrix();
     aimCameraKey(this.key, camera.quaternion);
     this.renderer.render(this.scene, camera);
+    this.discardRetired();
     this.onDraw();
   };
 }

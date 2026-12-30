@@ -20286,8 +20286,13 @@ export function App() {
     window.history.replaceState(null, '', '/');
   }
 
-  async function openPublicModel({ document: part, saveStates }: DemoSeed) {
-    const isCurrent = beginProjectNavigation();
+  async function openPublicModel(
+    { document: part, saveStates }: DemoSeed,
+    left: AbortSignal
+  ): Promise<boolean> {
+    const navigation = beginProjectNavigation();
+    // Moving to another library page starts no project navigation of its own.
+    const isCurrent = () => navigation() && !left.aborted;
     try {
       const activeProjectSince = snapshotActiveProject();
       const ownsPart = () =>
@@ -20297,7 +20302,7 @@ export function App() {
         inheritedSaveStates: saveStates,
         fence: () => isCurrent() && ownsPart()
       });
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       if (!ownsPart()) throw new Error('The account changed. Try again.');
       if (!hydrateDocument(part, { activeProjectSince })) {
         throw new Error('Could not open this part.');
@@ -20310,8 +20315,9 @@ export function App() {
       setWorkspaceMode(part.assembly ? 'assemble' : 'build');
       leaveModelLibrary();
       setStatus(`Opened a copy of ${part.name} on this device.`);
+      return true;
     } finally {
-      isCurrent.end();
+      navigation.end();
     }
   }
 

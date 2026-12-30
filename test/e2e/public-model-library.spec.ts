@@ -572,3 +572,24 @@ test('guests can inspect, share and export a divided magnetic bin with optional 
   await expectBodyCount(page, 1, 30000);
   await expect.poll(() => metrics).toContain('library_editor bin');
 });
+
+test('leaving a model stops its pending editor copy', async ({ page }) => {
+  await stubAnonymousApi(page);
+  await page.goto('/models');
+  await page.getByRole('link', { name: /Parts tray/ }).click();
+  const open = page.getByRole('button', { name: 'Open in editor' });
+  await expect(open).toBeEnabled({ timeout: 30_000 });
+  // Back in the same task as the click, so the copy cannot be saved first.
+  await open.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    history.back();
+  });
+  const catalog = page.getByRole('heading', { name: 'Model library' });
+  await expect(catalog).toBeVisible();
+  // Long enough for the copy to have opened over the catalog.
+  await page.waitForTimeout(1_500);
+  await expect(catalog).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe('/models');
+  await page.getByRole('link', { name: /Spacer/ }).click();
+  await expect(page.getByRole('heading', { name: 'Spacer' })).toBeVisible();
+});
