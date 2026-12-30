@@ -26,14 +26,16 @@ const BETWEEN = 95;
 const EAR = 14;
 /**
  * Radii of the blend where an arm leaves the plate and of the plate's inside
- * corners beside it. They meet end to end at `ROOT`. Overlapping, the rounding
- * that runs over both does not build.
+ * corners beside it. The blend ends before the corners start at `ROOT`: where
+ * the two overlap, the rounding that runs over both does not build.
  */
 const NECK = 6;
-const INSIDE = 4;
+const INSIDE = 2;
+/** How far each cut runs past the other, so none of their faces coincide. */
+const PAST = 1;
 
 // Heights up the wall from the underside of the arms.
-const ROOT = 'arm_h + 6';
+const ROOT = 'arm_h + 8';
 const FRONT = 'arm_h + 10';
 const SCREWS = 'arm_h + 20';
 const BACK = 'arm_h + 30';
@@ -61,22 +63,25 @@ const arc = (
   endAngleDeg
 });
 
-/** An arm from the side: x runs up the wall and y out from it. */
-function armProfile(): SketchObjectData[] {
+/** Plate and arm from the side: x runs up the wall and y out from it. */
+function sideProfile(): SketchObjectData[] {
   const top = 'reach + ' + (PLATE + 6);
   const hook = 'arm_h * 0.75';
-  // Larger than the rounding that runs around it.
-  const tip = '(edge_r + 0.5)';
-  const tipX = 'arm_h + 8 - ' + tip;
+  // Larger than the rounding that runs around it, with enough to spare that it
+  // still builds in a project converted to inches.
+  const tip = '(edge_r + 1)';
+  // The lip ends where the plate starts to widen.
+  const tipX = ROOT + ' - ' + tip;
   // The underside climbs at 45 degrees from the throat to the lip.
   const lip = 'reach + ' + PLATE + ' + ' + tip + ' * tan(22.5)';
   const throat = 'reach + ' + (PLATE - 8) + ' - 3 * tan(22.5)';
+  const end = BACK + ' + ' + PAST;
   return [
     line(0, 0, 0, top + ' - ' + hook),
     arc(hook, top + ' - ' + hook, hook, 90),
     line(hook, top, tipX, top),
     arc(tipX, top + ' - ' + tip, tip, 0),
-    line('arm_h + 8', top + ' - ' + tip, 'arm_h + 8', lip),
+    line(ROOT, top + ' - ' + tip, ROOT, lip),
     arc(tipX, lip, tip, 315, 360),
     line(
       tipX + ' + ' + tip + ' * cos(45)',
@@ -86,35 +91,40 @@ function armProfile(): SketchObjectData[] {
     ),
     arc('arm_h + 3', throat, 3, 135, 180),
     line('arm_h', throat, 'arm_h', PLATE + NECK),
-    arc(ROOT, PLATE + NECK, NECK, 180),
-    line(ROOT, PLATE, ROOT, 0),
-    line(ROOT, 0, 0, 0)
+    arc('arm_h + ' + NECK, PLATE + NECK, NECK, 180),
+    line('arm_h + ' + NECK, PLATE, end, PLATE),
+    line(end, PLATE, end, 0),
+    line(end, 0, 0, 0)
   ];
 }
 
-/** The plate from the front, with a foot below it for each arm. */
-function plateOutline(
+/** Plate and arms from the front. */
+function frontOutline(
   arms: string[],
   width: string,
   ears: boolean
 ): SketchObjectData[] {
-  const corner = ears ? 'min(corner_r, 9)' : 'corner_r';
+  // Never more than its edges hold: both corners of an ear, or half of a
+  // plate made narrower in the editor.
+  const corner = ears
+    ? 'min(corner_r, 9)'
+    : 'min(corner_r, ' + width + ' / 2 - 1)';
   const right = width + ' - ' + corner;
-  const low = ears ? FRONT + ' + ' + corner : 0;
+  const low = ears ? FRONT + ' + ' + corner : -PAST;
   const high = BACK + ' - ' + corner;
   const outline: SketchObjectData[] = [];
   arms.forEach((x, i) => {
     const end = x + ' + arm';
     const next = arms[i + 1];
-    outline.push(line(x, 0, end, 0));
+    outline.push(line(x, -PAST, end, -PAST));
     if (i || ears)
       outline.push(
         arc(x + ' - ' + INSIDE, ROOT, INSIDE, 0),
-        line(x, ROOT, x, 0)
+        line(x, ROOT, x, -PAST)
       );
     if (next || ears)
       outline.push(
-        line(end, 0, end, ROOT),
+        line(end, -PAST, end, ROOT),
         arc(end + ' + ' + INSIDE, ROOT, INSIDE, 90),
         line(
           end + ' + ' + INSIDE,
@@ -171,8 +181,9 @@ export async function buildHammerRack(
 
   const details = [
     ['arm_h', 'arm + 6', 'Arm height'],
-    // Less than any corner it runs around, and than half an arm.
-    ['edge_r', 'min(3, arm / 4, corner_r * 0.75)', 'Edge rounding']
+    // Less than any corner it runs around, and than half an arm, but not much
+    // less: on a long arm the kernel refuses a very small rounding.
+    ['edge_r', 'min(3, arm / 4, corner_r * 0.85)', 'Edge rounding']
   ] as const;
   b.stage('Define details', 'Details', [
     ...details.flatMap(([name, expression, description]) => [
@@ -189,33 +200,42 @@ export async function buildHammerRack(
         ])
   ]);
 
-  const outline = plateOutline(arms, width, ears);
-  const plateSketch = createSketchFeatureIds(outline.length);
-  const plate = createBodyFeatureIds();
-  b.stage('Back plate', 'Plate', [
+  // One solid with the side view, across the whole width, is cut to the front
+  // view. That shapes every arm at once, where joining them one by one takes
+  // longer with each.
+  const side = sideProfile();
+  const sideSketch = createSketchFeatureIds(side.length);
+  const blank = createBodyFeatureIds();
+  b.stage('Side view', 'Side', [
     commands.addSketch({
-      name: 'Plate outline',
-      planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
-      objects: outline,
-      ids: plateSketch
+      name: 'Side profile',
+      planeRef: { type: 'canonical', plane: 'YZ', offset: 0 },
+      objects: side,
+      ids: sideSketch
     }),
     commands.extrudeSketch({
-      name: 'Plate',
-      sketchId: plateSketch.sketchId,
-      distance: PLATE,
-      profiles: [{ all: true, sourceEntityIds: plateSketch.objectNodeIds }],
-      ids: plate
+      name: 'Plate and arms',
+      sketchId: sideSketch.sketchId,
+      distance: width + ' + ' + 2 * PAST,
+      startOffset: -PAST,
+      profiles: [{ all: true, sourceEntityIds: sideSketch.objectNodeIds }],
+      ids: blank
     })
   ]);
 
   const face = (await sync(b.document)).bodyRepresentations[
-    plate.bodyId
-  ]?.topology?.faces.find(({ geometry }) => (geometry?.normal?.z ?? 0) > 0.999);
+    blank.bodyId
+  ]?.topology?.faces.find(
+    ({ geometry: g }) =>
+      (g?.normal?.z ?? 0) > 0.999 && Math.abs(g!.center.z - PLATE) < 0.01
+  );
   if (!face?.reference)
     throw new Error('Could not find the front of the plate.');
-  const apart = ears
-    ? 'spacing'
-    : 'min(spacing, ' + inner + ' - 2 * hole_d - 12)';
+  // A plate too narrow for both countersinks is refused, not drilled twice.
+  const apart =
+    'require_min(' +
+    (ears ? 'spacing' : 'min(spacing, ' + inner + ' - 2 * hole_d - 12)') +
+    ', hole_d + 5)';
   const screwSketch = createSketchFeatureIds(2);
   const drilled = createBodyFeatureIds();
   b.stage('Screw holes', 'Holes', [
@@ -231,7 +251,7 @@ export async function buildHammerRack(
     }),
     commands.holeBody({
       name: 'Screw holes',
-      targetBodyId: plate.bodyId,
+      targetBodyId: blank.bodyId,
       faceHash: face.hash,
       faceReference: face.reference,
       style: 'countersink',
@@ -248,29 +268,30 @@ export async function buildHammerRack(
     })
   ]);
 
-  const profile = armProfile();
-  const armSketch = createSketchFeatureIds(profile.length);
-  let rack = drilled;
-  b.stage('Arms', 'Arms', [
+  const outline = frontOutline(arms, width, ears);
+  const frontSketch = createSketchFeatureIds(outline.length);
+  const front = createBodyFeatureIds();
+  const rack = createBodyFeatureIds();
+  b.stage('Front view', 'Front', [
     commands.addSketch({
-      name: 'Arm profile',
-      planeRef: { type: 'canonical', plane: 'YZ', offset: 0 },
-      objects: profile,
-      ids: armSketch
+      name: 'Front outline',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+      objects: outline,
+      ids: frontSketch
     }),
-    ...arms.map((x, i) => {
-      const targetBodyId = rack.bodyId;
-      rack = createBodyFeatureIds();
-      return commands.extrudeSketch({
-        name: 'Arm ' + (i + 1),
-        sketchId: armSketch.sketchId,
-        distance: 'arm',
-        startOffset: x,
-        operation: 'add',
-        targetBodyId,
-        profiles: [{ all: true, sourceEntityIds: armSketch.objectNodeIds }],
-        ids: rack
-      });
+    commands.extrudeSketch({
+      name: 'Front shape',
+      sketchId: frontSketch.sketchId,
+      distance: 'reach + ' + (PLATE + 6 + 2 * PAST),
+      startOffset: -PAST,
+      profiles: [{ all: true, sourceEntityIds: frontSketch.objectNodeIds }],
+      ids: front
+    }),
+    commands.booleanBodies({
+      name: 'Trim to front shape',
+      operation: 'intersect',
+      targetBodyIds: [drilled.bodyId, front.bodyId],
+      ids: rack
     })
   ]);
 

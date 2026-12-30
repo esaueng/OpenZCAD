@@ -49,7 +49,7 @@ export const publicModels = [
       field('arm', 'Arm width', 14, 6, 16),
       field('spacing', 'Screw spacing', 30, 20, 180),
       field('hole_d', 'Screw hole diameter', 5, 3, 9),
-      field('corner_r', 'Corner radius', 14, 1, 16),
+      field('corner_r', 'Corner radius', 14, 2, 16),
       field('hammers', 'Hammer count', 1, 1, 3, true)
     ]
   },

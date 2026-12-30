@@ -7,6 +7,7 @@ import {
 import {
   assemblyInterferenceOperands,
   assertStorableDocument,
+  convertDocumentUnits,
   setParameter
 } from '@openzcad/document-core';
 import {
@@ -346,6 +347,73 @@ describe('public library solids', () => {
           close(rebuilt.size, fresh.size);
           expect(rebuilt.volume).toBeCloseTo(fresh.volume, 2);
         }
+      },
+      60_000
+    );
+
+    // Joining the arms to the plate one by one failed at all but the last.
+    it.each([
+      { arm: '7.6', corner_r: '4.4', hole_d: '3' },
+      { arm: '12', corner_r: '15' },
+      { arm: '16', corner_r: '15' },
+      { opening: '57.8', reach: '80', arm: '6.3', corner_r: '2.6' },
+      { opening: '65', reach: '85', arm: '6', corner_r: '2' }
+    ] as ModelValues[])(
+      'builds at %o',
+      async (values) => {
+        const { size } = await build(custom, values);
+        close(size.slice(1), [
+          Number(values.arm) + 36,
+          Number(values.reach ?? 34) + 14
+        ]);
+      },
+      60_000
+    );
+
+    it.each(['20', '19'])(
+      'keeps its rounded corners when edited down to a %s mm opening',
+      async (opening) => {
+        const { document } = await build(custom, {
+          opening: '40',
+          arm: '6',
+          hole_d: '3',
+          corner_r: '16'
+        });
+        const { size } = measure(
+          await adapter.syncDocument(
+            setParameter(document, { name: 'opening', expression: opening })
+          )
+        );
+        close(size, [Number(opening) + 12, 42, 48]);
+      },
+      60_000
+    );
+
+    it('refuses an edit that would drill both screws in one place', async () => {
+      const { document } = await build(custom, {
+        opening: '50',
+        arm: '6',
+        hole_d: '9',
+        corner_r: '4'
+      });
+      const { warnings } = await adapter.syncDocument(
+        setParameter(document, { name: 'opening', expression: '18' })
+      );
+      expect(warnings[0]).toContain('Screw holes');
+      expect(warnings[0]).toContain('must be at least 14');
+    }, 60_000);
+
+    it.each(['cm', 'inch'] as const)(
+      'keeps its shape in a project converted to %s',
+      async (unit) => {
+        const { document, volume } = await build(custom);
+        const converted = convertDocumentUnits(document, unit);
+        if (!converted.ok) throw new Error('Conversion refused');
+        const mm = unit === 'cm' ? 10 : 25.4;
+        expect(
+          measure(await adapter.syncDocument(converted.document)).volume *
+            mm ** 3
+        ).toBeCloseTo(volume, 1);
       },
       60_000
     );
