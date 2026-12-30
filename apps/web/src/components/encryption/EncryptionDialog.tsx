@@ -1,11 +1,14 @@
 import { useId, useRef, type ReactNode } from 'react';
 import { useModalFocus } from '../../lib/useModalFocus';
+// Here, not in Settings: Share and "Shared with you" open this dialog too,
+// in a session that never loaded Settings.
+import '../../styles/components/encryption.css';
 
 /**
- * The one modal shell for Settings › Encryption's flows: setup, recovery-key
+ * The one modal shell for the encryption flows: setup, recovery-key
  * replacement and every action a passkey or the recovery key confirms. It
- * opens over Settings (the confirm layer), keeps focus inside, and Escape
- * closes it unless work is in flight. Rendered inside the Settings dialog's
+ * opens over Settings or Share (the confirm layer), keeps focus inside, and
+ * Escape closes it unless work is in flight. Rendered inside its opener's
  * subtree, so the page's own locators and focus return still apply.
  */
 export function EncryptionDialog({

@@ -36,6 +36,25 @@ export interface ClassSite {
 
 export function classSites(source: string): ClassSite[];
 
+export const APP_ENTRY: string;
+
+/** The relative modules a source names, by when they load. */
+export function moduleImports(source: string): {
+  static: string[];
+  dynamic: string[];
+};
+
+export interface StylesheetLoading {
+  /** Stylesheets a component imports, so not on the page from the start. */
+  lazySheets: Set<string>;
+  isLoaded(file: string, sheet: string): boolean;
+}
+
+export function stylesheetLoading(
+  sources: ReadonlyMap<string, string>,
+  entry?: string
+): StylesheetLoading;
+
 export interface UnstyledElement extends ClassSite {
   file: string;
   detail: string;
@@ -45,6 +64,7 @@ export interface ClassCoverageAudit {
   findings: UnstyledElement[];
   staleAllowances: UnstyledAllowance[];
   stylesheetCount: number;
+  lazyStylesheets: string[];
   markupCount: number;
   definedClassCount: number;
 }

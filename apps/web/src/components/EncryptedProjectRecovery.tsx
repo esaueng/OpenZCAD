@@ -8,6 +8,7 @@ import type {
 import type { RecoverableProject } from '../lib/e2ee/pageDeviceRemoval';
 import { Group, Notice, SettingRow } from './settingsControls';
 import { MoreText } from './MoreText';
+import { RecoveryKeyInput } from './encryption/RecoveryKeyInput';
 
 /**
  * How a project is named wherever its record is restored or its keys reset.
@@ -342,12 +343,10 @@ export function EncryptedProjectRecovery({
             title="Recovery key to confirm"
             hint="Opens your identity key for this one change, then it is forgotten."
           >
-            <input
+            <RecoveryKeyInput
               className="settings-text-wide"
               value={text}
               aria-label="Recovery key"
-              autoComplete="off"
-              spellCheck={false}
               placeholder="XXXX-XXXX-…"
               onChange={(event) => setText(event.target.value)}
             />

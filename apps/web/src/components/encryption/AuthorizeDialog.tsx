@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Fingerprint, KeyRound } from 'lucide-react';
+import { Fingerprint, KeyRound, LoaderCircle } from 'lucide-react';
 import type { Bytes } from '@openzcad/crypto';
 import type {
   EncryptionState,
@@ -7,11 +7,17 @@ import type {
 } from '../../lib/e2ee/accountKeys';
 import { EncryptionDialog } from './EncryptionDialog';
 import { isWrongRecoveryKey, readRecoveryKey, type Shared } from './flow';
+import { RecoveryKeyInput } from './RecoveryKeyInput';
 
 export interface AuthorizeRequest {
   title: string;
   /** One sentence on what happens, and what does not. */
   body?: string;
+  /**
+   * The code to compare with the person being trusted. Shown here because
+   * this dialog covers the row that shows it.
+   */
+  contactCode?: string | undefined;
   /** The verb on the recovery-key button, such as "Remove device". */
   actionLabel: string;
   danger?: boolean;
@@ -45,10 +51,13 @@ export function AuthorizeDialog({
   const [text, setText] = useState('');
   const [keyError, setKeyError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Which way in is under way: nothing here can be pressed until it ends.
+  const [pending, setPending] = useState<'passkey' | 'recovery' | null>(null);
   const errorId = useId();
   const fieldId = useId();
 
-  const authorize = (authorization: 'passkey' | 'recovery') =>
+  const authorize = (authorization: 'passkey' | 'recovery') => {
+    setPending(authorization);
     void run(
       async () => {
         setError(null);
@@ -84,7 +93,8 @@ export function AuthorizeDialog({
         }
       },
       { onError: setError }
-    );
+    ).finally(() => setPending(null));
+  };
 
   return (
     <EncryptionDialog
@@ -109,6 +119,9 @@ export function AuthorizeDialog({
               disabled={busy || text.trim() === ''}
               onClick={() => authorize('recovery')}
             >
+              {pending === 'recovery' ? (
+                <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              ) : null}
               {request.actionLabel}
             </button>
           ) : null}
@@ -116,6 +129,14 @@ export function AuthorizeDialog({
       }
     >
       {request.body ? <p>{request.body}</p> : null}
+      {request.contactCode ? (
+        <div className="encryption-dialog-code">
+          <span>Their contact code</span>
+          <code className="encryption-code" aria-label="Their contact code">
+            {request.contactCode}
+          </code>
+        </div>
+      ) : null}
       {error ? (
         <p className="encryption-dialog-error" role="alert">
           {error}
@@ -128,7 +149,11 @@ export function AuthorizeDialog({
           disabled={busy}
           onClick={() => authorize('passkey')}
         >
-          <Fingerprint size={15} aria-hidden="true" />
+          {pending === 'passkey' ? (
+            <LoaderCircle size={15} className="spin" aria-hidden="true" />
+          ) : (
+            <Fingerprint size={15} aria-hidden="true" />
+          )}
           Confirm with passkey
         </button>
       ) : null}
@@ -146,13 +171,11 @@ export function AuthorizeDialog({
       {allowRecovery && showKey ? (
         <div className="encryption-key-field">
           <label htmlFor={fieldId}>Recovery key</label>
-          <input
+          <RecoveryKeyInput
             id={fieldId}
             value={text}
             aria-invalid={keyError ? true : undefined}
             aria-describedby={keyError ? errorId : undefined}
-            autoComplete="off"
-            spellCheck={false}
             placeholder="XXXX-XXXX-…"
             onChange={(event) => {
               setKeyError(null);
@@ -171,6 +194,14 @@ export function AuthorizeDialog({
           ) : null}
         </div>
       ) : null}
+      {/* Always here, so a screen reader is watching it when it fills in. */}
+      <p role="status">
+        {pending === 'passkey'
+          ? 'Follow your browser’s passkey prompt. This closes when it is done.'
+          : pending === 'recovery'
+            ? 'Working on it. This closes when it is done.'
+            : null}
+      </p>
     </EncryptionDialog>
   );
 }

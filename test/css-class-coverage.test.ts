@@ -5,7 +5,9 @@ import {
   describeAudit,
   isAnchored,
   literalSegments,
+  moduleImports,
   styleAnchors,
+  stylesheetLoading,
   UNSTYLED_ALLOWANCES
 } from '../scripts/check-css-classes.mjs';
 
@@ -73,6 +75,10 @@ describe('css class coverage', () => {
     expect(audit.stylesheetCount).toBeGreaterThan(15);
     expect(audit.markupCount).toBeGreaterThan(100);
     expect(audit.definedClassCount).toBeGreaterThan(400);
+    // Loaded with a component, so checked file by file.
+    expect(audit.lazyStylesheets).toContain(
+      'apps/web/src/styles/components/encryption.css'
+    );
   });
 
   it('explains every allowance', () => {
@@ -208,5 +214,91 @@ describe('the four defects this guard exists for', () => {
     const [site] = classSites(markup);
     expect(site).toBeDefined();
     expect(isAnchored(site!.classes, anchors)).toBe(true);
+  });
+});
+
+describe('the stylesheets a component can count on', () => {
+  const SHEET = 'app/dialog.css';
+  const loading = (files: Record<string, string>) =>
+    stylesheetLoading(new Map(Object.entries(files)), 'app/main.tsx');
+
+  it('reads what loads with a module, and what it asks for later', () => {
+    expect(
+      moduleImports(
+        [
+          "import './dialog.css';",
+          "import { a,\n  type B\n} from './a';",
+          "export { c } from './c';",
+          "import type { D } from './d';",
+          "import React from 'react';",
+          "const E = lazy(() => import('./e'));"
+        ].join('\n')
+      )
+    ).toEqual({ static: ['./dialog.css', './a', './c'], dynamic: ['./e'] });
+  });
+
+  it('sees a lazy import past its comments and options', () => {
+    expect(
+      moduleImports(
+        [
+          "import(/* load dialog */ './a');",
+          "import(\r\n  // load dialog\r\n  './b'\r\n);",
+          "import('./c', { with: {} });",
+          "import('./panel' + suffix);"
+        ].join('\n')
+      )
+    ).toEqual({ static: [], dynamic: ['./a', './b', './c'] });
+  });
+
+  it('ignores an import or re-export of types alone, which the build erases', () => {
+    expect(
+      moduleImports(
+        [
+          "import { /* note */ type A } from './a';",
+          "import {\n  type B,\n  type C\n} from './b';",
+          "export { type D } from './d';",
+          "import { type E, e } from './e';",
+          "import f, { type F } from './f';",
+          "import { type as value } from './g';"
+        ].join('\n')
+      )
+    ).toEqual({ static: ['./e', './f', './g'], dynamic: [] });
+  });
+
+  // Share opened the encryption dialogs with none of their styles, because
+  // only Settings, which opens them too, imported the stylesheet.
+  it('flags a dialog that only one of its two openers brings styles for', () => {
+    const files = {
+      'app/main.tsx':
+        "const S = () => import('./settings');\nconst H = () => import('./share');",
+      'app/settings.tsx':
+        "import './dialog.css';\nimport { D } from './dialog';",
+      'app/share.tsx': "const D = () => import('./dialog');",
+      'app/dialog.tsx': 'export const D = 1;'
+    };
+    const before = loading(files);
+    expect([...before.lazySheets]).toEqual([SHEET]);
+    expect(before.isLoaded('app/settings.tsx', SHEET)).toBe(true);
+    expect(before.isLoaded('app/dialog.tsx', SHEET)).toBe(false);
+    expect(before.isLoaded('app/share.tsx', SHEET)).toBe(false);
+
+    const after = loading({
+      ...files,
+      'app/dialog.tsx': "import './dialog.css';\nexport const D = 1;"
+    });
+    expect(after.isLoaded('app/dialog.tsx', SHEET)).toBe(true);
+    // Only a dynamic import away: Share itself still has no such styles.
+    expect(after.isLoaded('app/share.tsx', SHEET)).toBe(false);
+  });
+
+  it('counts on a parent that every way in goes through', () => {
+    const { isLoaded } = loading({
+      'app/main.tsx': "const L = () => import('./library');",
+      'app/library.tsx': "import './dialog.css';\nimport { R } from './row';",
+      'app/row.tsx': "import { C } from './cell';",
+      'app/cell.tsx': "import { R } from './row';"
+    });
+    expect(isLoaded('app/cell.tsx', SHEET)).toBe(true);
+    expect(isLoaded('app/main.tsx', SHEET)).toBe(false);
   });
 });

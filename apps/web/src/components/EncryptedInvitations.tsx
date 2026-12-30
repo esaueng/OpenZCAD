@@ -260,6 +260,7 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
   const [signing, setSigning] = useState(false);
   const askSignature = async (
     title: string,
+    ownerCode: string | null,
     work: (authorization: UnlockAuthorization) => Promise<void>
   ) => {
     let passkey: boolean;
@@ -278,7 +279,8 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
     }
     setSignature({
       title,
-      body: 'This signs that you trust the project owner’s keys, on every device of yours. It does not verify them: compare codes for that.',
+      body: `This signs that you trust the project owner’s keys, on every device of yours. It does not verify them: ${ownerCode ? 'for that, compare this code with them' : 'compare codes for that'}.`,
+      contactCode: ownerCode ?? undefined,
       actionLabel: 'Confirm',
       passkey,
       work
@@ -471,8 +473,10 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
                   onClick={() =>
                     invitation.ownerPinned
                       ? void confirm(invitation)
-                      : void askSignature(`Join ${owner}’s project`, (auth) =>
-                          confirm(invitation, auth)
+                      : void askSignature(
+                          `Join ${owner}’s project`,
+                          code,
+                          (auth) => confirm(invitation, auth)
                         )
                   }
                 >
@@ -487,7 +491,7 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
                 disabled={busy}
                 aria-label={`Confirm ${owner}`}
                 onClick={() =>
-                  void askSignature(`Confirm ${owner}`, (auth) =>
+                  void askSignature(`Confirm ${owner}`, code, (auth) =>
                     trustOwner(invitation, auth)
                   )
                 }
@@ -506,7 +510,7 @@ export function EncryptedInvitations({ ready }: { ready: boolean }) {
         if (CONFIRMABLE.has(invitation.state) && acceptor && statement) {
           // Named from the verified acceptance and this account's own
           // statement: the contact code Contacts shows, the role signed.
-          const who = acceptor.email ?? 'The person who accepted';
+          const who = acceptor.email ?? 'this person';
           return (
             <SettingRow
               key={invitation.record.invitationId}

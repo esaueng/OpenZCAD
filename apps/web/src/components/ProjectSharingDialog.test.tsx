@@ -1894,6 +1894,12 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Confirm alex@example.com'
     });
+    expect(dialog).toHaveTextContent(
+      'alex@example.com accepted your invitation to Gearbox as a viewer.'
+    );
+    expect(
+      within(dialog).getByLabelText('Their contact code')
+    ).toHaveTextContent('24680 13579');
     expect(encrypted.confirmAdd).not.toHaveBeenCalled();
     await user.click(
       within(dialog).getByRole('button', { name: 'Confirm with passkey' })
@@ -1907,6 +1913,62 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
       )
     );
     setPersonalInfoVisible(false);
+  });
+
+  it('reads as a sentence while personal details are hidden (J66)', async () => {
+    const encrypted: EncryptedSharingClient = {
+      ...encryptedClient([
+        {
+          record: encryptedRecord('inv_alex', {
+            acceptedByUserId: invitee,
+            role: 'editor'
+          }),
+          state: 'confirm-new',
+          email: 'alex@example.com',
+          statement: {
+            projectId: 'proj_encrypted',
+            role: 'editor'
+          } as OwnerInvitation['statement'],
+          acceptor: {
+            userId: invitee,
+            identityKeyHash: 'a1'.repeat(32),
+            code: '24680 13579',
+            email: 'alex@example.com',
+            verified: false,
+            pinned: false
+          }
+        }
+      ]),
+      confirmAdd: vi.fn(async () => undefined),
+      passkeyAvailable: vi.fn(async () => true)
+    };
+    const user = userEvent.setup();
+    render(
+      <ProjectSharingDialog
+        projectId="proj_encrypted"
+        projectName="Gearbox"
+        role="owner"
+        collaborationStatus="live"
+        lease={null}
+        client={client()}
+        shareLinkClient={shareLinkClient()}
+        encrypted
+        encryptedClient={encrypted}
+        encryptedShareLinkClient={encryptedShareLinkClient()}
+        onClose={vi.fn()}
+      />
+    );
+    const row = await screen.findByRole('group', {
+      name: 'Confirm this person'
+    });
+    await user.click(within(row).getByRole('button', { name: 'Confirm' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Confirm this person'
+    });
+    expect(dialog).toHaveTextContent(
+      'Someone accepted your invitation to Gearbox as an editor.'
+    );
+    expect(dialog).not.toHaveTextContent('alex@example.com');
   });
 
   it('adds someone who accepted only when the owner confirms the contact code, and declines', async () => {
