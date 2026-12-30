@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Matrix4, Vector3 } from 'three';
+import { Matrix4 } from 'three';
 import type * as Three from 'three';
 import { toBodyId, type GeometryBodyRepresentation } from '@openzcad/shared';
 
@@ -9,6 +9,8 @@ const fake = vi.hoisted(() => {
     materials: Set<Three.Material>;
     freed: number;
     camera: Three.PerspectiveCamera;
+    /** Every corner drawn, on screen: the stage runs from -1 to 1. */
+    corners: Three.Vector3[];
   }[] = [];
   const freed = new Set<Three.Material>();
   class FakeRenderer {
@@ -18,15 +20,32 @@ const fake = vi.hoisted(() => {
     render(scene: Three.Scene, camera: Three.PerspectiveCamera) {
       // As the real one does before it draws.
       camera.updateMatrixWorld();
+      scene.updateMatrixWorld();
       const materials = new Set<Three.Material>();
+      const corners: Three.Vector3[] = [];
       scene.traverse((node) => {
-        const { material } = node as Partial<Three.Mesh>;
+        const { material, geometry } = node as Partial<Three.Mesh>;
+        const at = geometry?.attributes.position;
+        if (at && !('isLineSegments2' in node))
+          for (let i = 0; i < at.count; i++)
+            corners.push(
+              camera.position
+                .clone()
+                .fromBufferAttribute(at, i)
+                .applyMatrix4(node.matrixWorld)
+                .project(camera)
+            );
         for (const entry of Array.isArray(material) ? material : [material])
           if (entry) materials.add(entry);
       });
       for (const material of materials)
         material.addEventListener('dispose', () => freed.add(material));
-      draws.push({ materials, freed: freed.size, camera: camera.clone() });
+      draws.push({
+        materials,
+        freed: freed.size,
+        camera: camera.clone(),
+        corners
+      });
     }
   }
   return { draws, freed, FakeRenderer };
@@ -70,6 +89,11 @@ function plate(size: number): GeometryBodyRepresentation {
     volume: 0,
     bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: size, y: size, z: 0 } }
   } as unknown as GeometryBodyRepresentation;
+}
+
+/** How near the drawn model comes to the edge of the stage, which is at 1. */
+function reach({ corners }: (typeof fake.draws)[number]) {
+  return Math.max(...corners.flatMap(({ x, y }) => [Math.abs(x), Math.abs(y)]));
 }
 
 describe('ModelScene', () => {
@@ -160,21 +184,46 @@ describe('ModelScene', () => {
     }
     expect(fake.draws).toHaveLength(4);
     const { camera } = fake.draws[0]!;
-    for (const [angle, drawn] of fake.draws.entries()) {
+    const places = fake.draws.map(({ corners }) => corners.at(-1)!.x);
+    expect(new Set(places.map((x) => x.toFixed(3))).size).toBe(4);
+    for (const drawn of fake.draws) {
       for (const [i, element] of drawn.camera.matrixWorld.elements.entries())
         expect(element).toBeCloseTo(camera.matrixWorld.elements[i]!, 9);
       expect(drawn.camera.zoom).toBe(camera.zoom);
-      const placed = new Matrix4().makeRotationZ(angle);
-      for (const corner of [
-        [20, 0, 0],
-        [0, 20, 0]
-      ]) {
-        const { x, y } = new Vector3(...corner)
-          .applyMatrix4(placed)
-          .project(camera);
-        expect(Math.max(Math.abs(x), Math.abs(y))).toBeLessThan(0.95);
-      }
+      expect(reach(drawn)).toBeLessThan(0.95);
     }
+    scene.dispose();
+  });
+
+  it('shows all of a part that shrinks in one direction only', () => {
+    const scene = new ModelScene(
+      document.createElement('canvas'),
+      false,
+      () => undefined
+    );
+    // A hinge leaf standing 48 high, seen level.
+    const leaf = (width: number) => {
+      const body = plate(width);
+      body.mesh.vertices = Float32Array.from([0, 0, 0, width, 0, 0, 0, 0, 48]);
+      return body;
+    };
+    const turned = (angle: number) =>
+      new Map([[leaf(1).bodyId, new Matrix4().makeRotationZ(angle).toArray()]]);
+    const view = (width: number) => ({
+      bodies: [leaf(width)],
+      matrices: turned(0.56),
+      motion: () => [0, 0.58, 1.16, 1.75].map(turned)
+    });
+    scene.show(view(65), false);
+    draw();
+    scene.turn(-Math.PI / 4, -1);
+    for (let i = 0; i < 80 && frame; i++) draw();
+    scene.show(view(65), true);
+    draw();
+    expect(reach(fake.draws.at(-1)!)).toBeLessThan(0.95);
+    scene.show(view(26), false);
+    for (let i = 0; i < 80 && frame; i++) draw();
+    expect(reach(fake.draws.at(-1)!)).toBeLessThan(1);
     scene.dispose();
   });
 });

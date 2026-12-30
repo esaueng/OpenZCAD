@@ -69,6 +69,8 @@ export class ModelScene {
   private radius = 1;
   /** The radius the camera's distance was last set for; 0 before the first. */
   private framed = 0;
+  /** Distance that shows the whole model, whatever the visitor's own zoom. */
+  private standoff = 1;
   /** Zoom that fills the stage, before the correction for a tall one. */
   private fill = 1;
   /** Distance the camera is easing to. */
@@ -168,8 +170,12 @@ export class ModelScene {
       this.radius > this.framed * GROWN ||
       this.radius < this.framed * SHRUNK
     ) {
+      const before = this.standoff;
+      this.standoff *= this.radius / this.framed;
+      // A model that changes shape may need more room than its radius says.
+      this.standoff /= Math.min(1, this.slack(this.standoff));
       this.goal =
-        ((this.goal ?? this.orbit.getDistance()) * this.radius) / this.framed;
+        ((this.goal ?? this.orbit.getDistance()) * this.standoff) / before;
       this.framed = this.radius;
       this.limitZoom();
     }
@@ -263,24 +269,38 @@ export class ModelScene {
     const { target } = this.orbit;
     const from = (home ? ideal : this.camera).position.clone().sub(target);
     if (home && this.reverse) from.set(-from.x, -from.y, from.z);
-    from.setLength(ideal.position.distanceTo(target));
+    this.standoff = ideal.position.distanceTo(target);
+    from.setLength(this.standoff);
     this.camera.position.copy(target).add(from);
     this.camera.lookAt(target);
     this.framed = this.radius;
     this.goal = null;
     this.fill = 1;
     this.applyZoom();
-    const { zoom } = this.camera;
-    const fills = this.placements.map((placement) => {
-      if (!placement) return 1;
-      this.camera.zoom = zoom;
-      this.camera.updateProjectionMatrix();
-      zoomToAssembly(this.camera, this.view.bodies, placement);
-      return this.camera.zoom / zoom;
-    });
-    this.fill = Math.min(...fills);
+    this.fill = this.slack(this.standoff);
     this.applyZoom();
     this.limitZoom();
+  }
+
+  /**
+   * How many times larger an assembly could be drawn from `distance`, along
+   * the current direction, and still fit at both ends of its motion.
+   */
+  private slack(distance: number) {
+    const camera = this.camera.clone();
+    const { target } = this.orbit;
+    camera.position.sub(target).setLength(distance).add(target);
+    camera.lookAt(target);
+    const { zoom } = camera;
+    let least = Infinity;
+    for (const placement of this.placements) {
+      if (!placement) return 1;
+      camera.zoom = zoom;
+      camera.updateProjectionMatrix();
+      zoomToAssembly(camera, this.view.bodies, placement);
+      least = Math.min(least, camera.zoom / zoom);
+    }
+    return least;
   }
 
   private limitZoom() {
