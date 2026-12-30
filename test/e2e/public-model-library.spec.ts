@@ -631,9 +631,15 @@ test('a visitor buys a custom part as a print from the hosted app', async ({
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(site + '/models/hammer-holder?opening=40');
   const opening = page.getByRole('spinbutton', { name: 'Handle clearance' });
-  await opening.fill('38.5');
   const buy = page.getByRole('button', { name: /Buy this print/ });
+  // The solid itself; the lines before it carry the time.
+  const solid = (step: string) => step.slice(step.indexOf('DATA;'));
   await expect(buy).toBeEnabled({ timeout: 30_000 });
+  const first = solid(await download(page, 'STEP', 'hammer-holder'));
+  await opening.fill('38.5');
+  await expect(buy).toBeEnabled({ timeout: 30_000 });
+  const chosen = solid(await download(page, 'STEP', 'hammer-holder'));
+  expect(chosen).not.toBe(first);
   expect((await buy.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expect(
     page
@@ -648,6 +654,7 @@ test('a visitor buys a custom part as a print from the hosted app', async ({
   );
   expect(orders[0]!.file).toMatch(/^ISO-10303-21;/);
   expect(orders[0]!.file.match(/MANIFOLD_SOLID_BREP/g)).toHaveLength(1);
+  expect(solid(orders[0]!.file)).toBe(chosen);
   await page.goBack();
   await expect(opening).toHaveValue('38.5');
   // The Printables designs keep their own shop pages, and assemblies have none.

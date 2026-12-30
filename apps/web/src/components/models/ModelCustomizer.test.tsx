@@ -163,6 +163,47 @@ describe('ModelCustomizer', () => {
       expect(saveCadTextFile).not.toHaveBeenCalled();
     });
 
+    it('stays as it was sent until the shop page arrives', async () => {
+      const t = await openPage();
+      sendPrintOrder.mockResolvedValue(page);
+      fireEvent.click(buy());
+      t.exported.resolve(file);
+      await flush();
+      expect(assign).toHaveBeenCalledOnce();
+      const height = screen.getByRole('spinbutton', { name: 'Height' });
+      expect(buy()).toBeDisabled();
+      expect(height).toBeDisabled();
+      fireEvent.click(buy());
+      await flush();
+      expect(sendPrintOrder).toHaveBeenCalledOnce();
+      // Kept by the browser and woken on Back, it can be changed again.
+      window.dispatchEvent(new Event('pagehide'));
+      await flush();
+      expect(buy()).toBeEnabled();
+      expect(height).toBeEnabled();
+      expect(screen.getByRole('status')).not.toHaveTextContent('did not open');
+    });
+
+    it('can try again when the shop page never opens', async () => {
+      const t = await openPage();
+      sendPrintOrder.mockResolvedValue(page);
+      t.exported.resolve(file);
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(buy());
+        await act(() => vi.advanceTimersByTimeAsync(14_000));
+        expect(assign).toHaveBeenCalledOnce();
+        expect(buy()).toBeDisabled();
+        await act(() => vi.advanceTimersByTimeAsync(2_000));
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(buy()).toBeEnabled();
+      expect(screen.getByRole('status')).toHaveTextContent(
+        'The Esau Labs page did not open. Try again.'
+      );
+    });
+
     it('does not send a solid that is not all there', async () => {
       const t = await openPage();
       fireEvent.click(buy());

@@ -38,6 +38,9 @@ import {
 import { printOrdersOpen, sendPrintOrder } from '../../lib/printOrder';
 import type { LibraryHost } from './ModelLibrary';
 
+/** How long the order page may take before the part can be changed or sent again. */
+const ORDER_PAGE_WAIT_MS = 15_000;
+
 /** The solids to draw: all of them, or one component of an assembly. */
 function viewOf(
   model: PublicModel,
@@ -219,11 +222,17 @@ export default function ModelCustomizer({
       );
       const url = await sendPrintOrder(model, values, step, signal);
       signal.throwIfAborted();
-      trackLibrary('library_order', group);
       // So Back returns to these dimensions, not the ones the page opened at.
       history.replaceState(history.state, '', modelPath(model, values));
       location.assign(url);
-      setMessage('Your part is ready to order at Esau Labs.');
+      // This page stays up until the shop's arrives. Hold it as it was sent, so
+      // nothing is sent twice or changed after it, unless the visit is stopped.
+      await new Promise<void>((resolve) => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+        setTimeout(resolve, ORDER_PAGE_WAIT_MS);
+      });
+      signal.throwIfAborted();
+      throw new Error('The Esau Labs page did not open. Try again.');
     } catch (e) {
       if (!gone.signal.aborted) throw e;
     } finally {

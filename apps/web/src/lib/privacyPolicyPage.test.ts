@@ -393,7 +393,9 @@ describe('privacy policy page', () => {
     const heading = document.getElementById('printed-parts')!;
     const said = heading.nextElementSibling!.textContent.replace(/\s+/g, ' ');
     expect(said).toContain('STEP file, its name and its dimensions');
-    expect(said).toContain('Esau Labs');
+    expect(said).toContain(
+      'order on esaulabs.com, and pay on a page run by Stripe'
+    );
     const customizer = readFileSync(
       resolve(WEB_ROOT, 'src/components/models/ModelCustomizer.tsx'),
       'utf8'
