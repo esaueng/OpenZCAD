@@ -60,6 +60,7 @@ import {
   MigrationPausedError,
   memoryLeaseStore,
   migrationErrorOf,
+  ownedProject,
   withBlobIds,
   type MigrationError,
   type MigrationLeaseStore,
@@ -267,6 +268,7 @@ export function decryptableProjects(
     .filter(
       (project) =>
         project.storageFormat === 2 &&
+        ownedProject(project) &&
         (project.organization?.status ?? 'active') !== 'deleted'
     )
     .sort(

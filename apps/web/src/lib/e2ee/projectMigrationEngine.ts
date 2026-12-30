@@ -515,6 +515,14 @@ export function withBlobIds(
 const documentBytes = (document: ProjectDocument) =>
   new TextEncoder().encode(JSON.stringify(document)).byteLength;
 
+/**
+ * Only a project's owner may change how it is stored: the account refuses a
+ * member's question about it. A listing that names no role lists own ones.
+ */
+export function ownedProject(project: ProjectSummary): boolean {
+  return (project.sharing?.role ?? 'owner') === 'owner';
+}
+
 /** Projects to encrypt, oldest first (least recently changed, judgment). */
 export function migratableProjects(
   projects: readonly ProjectSummary[]
@@ -523,6 +531,7 @@ export function migratableProjects(
     .filter(
       (project) =>
         (project.storageFormat ?? 1) === 1 &&
+        ownedProject(project) &&
         (project.organization?.status ?? 'active') !== 'deleted'
     )
     .sort(

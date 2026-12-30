@@ -60,6 +60,7 @@ import {
   createProjectMigrationEngine,
   plaintextCommentCount,
   migratableProjects,
+  ownedProject,
   migrationErrorOf,
   type MigrationAttempt,
   type MigrationLeaseStore,
@@ -533,6 +534,7 @@ export function createMigrationController(
       .filter(
         (project) =>
           project.storageFormat === 2 &&
+          ownedProject(project) &&
           (project.organization?.status ?? 'active') !== 'deleted' &&
           recordOf(known, project.projectId) === undefined &&
           !settled.has(project.projectId) &&
