@@ -14,7 +14,8 @@ import {
   adoptProjectDocument,
   createCheckpoint,
   createProjectDocument,
-  reidentifyProjectDocument
+  reidentifyProjectDocument,
+  restoreFromSaveState
 } from '@openzcad/document-core';
 import { hasEmbeddedImportPayloads } from '@openzcad/persistence';
 import {
@@ -419,6 +420,66 @@ describe('saving a library model to an encrypted account', () => {
     reopened.undo();
     expect(reopened.document.name).toBe('Bin');
   });
+
+  it.each(['the account answers', 'the project moves'])(
+    'references a save state the open editor restores while %s',
+    async (moment) => {
+      const stored = encryptedAccount();
+      const manager = libraryPart('Bin');
+      const saved = createCheckpoint(manager.document, 'Bin');
+      manager.document = saved;
+      await saveLocalProject(saved);
+      const deviceId = saved.projectId;
+      account.encryptsNew = true;
+      // As the editor restores it: this device does not know yet that the
+      // project is becoming an encrypted one.
+      const restore = () => {
+        manager.applyDocumentEdit(
+          createCheckpoint(
+            restoreFromSaveState(manager.document, saved, 'Restored'),
+            'Restored'
+          ),
+          'Restored'
+        );
+      };
+      const { createEncryptedProject } = encryptedModule;
+      const create = createEncryptedProject.getMockImplementation()!;
+      createEncryptedProject.mockImplementation(async (request) => {
+        if (moment === 'the account answers') restore();
+        return create(request);
+      });
+      let reads = 0;
+      const outcome = await adoptLocalProject(
+        deviceId,
+        adoptionState({
+          manager: () => {
+            // The transfer's first look at the editor, then the move.
+            if (
+              moment === 'the project moves' &&
+              stored.length > 0 &&
+              ++reads === 1
+            )
+              queueMicrotask(restore);
+            return manager;
+          }
+        })
+      );
+
+      expect(outcome.state).toBe('adopted');
+      const accountId = stored[0]!.projectId;
+      expect(manager.document.projectId).toBe(accountId);
+      expect(manager.document.checkpoints.at(-1)?.reason).toBe('Restored');
+      for (const document of [
+        manager.document,
+        (await loadLocalProject(accountId))!
+      ]) {
+        expect(await hasEmbeddedImportPayloads(document)).toBe(false);
+        expect(importSourceChecksums(document).size).toBe(1);
+      }
+      manager.undo();
+      expect(await hasEmbeddedImportPayloads(manager.document)).toBe(false);
+    }
+  );
 
   it('leaves a plaintext save to split the file out by itself', async () => {
     const { document: part } = libraryPart('Bin');

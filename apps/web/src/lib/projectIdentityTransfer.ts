@@ -396,10 +396,11 @@ export interface AdoptedProjectIdentityState {
 }
 
 /**
- * {@link rekeyLocalProject} to the account's project. Another tab can save the
- * device project after this one was referenced for an encrypted account, with
- * its files still embedded: that copy is referenced too before it moves, or
- * the account would refuse every later save of it.
+ * {@link rekeyLocalProject} to the account's project. The device project was
+ * referenced for an encrypted account before it was sent, but the open editor
+ * can restore a save state that embeds a file while the account answers, and
+ * another tab can save its own copy: what moves is referenced here, or the
+ * account would refuse every later save of it.
  */
 async function rekeyToAccount(
   source: ProjectDocument,
@@ -407,6 +408,7 @@ async function rekeyToAccount(
   options: { retainSource: boolean; beforeCommit: () => void }
 ): Promise<ProjectDocument> {
   const refuseNewer = isEncryptedProject(remote.projectId);
+  if (refuseNewer) source = await referenceEmbeddedImports(source);
   for (;;) {
     try {
       return await rekeyLocalProject(
@@ -451,17 +453,26 @@ async function transferAdoptedProjectIdentity(
   );
   // The transaction's awaits may overlap another edit in this tab. Transfer
   // the live manager after commit so those edits retain their exact history.
-  const latestManager = app.manager();
+  let latestManager = app.manager();
+  let live = latestManager?.document;
+  // One of them can be a restored save state that embeds a file. Nothing is
+  // awaited between the last look at the editor and the document set below.
+  while (isEncryptedProject(remote.projectId) && live?.projectId === sourceId) {
+    const referenced = await referenceEmbeddedImports(live);
+    if (app.manager() === latestManager && latestManager?.document === live) {
+      live = referenced;
+      break;
+    }
+    latestManager = app.manager();
+    live = latestManager?.document;
+  }
   // Checked again here, synchronously before the account id is published:
   // while the rekey ran, content that must stay encrypted can have landed
   // under the device id (a project insert records its requirement there).
   // Throws, publishing nothing, when it cannot be saved.
   carryEncryptionRequirement(sourceId, remote.projectId, { account: true });
-  if (latestManager?.document.projectId === sourceId) {
-    const moved = latestTransferredProjectDocument(
-      transferred,
-      latestManager.document
-    );
+  if (latestManager && live?.projectId === sourceId) {
+    const moved = latestTransferredProjectDocument(transferred, live);
     latestManager.document = moved;
     app.setDoc(moved);
     await saveLocalProject(moved);
