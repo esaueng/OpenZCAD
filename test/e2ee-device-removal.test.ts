@@ -9,6 +9,12 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { shelfVerifier } from '../apps/web/src/lib/e2ee/shelfReads';
+import { verifyShelfEntries } from '../apps/web/src/lib/e2ee/progressiveShelf';
+import { contactsContext } from '../apps/web/src/lib/e2ee/contacts';
+import { contactMemberLists } from '../apps/web/src/lib/e2ee/memberLists';
+import { isRateLimitError } from '../apps/web/src/lib/rateLimit';
+
 import worker from '../apps/web/worker/index';
 import {
   EnvelopeKey,
@@ -75,6 +81,7 @@ import {
   projectRevocationCutoffs,
   resetEpochWrapMarkersForTests,
   resetProjectGroup,
+  type ProjectGroupsApi,
   type ProjectGroupContext
 } from '../apps/web/src/lib/e2ee/projectGroups';
 import {
@@ -1475,8 +1482,15 @@ describe('device removal across encrypted projects', () => {
       await srv.call('GET', `/api/e2ee/projects/${projectId}/mls/group-info`)
     ).json()) as { group: { rotationDue?: boolean } };
     expect(due.group.rotationDue).toBe(true);
+    const shelfGroup = async () =>
+      (await laptop.groups.api.shelf!([{ projectId, keyEpoch: before }]))
+        .items[0]?.group;
+    expect(await shelfGroup()).toEqual(due);
     const joined = await joinProjectGroup(laptop.groups, projectId);
     expect(joined.keyEpoch).toBe(before + 2);
+    expect(await shelfGroup()).toEqual(
+      await laptop.groups.api.group(projectId)
+    );
     expect(
       (
         srv.db
@@ -3006,3 +3020,62 @@ describe('cutoffs and resets with their account and projects', () => {
     expect(count('e2ee_revocation_cutoffs')).toBe(0);
   });
 });
+
+function shelfMembers(d: Device) {
+  return (api: ProjectGroupsApi) =>
+    contactMemberLists({
+      account: d.account,
+      contacts: contactsContext(d.e2ee),
+      leaves: (id) => api.leaves(id)
+    });
+}
+
+async function catalog(d: Device) {
+  const response = await d.fetcher('/api/projects');
+  expect(response.status).toBe(200);
+  return (
+    (await response.json()) as {
+      encryptedProjectInfo: E2eeProjectEnvelopeRecord[];
+    }
+  ).encryptedProjectInfo;
+}
+
+it('bounds cold and repeated encrypted shelf reads over the Worker', async () => {
+  const srv = newServer();
+  srv.env.PREMIUM_USER_EMAILS = USER + '@example.com';
+  const { laptop: d } = await setUp(srv);
+  for (let i = 0; i < 160; i++) await createEncrypted(d, 'Shelf ' + i);
+  const calls: string[] = [];
+  d.after = (path) => calls.push(path.split('?')[0]!);
+  const members = shelfMembers(d);
+  const load = async (batch: boolean) => {
+    calls.length = 0;
+    const records = await catalog(d);
+    expect(records).toHaveLength(160);
+    const groups = groupsFor(d, d.account);
+    const ctx = {
+      groups: { ...groups, members: members(groups.api) },
+      pins: d.pins,
+      blobReferences: d.references
+    };
+    const verify = batch
+      ? shelfVerifier(records, ctx, members, () => {})
+      : createEncryptedProjectStore(ctx).info.verify;
+    const names = new Set<string>();
+    await verifyShelfEntries(
+      records,
+      verify,
+      (_, body) => names.add(body.name),
+      () => true,
+      isRateLimitError
+    );
+    expect(names.size).toBe(160);
+    return calls.length;
+  };
+  forgetAllProjectKeys();
+  expect(await load(false)).toBe(961);
+  expect(calls.filter((path) => path.endsWith('/archives'))).toHaveLength(320);
+  forgetAllProjectKeys();
+  expect(await load(true)).toBe(7);
+  expect(await load(true)).toBe(7);
+}, 120000);

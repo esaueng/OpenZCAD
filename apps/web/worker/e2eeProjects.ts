@@ -88,6 +88,8 @@ import {
   requireEpochWrapKey
 } from './e2eePqAccountKeys';
 
+import { SHELF_PATH } from '../src/lib/e2ee/shelfProtocol';
+
 export const E2EE_PROJECT_ROUTE =
   /^\/api\/e2ee\/projects\/([^/]+)\/(mls\/commits|mls\/group-info|mls\/leaves|mls\/proposals|keys|keys\/archives|authority)$/;
 
@@ -781,7 +783,7 @@ async function certifiedDevice(
 
 // --- Rows ------------------------------------------------------------------
 
-interface GroupRow {
+export interface GroupRow {
   group_id: string;
   generation: number;
   key_epoch_base: number;
@@ -801,7 +803,7 @@ interface CommitRow {
   created_at: string;
 }
 
-const groupRecord = (row: GroupRow): E2eeProjectGroupRecord => ({
+export const groupRecord = (row: GroupRow): E2eeProjectGroupRecord => ({
   groupId: row.group_id,
   generation: row.generation,
   keyEpochBase: row.key_epoch_base,
@@ -1865,6 +1867,10 @@ export async function handleE2eeProjectRequest(
       );
     }
     const url = new URL(request.url);
+    if (url.pathname === SHELF_PATH && request.method === 'GET') {
+      const { shelfPage } = await import('./e2eeShelf');
+      return await shelfPage(db, userId, url);
+    }
     const match = E2EE_PROJECT_ROUTE.exec(url.pathname);
     if (!match) refuse(404, 'NOT_FOUND', 'Not found.');
     let projectId: string;

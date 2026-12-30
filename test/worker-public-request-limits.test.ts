@@ -725,23 +725,29 @@ describe('Workers rate-limit bindings', () => {
     ).toBe(429);
   });
 
-  it('count signed-in reads per account before any route work', async () => {
-    const { env, sqlite, statements } = hostedEnv();
-    const { userId, cookie } = await signedIn(sqlite);
-    const binding = limiter(false);
-    statements.length = 0;
-    const response = await worker.fetch(
-      new Request('https://example.com/api/collaboration/config', {
-        headers: { cookie }
-      }),
-      { ...env, ACCOUNT_READ_LIMITER: binding }
-    );
-    expect(response.status).toBe(429);
-    expect(binding.limit).toHaveBeenCalledWith({ key: `api-read:${userId}` });
-    expect(
-      statements.filter((sql) => sql.includes('auth_rate_limits'))
-    ).toEqual([]);
-  });
+  it.each([
+    '/api/collaboration/config',
+    '/api/e2ee/projects/shelf?items=%5B%5D'
+  ])(
+    'counts signed-in reads to %s per account before any route work',
+    async (path) => {
+      const { env, sqlite, statements } = hostedEnv();
+      const { userId, cookie } = await signedIn(sqlite);
+      const binding = limiter(false);
+      statements.length = 0;
+      const response = await worker.fetch(
+        new Request('https://example.com' + path, {
+          headers: { cookie }
+        }),
+        { ...env, ACCOUNT_READ_LIMITER: binding }
+      );
+      expect(response.status).toBe(429);
+      expect(binding.limit).toHaveBeenCalledWith({ key: `api-read:${userId}` });
+      expect(
+        statements.filter((sql) => sql.includes('auth_rate_limits'))
+      ).toEqual([]);
+    }
+  );
 
   it.each(['/api/projects', '/api/e2ee/projects'])(
     'count signed-in writes to %s in the write binding alone, writing no D1 limiter row',

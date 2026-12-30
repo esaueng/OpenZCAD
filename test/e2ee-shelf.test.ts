@@ -1,0 +1,283 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { E2eeProjectEnvelopeRecord } from '@openzcad/shared';
+import { shelfVerifier } from '../apps/web/src/lib/e2ee/shelfReads';
+import {
+  SHELF_PATH,
+  type ShelfItem
+} from '../apps/web/src/lib/e2ee/shelfProtocol';
+import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
+import { verifyShelfEntries } from '../apps/web/src/lib/e2ee/progressiveShelf';
+import { isRateLimitError } from '../apps/web/src/lib/rateLimit';
+import { createEncryptedProjectStore } from '../apps/web/src/lib/e2ee/encryptedProjectStore';
+import {
+  OWNER,
+  OTHER,
+  makeAccount,
+  newServer,
+  device,
+  createEncrypted
+} from './support/e2ee-documents';
+
+afterEach(() => forgetAllProjectKeys());
+
+async function fixture(count = 2) {
+  const owner = await makeAccount(OWNER, ['laptop']);
+  const srv = newServer([owner, await makeAccount(OTHER, ['other'])]);
+  const d = device(srv, owner, 'laptop');
+  for (let i = 0; i < count; i++) await createEncrypted(d, 'Card ' + i);
+  const records = (
+    (await (await d.fetcher('/api/projects')).json()) as {
+      encryptedProjectInfo: E2eeProjectEnvelopeRecord[];
+    }
+  ).encryptedProjectInfo;
+  const ctx = { groups: d.groups, pins: d.pins, blobReferences: d.references };
+  const verify = (current = () => {}) =>
+    shelfVerifier(records, ctx, () => ({ lists: async () => [] }), current);
+  forgetAllProjectKeys();
+  return { srv, d, records, verify, ctx };
+}
+
+const pathFor = (items: unknown) =>
+  SHELF_PATH + '?items=' + encodeURIComponent(JSON.stringify(items));
+
+it('matches the individual reads and omits inaccessible, removed, disabled and deleted member projects', async () => {
+  const { srv, d, records } = await fixture();
+  const id = records[0]!.projectId;
+  const epoch = records[0]!.keyEpoch;
+  const api = d.groups.api;
+  const { items } = await api.shelf!(records);
+  expect(items).toHaveLength(2);
+  expect(items.find((item) => item.projectId === id)).toEqual({
+    projectId: id,
+    keyEpoch: epoch,
+    group: await api.group(id),
+    leaves: await api.leaves(id),
+    authority: await api.authority!(id),
+    keys: await api.keys(id, { keyEpoch: epoch, purpose: 'project-key' }),
+    archives: await api.archives(id, { keyEpoch: epoch })
+  });
+  const path = pathFor([
+    ...records.map((r) => [r.projectId, r.keyEpoch]),
+    ['missing', 0]
+  ]);
+  const read = async (user: string) => {
+    const response = await srv.call('GET', path, { user });
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { items: ShelfItem[] }).items.map(
+      (item) => item.projectId
+    );
+  };
+  // Leave matching private rows in place so only the access check can
+  // distinguish a former member from a current one.
+  srv.db
+    .prepare(
+      `INSERT INTO e2ee_project_keys SELECT ?, project_id,key_epoch,purpose,
+    account_key_generation,account_key_sequence,wrapped,created_at FROM e2ee_project_keys WHERE user_id=?`
+    )
+    .run(OTHER, OWNER);
+  srv.db
+    .prepare(
+      `INSERT INTO e2ee_project_authority SELECT ?, project_id,sequence,
+    account_key_generation,account_key_sequence,signer_device_id,record,record_mac,signature,updated_at
+    FROM e2ee_project_authority WHERE user_id=?`
+    )
+    .run(OTHER, OWNER);
+  expect(await read(OTHER)).toEqual([]);
+  const add = () =>
+    srv.db
+      .prepare("INSERT INTO project_members VALUES (?,?,'viewer',?,0,0)")
+      .run(id, OTHER, OWNER);
+  add();
+  expect(await read(OTHER)).toEqual([id]);
+  srv.db.prepare('DELETE FROM project_members WHERE project_id=?').run(id);
+  expect(await read(OTHER)).toEqual([]);
+  add();
+  srv.db
+    .prepare(
+      'INSERT INTO user_settings(user_id,settings_json,updated_at) VALUES (?,?,?)'
+    )
+    .run(
+      OWNER,
+      JSON.stringify({ collaboration: { enabled: false } }),
+      '2026-12-29'
+    );
+  expect(await read(OTHER)).toEqual([]);
+  srv.db.prepare('DELETE FROM user_settings WHERE user_id=?').run(OWNER);
+  srv.db
+    .prepare(
+      "UPDATE projects SET status='deleted', deleted_at='2026-12-29' WHERE id=?"
+    )
+    .run(id);
+  expect(await read(OTHER)).toEqual([]);
+  expect(await read(OWNER)).toContain(id);
+});
+
+it('bounds inputs and omits oversized records without dropping other cards', async () => {
+  const { srv, d, records, verify } = await fixture();
+  for (const path of [
+    SHELF_PATH,
+    SHELF_PATH + '?items=invalid',
+    ...[
+      [],
+      {},
+      [null],
+      [['', 0]],
+      [['x', -1]],
+      [['x', 0.5]],
+      [['x', 2 ** 32]],
+      [
+        ['x', 0],
+        ['x', 1]
+      ],
+      Array.from({ length: 33 }, (_, i) => ['p' + i, 0])
+    ].map(pathFor)
+  ])
+    expect((await srv.call('GET', path)).status).toBe(400);
+  const id = records[0]!.projectId;
+  srv.db
+    .prepare('UPDATE e2ee_project_groups SET group_info=? WHERE project_id=?')
+    .run('a'.repeat(65536), id);
+  expect(
+    (await d.groups.api.shelf!(records)).items.map((i) => i.projectId)
+  ).toEqual([records[1]!.projectId]);
+  expect((await d.groups.api.group(id)).group.groupInfo.length).toBe(65536);
+  const reads: string[] = [];
+  d.before = async (path) => {
+    reads.push(path);
+  };
+  expect((await verify()(records[0]!)).name).toMatch(/^Card /);
+  expect(reads).toContain(`/api/e2ee/projects/${id}/mls/group-info`);
+});
+
+it.each(['project', 'epoch', 'signature'] as const)(
+  'rejects a substituted archive (%s) through either transport',
+  async (change) => {
+    const { d, records, verify, ctx } = await fixture();
+    const record = records[0]!;
+    const swapped = await d.groups.api.archives(records[1]!.projectId, {
+      keyEpoch: record.keyEpoch
+    });
+    const tamper = (payload: ShelfItem['archives']) => {
+      const original = payload.archives[0]!;
+      if (change === 'project') return swapped;
+      return {
+        ...payload,
+        archives: [
+          {
+            ...original,
+            ...(change === 'epoch'
+              ? { keyEpoch: record.keyEpoch + 1 }
+              : { signature: 'AAAA' })
+          }
+        ]
+      };
+    };
+    d.answer = async (path, _, response) => {
+      if (path.startsWith(SHELF_PATH)) {
+        const data = (await response.json()) as { items: ShelfItem[] };
+        return Response.json({
+          ...data,
+          items: data.items.map((item) => ({
+            ...item,
+            archives: tamper(item.archives)
+          }))
+        });
+      }
+      if (path.includes('/keys/archives'))
+        return Response.json(
+          tamper((await response.json()) as ShelfItem['archives'])
+        );
+      return response;
+    };
+    for (const read of [verify(), createEncryptedProjectStore(ctx).info.verify])
+      await expect(read(record)).rejects.toMatchObject({ reason: 'authority' });
+  }
+);
+
+it('refuses earlier info after a durable pin advances', async () => {
+  const { d, records, verify } = await fixture();
+  const record = records[0]!;
+  await d.store.info.update(
+    record.projectId,
+    (body) => body && { ...body, name: 'New' }
+  );
+  await expect(verify()(record)).rejects.toMatchObject({
+    code: 'E2EE_INFO_ROLLBACK'
+  });
+});
+
+it('falls back once per exact archive on an older Worker and drops late pages', async () => {
+  const { d, records, verify } = await fixture();
+  const calls: string[] = [];
+  d.before = async (path) => {
+    calls.push(path);
+  };
+  d.answer = async (path, _, response) =>
+    path.startsWith(SHELF_PATH)
+      ? new Response(null, { status: 404 })
+      : response;
+  expect((await verify()(records[0]!)).name).toMatch(/^Card /);
+  expect(calls.filter((path) => path.includes('/keys/archives'))).toHaveLength(
+    1
+  );
+  let current = true;
+  d.answer = async (path, _, response) => {
+    if (path.startsWith(SHELF_PATH)) current = false;
+    return response;
+  };
+  calls.length = 0;
+  const read = verify(() => {
+    if (!current) throw new Error('ended');
+  });
+  await expect(read(records[0]!)).rejects.toThrow('ended');
+  await expect(read(records[1]!)).rejects.toThrow('ended');
+  expect(calls).toHaveLength(1);
+});
+
+it('stops on a limited page and keeps cards already published', async () => {
+  const { d, records, verify } = await fixture(6);
+  let pages = 0;
+  d.answer = async (path, _, response) =>
+    path.startsWith(SHELF_PATH) && ++pages === 2
+      ? new Response(null, { status: 429 })
+      : response;
+  const publish = vi.fn();
+  await expect(
+    verifyShelfEntries(records, verify(), publish, () => true, isRateLimitError)
+  ).rejects.toMatchObject({ status: 429 });
+  expect(publish).toHaveBeenCalledTimes(4);
+  expect(pages).toBe(2);
+});
+
+it.each(['account', 'epoch', 'project'])(
+  'discards a mismatched batch %s before verification',
+  async (field) => {
+    const { d, records, verify } = await fixture();
+    const calls: string[] = [];
+    d.answer = async (path, _, response) => {
+      calls.push(path);
+      if (!path.startsWith(SHELF_PATH)) return response;
+      const data = (await response.json()) as {
+        userId: string;
+        items: ShelfItem[];
+      };
+      const item = data.items.find(
+        (entry) => entry.projectId === records[0]!.projectId
+      )!;
+      return Response.json({
+        userId: field === 'account' ? OTHER : data.userId,
+        items: [
+          {
+            ...item,
+            projectId: field === 'project' ? 'other' : item.projectId,
+            keyEpoch: field === 'epoch' ? item.keyEpoch + 1 : item.keyEpoch
+          }
+        ]
+      });
+    };
+    expect((await verify()(records[0]!)).name).toMatch(/^Card /);
+    expect(calls).toContain(
+      `/api/e2ee/projects/${records[0]!.projectId}/authority`
+    );
+  }
+);

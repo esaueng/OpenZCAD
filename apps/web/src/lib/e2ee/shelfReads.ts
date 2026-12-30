@@ -1,0 +1,121 @@
+import type {
+  E2eeProjectEnvelopeRecord,
+  E2eeKeyArchivesResponse
+} from '@openzcad/shared';
+import { isRateLimitError } from '../rateLimit';
+import {
+  createEncryptedProjectStore,
+  type EncryptedProjectContext
+} from './encryptedProjectStore';
+import {
+  ProjectGroupApiError,
+  type ProjectGroupsApi,
+  type ProjectMemberLists
+} from './projectGroups';
+import { SHELF_PAGE, type ShelfItem } from './shelfProtocol';
+
+/** Each pass belongs to one open account view. Start a page only when a
+ * verification slot reaches it. The first four visible cards needn't wait
+ * for the rest of the page, and a rate limit stops subsequent pages. */
+export function shelfVerifier(
+  records: readonly E2eeProjectEnvelopeRecord[],
+  ctx: EncryptedProjectContext,
+  members: (api: ProjectGroupsApi) => ProjectMemberLists,
+  requireCurrent: () => void
+) {
+  const { groups } = ctx;
+  const fresh = groups.api;
+  let supported = true;
+  const pages = new Map<
+    E2eeProjectEnvelopeRecord,
+    () => Promise<ShelfItem[]>
+  >();
+  for (let start = 0; start < records.length;) {
+    const page = records.slice(start, start + (start === 0 ? 4 : SHELF_PAGE));
+    start += page.length;
+    let pending: Promise<ShelfItem[]> | undefined;
+    const load = async () => {
+      if (!supported || !fresh.shelf) return [];
+      try {
+        const response = await fresh.shelf(page);
+        if (
+          response.userId !== groups.account.userId ||
+          !Array.isArray(response.items)
+        )
+          return [];
+        return response.items;
+      } catch (error) {
+        if (isRateLimitError(error)) throw error;
+        if (
+          error instanceof ProjectGroupApiError &&
+          [404, 405, 501, 502].includes(error.status)
+        )
+          supported = false;
+        return [];
+      }
+    };
+    for (const record of page) pages.set(record, () => (pending ??= load()));
+  }
+
+  return async (record: E2eeProjectEnvelopeRecord) => {
+    requireCurrent();
+    const load = pages.get(record);
+    pages.delete(record);
+    const items = await load?.();
+    requireCurrent();
+    const { projectId, keyEpoch } = record;
+    const item = items?.find(
+      (entry) => entry?.projectId === projectId && entry.keyEpoch === keyEpoch
+    );
+    // Only this info envelope's exact reads. Historical pages, another
+    // epoch, and key recovery always use the ordinary transport.
+    let archive: Promise<E2eeKeyArchivesResponse> | undefined;
+    const api: ProjectGroupsApi = {
+      ...fresh,
+      leaves: async (id) => {
+        requireCurrent();
+        return (id === projectId && item?.leaves) || fresh.leaves(id);
+      },
+      group: async (id) => {
+        requireCurrent();
+        return (id === projectId && item?.group) || fresh.group(id);
+      },
+      authority: async (id) => {
+        requireCurrent();
+        return (id === projectId && item?.authority) || fresh.authority!(id);
+      },
+      keys: async (id, q) => {
+        requireCurrent();
+        return (
+          (id === projectId &&
+            q?.keyEpoch === keyEpoch &&
+            q?.purpose === 'project-key' &&
+            q.after === undefined &&
+            item?.keys) ||
+          fresh.keys(id, q)
+        );
+      },
+      archives: async (id, q) => {
+        requireCurrent();
+        if (
+          id !== projectId ||
+          q?.keyEpoch !== keyEpoch ||
+          q?.after !== undefined
+        )
+          return fresh.archives(id, q);
+        return (archive ??= item?.archives
+          ? Promise.resolve(item.archives)
+          : fresh.archives(id, q));
+      }
+    };
+    const store = createEncryptedProjectStore({
+      ...ctx,
+      groups: { ...groups, api, members: members(api), recoveryContext: groups }
+    });
+    try {
+      return await store.info.verify(record);
+    } finally {
+      requireCurrent();
+    }
+  };
+}
