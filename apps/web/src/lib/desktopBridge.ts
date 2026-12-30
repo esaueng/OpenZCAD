@@ -863,11 +863,14 @@ export async function openDesktopCadFile(): Promise<File | null> {
 async function downloadBlobFile(
   fileName: string,
   contents: BlobPart,
-  contentType: string
+  contentType: string,
+  left?: AbortSignal
 ): Promise<boolean> {
   const outcome = await saveFile(
     fileName,
-    new Blob([contents], { type: contentType })
+    new Blob([contents], { type: contentType }),
+    undefined,
+    left
   );
   return outcome !== 'cancelled';
 }
@@ -875,7 +878,9 @@ async function downloadBlobFile(
 export async function saveCadTextFile(
   suggestedName: string,
   format: 'step' | 'igs' | 'stl' | 'dxf' | 'svg',
-  contents: string
+  contents: string,
+  /** Aborts when the page that asked for the file is left (`saveFile`). */
+  left?: AbortSignal
 ): Promise<boolean> {
   if (!isDesktopApp()) {
     return downloadBlobFile(
@@ -889,7 +894,8 @@ export async function saveCadTextFile(
             ? 'image/vnd.dxf'
             : format === 'svg'
               ? 'image/svg+xml'
-              : 'model/stl'
+              : 'model/stl',
+      left
     );
   }
   const { invoke } = await import('@tauri-apps/api/core');

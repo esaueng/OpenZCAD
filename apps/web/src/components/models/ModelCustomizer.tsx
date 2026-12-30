@@ -184,7 +184,7 @@ export default function ModelCustomizer({
           (result.bodyCount !== undefined && result.bodyCount !== expected)
         )
           throw new Error('Check the model in the editor before exporting.');
-        if (await saveCadTextFile(name, action, result.text)) {
+        if (await saveCadTextFile(name, action, result.text, left)) {
           setMessage('Exported ' + name);
           trackLibrary(
             action === 'stl' ? 'library_stl' : 'library_step',

@@ -73,7 +73,8 @@ describe('ModelCustomizer', () => {
     expect(saveCadTextFile).toHaveBeenCalledExactlyOnceWith(
       'spacer.step',
       'step',
-      file.text
+      file.text,
+      expect.any(AbortSignal)
     );
   });
 

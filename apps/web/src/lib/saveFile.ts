@@ -29,12 +29,14 @@ export type SaveOutcome = 'shared' | 'downloaded' | 'cancelled';
  * other apps (a slicer, a mail draft); everywhere else, and whenever the
  * sheet is refused (the tap that asked for it has expired, say), it is an
  * ordinary download. Dismissing the sheet saves nothing, as cancelling a
- * save dialog would.
+ * save dialog would. Neither does a refusal once `left` has aborted: the
+ * page that asked for the file is gone.
  */
 export function saveFile(
   name: string,
   blob: Blob,
-  win: Window = window
+  win: Window = window,
+  left?: AbortSignal
 ): Promise<SaveOutcome> {
   // The iPhone and iPad app owns its share sheet through WKDownloadDelegate.
   // Keep file exports on that path instead of WebKit's web share sheet.
@@ -50,7 +52,10 @@ export function saveFile(
     () => 'shared' as const,
     (error: unknown) => {
       // A DOMException; its name is what says the person dismissed it.
-      if ((error as { name?: unknown } | null)?.name === 'AbortError') {
+      if (
+        left?.aborted ||
+        (error as { name?: unknown } | null)?.name === 'AbortError'
+      ) {
         return 'cancelled' as const;
       }
       downloadBlob(name, blob);
