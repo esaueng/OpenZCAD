@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
   auditClassCoverage,
   classSites,
@@ -59,17 +59,19 @@ const STYLESHEET = `
 const anchors = styleAnchors(STYLESHEET);
 
 describe('css class coverage', () => {
-  it('styles every element the web app renders with a class', () => {
-    const audit = auditClassCoverage();
+  let audit: ReturnType<typeof auditClassCoverage>;
+  // One scan for all: it parses every source the web app ships.
+  beforeAll(() => {
+    audit = auditClassCoverage();
+  }, 60_000);
 
+  it('styles every element the web app renders with a class', () => {
     // Compared as text so a failure prints the offending elements, not a diff
     // of object literals.
     expect(describeAudit(audit)).toBe('');
   });
 
   it('scans the files it claims to', () => {
-    const audit = auditClassCoverage();
-
     // A guard that silently reads nothing passes forever. These are floors,
     // not counts: the app had 24 stylesheets and 645 classes when this landed.
     expect(audit.stylesheetCount).toBeGreaterThan(15);
@@ -248,6 +250,29 @@ describe('the stylesheets a component can count on', () => {
         ].join('\n')
       )
     ).toEqual({ static: [], dynamic: ['./a', './b', './c'] });
+  });
+
+  it('reads imports as the parser does, however they are spelled', () => {
+    expect(
+      moduleImports(
+        [
+          "import ('./a');",
+          'import(`./b`);',
+          "/*\nimport './commented.css';\nimport('./commented');\n*/",
+          "const text = `\nimport './quoted.css';\n`;",
+          'import(`./${name}`);'
+        ].join('\n')
+      )
+    ).toEqual({ static: [], dynamic: ['./a', './b'] });
+  });
+
+  it('reads a file that is not JSX as what it is', () => {
+    expect(
+      moduleImports(
+        "const a = <T>(b: T) => <C>b;\nconst d = () => import('./e');",
+        'app/a.ts'
+      )
+    ).toEqual({ static: [], dynamic: ['./e'] });
   });
 
   it('ignores an import or re-export of types alone, which the build erases', () => {

@@ -1687,7 +1687,9 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
     screen
       .getByRole('button', { name: 'Revoke invitation for Invitation 1' })
       .focus();
-    await act(async () => watched!.heard([waitingFor('confirm-add')]));
+    await act(async () =>
+      watched!.heard(async () => [waitingFor('confirm-add')])
+    );
     const row = screen.getByRole('group', { name: 'Confirm this person' });
     expect(row).toBeVisible();
     expect(screen.queryByText(/^Waiting for keys/)).not.toBeInTheDocument();
@@ -1703,11 +1705,11 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
     vi.mocked(sharingClient.getProjectSharing).mockImplementationOnce(
       () => new Promise((resolve) => (late = resolve))
     );
-    act(() => watched!.heard([waitingFor('confirm-add')]));
+    act(() => watched!.heard(async () => [waitingFor('confirm-add')]));
     vi.mocked(encrypted.list).mockResolvedValue([]);
     await user.click(within(row).getByRole('button', { name: 'Decline' }));
     // Nor does anything heard while it runs.
-    act(() => watched!.heard([waitingFor('confirm-re-add')]));
+    act(() => watched!.heard(async () => [waitingFor('confirm-re-add')]));
     await act(async () => revoke());
     await waitFor(() =>
       expect(screen.queryByRole('group')).not.toBeInTheDocument()
@@ -1791,8 +1793,10 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
 
     // The older of two answers comes last.
     delayNext();
-    act(() => watched!.heard([standing('waiting-for-keys')]));
-    await act(async () => watched!.heard([standing('confirm-new')]));
+    act(() => watched!.heard(async () => [standing('waiting-for-keys')]));
+    await act(async () =>
+      watched!.heard(async () => [standing('confirm-new')])
+    );
     expect(confirmRow()).toBeVisible();
     await act(async () => late(none));
     expect(confirmRow()).toBeVisible();
@@ -1805,7 +1809,7 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
       name: 'Confirm this person'
     });
     delayNext();
-    act(() => watched!.heard([standing('waiting-for-keys')]));
+    act(() => watched!.heard(async () => [standing('waiting-for-keys')]));
     await user.click(
       within(sign).getByRole('button', { name: 'Confirm with passkey' })
     );
@@ -1815,6 +1819,80 @@ describe('ProjectSharingDialog for an encrypted project (slice 5-3b)', () => {
     vi.mocked(encrypted.list).mockResolvedValue([]);
     await act(async () => confirmed());
     await waitFor(() => expect(confirmRow()).not.toBeInTheDocument());
+  });
+
+  it('keeps the confirmation the owner is answering when an earlier one is ready late', async () => {
+    const asking = (id: string, code: string): OwnerInvitation => {
+      const userId = toUserId(`user_${id}`);
+      return {
+        record: encryptedRecord(id, { acceptedByUserId: userId }),
+        state: 'confirm-new',
+        email: null,
+        statement: {
+          projectId: 'proj_encrypted',
+          role: 'editor'
+        } as OwnerInvitation['statement'],
+        acceptor: {
+          userId,
+          identityKeyHash: id.padEnd(64, '0'),
+          code,
+          email: null,
+          verified: false,
+          pinned: false
+        }
+      };
+    };
+    const ready: ((passkey: boolean) => void)[] = [];
+    const encrypted: EncryptedSharingClient = {
+      ...encryptedClient([asking('inv_a', '11111'), asking('inv_b', '22222')]),
+      passkeyAvailable: vi.fn(
+        () => new Promise<boolean>((resolve) => ready.push(resolve))
+      ),
+      confirmAdd: vi.fn(async () => undefined)
+    };
+    const user = userEvent.setup();
+    render(
+      <ProjectSharingDialog
+        projectId="proj_encrypted"
+        role="owner"
+        collaborationStatus="live"
+        lease={null}
+        currentUserId={owner}
+        client={client()}
+        encrypted
+        encryptedClient={encrypted}
+        encryptedShareLinkClient={encryptedShareLinkClient()}
+        onClose={vi.fn()}
+      />
+    );
+    const rows = await screen.findAllByRole('group', {
+      name: 'Confirm this person'
+    });
+    for (const row of rows)
+      await user.click(within(row).getByRole('button', { name: 'Confirm' }));
+    expect(ready).toHaveLength(2);
+    await act(async () => ready[1]!(true));
+    const sign = await screen.findByRole('dialog', {
+      name: 'Confirm this person'
+    });
+    expect(within(sign).getByLabelText('Their contact code')).toHaveTextContent(
+      '22222'
+    );
+    await act(async () => ready[0]!(true));
+    expect(within(sign).getByLabelText('Their contact code')).toHaveTextContent(
+      '22222'
+    );
+    await user.click(
+      within(sign).getByRole('button', { name: 'Confirm with passkey' })
+    );
+    await waitFor(() =>
+      expect(encrypted.confirmAdd).toHaveBeenCalledExactlyOnceWith(
+        'proj_encrypted',
+        'inv_b',
+        'inv_b'.padEnd(64, '0'),
+        'passkey'
+      )
+    );
   });
 
   it('lists invitations by where they stand, verifies, revokes and invites through MLS', async () => {

@@ -1,4 +1,9 @@
+import { createElement } from 'react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { toUserId, type ProjectSharingResponse } from '@openzcad/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { OwnerInvitation } from '../lib/e2ee/invitations';
 
 const runner = vi.hoisted(() => ({
   passes: new Set<() => void>(),
@@ -17,7 +22,7 @@ vi.mock('../lib/e2ee/encryptedProjects', () => ({
 const projectInvitations = vi.hoisted(() => vi.fn());
 vi.mock('../lib/e2ee/invitations', () => ({ projectInvitations }));
 
-const { pageEncryptedSharingClient, SHARING_POLL_MS } =
+const { pageEncryptedSharingClient, ProjectSharingDialog, SHARING_POLL_MS } =
   await import('./ProjectSharingDialog');
 
 const pass = () => {
@@ -61,40 +66,123 @@ describe('the open sharing dialog’s watch', () => {
     expect(runner.passes.size).toBe(0);
   });
 
-  it('says what each pass left, newest read only, and nothing for a failed one', async () => {
-    const heard = vi.fn();
+  it('says when a pass ends, with a read that asks for no other', async () => {
+    const heard = vi.fn<(read: () => Promise<OwnerInvitation[]>) => void>();
     const stop = pageEncryptedSharingClient.watch!('proj', {
       waiting: () => false,
       heard
     });
-    projectInvitations.mockRejectedValueOnce(new Error('Offline.'));
     pass();
-    await vi.advanceTimersByTimeAsync(0);
+    expect(heard).toHaveBeenCalledOnce();
+    projectInvitations.mockResolvedValueOnce(['left']);
+    expect(await heard.mock.calls[0]![0]()).toEqual(['left']);
     expect(projectInvitations).toHaveBeenCalledWith({}, 'proj');
-    expect(heard).not.toHaveBeenCalled();
-
-    let slow: (value: string[]) => void = () => undefined;
-    projectInvitations
-      .mockImplementationOnce(() => new Promise((done) => (slow = done)))
-      .mockResolvedValueOnce(['newer']);
-    pass();
-    await vi.advanceTimersByTimeAsync(0);
-    pass();
-    await vi.advanceTimersByTimeAsync(0);
-    slow(['older']);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(heard.mock.calls).toEqual([[['newer']]]);
-
-    projectInvitations.mockImplementationOnce(
-      () => new Promise((done) => (slow = done))
-    );
-    pass();
-    await vi.advanceTimersByTimeAsync(0);
-    stop();
-    slow(['after it closed']);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(heard).toHaveBeenCalledTimes(1);
-    // Hearing a pass never asks for another.
     expect(runner.sync).not.toHaveBeenCalled();
+    stop();
+    pass();
+    expect(heard).toHaveBeenCalledOnce();
   });
+});
+
+// The owner's own refresh runs a pass, whose newer read replaces this one,
+// unless that pass fails: then only the panel can tell the read is old.
+it('drops what a pass left when the owner acted before it was read', async () => {
+  const owner = toUserId('user_owner');
+  const invitee = toUserId('user_invitee');
+  const accepted: OwnerInvitation = {
+    record: {
+      invitationId: 'inv_late',
+      projectId: 'proj',
+      inviterUserId: owner,
+      role: 'editor',
+      emailHash: 'ab'.repeat(32),
+      statement: 'AA',
+      signature: 'AA',
+      signerDeviceId: 'dev_owner',
+      createdAt: '2026-10-24T00:00:00.000Z',
+      expiresAt: Date.now() + 3 * 86_400_000,
+      acceptedByUserId: invitee,
+      acceptedAt: null,
+      completedAt: null,
+      completedEpoch: null,
+      revokedAt: null
+    },
+    state: 'confirm-add',
+    email: null,
+    statement: {
+      projectId: 'proj',
+      role: 'editor'
+    } as OwnerInvitation['statement'],
+    acceptor: {
+      userId: invitee,
+      identityKeyHash: 'dd'.repeat(32),
+      code: '77777 88888',
+      email: null,
+      verified: false,
+      pinned: true
+    }
+  };
+  const sharing: ProjectSharingResponse = {
+    projectId: 'proj',
+    ownerUserId: owner,
+    members: [],
+    invitations: []
+  };
+  const list = vi.fn(async () => [accepted]);
+  const nothing = async () => undefined;
+  render(
+    createElement(ProjectSharingDialog, {
+      projectId: 'proj',
+      role: 'owner',
+      collaborationStatus: 'live',
+      lease: null,
+      currentUserId: owner,
+      client: {
+        getProjectSharing: async () => sharing
+      } as unknown as Parameters<typeof ProjectSharingDialog>[0]['client'],
+      encrypted: true,
+      encryptedClient: {
+        watch: pageEncryptedSharingClient.watch!,
+        list,
+        confirmAdd: nothing,
+        invite: nothing,
+        revoke: nothing,
+        changeRole: nothing,
+        remove: nothing,
+        leave: nothing
+      },
+      encryptedShareLinkClient: {
+        list: async () => ({
+          links: [],
+          needsConfirmation: false,
+          retired: []
+        }),
+        create: async () => ({ url: '', shareId: '' }),
+        revoke: nothing,
+        confirm: nothing,
+        reissue: nothing,
+        subscribeRemovals: () => () => undefined
+      },
+      onClose: () => undefined
+    })
+  );
+  const row = await screen.findByRole('group', { name: 'Confirm this person' });
+
+  let late: (value: OwnerInvitation[]) => void = () => undefined;
+  projectInvitations.mockReset();
+  projectInvitations.mockImplementationOnce(
+    () => new Promise((done) => (late = done))
+  );
+  act(pass);
+  await waitFor(() => expect(projectInvitations).toHaveBeenCalledOnce());
+  list.mockResolvedValue([]);
+  await userEvent.click(within(row).getByRole('button', { name: 'Add' }));
+  await waitFor(() =>
+    expect(screen.queryByRole('group')).not.toBeInTheDocument()
+  );
+  await waitFor(() =>
+    expect(screen.queryByText('Working…')).not.toBeInTheDocument()
+  );
+  await act(async () => late([accepted]));
+  expect(screen.queryByRole('group')).not.toBeInTheDocument();
 });

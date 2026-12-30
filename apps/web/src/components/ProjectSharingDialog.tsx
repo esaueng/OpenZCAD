@@ -91,16 +91,16 @@ export interface EncryptedSharingClient {
   /** The project's open invitations, after adding every ready invitee. */
   list(projectId: string): Promise<OwnerInvitation[]>;
   /**
-   * Hears where the project's invitations stand after every background
-   * pass, so an open dialog follows an invitee whose keys arrive. It asks
-   * for a pass every {@link SHARING_POLL_MS} itself while `waiting()`, on a
-   * visible page. Returns the stop.
+   * Says when a background pass ends, so an open dialog follows an invitee
+   * whose keys arrive: `read` gives where the invitations stand, without
+   * another pass. It asks for a pass every {@link SHARING_POLL_MS} itself
+   * while `waiting()`, on a visible page. Returns the stop.
    */
   watch?(
     projectId: string,
     options: {
       waiting(): boolean;
-      heard(invitations: OwnerInvitation[]): void;
+      heard(read: () => Promise<OwnerInvitation[]>): void;
     }
   ): () => void;
   /** One email, one role: whoever accepts it is added on first use. */
@@ -177,31 +177,20 @@ export const pageEncryptedSharingClient: EncryptedSharingClient = {
     );
   },
   watch(projectId, { waiting, heard }) {
-    let newest = 0;
-    let stopped = false;
     const read = async () => {
-      const turn = ++newest;
       const [{ encryptedInvitations }, { projectInvitations }] =
         await Promise.all([
           import('../lib/e2ee/encryptedProjects'),
           import('../lib/e2ee/invitations')
         ]);
-      const invitations = await projectInvitations(
-        await encryptedInvitations(),
-        projectId
-      );
-      if (!stopped && turn === newest) heard(invitations);
+      return projectInvitations(await encryptedInvitations(), projectId);
     };
-    const stopPasses = subscribeInvitationPasses(() => {
-      // A read that fails says nothing: the next pass reads again.
-      void read().catch(() => undefined);
-    });
+    const stopPasses = subscribeInvitationPasses(() => heard(read));
     const timer = setInterval(() => {
       if (waiting() && document.visibilityState === 'visible')
         void syncInvitationsNow();
     }, SHARING_POLL_MS);
     return () => {
-      stopped = true;
       stopPasses();
       clearInterval(timer);
     };
@@ -835,15 +824,19 @@ function SharingDialog({
   // Moves on with every read, and every action the owner starts: what a
   // background read found before then is no longer news.
   const readTurn = useRef(0);
+  // The newest request only: one ready late must not take the place of the
+  // dialog the owner is answering.
+  const signatureTurn = useRef(0);
   const askSignature = async (
     request: Omit<AuthorizeRequest, 'passkey' | 'work'> & {
       work(authorization: UnlockAuthorization): Promise<void>;
     }
   ) => {
+    const turn = ++signatureTurn.current;
     const passkey = await (
       encryptedClient.passkeyAvailable?.() ?? Promise.resolve(false)
     ).catch(() => false);
-    setSignature({ ...request, passkey });
+    if (turn === signatureTurn.current) setSignature({ ...request, passkey });
   };
   const runSignature = async (
     work: () => Promise<unknown>,
@@ -1082,9 +1075,10 @@ function SharingDialog({
     };
   }, [encryptedInvitations, interactionBusy, signing]);
   const follow = useCallback(
-    async (invitations: OwnerInvitation[]) => {
+    async (read: () => Promise<OwnerInvitation[]>) => {
       if (following.current.busy) return;
       const turn = ++readTurn.current;
+      const invitations = await read();
       const nextSharing = await client.getProjectSharing(projectId);
       const trust = await readTrust(nextSharing.members);
       if (turn !== readTurn.current) return;
@@ -1098,7 +1092,8 @@ function SharingDialog({
     if (!isOwner || !encrypted) return;
     return encryptedClient.watch?.(projectId, {
       waiting: () => following.current.waiting,
-      heard: (invitations) => void follow(invitations).catch(() => undefined)
+      // A read that fails says nothing: the next pass reads again.
+      heard: (read) => void follow(read).catch(() => undefined)
     });
   }, [encrypted, encryptedClient, follow, isOwner, projectId]);
   // A row that changed under the focus (its Revoke gone) drops it on the
