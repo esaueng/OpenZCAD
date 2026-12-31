@@ -23,6 +23,7 @@ import {
   X
 } from 'lucide-react';
 import { ExprInput } from './ExprInput';
+import { lengthFieldLabel } from '../lib/displayUnits';
 import { previewExpression } from '../lib/model';
 import { useInCompactShell } from './compact/compactSlots';
 import { TextObjectFields, type TextAttributes } from './TextObjectFields';
@@ -806,7 +807,7 @@ export function SketchEntityEditor({
       // plain name for assistive tech and the keyboard.
       label={
         dimension === 'length'
-          ? `${label} (${unitText})`
+          ? lengthFieldLabel(label, units)
           : dimension === 'angle'
             ? `${label} (°)`
             : label
@@ -1196,7 +1197,10 @@ function SketchCompositeCard({
           {fields.map(({ key, label }) => (
             <ExprInput
               key={key}
-              label={label}
+              // As the entity's own fields: the unit on the label, the
+              // plain name for assistive tech.
+              label={lengthFieldLabel(label, units)}
+              ariaLabel={label}
               value={values[key] ?? ''}
               scope={scope}
               quantity={{ documentUnits: units, dimension: 'length' }}

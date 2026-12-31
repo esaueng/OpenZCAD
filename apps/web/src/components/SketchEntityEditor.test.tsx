@@ -14,6 +14,7 @@ import type { SketchObjectData } from '@openzcad/shared';
 import { CompactCommandRowContext } from './compact/compactSlots';
 import { SketchEntityEditor } from './SketchEntityEditor';
 import { styleFromToggles } from './TextObjectFields';
+import { DisplayUnitsProvider } from '../lib/displayUnits';
 import { newSketchTextDraft } from '../lib/interaction/machine';
 import { textObjectFromPoint } from '../lib/sketch/textPlacement';
 
@@ -1113,6 +1114,52 @@ describe('composite card (S04)', () => {
       { width: 20, height: 12 },
       { height: 'gap * 4' }
     );
+  });
+
+  it("names the unit on a drawn shape's sizes, once and as the display unit", async () => {
+    const user = userEvent.setup();
+    const onResizeComposite = vi.fn();
+    render(
+      <DisplayUnitsProvider units="inch">
+        <SketchEntityEditor
+          data={side}
+          scope={{}}
+          units="mm"
+          onApply={vi.fn()}
+          onDelete={vi.fn()}
+          onClose={vi.fn()}
+          composite={{
+            compositeId: 'scmp_1',
+            kind: 'rectangle',
+            title: 'Rectangle',
+            side: 1,
+            sides: 4,
+            size: { width: 25.4, height: 50.8 },
+            anchor: 'Keeps corner 1.'
+          }}
+          onResizeComposite={onResizeComposite}
+        />
+      </DisplayUnitsProvider>
+    );
+    const card = screen.getByRole('form', { name: 'Resize rectangle' });
+    expect(
+      Array.from(card.querySelectorAll('label'), (label) => label.textContent)
+    ).toEqual(['Width (in)', 'Height (in)']);
+    // The label has it, so the field's end does not say it again.
+    expect(card.querySelector('.expr-input-row[data-unit]')).toBeNull();
+    // The name stays plain, as Radius's does.
+    const width = within(card).getByRole('textbox', { name: 'Width' });
+    expect(width).toHaveValue('1');
+    await user.clear(width);
+    await user.type(width, '1.5 in');
+    await user.click(within(card).getByRole('button', { name: 'Apply' }));
+    const [size, expressions] = onResizeComposite.mock.calls[0] as [
+      { width: number; height: number },
+      Record<string, string>
+    ];
+    expect(size.width).toBeCloseTo(38.1, 9);
+    expect(size.height).toBeCloseTo(50.8, 9);
+    expect(expressions).toEqual({ width: '1.5 in' });
   });
 
   it('offers the polygon its circumradius and refuses a non-positive size', async () => {

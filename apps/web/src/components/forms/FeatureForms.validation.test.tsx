@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { toBodyId, type BodyId } from '@openzcad/shared';
+import { DisplayUnitsProvider } from '../../lib/displayUnits';
 import { SketchForm, TransformForm } from './FeatureForms';
 
 const bodies = [
@@ -53,5 +54,56 @@ describe('values the geometry refuses are refused in the form', () => {
     fireEvent.change(scale, { target: { value: '0' } });
     expect(scale).toHaveAccessibleDescription('Must be greater than zero.');
     expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  });
+});
+
+describe('the sketch form names the unit of every length', () => {
+  const labels = () =>
+    Array.from(
+      document.querySelectorAll('.expr-field label'),
+      (label) => label.textContent
+    );
+  const form = (units: 'mm' | 'inch', shown = units) => (
+    <DisplayUnitsProvider units={shown}>
+      <SketchForm
+        scope={{}}
+        units={units}
+        submitLabel="Create"
+        onSubmit={vi.fn()}
+      />
+    </DisplayUnitsProvider>
+  );
+
+  it('on its label, with the field keeping its plain name', () => {
+    render(form('mm'));
+    expect(labels()).toEqual([
+      'Width (mm)',
+      'Height (mm)',
+      'Center X (mm)',
+      'Center Y (mm)',
+      'Plane offset (mm)'
+    ]);
+    expect(field('Width')).toHaveValue('32');
+    // A unit typed into a field is still read, and never named twice.
+    fireEvent.change(field('Height'), { target: { value: '1 in' } });
+    expect(field('Height')).toHaveAccessibleDescription('= 25.4');
+    expect(document.querySelector('[data-unit="mm"]')).toBeNull();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Shape' }), {
+      target: { value: 'polygon' }
+    });
+    expect(labels().slice(0, 2)).toEqual(['Radius (mm)', 'Sides']);
+  });
+
+  it('in the display unit where the document is shown in another', () => {
+    render(form('mm', 'inch'));
+    expect(labels()).toEqual([
+      'Width (in)',
+      'Height (in)',
+      'Center X (in)',
+      'Center Y (in)',
+      'Plane offset (in)'
+    ]);
+    fireEvent.change(field('Width'), { target: { value: '2' } });
+    expect(field('Width')).toHaveValue('2');
   });
 });
