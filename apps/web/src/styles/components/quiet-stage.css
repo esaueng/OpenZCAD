@@ -1144,9 +1144,22 @@
   }
 }
 
+/* Whole rows at rest (33px each with the gap, 7px of padding less the last
+   gap): the cap fell a third of the way up a row, and cut its text on the
+   line over the keys. The shades say there is more, as in the Tools drawer. */
 .command-bar-float .palette-list {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
+  max-height: calc(round(down, min(322px, 55vh - 38px), 33px) + 7px);
+  background:
+    linear-gradient(var(--color-surface) 30%, transparent) top / 100% 14px
+      no-repeat local,
+    linear-gradient(transparent, var(--color-surface) 70%) bottom / 100% 14px
+      no-repeat local,
+    linear-gradient(var(--color-scroll-shade), transparent) top / 100% 10px
+      no-repeat scroll,
+    linear-gradient(transparent, var(--color-scroll-shade)) bottom / 100% 10px
+      no-repeat scroll;
 }
 
 .command-bar-keys {
