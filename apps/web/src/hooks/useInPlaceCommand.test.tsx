@@ -4446,7 +4446,10 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     act(() => {
       hook.result.current.cancel();
     });
-    expect(onStatus).toHaveBeenCalledWith('Edit canceled; Cut 2 is unchanged.');
+    expect(onStatus).toHaveBeenCalledWith(
+      'Edit canceled; Cut 2 is unchanged.',
+      { commandEnd: true }
+    );
     expect(hook.result.current.editing).toBeNull();
   });
 

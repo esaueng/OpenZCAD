@@ -65,6 +65,7 @@ import {
   newExactWarnings
 } from '../lib/exactWarnings';
 import { refusingWarningDetail } from '../lib/featureValidation';
+import { COMMAND_END } from '../lib/statusLifetime';
 import {
   nextPlaneEdges,
   type PlaneEdgePick,
@@ -224,7 +225,7 @@ export interface UseInPlaceCommandOptions extends InPlaceContext {
     base: ProjectDocument,
     edit: InPlaceEditSeed
   ): ProjectDocument | null;
-  onStatus(message: string): void;
+  onStatus(message: string, options?: { commandEnd?: boolean }): void;
   /**
    * Takes `message` off the status line if it still shows it: a notice this
    * command put up that has since turned false (the bodies it named as
@@ -3230,7 +3231,8 @@ export function useInPlaceCommand(
         optionsRef.current.onStatus(
           editing
             ? `Edit canceled; ${editing.name} is unchanged.`
-            : `${spec.title} canceled; nothing was added.`
+            : `${spec.title} canceled; nothing was added.`,
+          COMMAND_END
         );
       }
       return true;

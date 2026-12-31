@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  isCommandEnd,
+  clearCommandEnd,
+  COMMAND_END,
   nextStatusEntry,
   statusMuted,
   statusEntryTone,
@@ -184,37 +185,30 @@ describe('withdrawStatus', () => {
   });
 });
 
-describe('isCommandEnd', () => {
+describe('clearCommandEnd', () => {
   const entry = (text: string, extra = {}) => ({
     text,
+    at: 1000,
     sticky: false,
     ...extra
   });
 
-  it('knows a command put away with nothing done, which the next one takes off', () => {
-    for (const text of [
-      'Sketch canceled · no plane was chosen.',
-      'Extrude canceled · back in the sketch.',
-      'Box canceled; nothing was added.',
-      'Edit canceled; Shell is unchanged.',
-      'Linear pattern canceled; nothing was added.'
-    ]) {
-      expect(isCommandEnd(entry(text))).toBe(true);
-    }
+  it('takes off the message of a command put away with nothing done', () => {
+    expect(
+      clearCommandEnd(entry('Box canceled; nothing was added.', COMMAND_END)).at
+    ).toBe(0);
   });
 
-  it('leaves everything else on the line', () => {
-    expect(isCommandEnd(entry('Added box.'))).toBe(false);
-    expect(isCommandEnd(entry(''))).toBe(false);
-    // Another part of the sentence is not the command's end.
-    expect(
-      isCommandEnd(entry('Undone · the export was canceled earlier.'))
-    ).toBe(false);
-    expect(isCommandEnd(entry('Box canceled; x', { refusal: true }))).toBe(
-      false
-    );
-    expect(isCommandEnd(entry('Box canceled; x', { sticky: true }))).toBe(
-      false
-    );
+  it('goes by the mark, not by the words', () => {
+    // A project's own name reads like a canceled command.
+    for (const text of [
+      'Opened Order canceled. Account copy needs repair; saved on this device.',
+      'Account restore canceled. Your work remains saved on this device.',
+      'Added box.',
+      ''
+    ]) {
+      const current = entry(text);
+      expect(clearCommandEnd(current)).toBe(current);
+    }
   });
 });

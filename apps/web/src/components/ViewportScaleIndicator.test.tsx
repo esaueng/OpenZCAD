@@ -185,6 +185,39 @@ describe('ViewportScaleIndicator', () => {
     ).toEqual({ left: 324, bottom: 890, maxLengthPx: 200 });
   });
 
+  it('follows the assembly sidebar that takes its loading panel’s place', async () => {
+    const watched = new Set<Element>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(target: Element) {
+          watched.add(target);
+        }
+        disconnect() {}
+      }
+    );
+    try {
+      const { container } = render(
+        <div className="viewer-area">
+          <ViewportScaleIndicator scaleSinkRef={{ current: null }} units="mm" />
+          <div className="assembly-panel-float">
+            <aside className="assembly-panel" data-pending="" />
+          </div>
+        </div>
+      );
+      const wrapper = container.querySelector('.assembly-panel-float')!;
+      expect(watched).toContain(wrapper.firstElementChild);
+      // The panel's code has loaded: a new element in the same wrapper, whose
+      // rows will open over the rule.
+      const loaded = document.createElement('aside');
+      loaded.className = 'assembly-panel';
+      wrapper.replaceChildren(loaded);
+      await vi.waitFor(() => expect(watched).toContain(loaded));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('strokes the rule in the stage ink, not the chrome text colours', () => {
     // The rule sits straight on the stage, so it follows the stage's ink
     // rather than the chrome's, which can differ from it.

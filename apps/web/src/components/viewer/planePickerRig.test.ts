@@ -282,6 +282,51 @@ describe('plane picker labels', () => {
       getContext.mockRestore();
     }
   });
+
+  it('keeps its gap to the corner when the web font changes its width', async () => {
+    let textWidth = 26;
+    const context = Object.fromEntries(
+      [
+        'setTransform',
+        'clearRect',
+        'beginPath',
+        'roundRect',
+        'fill',
+        'stroke',
+        'fillText'
+      ].map((name) => [name, () => undefined])
+    );
+    context.measureText = () =>
+      ({ width: textWidth, actualBoundingBoxAscent: 9 }) as never;
+    const getContext = vi
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue(context as unknown as CanvasRenderingContext2D);
+    let arrive = () => {};
+    const loaded = new Promise<void>((resolve) => (arrive = resolve));
+    const fonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    Object.defineProperty(document, 'fonts', {
+      configurable: true,
+      value: { load: () => loaded }
+    });
+    try {
+      const rig = buildPlanePickerRig();
+      rig.setSize(0.64);
+      const label = rig.group.getObjectByName('plane-picker-label-XY')!;
+      const before = label.position.x;
+      textWidth = 36;
+      arrive();
+      await loaded;
+      await Promise.resolve();
+      // Both words are 10px wider, so the middle moves in by half of 20px at
+      // the size the label is drawn.
+      expect(before - label.position.x).toBeCloseTo(10 / Math.sqrt(0.64), 6);
+      rig.dispose();
+    } finally {
+      getContext.mockRestore();
+      if (fonts) Object.defineProperty(document, 'fonts', fonts);
+      else Reflect.deleteProperty(document, 'fonts');
+    }
+  });
 });
 
 const PLANE_COLORS_FOR_TEST = { XY: 0x4da3ff, XZ: 0x4ade80, YZ: 0xf87171 };

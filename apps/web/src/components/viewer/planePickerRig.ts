@@ -246,10 +246,16 @@ function panelOutline(): THREE.Vector2[] {
   return outline;
 }
 
-/** The label, centred on its canvas, as a texture; `width` is its own. */
-function labelTexture(
-  plane: PlaneId
-): { texture: THREE.CanvasTexture; width: number } | null {
+interface PanelLabel {
+  texture: THREE.CanvasTexture;
+  /** The label's own width on its canvas, in CSS pixels. */
+  width: number;
+  /** Called when the web font has changed `width`. */
+  onRedraw?: () => void;
+}
+
+/** The label, centred on its canvas, as a texture. */
+function labelTexture(plane: PlaneId): PanelLabel | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   canvas.width = LABEL_QUAD.width * LABEL_QUAD.resolution;
@@ -265,7 +271,7 @@ function labelTexture(
   const g = context;
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  const result = { texture, width: 0 };
+  const result: PanelLabel = { texture, width: 0 };
   const name = PLANE_LABEL[plane];
   const draw = () => {
     const { resolution } = LABEL_QUAD;
@@ -304,7 +310,13 @@ function labelTexture(
   };
   draw();
   // Repaint once the web font arrives; the first pass may use the fallback.
-  void document.fonts?.load?.(LABEL.font).then(draw, () => undefined);
+  void document.fonts?.load?.(LABEL.font).then(
+    () => {
+      draw();
+      result.onRedraw?.();
+    },
+    () => undefined
+  );
   return result;
 }
 
@@ -412,7 +424,9 @@ export function buildPlanePickerRig(
       // edge-on. Held to the corner, it still says which panel it names.
       const sprite = new THREE.Sprite(labelMaterial);
       sprite.name = `plane-picker-label-${plane}`;
-      placeLabel = (size) => {
+      let placedAt = 1;
+      const place = (size: number) => {
+        placedAt = size;
         sprite.position.set(
           EXTENT_PX - LABEL_INSET_PX - (label.width / 2) * size,
           EXTENT_PX - LABEL_INSET_PX - (LABEL.height / 2) * size,
@@ -420,7 +434,9 @@ export function buildPlanePickerRig(
         );
         sprite.scale.set(LABEL_QUAD.width * size, LABEL_QUAD.height * size, 1);
       };
-      placeLabel(1);
+      place(1);
+      placeLabel = place;
+      label.onRedraw = () => place(placedAt);
       sprite.renderOrder = VIEWPORT_RENDER_ORDER.SKETCH_CURVE;
       sprite.raycast = () => undefined;
       holder.add(sprite);

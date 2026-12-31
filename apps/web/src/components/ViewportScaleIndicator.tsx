@@ -308,6 +308,10 @@ export function ViewportScaleIndicator({
       // only replaces its options; a remounted shell is new.
       const shell = area?.querySelector('.viewer-shell');
       if (shell) mounts?.observe(shell, { childList: true });
+      // Assemble's sidebar takes the place of its loading panel in the same
+      // wrapper, and is the one that grows as its rows open.
+      const sidebar = area?.querySelector('.assembly-panel-float');
+      if (sidebar) mounts?.observe(sidebar, { childList: true });
       // Observing an element twice is a no-op; a remounted rail is new.
       for (const target of [
         area,

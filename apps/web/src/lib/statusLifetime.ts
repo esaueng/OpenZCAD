@@ -87,7 +87,18 @@ export interface StatusEntry {
    * rather than saying it twice. Any other refusal shows over the card.
    */
   onCard?: boolean;
+  /**
+   * Set where a command is put away with nothing done ("Box canceled;
+   * nothing was added."), never read from the words: "Opened Order
+   * canceled." names a project. It is about the command that has gone, so
+   * the next one to open takes it off rather than standing under it for the
+   * rest of its lifetime.
+   */
+  commandEnd?: boolean;
 }
+
+/** The mark for a message that only says a command was put away. */
+export const COMMAND_END = { commandEnd: true } as const;
 
 /** What reads as a refusal or a failure in a status with no tone of its own. */
 const WARNING_STATUS_PATTERN =
@@ -117,17 +128,11 @@ export function statusExpiresAt(entry: {
 }
 
 /**
- * Whether a message only says that a command was put away with nothing done
- * ("Box canceled; nothing was added."). It is about the command that has
- * gone, so the next one to open takes it off rather than standing under it
- * for the rest of its lifetime. A refusal is never one.
+ * What opening a command does to the line: a message that only said the last
+ * one was put away goes, and any other stays.
  */
-export function isCommandEnd(
-  entry: Pick<StatusEntry, 'text' | 'refusal' | 'sticky'>
-): boolean {
-  return (
-    !entry.refusal && !entry.sticky && /^[^;·]+ canceled\b/.test(entry.text)
-  );
+export function clearCommandEnd(entry: StatusEntry): StatusEntry {
+  return entry.commandEnd && entry.at !== 0 ? { ...entry, at: 0 } : entry;
 }
 
 /**
