@@ -213,9 +213,26 @@ async function watchFrames(page: Page) {
     };
     look();
   }, CUBE);
-  return async (state: string) => {
-    // Past the longest a glide here has taken, and with frames to show.
+  return async (state: string, { shown = false } = {}) => {
+    // Past the longest a glide here has taken, and with frames to show: a
+    // busy machine draws few of them in that time.
     await page.waitForTimeout(400);
+    if (shown) {
+      await expect
+        .poll(
+          () =>
+            page.evaluate(
+              () =>
+                (
+                  window as unknown as {
+                    streamFrames: { withStream: number };
+                  }
+                ).streamFrames.withStream
+            ),
+          { message: `${state}: frames with the assistant`, timeout: 20_000 }
+        )
+        .toBeGreaterThan(5);
+    }
     const seen = await page.evaluate(() => {
       const all = (
         window as unknown as {
@@ -228,7 +245,6 @@ async function watchFrames(page: Page) {
       return now;
     });
     expect(seen.wrong, state).toEqual([]);
-    return seen.withStream;
   };
 }
 
@@ -318,12 +334,12 @@ for (const viewport of TABLETS) {
       // From the bar's narrow rest width, by the key and by a tap.
       await page.keyboard.press('Control+j');
       await expect(page.locator('.assistant-panel')).toBeVisible();
-      expect(await framesAreRight('opening by key')).toBeGreaterThan(5);
+      await framesAreRight('opening by key', { shown: true });
       await hide();
       await framesAreRight('closing');
       await promptField(page).tap();
       await expect(page.locator('.assistant-panel')).toBeVisible();
-      expect(await framesAreRight('opening by tap')).toBeGreaterThan(5);
+      await framesAreRight('opening by tap', { shown: true });
       await hide();
       await framesAreRight('closing again');
     });
@@ -340,14 +356,10 @@ for (const viewport of TABLETS) {
 
       for (const round of ['once', 'again']) {
         await historyButton(page).click();
-        expect(
-          await framesAreRight(`opening History ${round}`)
-        ).toBeGreaterThan(5);
+        await framesAreRight(`opening History ${round}`, { shown: true });
         expect(await streamHeight(page)).toBeGreaterThan(everyday + 100);
         await historyButton(page).click();
-        expect(
-          await framesAreRight(`closing History ${round}`)
-        ).toBeGreaterThan(5);
+        await framesAreRight(`closing History ${round}`, { shown: true });
         expect(
           Math.abs((await streamHeight(page)) - everyday)
         ).toBeLessThanOrEqual(1);
