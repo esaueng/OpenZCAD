@@ -25,6 +25,7 @@ import {
   type PreferencePinStore,
   type ProjectPreferenceApi
 } from '../lib/e2ee/projectPreferences';
+import { lastShown } from '../lib/e2ee/shownEncryption';
 import { lockAccount, rememberUnlockedAccount } from '../lib/e2ee/unlockedKeys';
 import { ProjectEncryptionPreference } from './ProjectEncryptionPreference';
 
@@ -206,6 +207,94 @@ describe('Settings › Encryption › Encrypt new projects (ADR-024 D2)', () => 
     await waitFor(() => expect(toggle).toBeChecked());
     expect(current()).toMatchObject({ sequence: 5, encryptNewProjects: true });
     expect(await pins.read(USER)).toBe(5);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  // It was drawn off as soon as the server offered it, then switched itself
+  // on when the record arrived, on every visit to the section.
+  it('is first drawn with its value, and at once when shown again', async () => {
+    unlock();
+    const { api } = fakeApi(OPEN, await stored(4, true));
+    const answer = await api.load();
+    let arrive!: () => void;
+    vi.mocked(api.load).mockReturnValueOnce(
+      new Promise((resolve) => {
+        arrive = () => resolve(answer);
+      })
+    );
+    const first = renderToggle(api);
+    await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    arrive();
+    expect(
+      await screen.findByRole('checkbox', { name: 'Encrypt new projects' })
+    ).toBeChecked();
+    first.unmount();
+
+    renderToggle(api);
+    expect(
+      screen.getByRole('checkbox', { name: 'Encrypt new projects' })
+    ).toBeChecked();
+    await waitFor(() => expect(api.load).toHaveBeenCalledTimes(3));
+  });
+
+  it.each([
+    ['closed', () => {}],
+    [
+      'closed and the keys unlocked again',
+      () => {
+        lockAccount(USER);
+        unlock();
+      }
+    ]
+  ])('forgets an answer that lands after it was %s', async (_, then) => {
+    unlock();
+    const { api } = fakeApi(OPEN, await stored(4, true));
+    const pins = memoryPreferencePins();
+    const answer = await api.load();
+    let arrive!: () => void;
+    vi.mocked(api.load).mockReturnValueOnce(
+      new Promise((resolve) => {
+        arrive = () => resolve(answer);
+      })
+    );
+    const first = renderToggle(api, pins);
+    await waitFor(() => expect(api.load).toHaveBeenCalledTimes(2));
+    first.unmount();
+    then();
+    arrive();
+    // The late answer was read through: its sequence is pinned.
+    await waitFor(async () => expect(await pins.read(USER)).toBe(4));
+    await act(async () => {});
+    expect(lastShown(USER, 'new-projects')).toBeUndefined();
+  });
+
+  it('keeps a choice made while it was being read again', async () => {
+    unlock();
+    const { api } = fakeApi(OPEN, await stored(4, true));
+    const first = renderToggle(api);
+    const before = await api.load();
+    await screen.findByRole('checkbox', { name: 'Encrypt new projects' });
+    first.unmount();
+
+    let arrive!: () => void;
+    vi.mocked(api.load).mockReturnValueOnce(
+      new Promise((resolve) => {
+        arrive = () => resolve(before);
+      })
+    );
+    renderToggle(api);
+    const toggle = screen.getByRole('checkbox', {
+      name: 'Encrypt new projects'
+    });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    await waitFor(() => expect(toggle).toBeEnabled());
+    // The read from before the choice answers last.
+    arrive();
+    await act(async () => {});
+    expect(toggle).not.toBeChecked();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

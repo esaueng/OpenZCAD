@@ -23,6 +23,9 @@ import {
   pendingDeviceApproval,
   subscribePendingDeviceApproval
 } from '../../lib/e2ee/deviceApprovalLink';
+import { keepShown, lastShown } from '../../lib/e2ee/shownEncryption';
+import { unlockedAccount } from '../../lib/e2ee/unlockedKeys';
+import { useHoldReveal } from '../RevealTogether';
 import { Group, Notice, SettingRow, Status } from '../settingsControls';
 import type { AuthorizeRequest } from './AuthorizeDialog';
 import { messageFor, type Shared } from './flow';
@@ -75,15 +78,29 @@ export function ApprovalRequests({
   // Said inside this group, beside the request it concerns (review I4).
   const [error, setError] = useState<string | null>(null);
 
+  // This card stands above most of the page, so the page waits for its first
+  // answer, unless no device was asking when the section was last open.
+  const [answered, setAnswered] = useState(
+    () => lastShown<number>(ctx.userId, 'requests') === 0
+  );
+  useHoldReveal(!answered);
+
   useEffect(() => {
     let stopped = false;
-    const refresh = () =>
+    const refresh = () => {
+      const account = unlockedAccount(ctx.userId);
       void ctx.api
         .listApprovals()
         .then(({ approvals: next }) => {
-          if (!stopped) setApprovals(next);
+          if (stopped) return;
+          setApprovals(next);
+          keepShown(account, 'requests', next.length);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (!stopped) setAnswered(true);
+        });
+    };
     refresh();
     // Faster while a scanned link waits for its request to appear.
     const timer = window.setInterval(refresh, link ? 2000 : 4000);

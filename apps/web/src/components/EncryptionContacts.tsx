@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ComponentType
 } from 'react';
@@ -38,9 +39,18 @@ import {
 } from '../lib/e2ee/contactFocus';
 import { PasskeyError, passkeysAvailable } from '../lib/e2ee/passkeys';
 import { encodeQr, qrSvgPath } from '../lib/e2ee/qrCode';
+import { keepShown, lastShown } from '../lib/e2ee/shownEncryption';
+import { unlockedAccount } from '../lib/e2ee/unlockedKeys';
+import { useHoldReveal } from './RevealTogether';
 import { Group, Notice, SettingRow, Status } from './settingsControls';
 import { MoreText } from './MoreText';
 import { RecoveryKeyInput } from './encryption/RecoveryKeyInput';
+
+/** The people shown for one device-list head, for the next opening. */
+interface ShownPeople {
+  head: string;
+  book: ContactsBook;
+}
 
 /**
  * Settings › Encryption › People (ADR-024 Phase 5, slice 5-1; named People
@@ -70,37 +80,63 @@ export function EncryptionContacts({
   onConfirmFromDevice?: () => void;
 }) {
   const ctx = useMemo(() => contactsContext(keys), [keys]);
-  const [book, setBook] = useState<ContactsBook | null>(null);
+  const accountKey = toHex(account.list.headHash);
+  const [book, setBook] = useState<ContactsBook | null>(() => {
+    const last = lastShown<ShownPeople>(account.userId, 'people');
+    return last?.head === accountKey ? last.book : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<ContactView | null>(null);
   const [own, setOwn] = useState<{ hash: Bytes; code: string } | null>(null);
   const [sealing, setSealing] = useState(false);
-  const accountKey = toHex(account.list.headHash);
+  const held = useMemo(() => unlockedAccount(account.userId), [account]);
+  // The people were drawn from the last opening: the first read is made
+  // behind them, without pausing their buttons. It gives way to a book shown
+  // since it began, and its failure to any work begun since, whose own
+  // signature can make its answer an old one.
+  const behind = useRef(book !== null);
+  const showing = useRef(0);
+  const working = useRef(0);
+  const show = (next: ContactsBook) => {
+    showing.current++;
+    setBook(next);
+    const people: ShownPeople = { head: accountKey, book: next };
+    keepShown(held, 'people', people);
+  };
+  useHoldReveal(book === null && error === null);
 
   const run = useCallback(
-    async (work: () => Promise<void>) => {
-      setBusy(true);
+    async (work: () => Promise<void>, quiet = false) => {
+      if (!quiet) working.current++;
+      const began = working.current;
+      if (!quiet) setBusy(true);
       setError(null);
       try {
         await work();
         return true;
       } catch (caught) {
         if (keys.isCurrent?.() === false) return false;
+        if (quiet && working.current !== began) return false;
         setError(messageFor(caught));
         return false;
       } finally {
-        setBusy(false);
+        if (!quiet) setBusy(false);
       }
     },
     [keys]
   );
 
   const reload = useCallback(
-    () =>
-      run(async () => {
-        setBook(await loadContacts(ctx, account));
-      }),
+    () => {
+      const quiet = behind.current;
+      const since = showing.current;
+      behind.current = false;
+      return run(async () => {
+        const next = await loadContacts(ctx, account);
+        if (!quiet || showing.current === since) show(next);
+      }, quiet);
+    },
     // The account view changes with every device-list head.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [ctx, run, accountKey]
@@ -124,7 +160,7 @@ export function EncryptionContacts({
       if (!userId) return;
       void run(async () => {
         const fresh = await loadContacts(ctx, account);
-        setBook(fresh);
+        show(fresh);
         setView(await inspectContact(ctx, fresh, userId));
       });
     };
@@ -233,9 +269,7 @@ export function EncryptionContacts({
             onCancel={() => setSealing(false)}
             onAuthorize={async (authorization) => {
               const sealed = await run(async () => {
-                setBook(
-                  await sealContactsList(ctx, account, book, authorization)
-                );
+                show(await sealContactsList(ctx, account, book, authorization));
                 notifyContactsChanged();
               });
               if (sealed) setSealing(false);
@@ -307,7 +341,7 @@ export function EncryptionContacts({
                         view.userId,
                         authorization
                       );
-              setBook(next);
+              show(next);
               setView(await inspectContact(ctx, next, view.userId));
               notifyContactsChanged();
             })

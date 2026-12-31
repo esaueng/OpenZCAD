@@ -25,6 +25,9 @@ import { Group, Meter, Notice, SettingRow, Status } from '../settingsControls';
 import { MoreText } from '../MoreText';
 import { preSwitchDeletion } from '../../lib/e2ee/pqDeletionGate';
 import { realmStorageName } from '../../lib/deploymentRealm';
+import { keepShown, lastShown } from '../../lib/e2ee/shownEncryption';
+import { unlockedAccount } from '../../lib/e2ee/unlockedKeys';
+import { useHoldReveal } from '../RevealTogether';
 import { EncryptionDialog } from './EncryptionDialog';
 import {
   isWrongRecoveryKey,
@@ -513,21 +516,36 @@ export function PostQuantumSettings({
       );
   }, [account, switchedList]);
 
+  // The page waits for this card's first answer, unless there was no card
+  // when the section was last open.
+  const { userId } = account;
+  const [answered, setAnswered] = useState(
+    () => lastShown<boolean>(userId, 'post-quantum') === false
+  );
+  useHoldReveal(!answered);
+
   const unsettled = pending !== null && !switchedList;
   useEffect(() => {
     let live = true;
+    const held = unlockedAccount(userId);
+    const show = (next: LoadedPqActions | null) => {
+      setLoaded(next);
+      setAnswered(true);
+    };
     load(ctx, { switched: switchedList || unsettled }).then(
       (next) => {
-        if (live) setLoaded(next);
+        if (!live) return;
+        show(next);
+        keepShown(held, 'post-quantum', next !== null);
       },
       () => {
-        if (live) setLoaded(null);
+        if (live) show(null);
       }
     );
     return () => {
       live = false;
     };
-  }, [ctx, load, switchedList, unsettled]);
+  }, [ctx, load, switchedList, unsettled, userId]);
 
   useEffect(() => {
     setFingerprint(null);

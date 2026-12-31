@@ -302,6 +302,107 @@ test('ends setup by encrypting new projects, ticked by default', async ({
   ).toEqual({ on_: 1 });
 });
 
+// Recorded on beta, 2026-12-31: opening the section drew "Loading encryption
+// keys…", then the page, then grew People, then pushed everything down for
+// "Encrypt new projects", which switched itself on; and again on every visit.
+test('shows the section in one step, and at once when it is opened again', async ({
+  page,
+  context
+}) => {
+  const server = createE2eeServer({ projectsEnabled: true });
+  await stubApi(page);
+  await installE2eeServer(context, server);
+  await page.goto('/');
+  await seedE2eeDevice(page, server, {
+    label: 'This browser',
+    otherDevices: ['Old laptop']
+  });
+  // Answers that arrive well apart, as they do over a network.
+  const delays: Record<string, number> = {
+    '/api/e2ee/contacts': 120,
+    '/api/e2ee/config': 60,
+    '/api/e2ee/project-preferences': 200
+  };
+  let answering = 0;
+  let answered = Date.now();
+  await page.route('**/api/e2ee/**', async (route) => {
+    const wait = delays[new URL(route.request().url()).pathname] ?? 40;
+    answering++;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    await route.fallback();
+    answering--;
+    answered = Date.now();
+  });
+  /** Every read made, and time for what it found to be painted. */
+  const settled = () =>
+    expect
+      .poll(() => answering === 0 && Date.now() - answered > 500)
+      .toBe(true);
+  // Every distinct arrangement painted under the Encryption heading: what
+  // each row says, where it stands and whether its switch is on.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { arrangements: string[] }).arrangements = seen;
+    const sample = () => {
+      const section = document.querySelector('.settings-section');
+      if (section?.querySelector('h2')?.textContent === 'Encryption') {
+        const rows = [
+          ...section.querySelectorAll<HTMLElement>(
+            '.settings-summary-title, .setting-title, h3, .settings-notice, .settings-footnote, .encryption-loading'
+          )
+        ]
+          .filter((row) => row.checkVisibility())
+          .map((row) => {
+            const input = row
+              .closest('.setting-row')
+              ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+            return `${row.textContent}@${Math.round(row.getBoundingClientRect().top)}${input ? `:${input.checked}` : ''}`;
+          })
+          .join('|');
+        if (seen.at(-1) !== rows) seen.push(rows);
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  const arrangements = () =>
+    page.evaluate(() =>
+      (window as unknown as { arrangements: string[] }).arrangements.splice(0)
+    );
+
+  const settings = await openEncryptionSettings(page);
+  const encryptNew = settings.getByRole('checkbox', {
+    name: 'Encrypt new projects'
+  });
+  await expect(encryptNew).toBeVisible();
+  await settled();
+  // The wait shows nothing that then moves: the page arrives whole, its
+  // status line already knowing that new projects are not encrypted.
+  const first = (await arrangements()).filter(Boolean);
+  expect(first).toHaveLength(1);
+  expect(first[0]).toContain('Keys ready · new projects aren’t encrypted');
+  expect(first[0]).toMatch(/Encrypt new projects@\d+:false/);
+  expect(first[0]).toContain('No one yet');
+
+  await encryptNew.click();
+  await expect(settings.getByText('Encryption is on')).toBeVisible();
+  await settled();
+  const switchedOn = (await arrangements()).at(-1)!;
+  expect(switchedOn).toMatch(/Encrypt new projects@\d+:true/);
+
+  await settings.getByRole('button', { name: 'Saving', exact: true }).click();
+  await expect(settings.getByText('Local autosave')).toBeVisible();
+  await arrangements();
+  const reread = page.waitForResponse('**/api/e2ee/project-preferences');
+  await settings
+    .getByRole('button', { name: 'Encryption', exact: true })
+    .click();
+  // Still read again, behind the page.
+  await reread;
+  await settled();
+  expect(await arrangements()).toEqual([switchedOn]);
+});
+
 test('removes another device with the recovery key and rotates the keys', async ({
   page,
   context
@@ -368,9 +469,7 @@ test('removes every device unused for 30 days with one rotation (L11 plan §6)',
   const idOf = (label: string) =>
     listed.account.list.devices.find((d) => d.label === label)!.deviceId;
   const old = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
-  server.db
-    .prepare('UPDATE e2ee_device_last_used SET first_day = ?')
-    .run(old);
+  server.db.prepare('UPDATE e2ee_device_last_used SET first_day = ?').run(old);
   for (const label of ['Old laptop', 'Old phone'])
     server.db
       .prepare(
@@ -391,7 +490,9 @@ test('removes every device unused for 30 days with one rotation (L11 plan §6)',
   await expect(settings.getByText('Unlocked', { exact: true })).toBeVisible();
   // Four devices: three listed, this one first, the rest behind Show all.
   await expect(settings.getByText('4 devices', { exact: true })).toBeVisible();
-  await expect(settings.getByText('In use now', { exact: false })).toBeVisible();
+  await expect(
+    settings.getByText('In use now', { exact: false })
+  ).toBeVisible();
   await expect(
     settings.getByRole('button', { name: 'Show all 4' })
   ).toBeVisible();
@@ -403,7 +504,9 @@ test('removes every device unused for 30 days with one rotation (L11 plan §6)',
   });
   await expect(dialog).toContainText('Old laptop');
   await expect(dialog).toContainText('Old phone');
-  await dialog.getByLabel('Recovery key', { exact: true }).fill(seeded.recoveryKey);
+  await dialog
+    .getByLabel('Recovery key', { exact: true })
+    .fill(seeded.recoveryKey);
   await dialog.getByRole('button', { name: 'Remove devices' }).click();
   await expect(settings.getByText('2 devices', { exact: true })).toBeVisible();
   await expect(settings.getByText('Old laptop')).toHaveCount(0);

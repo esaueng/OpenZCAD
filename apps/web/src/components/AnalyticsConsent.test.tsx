@@ -96,6 +96,41 @@ describe('Cloud account statistics permission', () => {
     ]);
   });
 
+  it('shows the last answer at once on return, and lets a newer choice stand', async () => {
+    serve(ACCOUNT_STATISTICS_VERSION);
+    const answerRef = { current: null };
+    const row = (accountKey: string) => (
+      <CloudStatisticsConsent
+        key={accountKey}
+        accountKey={accountKey}
+        cloudEnabled
+        answerRef={answerRef}
+      />
+    );
+    const enabled = `Enabled until ${expiresAt.slice(0, 10)} UTC.`;
+    const first = render(row('a'));
+    await screen.findByText(enabled);
+    first.unmount();
+
+    const again = render(row('a'));
+    expect(screen.getByText(enabled)).toBeTruthy();
+    const consent = screen.getByRole('checkbox');
+    expect(consent).toBeEnabled();
+    expect(consent).toBeChecked();
+    // Withdrawn while the page is still being read again: the read, which
+    // answers "enabled", does not put the grant back.
+    fireEvent.click(consent);
+    expect(await screen.findByText(/^Withdrawn\./)).toBeTruthy();
+    expect(consent).not.toBeChecked();
+
+    // Another account starts from nothing.
+    again.rerender(row('b'));
+    expect(
+      screen.getByText('Loading account statistics permission…')
+    ).toBeTruthy();
+    await screen.findByText(enabled);
+  });
+
   it('shows a current grant without the renewal note', async () => {
     serve(ACCOUNT_STATISTICS_VERSION);
     render(<CloudStatisticsConsent accountKey="a" cloudEnabled />);

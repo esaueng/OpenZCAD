@@ -1,7 +1,9 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode
@@ -59,7 +61,11 @@ import {
   passkeyEnrollmentCleanup,
   passkeysAvailable
 } from '../lib/e2ee/passkeys';
-import { invalidateAccountKeyReads } from '../lib/e2ee/unlockedKeys';
+import { keepShown, lastShown } from '../lib/e2ee/shownEncryption';
+import {
+  invalidateAccountKeyReads,
+  unlockedAccount
+} from '../lib/e2ee/unlockedKeys';
 import { announcePqDeviceKeysInPassing } from '../lib/e2ee/pqAnnouncement';
 import {
   encryptionStateChanged,
@@ -82,6 +88,7 @@ import {
   Summary
 } from './settingsControls';
 import { MoreText } from './MoreText';
+import { useHoldReveal } from './RevealTogether';
 import { ProjectEncryptionPreference } from './ProjectEncryptionPreference';
 import { ExistingProjectEncryption } from './ExistingProjectEncryption';
 import { StopProjectEncryption } from './StopProjectEncryption';
@@ -179,28 +186,43 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
     };
     return context;
   }, [userId, lifetime]);
-  const [state, setState] = useState<EncryptionState | null>(null);
+  // Kept only while its keys stay unlocked on this page (`shownEncryption`),
+  // so a locked, forked or replaced account is never drawn from memory.
+  const [last] = useState(() => lastShown<EncryptionState>(userId, 'account'));
+  const [state, setState] = useState<EncryptionState | null>(last ?? null);
+  /** The page still shows its last opening, not an answer of its own. */
+  const unread = useRef(last !== undefined);
+  /** The scope of the reload behind it, while one runs (`readBehind`). */
+  const behind = useRef<object | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The failure was a reload's: Retry reloads. */
+  const [reloadFailed, setReloadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [request, setRequest] = useState<NewDeviceApprovalStep | null>(null);
 
-  const run = useCallback(
+  const perform = useCallback(
     async (
       work: () => Promise<EncryptionState | void>,
       options: RunOptions = {}
     ) => {
       const generation = lifetime.generation;
+      const scope = behind.current;
       const isCurrent = () =>
-        lifetime.active && lifetime.generation === generation;
+        lifetime.active &&
+        lifetime.generation === generation &&
+        (!options.behind || behind.current === scope);
       if (!isCurrent()) return false;
-      setBusy(true);
+      if (!options.behind) setBusy(true);
       setError(null);
       try {
         const next = await work();
         if (!isCurrent()) return false;
         if (next) {
+          unread.current = false;
           setState(next);
+          // The load is itself what unlocks the account: the keys held now.
+          keepShown(unlockedAccount(userId), 'account', next);
           // A change made here (setup, unlock, a device added or removed,
           // a key replaced, a recovery) always retires the page's
           // encrypted-project clients. A plain reload does so only when it
@@ -216,13 +238,43 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
         const cleanup = passkeyEnrollmentCleanup(caught);
         const message = `${messageFor(caught)}${cleanup ? ` ${cleanup}` : ''}`;
         if (options.onError) options.onError(message);
-        else setError(message);
+        else {
+          setError(message);
+          setReloadFailed(options.readOnly === true);
+        }
         return false;
       } finally {
-        if (isCurrent()) setBusy(false);
+        if (!options.behind && isCurrent()) setBusy(false);
       }
     },
     [lifetime, userId]
+  );
+
+  // A page drawn from its last opening is read again behind it, with its
+  // buttons live. The read must not overlap a change made meanwhile: an
+  // answer from before the change, checked against the device list it left,
+  // reads as a fork and locks the keys. So any other work cancels it first,
+  // and it runs again if that work brought no newer state.
+  const readBehind = useCallback(() => {
+    const scope = {};
+    behind.current = scope;
+    void perform(() => loadEncryption({ ...ctx, readScope: scope }), {
+      readOnly: true,
+      behind: true
+    });
+  }, [ctx, perform]);
+  const cancelBehind = useCallback(() => {
+    if (behind.current) invalidateAccountKeyReads(userId, behind.current);
+    behind.current = null;
+  }, [userId]);
+  const run = useCallback<Shared['run']>(
+    async (work, options) => {
+      cancelBehind();
+      const done = await perform(work, options);
+      if (unread.current && lifetime.active) readBehind();
+      return done;
+    },
+    [cancelBehind, lifetime, perform, readBehind]
   );
 
   const reload = useCallback(
@@ -230,16 +282,25 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
     [ctx, run]
   );
 
-  useEffect(() => {
+  // Before any effect of the cards: a page drawn from its last opening has
+  // them from the start, and their first reads ask whether it is active.
+  useLayoutEffect(() => {
     lifetime.active = true;
     lifetime.generation++;
-    void reload();
     return () => {
       lifetime.active = false;
       lifetime.generation++;
+      cancelBehind();
       invalidateAccountKeyReads(userId, lifetime);
     };
-  }, [reload, lifetime, userId]);
+  }, [cancelBehind, lifetime, userId]);
+
+  useEffect(() => {
+    if (unread.current) readBehind();
+    else void reload();
+  }, [readBehind, reload]);
+
+  useHoldReveal(state === null && error === null, true);
 
   // ADR-024 stage (a): this device's PQ keys and their announcement.
   useEffect(() => {
@@ -295,23 +356,18 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
     ) : null;
 
   if (!state) {
-    return (
+    // Behind the section's placeholder until there is something to show.
+    return error ? (
       <Group>
-        {error ? (
-          <Notice
-            tone="warning"
-            role="alert"
-            action={<RetryButton onClick={() => void reload()} />}
-          >
-            {error}
-          </Notice>
-        ) : (
-          <p className="encryption-loading" role="status">
-            Loading encryption keys…
-          </p>
-        )}
+        <Notice
+          tone="warning"
+          role="alert"
+          action={<RetryButton onClick={() => void reload()} />}
+        >
+          {error}
+        </Notice>
       </Group>
-    );
+    ) : null;
   }
 
   const unlocked = state.kind === 'ready' && state.account.unlocked;
@@ -319,7 +375,15 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
     <div className="encryption-settings">
       {error ? (
         <Group>
-          <Notice tone="warning" role="alert">
+          <Notice
+            tone="warning"
+            role="alert"
+            action={
+              reloadFailed ? (
+                <RetryButton onClick={() => void reload()} />
+              ) : undefined
+            }
+          >
             {error}
           </Notice>
         </Group>

@@ -26,6 +26,8 @@ import {
   type MigrationMember,
   type MigrationMemberState
 } from '../lib/e2ee/migrationMembers';
+import { keepShown, lastShown } from '../lib/e2ee/shownEncryption';
+import { unlockedAccount } from '../lib/e2ee/unlockedKeys';
 import { Group, Meter, Notice, SettingRow, Status } from './settingsControls';
 import { MoreText } from './MoreText';
 import {
@@ -128,17 +130,22 @@ export function ExistingProjectEncryption({
   controller?: MigrationController;
   isOpen?: () => Promise<boolean>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(
+    () => unlocked && lastShown<boolean>(userId, 'existing-projects') === true
+  );
   useEffect(() => {
     if (!unlocked) return;
     let cancelled = false;
+    const account = unlockedAccount(userId);
     void isOpen().then((answer) => {
-      if (!cancelled) setOpen(answer);
+      if (cancelled) return;
+      setOpen(answer);
+      keepShown(account, 'existing-projects', answer);
     });
     return () => {
       cancelled = true;
     };
-  }, [isOpen, unlocked]);
+  }, [isOpen, unlocked, userId]);
   if (!unlocked || !open) return null;
   return (
     <MigrationPanel controller={injected ?? pageMigrationController(userId)} />
