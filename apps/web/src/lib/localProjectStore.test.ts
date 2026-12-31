@@ -26,6 +26,7 @@ import {
   ensureLocalProjectStorage,
   hasSourceBlob,
   listLocalProjects,
+  localDeletionCleanup,
   listLocalSaveStateIds,
   listLocalSaveStateCheckpoints,
   onLocalSaveStatesChanged,
@@ -348,8 +349,11 @@ beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
+  // A deletion's cleanup runs on after its test. On a slow machine it reached
+  // the next one's database, and was counted there as a leaked connection.
+  await localDeletionCleanup();
   trace?.restore();
   trace = null;
   connections?.restore();
