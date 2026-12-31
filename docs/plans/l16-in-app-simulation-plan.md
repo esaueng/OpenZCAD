@@ -49,6 +49,7 @@ of them is not enough:
   that OpenZCAD built, as arena documents: fillets, chamfers, lofts, sweeps,
   thin walls, cavities and a modeled thread. A part leaves the list only with a
   written reason, such as edges that do not lie on their faces.
+  [`pnpm build:mesher-bodies`](../mesher-bodies.md) builds the OpenZCAD bodies.
 - OpenFEA's production bundle no longer contains Gmsh.
 - OpenFEA publishes the mesher and the solver as one package that can be pinned
   to an immutable commit, as `remus-wasm` is.
