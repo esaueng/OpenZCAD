@@ -217,7 +217,7 @@ export function TweakPanel({
           <button
             ref={parametersButtonRef}
             type="button"
-            className={showParameters ? 'active' : undefined}
+            className={showParameters ? 'panel-open' : undefined}
             aria-label="Parameters"
             aria-expanded={showParameters}
             aria-controls={showParameters ? parametersPanelId : undefined}

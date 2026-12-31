@@ -95,7 +95,7 @@ export function createViewOptionsMenu(
           <button
             ref={buttonRef}
             type="button"
-            className={`rail-button${open ? ' active' : ''}`}
+            className={`rail-button${open ? ' open' : ''}`}
             aria-label="Panel layout"
             aria-haspopup="menu"
             aria-expanded={open}

@@ -19,6 +19,7 @@ import {
   type UnitSystem,
   drawingViewOrientationLabel
 } from '@openzcad/shared';
+import { localIsoDate } from '../localDate';
 import {
   HIDDEN_CURVE_CIRCLE,
   HIDDEN_CURVE_STRIDE,
@@ -644,12 +645,7 @@ export function titleBlockAutoDate(
     if (time > latest) latest = time;
   }
   if (latest === -Infinity) return undefined;
-  const date = new Date(latest);
-  return [
-    `${date.getFullYear()}`.padStart(4, '0'),
-    `${date.getMonth() + 1}`.padStart(2, '0'),
-    `${date.getDate()}`.padStart(2, '0')
-  ].join('-');
+  return localIsoDate(latest);
 }
 
 /** The SIZE cell: the paper, short ("A3", "ANSI B"). */
