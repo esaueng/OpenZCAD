@@ -25,7 +25,8 @@ const MORE = {
   '.view-mode-bar': '.rail-more-toggle',
   '.tweak-rail': '.rail-more-toggle',
   '.sketch-rail': '[aria-label="More modify tools"]',
-  '.sketch-relations': '.rail-more-toggle'
+  '.sketch-relations': '.rail-more-toggle',
+  '.drawing-tool-rail': '.rail-more-toggle'
 } as const;
 type Rail = keyof typeof MORE;
 
@@ -270,6 +271,124 @@ for (const { width, height, touch, tag } of WINDOWS) {
       }
     );
   });
+}
+
+// Draw's rail is one column beside the sheet, or one row under it where the
+// window is short or narrow: it used to stand two abreast on a desktop, wrap
+// to two rows on a tablet and scroll sideways on a phone.
+for (const { width, height, touch } of [
+  { width: 1440, height: 900, touch: false },
+  { width: 1366, height: 1024, touch: true },
+  { width: 1280, height: 600, touch: false },
+  { width: 1024, height: 768, touch: true },
+  { width: 768, height: 1024, touch: true },
+  { width: 390, height: 844, touch: true },
+  { width: 844, height: 390, touch: true }
+]) {
+  test.describe(`Draw in a ${width} × ${height} ${touch ? 'touch' : 'mouse'} window`, () => {
+    test.use({
+      viewport: { width, height },
+      hasTouch: touch,
+      isMobile: touch
+    });
+
+    test('keeps the annotation tools in one line, the rest named behind …', async ({
+      page
+    }) => {
+      test.setTimeout(240_000);
+      await stubApi(page, { commandFoldClosed: true });
+      await page.goto('/');
+      await page
+        .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+        .click();
+      await expect(page.locator('.command-more-toggle')).toBeVisible({
+        timeout: 120_000
+      });
+      await page
+        .locator('.mode-switch')
+        .getByRole('button', { name: 'Draw', exact: true })
+        .click();
+      await page.getByRole('button', { name: 'New drawing sheet' }).click();
+      const rail = page.locator('.drawing-tool-rail');
+      await expect(rail).toBeVisible();
+      const flat = width <= 1100 || height <= 860;
+      await expect.poll(() => lineFaults(page, flat)).toEqual([]);
+
+      // Every tool is on the rail or in the menu, by its own name.
+      const names = await rail
+        .locator('button[data-rail-tool]')
+        .evaluateAll((buttons) =>
+          buttons.map((button) => ({
+            name: button.getAttribute('aria-label')!,
+            drawn: button.checkVisibility()
+          }))
+        );
+      expect(names).toHaveLength(23);
+      const away = names.filter((tool) => !tool.drawn);
+      const more = rail.getByRole('button', { name: 'More annotation tools' });
+      if (away.length === 0) {
+        await expect(more).toBeHidden();
+        return;
+      }
+      await more.focus();
+      await page.keyboard.press('Enter');
+      const menu = page.getByRole('group', { name: 'More annotation tools' });
+      for (const { name } of away)
+        await expect(
+          menu.getByRole('button', { name, exact: true })
+        ).toBeVisible();
+      const box = (await menu.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(height);
+
+      // A tool picked there is on, back on the rail, and off by the same key.
+      const angle = '3-point angle';
+      if (!away.some(({ name }) => name === angle)) return;
+      await menu.getByRole('button', { name: angle, exact: true }).click();
+      await expect(menu).toHaveCount(0);
+      const tool = rail.getByRole('button', { name: angle, exact: true });
+      await expect(tool).toBeVisible();
+      await expect(tool).toHaveAttribute('aria-pressed', 'true');
+      await expect.poll(() => lineFaults(page, flat)).toEqual([]);
+      await page.keyboard.press('Escape');
+      await expect(
+        rail.getByRole('button', { name: 'Select', exact: true })
+      ).toHaveAttribute('aria-pressed', 'true');
+    });
+  });
+}
+
+/** What keeps Draw's rail from being one line of buttons inside itself. */
+function lineFaults(page: Page, flat: boolean) {
+  return page.evaluate((isFlat) => {
+    const rail = document.querySelector('.drawing-tool-rail')!;
+    const box = rail.getBoundingClientRect();
+    const faults: string[] = [];
+    const buttons = [
+      ...rail.querySelectorAll<HTMLElement>('.drawing-rail-button')
+    ].filter((button) => button.checkVisibility());
+    const across = buttons.map((button) => {
+      const own = button.getBoundingClientRect();
+      if (
+        own.left < box.left ||
+        own.right > box.right + 0.5 ||
+        own.top < box.top ||
+        own.bottom > box.bottom + 0.5
+      )
+        faults.push(`${button.getAttribute('aria-label')} runs off the rail`);
+      return isFlat ? own.top : own.left;
+    });
+    if (Math.max(...across) - Math.min(...across) > 1) faults.push('two lines');
+    if (rail.scrollWidth > rail.clientWidth + 1) faults.push('scrolls');
+    const stage = document
+      .querySelector('.drawing-canvas-area')!
+      .getBoundingClientRect();
+    if (box.top < stage.top - 0.5 || box.bottom > stage.bottom + 0.5)
+      faults.push('runs off the stage');
+    return faults;
+  }, flat);
 }
 
 test.describe('a tool behind the …', () => {

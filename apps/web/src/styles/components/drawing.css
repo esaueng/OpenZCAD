@@ -1237,31 +1237,39 @@
   color: var(--color-text-dim);
 }
 
-/* Every tool at once, at any height: one column takes 922px, and on a laptop
-   its last seven tools stood below a fold nothing pointed to (J54). Below
-   that the groups stand two abreast. */
+/* One column, as every rail is (owner, 30 Dec 2026): all of it takes 922px,
+   and on a laptop's stage its last tools stood below a fold nothing pointed
+   to (J54), then two abreast. What has no height is named behind the rail's
+   "…" (hooks/useRailMore.ts). */
 @media (min-width: 1101px) and (min-height: 861px) {
   .drawing-canvas-area {
     container: drawing-stage / size;
   }
+
+  .drawing-tool-rail {
+    --rail-room: 100cqh;
+  }
 }
 
-@container drawing-stage (max-height: 921px) {
-  .drawing-canvas-area > * {
-    --draw-rail-w: 88px;
-  }
+/* A group with every tool put away leaves no line behind. */
+.drawing-rail-group:not(
+  :has(> .drawing-rail-button:not([data-rail-overflow]))
+) {
+  display: none;
+}
 
-  .drawing-rail-group {
-    display: grid;
-    grid-template-columns: repeat(2, auto);
+/* The rail's 44px buttons, and the same 8px to the paper. */
+@media (pointer: coarse) {
+  .drawing-canvas-area > * {
+    --draw-rail-w: 62px;
   }
 }
 
 /* A short canvas must never let its rail escape into sheet tabs or export
-   actions, nor clip its own last tools. Keep annotation tools in their own
-   wrapping row on compact workspaces, leaving the paper and properties
-   independently scrollable. Below about 860 px the vertical rail cannot
-   show every tool at once. */
+   actions, nor clip its own last tools. Keep annotation tools in a row of
+   their own on compact workspaces, leaving the paper and properties
+   independently scrollable: one row, and what has no width for it behind
+   the same "…". Wrapped, it took a second line of the sheet's height. */
 @media (max-width: 1100px), (max-height: 860px) {
   .drawing-canvas-area > * {
     --draw-rail-w: 0px;
@@ -1273,10 +1281,7 @@
     flex: 0 0 auto;
     margin-top: 8px;
     flex-direction: row;
-    flex-wrap: wrap;
     max-width: 100%;
-    overflow-x: auto;
-    overflow-y: hidden;
     align-self: stretch;
   }
 
@@ -1320,12 +1325,11 @@
   }
 }
 
-/* Wrapped on a phone, the actions and the tools took up to seven rows
-   between them and left the sheet no height at all. One row each, read
-   sideways; an edge that hides more fades out, and clears at the row's end. */
+/* Wrapped on a phone, the actions took up to four rows and left the sheet
+   no height at all. One row, read sideways; an edge that hides more fades
+   out, and clears at the row's end. */
 @media (max-width: 520px), (max-height: 520px) {
-  .drawing-stage-actions,
-  .drawing-tool-rail {
+  .drawing-stage-actions {
     --row-ground: var(--color-bg);
     --row-gap: 8px;
     flex-wrap: nowrap;
@@ -1334,18 +1338,12 @@
     scrollbar-width: none;
   }
 
-  .drawing-tool-rail {
-    --row-ground: var(--color-surface);
-    --row-gap: 2px;
-  }
-
   .drawing-stage-actions > * {
     flex: none;
   }
 
   @supports (animation-timeline: scroll()) {
-    .drawing-stage-actions::after,
-    .drawing-tool-rail::after {
+    .drawing-stage-actions::after {
       content: '';
       position: sticky;
       right: 0;

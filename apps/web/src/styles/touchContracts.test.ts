@@ -135,7 +135,7 @@ describe('touch targets', () => {
     // Owner, 30 Dec 2026: "I don't like how it makes two columns." A rail
     // that runs out of height puts tools behind its "…" instead.
     const rail =
-      /(?:\.instrument-rail|\.viewer-rail|\.command-rail|\.command-rail-(?:pins|group)|\.rail-group|\.sketch-rail|\.sketch-relations|\.view-mode-bar|\.view-mode-group|\.tweak-rail)(?::[\w-]+(?:\([^)]*\)+)?)*$/;
+      /(?:\.instrument-rail|\.viewer-rail|\.command-rail|\.command-rail-(?:pins|group)|\.rail-group|\.sketch-rail|\.sketch-relations|\.view-mode-bar|\.view-mode-group|\.tweak-rail|\.drawing-rail-group)(?::[\w-]+(?:\([^)]*\)+)?)*$/;
     const folded = regularStylesheets.flatMap(({ path, css }) =>
       leafRules(css)
         .filter(([selector]) =>

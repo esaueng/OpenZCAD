@@ -7,7 +7,7 @@ import {
   useState
 } from 'react';
 import { Check, Ellipsis } from 'lucide-react';
-import { useRailMore, type RailRow } from '../hooks/useRailMore';
+import { isFlatRail, useRailMore, type RailRow } from '../hooks/useRailMore';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 import { isWorkspaceShortcutKey } from './DisplayModeMenu';
 import { Tooltip } from './Tooltip';
@@ -71,6 +71,36 @@ export const RELATION_ORDER = [
   'horizontal',
   'distance',
   'coincident'
+] as const;
+
+/**
+ * The annotation tools Draw's rail puts away, the least used first. Select
+ * always stays: it is the way out of every other tool.
+ */
+export const DRAW_TOOL_ORDER = [
+  'image',
+  'three-point-angle',
+  'arc-angle',
+  'intersection-mark',
+  'circle-centerline',
+  'auxiliary-view',
+  'feature-control-frame',
+  'datum-feature',
+  'chamfer',
+  'parts-list',
+  'detail-view',
+  'balloon',
+  'centerline',
+  'distance',
+  'angle',
+  'aligned',
+  'section-view',
+  'center-mark',
+  'radius',
+  'note',
+  'diameter',
+  'vertical',
+  'horizontal'
 ] as const;
 
 /** What Tweak's rail puts away: its lists' two buttons always stay. */
@@ -259,7 +289,8 @@ export function RailMore({
 }
 
 /**
- * Beside the rail, level with its button, and inside the stage. The menu is
+ * Beside the rail, level with its button, and inside the stage; over a rail
+ * that lies flat, or under it where that leaves more room. The menu is
  * `position: fixed`, which a rail's transform makes relative to the rail, so
  * it is measured where the stylesheet puts it and moved by the difference.
  */
@@ -268,20 +299,34 @@ function placeMenu(menu: HTMLElement, more: HTMLElement) {
   const top =
     (document.querySelector('.app-shell > .topbar')?.getBoundingClientRect()
       .bottom ?? 0) + gap;
-  const room = window.innerHeight - gap - top;
+  const anchor = more.getBoundingClientRect();
+  const rail = more.closest('[data-rail-fitted]');
+  const flat = rail !== null && isFlatRail(rail);
+  const above = anchor.top - gap - top;
+  const under = window.innerHeight - gap - (anchor.bottom + gap);
+  const room = flat ? Math.max(above, under) : window.innerHeight - gap - top;
   menu.style.left = '0';
   menu.style.top = '0';
   menu.style.maxHeight = `${room}px`;
   delete menu.dataset.wide;
-  const anchor = more.getBoundingClientRect();
   const onLeft = anchor.left + anchor.width / 2 < window.innerWidth / 2;
   menu.style.maxWidth = `${
-    (onLeft ? window.innerWidth - anchor.right : anchor.left) - 2 * gap
+    flat
+      ? window.innerWidth - 2 * gap
+      : (onLeft ? window.innerWidth - anchor.right : anchor.left) - 2 * gap
   }px`;
   if (menu.scrollHeight > menu.clientHeight + 1) menu.dataset.wide = '';
   const box = menu.getBoundingClientRect();
-  const x = onLeft ? anchor.right + gap : anchor.left - gap - box.width;
-  const y = Math.min(anchor.top, window.innerHeight - gap - box.height);
+  const x = flat
+    ? anchor.right - box.width
+    : onLeft
+      ? anchor.right + gap
+      : anchor.left - gap - box.width;
+  const y = !flat
+    ? Math.min(anchor.top, window.innerHeight - gap - box.height)
+    : above >= under
+      ? anchor.top - gap - box.height
+      : anchor.bottom + gap;
   const inside = Math.min(
     Math.max(x, gap),
     window.innerWidth - gap - box.width

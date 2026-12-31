@@ -488,6 +488,7 @@ import {
   MODEL_LENGTH_FIELD,
   modelLengthFieldProps
 } from './DrawingNumberField';
+import { DRAW_TOOL_ORDER, RailMore } from './RailMore';
 
 /**
  * D01 drawing workspace: the sheet canvas and its properties.
@@ -4878,6 +4879,7 @@ function DrawingToolRail(props: {
         <button
           type="button"
           className={`drawing-rail-button${section.active ? ' active' : ''}`}
+          data-rail-tool="section-view"
           aria-label="Section view"
           aria-pressed={section.active}
           aria-keyshortcuts={SECTION_TOOL_KEY}
@@ -4894,6 +4896,7 @@ function DrawingToolRail(props: {
         <button
           type="button"
           className={`drawing-rail-button${detail.active ? ' active' : ''}`}
+          data-rail-tool="detail-view"
           aria-label="Detail view"
           aria-pressed={detail.active}
           aria-keyshortcuts={DETAIL_TOOL_KEY}
@@ -4910,6 +4913,7 @@ function DrawingToolRail(props: {
         <button
           type="button"
           className={`drawing-rail-button${auxiliary.active ? ' active' : ''}`}
+          data-rail-tool="auxiliary-view"
           aria-label="Auxiliary view"
           aria-pressed={auxiliary.active}
           aria-keyshortcuts={AUXILIARY_TOOL_KEY}
@@ -4936,6 +4940,7 @@ function DrawingToolRail(props: {
                 key={kind}
                 type="button"
                 className={`drawing-rail-button${active ? ' active' : ''}`}
+                data-rail-tool={kind}
                 aria-label={ANNOTATION_TOOL_LABELS[kind]}
                 aria-pressed={active}
                 aria-keyshortcuts={ANNOTATION_TOOL_KEYS[kind]}
@@ -4953,6 +4958,12 @@ function DrawingToolRail(props: {
           })}
         </div>
       ))}
+      <RailMore
+        rail=".drawing-tool-rail"
+        order={DRAW_TOOL_ORDER}
+        label="More annotation tools"
+        className="drawing-rail-button"
+      />
     </div>
   );
 }

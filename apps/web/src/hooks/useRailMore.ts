@@ -100,6 +100,25 @@ function railButtons(rail: Element): HTMLButtonElement[] {
   return ownParts(rail, 'button[data-rail-tool]');
 }
 
+/** Draw's rail lies flat over the sheet in a small window. */
+export function isFlatRail(rail: Element): boolean {
+  return getComputedStyle(rail).flexDirection.startsWith('row');
+}
+
+/** How far a flat rail's last button runs past the rail's own end. */
+function flatOverBy(rail: Element): number {
+  const { paddingRight, borderRightWidth } = getComputedStyle(rail);
+  const end =
+    rail.getBoundingClientRect().right -
+    parseFloat(paddingRight || '0') -
+    parseFloat(borderRightWidth || '0');
+  const reach = ownParts<HTMLElement>(rail, 'button')
+    .filter(isDrawn)
+    .map((button) => button.getBoundingClientRect().right);
+  // Half a pixel of rounding is not a button too many.
+  return Math.max(end, ...reach) - end - 0.5;
+}
+
 function isDrawn(element: HTMLElement): boolean {
   return typeof element.checkVisibility === 'function'
     ? element.checkVisibility()
@@ -240,8 +259,8 @@ function railState(rail: Element, order: readonly string[]): string {
 }
 
 /**
- * Keeps a rail one column wide at any height (owner, 30 Dec 2026): what does
- * not fit is put behind the rail's "…" button, least used first, and the
+ * Keeps a rail one column wide at any height (owner, 30 Dec 2026), and one
+ * that lies flat in one row at any width: what does not fit is put behind the rail's "…" button, least used first, and the
  * rows this returns name it there. Undo and Redo, and any button that is on
  * or has its panel open, keep their place.
  *
@@ -275,6 +294,7 @@ export function useRailMore(
     let state = '';
     let height = -1;
     let limit = -1;
+    let width = -1;
     let held: string | null = null;
     // A tool that turns on or opens something beside itself is back on the
     // rail before it does, so what it opens has a button to stand by.
@@ -292,15 +312,21 @@ export function useRailMore(
     const fit = () => {
       const focused = document.activeElement;
       limit = room.offsetHeight;
+      const flat = isFlatRail(rail);
       const next = fitRail(rail, more, {
         order: orderRef.current,
         alwaysShown,
         held,
         overBy: () =>
-          limit > 0 ? rail.getBoundingClientRect().height - limit : 0
+          flat
+            ? flatOverBy(rail)
+            : limit > 0
+              ? rail.getBoundingClientRect().height - limit
+              : 0
       });
       state = railState(rail, orderRef.current);
       height = rail.offsetHeight;
+      width = rail.offsetWidth;
       // The keyboard goes with its button, to the one that now leads to it.
       // Measured without its "…", the rail let go of a focus that was there.
       if (
@@ -348,7 +374,11 @@ export function useRailMore(
         ? null
         : new ResizeObserver(() => {
             // Not on what the fit itself changed.
-            if (room.offsetHeight !== limit || rail.offsetHeight !== height)
+            if (
+              room.offsetHeight !== limit ||
+              rail.offsetHeight !== height ||
+              rail.offsetWidth !== width
+            )
               fit();
           });
     sizes?.observe(room);
