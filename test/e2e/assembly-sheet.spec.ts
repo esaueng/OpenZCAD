@@ -463,8 +463,63 @@ test.describe('a phone held upright', () => {
         .getByRole('button', { name: 'Close the joint tool' })
         .tap();
       await expect(sheet(page)).toBeHidden();
+      // The tool went with the focus in it: the way back has it, not nothing.
+      await expect(open).toBeFocused();
     }
   );
+
+  test('a press on the model stops a glide where it is', async ({ page }) => {
+    await openAssemble(page, rig());
+    await jointRow(page).tap();
+    const value = sheet(page).getByRole('textbox', {
+      name: 'Distance',
+      exact: true
+    });
+    const [plate] = await project(page, [[60, 25, PLATE_DEPTH]]);
+    // Pressed from inside the page, a few frames into the glide the value
+    // starts, and held for longer than the glide has left.
+    const pressed = canvas(page).evaluate(
+      (element: HTMLElement, { x, y }) =>
+        new Promise<{ before: number; at: number; after: number }>(
+          (resolve) => {
+            const distance = () => Number(element.dataset.e2eCameraDistance);
+            const before = distance();
+            const press = (type: string, buttons: number) =>
+              element.dispatchEvent(
+                new PointerEvent(type, {
+                  bubbles: true,
+                  cancelable: true,
+                  pointerId: 1,
+                  isPrimary: true,
+                  button: 0,
+                  buttons,
+                  clientX: x,
+                  clientY: y
+                })
+              );
+            const onFrame = () => {
+              if (Math.abs(distance() - before) < 1) return;
+              element.removeEventListener('openzcad:e2e-camera-frame', onFrame);
+              setTimeout(() => {
+                press('pointerdown', 1);
+                const at = distance();
+                setTimeout(() => {
+                  resolve({ before, at, after: distance() });
+                  press('pointerup', 0);
+                }, 1000);
+              });
+            };
+            element.addEventListener('openzcad:e2e-camera-frame', onFrame);
+          }
+        ),
+      plate
+    );
+    await value.fill('-140');
+    await value.press('Enter');
+    const { before, at, after } = await pressed;
+    expect(at).not.toBeCloseTo(before, 1);
+    expect(after).toBeCloseTo(at, 3);
+  });
 
   test('the timeline, the notices and the sheet stand clear of each other', async ({
     page

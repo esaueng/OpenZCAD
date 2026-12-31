@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import type { ProjectDocument } from '@openzcad/shared';
+import type {
+  AssemblyKeyframe,
+  AssemblySet,
+  ProjectDocument
+} from '@openzcad/shared';
 import {
   assemblyRuntime,
   getAssemblyRuntime
@@ -10,7 +14,7 @@ import {
   buildAssemblyView
 } from '../../lib/assembly/assemblyView';
 import type { AutoCameraVerdict } from '../../lib/autoCamera';
-import { scissorsManager } from '../../test/assemblyFixture';
+import { PIVOT, scissorsManager } from '../../test/assemblyFixture';
 import { AssemblyFollow, followedMotion } from './assemblyFollow';
 
 /** Blade B slides along Z off Blade A; 10 × 2 × 100 blades. */
@@ -65,6 +69,51 @@ const ends = (
   joint = 'joint_pin'
 ) => [way[0], way.at(-1)].map((step) => step?.overrides.get(joint)?.[0]);
 
+/** The document with its study's one track keyed at these times. */
+const keyed = (
+  document: ProjectDocument,
+  keys: readonly (readonly [t: number, value: number])[]
+): ProjectDocument => ({
+  ...document,
+  assembly: {
+    ...document.assembly!,
+    studies: document.assembly!.studies.map((study) => ({
+      ...study,
+      tracks: study.tracks.map((track) => ({
+        ...track,
+        keys: keys.map(([t, value]): AssemblyKeyframe => ({
+          t,
+          value,
+          easing: 'linear'
+        }))
+      }))
+    }))
+  }
+});
+
+/** Make it move's draft of a slide 0 to `max`, its preview on or off. */
+function setUpSlide(document: ProjectDocument, max: number, plays: boolean) {
+  const joint = (document.assembly as AssemblySet).joints[0]!;
+  assemblyRuntime.openMotionSetup(
+    {
+      baseId: 'comp_a',
+      movingId: 'comp_b',
+      move: 'slide',
+      axis: 'z',
+      reverse: false,
+      range: { min: 0, max },
+      mode: 'ping-pong',
+      sweepS: 1
+    },
+    plays
+  );
+  assemblyRuntime.setMotionSetupPreview({
+    ...joint,
+    values: [0],
+    limits: [{ min: 0, max }]
+  });
+}
+
 beforeEach(() => {
   assemblyRuntime.reset();
   assemblyRuntime.setActive(true);
@@ -115,6 +164,80 @@ describe('what Assemble’s sheet keeps in view', () => {
     expect(study.parts).toEqual(['comp_b']);
     // A loop's last key too, where it starts over.
     expect(ends(study.way(1))).toEqual([0, 60]);
+  });
+
+  it('is every turn a study takes, however short, in a bounded look', () => {
+    const values = (keys: Parameters<typeof keyed>[1]) => {
+      const document = keyed(slide().document, keys);
+      assemblyRuntime.selectStudy('study');
+      assemblyRuntime.startStudy('study');
+      return followed(document)!
+        .way(1)
+        .map((step) => step.overrides.get('joint_pin')![0]!);
+    };
+    // Out and back between two of nine even steps.
+    const brief = values([
+      [0, 0],
+      [0.6, 150],
+      [0.7, 0],
+      [2, 0]
+    ]);
+    expect(Math.max(...brief)).toBe(150);
+    // And on the way: a turn's far side is between its keys.
+    expect(brief.filter((value) => value > 0 && value < 150).length).toBe(14);
+    // As many keys as a track may have, one of them out on its own.
+    const many = values(
+      Array.from({ length: 500 }, (_, i) => [
+        (2 * i) / 499,
+        i === 333 ? 150 : i === 334 ? -90 : 0
+      ])
+    );
+    expect(many.length).toBeLessThanOrEqual(64);
+    expect(Math.max(...many)).toBe(150);
+    expect(Math.min(...many)).toBe(-90);
+  });
+
+  it('is the part where it stands while its preview is off', () => {
+    const { document } = slide();
+    setUpSlide(document, 40, true);
+    expect(followed(document)).toMatchObject({
+      parts: ['comp_b'],
+      plays: true
+    });
+    setUpSlide(document, 40, false);
+    const still = followed(document)!;
+    expect(still).toMatchObject({ parts: ['comp_b'], plays: false });
+    expect(still.way(1)).toEqual([]);
+    // Another range is not another motion: nothing moves.
+    setUpSlide(document, 4000, false);
+    expect(followed(document)!.key).toBe(still.key);
+  });
+
+  it('is the picked part where it stands with Add joint’s preview off', () => {
+    const { document, a, b } = slide();
+    assemblyRuntime.openJointTool('slider');
+    for (const [componentId, bodyId] of [
+      ['comp_b', b],
+      ['comp_a', a]
+    ] as const)
+      assemblyRuntime.pickJointFrame({
+        componentId,
+        bodyId,
+        frame: PIVOT,
+        source: { kind: 'plane', label: 'Top face' }
+      });
+    expect(followed(document)).toMatchObject({
+      parts: ['comp_b'],
+      plays: true
+    });
+    expect(followed(document)!.way(1).length).toBeGreaterThan(2);
+    assemblyRuntime.updateJointTool({ preview: false });
+    const still = followed(document)!;
+    expect(still).toMatchObject({ parts: ['comp_b'], plays: false });
+    expect(still.way(1)).toEqual([]);
+    // Nor does anything move on a rigid joint, its preview on.
+    assemblyRuntime.updateJointTool({ preview: true, kind: 'rigid' });
+    expect(followed(document)).toMatchObject({ plays: false });
   });
 });
 
@@ -239,6 +362,44 @@ describe('AssemblyFollow', () => {
       show();
     }
     expect(frame).toHaveBeenCalledTimes(1);
+  });
+
+  it('frames a study’s short way out, looked at once as it starts', () => {
+    const document = keyed(slide().document, [
+      [0, 0],
+      [0.6, 0],
+      [0.65, -140],
+      [0.7, 0],
+      [2, 0]
+    ]);
+    const { frame, show } = stage(document);
+    show();
+    assemblyRuntime.selectStudy('study');
+    assemblyRuntime.startStudy('study');
+    show();
+    expect(frame).toHaveBeenCalledTimes(1);
+    expect(heights(frame.mock.calls[0]![0])).toEqual([-140, 100]);
+  });
+
+  it('stays put as a range is widened with the preview off', () => {
+    const joined = slide().document;
+    // Blade B is free to be given the motion.
+    const document: ProjectDocument = {
+      ...joined,
+      assembly: { ...joined.assembly!, joints: [], studies: [] }
+    };
+    const { frame, show } = stage(document);
+    show();
+    for (const max of [20, 4000]) {
+      setUpSlide(joined, max, false);
+      show();
+    }
+    expect(frame).not.toHaveBeenCalled();
+    // Switched on, it plays all of that.
+    setUpSlide(joined, 4000, true);
+    show();
+    expect(frame).toHaveBeenCalledTimes(1);
+    expect(heights(frame.mock.calls[0]![0])).toEqual([0, 4100]);
   });
 
   it('leaves a view the user placed while the part’s middle shows', () => {

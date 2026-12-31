@@ -94,6 +94,61 @@ describe('Assemble’s panel over the stage', () => {
     expect(screen.queryByRole('button', { name: 'Assembly' })).toBeNull();
   });
 
+  const draft = { baseId: null, movingId: null };
+  const setUps: [string, () => void, () => void][] = [
+    [
+      'a joint',
+      () => assemblyRuntime.openJointTool(),
+      () => assemblyRuntime.closeJointTool()
+    ],
+    [
+      'a motion',
+      () =>
+        assemblyRuntime.openMotionSetup({
+          ...draft,
+          move: 'slide',
+          axis: 'x',
+          reverse: false,
+          range: { min: 0, max: 10 },
+          mode: 'ping-pong',
+          sweepS: 1
+        }),
+      () => assemblyRuntime.closeMotionSetup()
+    ],
+    [
+      'a pair of gears',
+      () => assemblyRuntime.openGearMesh(draft),
+      () => assemblyRuntime.closeGearMesh()
+    ]
+  ];
+  it.each(setUps)(
+    'going down after %s, hands on the focus its card had, and no other',
+    (_, setUp, done) => {
+      render(
+        <>
+          <AssemblyFloat>
+            <AssemblySheetClose />
+          </AssemblyFloat>
+          <button>Elsewhere</button>
+        </>
+      );
+      const open = () => screen.getByRole('button', { name: 'Assembly' });
+      fireEvent.click(close()!);
+      // The card has gone with what had the focus: it is nowhere.
+      act(setUp);
+      expect(document.body).toHaveFocus();
+      act(done);
+      expect(open()).toHaveFocus();
+
+      act(setUp);
+      const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+      elsewhere.focus();
+      act(done);
+      expect(open()).toBeInTheDocument();
+      expect(elsewhere).toHaveFocus();
+    }
+  );
+
   it('asks for the stage once each time it comes up, not as it changes', () => {
     const withdraw = vi.fn();
     const onShown = vi.fn(() => withdraw);

@@ -173,15 +173,26 @@ export function AssemblyFloat({ children }: { children: ReactNode }) {
     setPutAway(away);
   };
   // The control pressed goes with what it closed or opened: focus goes to
-  // the one that undoes it, as Tweak's sheet hands it to the rail.
+  // the one that undoes it, as Tweak's sheet hands it to the rail. Nor is
+  // there a press where the sheet goes back down with the card it came up
+  // for, which had the focus; what has it elsewhere by then keeps it.
+  const wasSettingUp = useRef(settingUp);
   useEffect(() => {
-    if (!pressed.current) return;
+    const cardGone = wasSettingUp.current && !settingUp;
+    wasSettingUp.current = settingUp;
+    const { activeElement, body } = document;
+    const float = floatRef.current;
+    const lost =
+      closed &&
+      (float?.contains(activeElement) ||
+        (cardGone && (activeElement === null || activeElement === body)));
+    if (!pressed.current && !lost) return;
     pressed.current = false;
     const target = closed
       ? openRef.current
-      : floatRef.current?.querySelector<HTMLElement>('.assembly-sheet-close');
+      : float?.querySelector<HTMLElement>('.assembly-sheet-close');
     target?.focus({ preventScroll: true });
-  }, [closed]);
+  }, [closed, settingUp]);
   // Typing in the sheet: it stands on the keyboard, its field in view.
   useLayoutEffect(
     () =>

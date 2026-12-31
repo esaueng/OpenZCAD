@@ -5,7 +5,8 @@ import {
   solveAssembly,
   transformToMatrix4,
   ASSEMBLY_JOINT_DOFS,
-  type AssemblyDofLimit
+  type AssemblyDofLimit,
+  type AssemblyMotionStudy
 } from '@openzcad/shared';
 import {
   getAssemblyRuntime,
@@ -13,7 +14,7 @@ import {
   type AssemblyRuntimeState
 } from '../../lib/assembly/assemblyRuntime';
 import {
-  playbackFrame,
+  motionSetupPreviewValues,
   toolPreviewValues
 } from '../../lib/assembly/assemblyPlayback';
 import {
@@ -22,7 +23,7 @@ import {
   type AssemblyViewModel
 } from '../../lib/assembly/assemblyView';
 import { sliderRange } from '../../lib/assembly/assemblyUi';
-import { drivenBlock } from '../../lib/assembly/loopDrive';
+import { drivenBlock, loopStudyPose } from '../../lib/assembly/loopDrive';
 import type { AutoCameraVerdict } from '../../lib/autoCamera';
 import {
   cornersClearOfStage,
@@ -52,6 +53,60 @@ export interface FollowedMotion {
 const WAY_STEPS = 8;
 const STEPS = Array.from({ length: WAY_STEPS + 1 }, (_, i) => i / WAY_STEPS);
 
+/** The most poses solved for a study's way, however many keys it has. */
+const MOST_POSES = 64;
+
+/** At most `most` of `items`, spread evenly from the first to the last. */
+function spread<T>(items: readonly T[], most: number): readonly T[] {
+  if (items.length <= most) return items;
+  return Array.from(
+    { length: most },
+    (_, i) => items[Math.round((i * (items.length - 1)) / (most - 1))]!
+  );
+}
+
+/**
+ * When to look at a study: at every key, where a motion turns back, and in
+ * steps between one and the next, however short the time between them. With
+ * more keys than poses to spend, first where each track is lowest and
+ * highest, then evenly among the rest.
+ */
+function studyTimes({ durationS, tracks }: AssemblyMotionStudy): number[] {
+  const inOrder = (times: readonly number[]) =>
+    [...new Set(times)].sort((a, b) => a - b);
+  const keyed = inOrder([
+    0,
+    ...tracks.flatMap(({ keys }) => keys.map(({ t }) => t)),
+    durationS
+  ]);
+  const gaps = keyed.length - 1;
+  const steps = Math.min(WAY_STEPS, Math.floor((MOST_POSES - 1) / gaps));
+  if (steps >= 1)
+    return keyed.flatMap((from, i) => {
+      const to = keyed[i + 1];
+      return to === undefined
+        ? [from]
+        : Array.from(
+            { length: steps },
+            (_, step) => from + ((to - from) * step) / steps
+          );
+    });
+  const furthest = inOrder(
+    tracks.flatMap(({ keys }) => {
+      const [first] = keys;
+      if (!first) return [];
+      let [low, high] = [first, first];
+      for (const key of keys) {
+        if (key.value < low.value) low = key;
+        if (key.value > high.value) high = key;
+      }
+      return [low.t, high.t];
+    })
+  );
+  const kept = spread(furthest, MOST_POSES / 2);
+  return inOrder([...kept, ...spread(keyed, MOST_POSES - kept.length)]);
+}
+
 type Followed = Pick<
   AssemblyRuntimeState,
   | 'editDrivers'
@@ -66,7 +121,7 @@ type Followed = Pick<
 >;
 
 /**
- * What to keep in view: what plays, else the motion being set up, else the
+ * What to keep in view: what plays, else the part being set up, else the
  * joint being moved, else what is selected.
  */
 export function followedMotion(
@@ -77,7 +132,12 @@ export function followedMotion(
   const { playback, jointTool, motionSetup } = runtime;
   const joint = (id: string | null | undefined) =>
     set.joints.find((candidate) => candidate.id === id);
-  const still = () => [];
+  const stands = (what: string, componentId: string): FollowedMotion => ({
+    key: `${what}:${componentId}`,
+    plays: false,
+    parts: [componentId],
+    way: () => []
+  });
 
   /** A study's whole way, whoever moves its playhead. */
   const study = (id: string, key: string): FollowedMotion | null => {
@@ -89,16 +149,7 @@ export function followedMotion(
       parts: found.tracks.flatMap(
         (track) => joint(track.jointId)?.child.componentId ?? []
       ),
-      way: () =>
-        STEPS.flatMap((step) => {
-          const frame = playbackFrame(
-            // Played once: a loop's end is its start again.
-            { ...set, studies: [{ ...found, playback: 'once' }] },
-            { kind: 'study', studyId: id, speed: 1, fromS: 0, startedAtMs: 0 },
-            step * found.durationS * 1000
-          );
-          return frame ? [frame] : [];
-        })
+      way: () => studyTimes(found).map((t) => loopStudyPose(set, found, t))
     };
   };
   const shown = (
@@ -145,9 +196,12 @@ export function followedMotion(
     };
   }
   if (jointTool?.step === 'review' && jointTool.child) {
-    const { child, kind, flip, quarterTurns, preview } = jointTool;
+    const { child, kind, flip, quarterTurns } = jointTool;
+    // Its preview off, or a joint nothing moves on: the part just stands.
+    if (!toolPreviewValues(jointTool, 0))
+      return stands('adds', child.componentId);
     return {
-      key: `adds:${JSON.stringify([child, kind, flip, quarterTurns, preview])}`,
+      key: `adds:${JSON.stringify([child, kind, flip, quarterTurns])}`,
       plays: true,
       parts: [child.componentId],
       way: () =>
@@ -160,6 +214,8 @@ export function followedMotion(
   }
   if (motionSetup?.preview) {
     const { draft, preview } = motionSetup;
+    if (!motionSetupPreviewValues(motionSetup, 0))
+      return stands('sets', preview.child.componentId);
     return {
       key: `sets:${JSON.stringify(draft)}`,
       plays: true,
@@ -204,19 +260,9 @@ export function followedMotion(
   }
   const selected = joint(runtime.selectedJointId);
   if (selected)
-    return {
-      key: `joint:${selected.id}`,
-      plays: false,
-      parts: [selected.child.componentId],
-      way: still
-    };
+    return stands(`joint:${selected.id}`, selected.child.componentId);
   if (runtime.selectedComponentId)
-    return {
-      key: `part:${runtime.selectedComponentId}`,
-      plays: false,
-      parts: [runtime.selectedComponentId],
-      way: still
-    };
+    return stands('part', runtime.selectedComponentId);
   return null;
 }
 

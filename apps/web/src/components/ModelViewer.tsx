@@ -5924,6 +5924,7 @@ export function ModelViewer({
       requestRender,
       refreshShadowMap,
       clearHover: () => selection.applyHover(null),
+      cancelCameraTween: () => cameraRig.cancelTween(),
       hud,
       follow: {
         mayMove: (since) =>

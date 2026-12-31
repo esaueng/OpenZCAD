@@ -86,6 +86,8 @@ export interface AssemblyViewportDeps {
   refreshShadowMap(): void;
   /** Drops the Build hover highlight when Assemble takes the pointer. */
   clearHover(): void;
+  /** Stops a running camera glide where it is. */
+  cancelCameraTween(): void;
   hud: HudLayer;
   /** Keeps the part being moved in view above a phone's sheet. */
   follow?: Pick<AssemblyFollowDeps, 'mayMove' | 'viewStands' | 'frame'>;
@@ -430,6 +432,9 @@ export class AssemblyViewport {
     if (event.button !== 0 || event.shiftKey) return;
     event.stopPropagation();
     event.preventDefault();
+    // The canvas's own press does this (ModelViewer), and never hears of
+    // this one: a glide went on under the finger, and the part with it.
+    this.deps.cancelCameraTween();
     this.hideChip();
     this.cancelHover = null;
     const tool = getAssemblyRuntime().jointTool;

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import {
   act,
@@ -195,6 +195,7 @@ function harness(
     }
   } as unknown as PickService;
   const buildEvents: string[] = [];
+  const cancelCameraTween = vi.fn();
   for (const type of ['pointerdown', 'pointermove', 'pointerup'])
     canvas.addEventListener(type, () => buildEvents.push(type), true);
   const viewport = new AssemblyViewport({
@@ -213,6 +214,7 @@ function harness(
     requestRender: () => undefined,
     refreshShadowMap: () => undefined,
     clearHover: () => undefined,
+    cancelCameraTween,
     hud: new HudLayer(host)
   });
   const pointer = (
@@ -233,7 +235,15 @@ function harness(
         ...modifiers
       })
     );
-  return { viewport, objects, buildEvents, pointer, host, look };
+  return {
+    viewport,
+    objects,
+    buildEvents,
+    cancelCameraTween,
+    pointer,
+    host,
+    look
+  };
 }
 
 function onBlade(b: BodyId, point: THREE.Vector3, face = false): PickCandidate {
@@ -306,6 +316,34 @@ describe('the saved pose at rest (View, Tweak)', () => {
 });
 
 describe('Assemble viewport', () => {
+  it('stops a camera glide at the press it takes from the canvas', () => {
+    const { document: doc, b } = scissors();
+    assemblyRuntime.setActive(true);
+    const { viewport, buildEvents, cancelCameraTween, pointer } = harness(
+      b,
+      () => onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    pointer('pointermove', 40, 0, { buttons: 0 });
+    expect(cancelCameraTween).not.toHaveBeenCalled();
+    pointer('pointerdown', 40, 0);
+    // At once, before there is a drag; the canvas never hears of it.
+    expect(cancelCameraTween).toHaveBeenCalledTimes(1);
+    expect(buildEvents).toEqual([]);
+    pointer('pointerup', 40, 0);
+    // The camera's own buttons reach the canvas, which stops it there.
+    pointer('pointerdown', 40, 0, { button: 2, buttons: 2 });
+    expect(cancelCameraTween).toHaveBeenCalledTimes(1);
+    expect(buildEvents).toEqual(['pointerdown']);
+    // A joint being placed takes the press for its frame, not for a drag.
+    assemblyRuntime.openJointTool();
+    pointer('pointerdown', 40, 0);
+    expect(cancelCameraTween).toHaveBeenCalledTimes(2);
+    viewport.dispose();
+  });
+
   it('adds a Ctrl/Command-picked part without starting a drag', () => {
     const { document: doc, b } = scissors();
     assemblyRuntime.setActive(true);
