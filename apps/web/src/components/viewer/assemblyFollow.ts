@@ -29,10 +29,14 @@ import {
   cornersWithinFrame,
   measureClearStageRequestFrame
 } from '../../lib/fitFrame';
-import { boxCorners, sweptReach } from './assemblySweep';
+import { boxCorners, legsBetween, sweptReach } from './assemblySweep';
 
 /** A place along a motion's way: the values shown there, and what drives. */
-type Step = Pick<AssemblyRuntimeState, 'overrides' | 'drivers'>;
+type Step = Pick<AssemblyRuntimeState, 'overrides' | 'drivers'> & {
+  /** Where values turn back before the next step: the two ends of all of it. */
+  until?: readonly [Values, Values];
+};
+type Values = AssemblyRuntimeState['overrides'];
 
 /** The part Assemble's panel is working on, and where it is going. */
 export interface FollowedMotion {
@@ -49,7 +53,10 @@ export interface FollowedMotion {
   way(share: number): readonly Step[];
 }
 
-/** Steps a way is solved at. The motion between two is followed, not lost. */
+/**
+ * Steps a way is solved at. The motion between two is followed, not lost:
+ * straight from one to the next where one motion drives it all.
+ */
 const WAY_STEPS = 8;
 const STEPS = Array.from({ length: WAY_STEPS + 1 }, (_, i) => i / WAY_STEPS);
 
@@ -71,8 +78,10 @@ function spread<T>(items: readonly T[], most: number): readonly T[] {
 
 /**
  * When to look at a study: at every key, where a motion turns back, and in
- * steps between one and the next, however short the time between them. With
- * more keys than poses to spend, first where each track is lowest and
+ * steps between one and the next, however short the time between them.
+ * Several tracks do not go straight from step to step together (one eases, or
+ * stops at its limit first), so they get as many steps as there are poses to
+ * spend. With more keys than that, first where each track is lowest and
  * highest, then evenly among the rest.
  */
 export function studyTimes({
@@ -87,7 +96,10 @@ export function studyTimes({
     durationS
   ]);
   const gaps = keyed.length - 1;
-  const steps = Math.min(WAY_STEPS, Math.floor((MOST_POSES - 1) / gaps));
+  const steps = Math.min(
+    tracks.length > 1 ? MOST_POSES : WAY_STEPS,
+    Math.floor((MOST_POSES - 1) / gaps)
+  );
   if (steps >= 1)
     return keyed.flatMap((from, i) => {
       const to = keyed[i + 1];
@@ -113,6 +125,34 @@ export function studyTimes({
   const kept = spread(furthest, MOST_POSES);
   const rest = keyed.filter((time) => !kept.includes(time));
   return inOrder([...kept, ...spread(rest, MOST_POSES - kept.length)]);
+}
+
+/** `step` with the keys its study passes on the way to `next`, by their times. */
+function withKeysPassed(
+  step: Step,
+  next: Step | undefined,
+  { tracks }: Pick<AssemblyMotionStudy, 'tracks'>,
+  from: number,
+  until = from
+): Step {
+  const passed = tracks.flatMap(({ jointId, dof, keys }) => {
+    const values = keys.filter(({ t }) => t > from && t < until);
+    return values.length > 0
+      ? [{ jointId, dof, values: values.map(({ value }) => value) }]
+      : [];
+  });
+  if (!next || passed.length === 0) return step;
+  const [least, most] = [new Map(step.overrides), new Map(next.overrides)];
+  for (const { jointId, dof, values } of passed) {
+    const [start, end] = [least.get(jointId), most.get(jointId)];
+    if (!start || !end) continue;
+    const all = [start[dof] ?? 0, end[dof] ?? 0, ...values];
+    const to = (value: number) => (was: number, i: number) =>
+      i === dof ? value : was;
+    least.set(jointId, start.map(to(Math.min(...all))));
+    most.set(jointId, end.map(to(Math.max(...all))));
+  }
+  return { ...step, until: [least, most] };
 }
 
 type Followed = Pick<
@@ -157,7 +197,13 @@ export function followedMotion(
       parts: found.tracks.flatMap(
         (track) => joint(track.jointId)?.child.componentId ?? []
       ),
-      way: () => studyTimes(found).map((t) => loopStudyPose(set, found, t))
+      way: () => {
+        const times = studyTimes(found);
+        const steps = times.map((t) => loopStudyPose(set, found, t));
+        return steps.map((step, i) =>
+          withKeysPassed(step, steps[i + 1], found, times[i]!, times[i + 1])
+        );
+      }
     };
   };
   const shown = (
@@ -425,17 +471,32 @@ export class AssemblyFollow {
   ): THREE.Box3 {
     // Drawn apart, the parts are not where the joints put them.
     const way = view.exploded ? [] : motion.way(share);
+    const solve = (overrides: Values, { drivers }: Step) =>
+      solveAssembly(view.set, overrides, drivers, view.staleComponents);
+    const legs = legsBetween(way.map((step) => solve(step.overrides, step)));
     return sweptReach(
       view.set,
-      way.map(({ overrides, drivers }) =>
-        solveAssembly(view.set, overrides, drivers, view.staleComponents)
-      ),
-      MOST_POSES,
+      legs.map((leg, i) => {
+        const step = way[i]!;
+        if (!step.until) return leg;
+        const [least, most] = step.until;
+        return {
+          ...leg,
+          from: solve(least, step).values,
+          to: solve(most, step).values
+        };
+      }),
       (id) => {
         const object = this.deps.objectsByBodyId.get(
           view.renderBodyByComponent.get(id)!
         );
         return object?.visible ? ownBox(object) : null;
+      },
+      {
+        straight: way.every(({ drivers }) => drivers.length < 2)
+          ? MOST_POSES
+          : 0,
+        stale: view.staleComponents
       }
     );
   }

@@ -878,7 +878,11 @@ test.describe('the smallest phones', () => {
       // The third joint, from the menu at the end of the tracks.
       await button('Add track').scrollIntoViewIfNeeded();
       await button('Add track').tap();
-      await page.getByRole('menuitem', { name: /^Turn Flag/ }).tap();
+      // The menu stands over the page, not in the timeline.
+      const options = page.getByRole('menuitem');
+      await expect(options.first()).toBeVisible();
+      expect(await expectThumbs(options)).toBe(1);
+      await options.filter({ hasText: 'Turn Flag' }).tap();
       await expect(
         timeline.getByRole('button', { name: 'Turn Flag', exact: true })
       ).toBeInViewport({ ratio: 1 });

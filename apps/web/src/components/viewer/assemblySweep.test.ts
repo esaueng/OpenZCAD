@@ -11,7 +11,12 @@ import {
   type AssemblyJointKind,
   type AssemblySet
 } from '@openzcad/shared';
-import { boxCorners, jointLinks, sweptReach } from './assemblySweep';
+import {
+  boxCorners,
+  jointLinks,
+  legsBetween,
+  sweptReach
+} from './assemblySweep';
 
 const PIECES = 64;
 /** How the camera solves a sweep: at nine even steps. */
@@ -116,11 +121,13 @@ const reach = (
 ) =>
   sweptReach(
     set,
-    Array.from({ length: STEPS + 1 }, (_, i) =>
-      solved(set, from + ((to - from) * i) / STEPS, joint, dof)
+    legsBetween(
+      Array.from({ length: STEPS + 1 }, (_, i) =>
+        solved(set, from + ((to - from) * i) / STEPS, joint, dof)
+      )
     ),
-    PIECES,
-    (id) => (id === part ? own : null)
+    (id) => (id === part ? own : null),
+    { straight: PIECES }
   );
 
 /** The same, looked at so often that nothing much is missed. */
@@ -210,15 +217,14 @@ describe('the room a turning part takes', () => {
     // Neither what stands still nor what is not drawn.
     const still = sweptReach(
       pair,
-      [solved(pair, 0), solved(pair, 90)],
-      PIECES,
+      legsBetween([solved(pair, 0), solved(pair, 90)]),
       (id) => (id === 'base' ? BAR : null)
     );
     expect(still.isEmpty()).toBe(true);
     // What hangs from the moving part goes with it.
     const carried = { from: 0, to: 2880, part: 'part1' };
     expect(reach(pair, carried).min.x).toBeCloseTo(-RADIUS, 9);
-    expect(sweptReach(pair, [], PIECES, () => BAR).isEmpty()).toBe(true);
+    expect(sweptReach(pair, [], () => BAR).isEmpty()).toBe(true);
   });
 
   it('is about a leaning axis, off the part, from either end of the joint', () => {
@@ -332,12 +338,14 @@ describe('the room of a joint with other motions', () => {
 });
 
 describe('the room of what is coupled to the joint', () => {
-  const geared = (ratio: number, on: 'base' | 'part0') =>
+  const geared = (
+    ratio: number,
+    on: 'base' | 'part0',
+    parent = end(frame([150, 0, 0])),
+    kind: AssemblyJointKind = 'revolute'
+  ) =>
     rig({
-      joints: [
-        { kind: 'revolute' },
-        { kind: 'revolute', on, parent: end(frame([150, 0, 0])) }
-      ],
+      joints: [{ kind }, { kind, on, parent }],
       couplings: [
         {
           id: 'gear',
@@ -379,6 +387,67 @@ describe('the room of what is coupled to the joint', () => {
     }
   });
 
+  it('stands still where a turn undoes the one that carries it', () => {
+    // About one line, either way up, and 32 turns of it.
+    for (const [ratio, parent] of [
+      [-1, end(frame([0, 0, 25], [0, 0, 1], 30))],
+      [1, end(frame([0, 0, 25], [1, 0, 0], 180))]
+    ] as const) {
+      const set = geared(ratio, 'part0', parent);
+      const sweep = { from: 0, to: 11_520, part: 'part1' };
+      expectAround(reach(set, sweep), lookedAt(set, sweep, 200), 1e-6);
+    }
+    // A slide back along another.
+    const slides = geared(-1, 'part0', end(frame([30, 0, 0])), 'slider');
+    const sweep = { from: 0, to: 900, part: 'part1' };
+    expectAround(reach(slides, sweep), lookedAt(slides, sweep, 200), 1e-6);
+  });
+
+  it('carries a part it keeps level round, and does not turn it', () => {
+    const level = geared(-1, 'part0');
+    const some = { from: 0, to: 70, part: 'part1' };
+    expectAround(reach(level, some), lookedAt(level, some), 0.05);
+    for (const to of [360, 11_520])
+      expectAround(
+        reach(level, { from: 0, to, part: 'part1' }),
+        box([-150, -155, 0], [250, 155, 10]),
+        1e-6
+      );
+  });
+
+  it('takes turns for one only where the solve holds them together', () => {
+    const pair = geared(-1, 'part0', end(frame()));
+    const apart = {
+      ...pair,
+      couplings: [
+        { ...pair.couplings![0]!, gears: { driver: 'wheel', driven: 'pinion' } }
+      ]
+    } as AssemblySet;
+    // One gear's source is gone: each turns by its own track, to its limit.
+    const stale = new Set(['wheel']);
+    const at = (first: number, second: number) =>
+      solveAssembly(
+        apart,
+        new Map([
+          ['joint0', [first]],
+          ['joint1', [second]]
+        ]),
+        [
+          { jointId: 'joint0', dof: 0 },
+          { jointId: 'joint1', dof: 0 }
+        ],
+        stale
+      );
+    const room = sweptReach(
+      apart,
+      legsBetween([at(0, 0), at(180, -180)]),
+      (id) => (id === 'part1' ? BAR : null),
+      { stale }
+    );
+    // 180° of one before any of the other is among what they may do.
+    expect(room.min.x).toBeLessThanOrEqual(-RADIUS);
+  });
+
   it('holds what turns about other axes as well', () => {
     const wrist = rig({
       joints: [
@@ -411,6 +480,55 @@ describe('the room of what is coupled to the joint', () => {
     ] as const) {
       const sweep = { from, to, part: 'part2' };
       expectAround(reach(wrist, sweep), lookedAt(wrist, sweep), slack);
+    }
+  });
+});
+
+describe('the room of motions that do not go in step', () => {
+  const both = { jointId: 'joint0', dof: 0 };
+  const chain = (limit: number) =>
+    rig({
+      joints: [
+        { kind: 'revolute', limits: [{ min: -limit, max: limit }] },
+        {
+          kind: 'revolute',
+          limits: [{ min: -limit, max: limit }],
+          parent: end(frame([100, 0, 0]))
+        }
+      ]
+    });
+  const at = (set: AssemblySet, share: number) =>
+    solveAssembly(
+      set,
+      new Map([
+        ['joint0', [1440 * share]],
+        ['joint1', [-720 * share]]
+      ]),
+      [both, { jointId: 'joint1', dof: 0 }]
+    );
+
+  it('holds two hinges, one at its limit before the other', () => {
+    const set = chain(90);
+    const poses = (count: number) =>
+      Array.from({ length: count + 1 }, (_, i) => at(set, i / count));
+    const seen = new THREE.Box3();
+    for (const { poses: placed } of poses(4_000))
+      seen.union(
+        BAR.clone().applyMatrix4(
+          new THREE.Matrix4().fromArray(
+            transformToMatrix4(placed.get('part1')!)
+          )
+        )
+      );
+    // Eight poses: both are at their limits by the second. Then 63.
+    for (const [count, slack] of [
+      [8, 110],
+      [63, 25]
+    ] as const) {
+      const room = sweptReach(set, legsBetween(poses(count)), (id) =>
+        id === 'part1' ? BAR : null
+      );
+      expectAround(room, seen, slack);
     }
   });
 });

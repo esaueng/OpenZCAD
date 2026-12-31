@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import type {
-  AssemblyFrame,
-  AssemblyKeyframe,
-  AssemblySet,
-  ProjectDocument
+import {
+  solveAssembly,
+  transformToMatrix4,
+  type AssemblyDofLimit,
+  type AssemblyFrame,
+  type AssemblyKeyframe,
+  type AssemblySet,
+  type ProjectDocument
 } from '@openzcad/shared';
 import {
   assemblyRuntime,
@@ -14,6 +17,7 @@ import {
   assemblyViewParts,
   buildAssemblyView
 } from '../../lib/assembly/assemblyView';
+import { loopStudyPose } from '../../lib/assembly/loopDrive';
 import type { AutoCameraVerdict } from '../../lib/autoCamera';
 import { PIVOT, scissorsManager } from '../../test/assemblyFixture';
 import { AssemblyFollow, followedMotion, studyTimes } from './assemblyFollow';
@@ -78,6 +82,61 @@ function turning(limits: ({ min: number; max: number } | null)[]) {
     }
   } satisfies ProjectDocument;
 }
+
+/** Blade B on a joint with two motions at a slant, a track to each. */
+function twoTracks(
+  kind: 'planar' | 'cylindrical',
+  limits: readonly (AssemblyDofLimit | null)[],
+  tracks: readonly (readonly AssemblyKeyframe[])[]
+) {
+  const { document } = slide();
+  const r = Math.SQRT1_2;
+  // Both of a planar joint's slides go down, one to each side.
+  const about: AssemblyFrame =
+    kind === 'planar'
+      ? {
+          origin: { x: 0, y: 0, z: 0 },
+          zAxis: { x: 0, y: 1, z: 0 },
+          xAxis: { x: r, y: 0, z: -r }
+        }
+      : {
+          origin: { x: 0, y: 0, z: 0 },
+          zAxis: { x: r, y: r, z: 0 },
+          xAxis: { x: 0, y: 0, z: 1 }
+        };
+  const assembly = document.assembly!;
+  return {
+    ...document,
+    assembly: {
+      ...assembly,
+      joints: assembly.joints.map((joint) => ({
+        ...joint,
+        kind,
+        parent: { ...joint.parent, frame: about },
+        child: { ...joint.child, frame: about },
+        values: limits.map(() => 0),
+        limits: [...limits]
+      })),
+      studies: assembly.studies.map((study) => ({
+        ...study,
+        tracks: tracks.map((keys, dof) => ({
+          jointId: 'joint_pin',
+          dof,
+          keys: [...keys]
+        }))
+      }))
+    }
+  } satisfies ProjectDocument;
+}
+
+/** Two keys, 0 to `value` in the animation's two seconds. */
+const run = (
+  value: number,
+  easing: AssemblyKeyframe['easing'] = 'linear'
+): AssemblyKeyframe[] => [
+  { t: 0, value: 0, easing },
+  { t: 2, value, easing }
+];
 
 const viewOf = (document: ProjectDocument) =>
   buildAssemblyView(
@@ -219,6 +278,14 @@ describe('what Assemble’s sheet keeps in view', () => {
     expect(many.length).toBeLessThanOrEqual(64);
     expect(Math.max(...many)).toBe(150);
     expect(Math.min(...many)).toBe(-90);
+  });
+
+  it('looks at several tracks as often as it may, and one at nine steps', () => {
+    const track = (dof: number) => ({ jointId: 'joint', dof, keys: run(60) });
+    expect(studyTimes({ durationS: 2, tracks: [track(0)] })).toHaveLength(9);
+    const both = studyTimes({ durationS: 2, tracks: [track(0), track(1)] });
+    expect(both).toHaveLength(64);
+    expect(both.at(-1)).toBe(2);
   });
 
   it('looks where each of many tracks turns back before anywhere between', () => {
@@ -504,6 +571,75 @@ describe('AssemblyFollow', () => {
       -Math.hypot(10, 100),
       6
     );
+  });
+
+  const deg = (max: number): AssemblyDofLimit => ({ min: 0, max });
+  const mm = deg;
+  it.each([
+    // The first stops at 1/16 of the time, the other at 1/8.
+    [
+      'two slides that stop at their limits one after the other',
+      twoTracks('planar', [mm(50), mm(50), null], [run(800), run(400)]),
+      6
+    ],
+    [
+      'a turn that stops at its limit before a slide does',
+      twoTracks('cylindrical', [deg(170), mm(60)], [run(2720), run(480)]),
+      12
+    ],
+    [
+      'a slide that eases beside one that does not',
+      twoTracks('planar', [null, null, null], [run(400, 'ease'), run(400)]),
+      6
+    ],
+    // More keys than looks, and both far out at once at one of those between.
+    [
+      'keys it has no look to spare for',
+      twoTracks(
+        'planar',
+        [null, null, null],
+        [0, 1].map((dof) =>
+          Array.from({ length: 200 }, (_, i) => ({
+            t: i / 99.5,
+            // Each furthest on its own, and far apart: those are looked at.
+            value: i === 101 ? 90 : i === [40, 160][dof] ? 100 : 0,
+            easing: 'linear' as const
+          }))
+        )
+      ),
+      60
+    ]
+  ])('frames all of %s', (_, document, slack) => {
+    const { frame, show } = stage(document);
+    show();
+    assemblyRuntime.selectStudy('study');
+    assemblyRuntime.startStudy('study');
+    show();
+    expect(frame).toHaveBeenCalledTimes(1);
+    const reach = frame.mock.calls[0]![0];
+    const set = document.assembly;
+    const seen = new THREE.Box3();
+    // Each of 200 keys too.
+    for (let i = 0; i <= 3_980; i += 1) {
+      const { overrides, drivers } = loopStudyPose(
+        set,
+        set.studies[0]!,
+        i / 1_990
+      );
+      const pose = solveAssembly(set, overrides, drivers).poses.get('comp_b')!;
+      seen.union(
+        new THREE.Box3(
+          new THREE.Vector3(0, 0, 0),
+          new THREE.Vector3(10, 2, 100)
+        ).applyMatrix4(new THREE.Matrix4().fromArray(transformToMatrix4(pose)))
+      );
+    }
+    for (const side of ['x', 'y', 'z'] as const) {
+      expect(reach.min[side]).toBeLessThanOrEqual(seen.min[side] + 1e-6);
+      expect(reach.max[side]).toBeGreaterThanOrEqual(seen.max[side] - 1e-6);
+      expect(reach.min[side]).toBeGreaterThan(seen.min[side] - slack);
+      expect(reach.max[side]).toBeLessThan(seen.max[side] + slack);
+    }
   });
 
   it('stays put as a range is widened with the preview off', () => {

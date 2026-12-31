@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import {
   ASSEMBLY_JOINT_DOFS,
+  couplingEndKey,
+  couplingGroupKeys,
   frameToTransform,
   jointMotion,
+  liveAssemblyCouplings,
   transformToMatrix4,
   type AssemblyJoint,
   type AssemblyJointKind,
@@ -28,6 +31,8 @@ import {
  * next with that leeway about it: never less than its way, and little more,
  * as the way is cut into short pieces. Nor does an arc leave its circle,
  * which is the closer of the two on a long one, and the box is within both.
+ * Coupled turns that undo each other are first made the one turn they come
+ * to, or a part they leave level would be given its whole circle.
  */
 
 /** The ways a joint moves, outermost first: their product is `jointMotion`. */
@@ -69,6 +74,10 @@ interface SweptMotion {
   /** Radians or mm, either way round. */
   from: number;
   to: number;
+  /** The coupled motions it is one of: they all go through theirs in step. */
+  group?: string | undefined;
+  /** Carried round at the end of this, square to the axis, and not turned. */
+  arm?: THREE.Vector3;
 }
 
 /** What stands between a part and the world, the part's end first. */
@@ -117,7 +126,13 @@ function leewayAbout(
 }
 
 /** Where the circle a corner turns on is, and two of its radii. */
-function circle(at: THREE.Vector3, axis: THREE.Vector3) {
+function circle(at: THREE.Vector3, { axis, arm }: SweptMotion) {
+  if (arm)
+    return {
+      foot: at.clone(),
+      out: arm.clone(),
+      across: axis.clone().cross(arm)
+    };
   const foot = axis.clone().multiplyScalar(at.dot(axis));
   return { foot, out: at.clone().sub(foot), across: axis.clone().cross(at) };
 }
@@ -126,12 +141,9 @@ function circle(at: THREE.Vector3, axis: THREE.Vector3) {
  * `corner` somewhere on `motion`: a place, and what is about it. The middle
  * of its arc, or for `whole` turns the middle of the circle.
  */
-function gathered(
-  corner: Corner,
-  { turns, axis, from, to }: SweptMotion,
-  whole: boolean
-) {
+function gathered(corner: Corner, motion: SweptMotion, whole: boolean) {
   const { at, round, along } = corner;
+  const { turns, axis, from, to } = motion;
   const middle = (from + to) / 2;
   const half = Math.abs(to - from) / 2;
   if (!turns)
@@ -140,7 +152,7 @@ function gathered(
       round,
       along: along + half
     };
-  const { foot, out, across } = circle(at, axis);
+  const { foot, out, across } = circle(at, motion);
   // From half a turn on, nowhere is nearer to all of it than the axis.
   const reach = whole ? Math.PI / 2 : Math.min(half, Math.PI / 2);
   return {
@@ -155,14 +167,15 @@ function gathered(
 /** The box around `corners` all through `motion`, seen through `then`. */
 function sweptBox(
   corners: readonly Corner[],
-  { turns, axis, from, to }: SweptMotion,
+  motion: SweptMotion,
   then: THREE.Matrix4
 ): THREE.Box3 {
+  const { turns, axis, from, to } = motion;
   const box = new THREE.Box3();
   const turned = new THREE.Matrix3().setFromMatrix4(then);
   const seen = axis.clone().applyMatrix3(turned);
   for (const { at, round, along } of corners) {
-    const { foot, out, across } = circle(at, axis);
+    const { foot, out, across } = circle(at, motion);
     foot.applyMatrix4(then);
     out.applyMatrix3(turned);
     across.applyMatrix3(turned);
@@ -191,6 +204,86 @@ export function boxCorners({ min, max }: THREE.Box3): THREE.Vector3[] {
       [min.z, max.z].map((z) => new THREE.Vector3(x, y, z))
     )
   );
+}
+
+/** Axes this close to parallel are, and lines this close (in mm) are one. */
+const SAME_WAY = 1e-9;
+const SAME_LINE = 1e-6;
+
+/** Where a motion that does not move holds what is on it. */
+const held = ({ turns, axis, from }: SweptMotion) =>
+  turns
+    ? new THREE.Matrix4().makeRotationAxis(axis, from)
+    : new THREE.Matrix4().setPosition(axis.clone().multiplyScalar(from));
+
+/**
+ * The same links, with coupled motions that undo each other as what they
+ * come to. Two slides one way are one slide. Two turns about one line are one
+ * turn; about lines side by side, the part turns by both and is carried round
+ * by the outer one, which is taken where that is less of a turn. A turn or
+ * slide that comes to nothing holds still.
+ */
+function joined(links: readonly Link[]): Link[] {
+  const motions: { before: THREE.Matrix4; motion: SweptMotion }[] = [];
+  let then = new THREE.Matrix4();
+  const add = (motion: SweptMotion) => {
+    if (Math.abs(motion.to - motion.from) <= STILL) {
+      then.premultiply(held(motion));
+      return;
+    }
+    motions.push({ before: then, motion });
+    then = new THREE.Matrix4();
+  };
+  for (const link of links) {
+    if (link instanceof THREE.Matrix4) {
+      then.premultiply(link);
+      continue;
+    }
+    const last = motions.at(-1);
+    const inner = last?.motion;
+    const { axis, turns, group } = link;
+    const seen = inner?.axis.clone().transformDirection(then);
+    if (
+      !last ||
+      !inner ||
+      !seen ||
+      !group ||
+      inner.group !== group ||
+      inner.turns !== turns ||
+      inner.arm ||
+      seen.clone().cross(axis).length() > SAME_WAY
+    ) {
+      add(link);
+      continue;
+    }
+    const way = Math.sign(seen.dot(axis));
+    const both: SweptMotion = {
+      ...link,
+      from: link.from + way * inner.from,
+      to: link.to + way * inner.to
+    };
+    // From the outer line to the inner one.
+    const arm = new THREE.Vector3().setFromMatrixPosition(then);
+    arm.addScaledVector(axis, -arm.dot(axis));
+    const oneLine = !turns || arm.length() <= SAME_LINE;
+    if (
+      !oneLine &&
+      Math.abs(both.to - both.from) > Math.abs(inner.to - inner.from)
+    ) {
+      add(link);
+      continue;
+    }
+    motions.pop();
+    then.multiply(last.before);
+    if (oneLine) {
+      add(both);
+      continue;
+    }
+    then.premultiply(new THREE.Matrix4().setPosition(arm.clone().negate()));
+    add(both);
+    add({ ...link, arm });
+  }
+  return [...motions.flatMap(({ before, motion }) => [before, motion]), then];
 }
 
 /** The box around `own` carried all through `links`, by arcs or `whole` turns. */
@@ -238,11 +331,15 @@ function carriedBox(
 const matrixOf = (transform: RigidTransform) =>
   new THREE.Matrix4().fromArray(transformToMatrix4(transform));
 
-/** A joint's motion from one of its values to another, its child's end first. */
+/**
+ * A joint's motion from one of its values to another, its child's end first.
+ * `group` names the coupled motions that one of its is among, if any.
+ */
 export function jointLinks(
   kind: AssemblyJointKind,
   from: readonly number[],
-  to: readonly number[]
+  to: readonly number[],
+  group: (dof: number) => string | undefined = () => undefined
 ): Link[] {
   return MOTIONS[kind]
     .map(({ dof, axis }): Link => {
@@ -255,7 +352,13 @@ export function jointLinks(
       }
       const turns = ASSEMBLY_JOINT_DOFS[kind][dof] === 'deg';
       const unit = turns ? THREE.MathUtils.DEG2RAD : 1;
-      return { turns, axis: AXES[axis], from: start * unit, to: end * unit };
+      return {
+        turns,
+        axis: AXES[axis],
+        from: start * unit,
+        to: end * unit,
+        group: group(dof)
+      };
     })
     .reverse();
 }
@@ -279,31 +382,65 @@ interface Carrier {
   above: Carrier | null;
 }
 
+/** One stretch of a way, and all that its joints do in it. */
+export interface SweptLeg {
+  /** Solved for some moment of it. */
+  at: AssemblySolution;
+  /**
+   * Each value at one end of all it takes, and at the other. Coupled values
+   * go from the one to the other together; of the rest nothing is said.
+   */
+  from: AssemblySolution['values'];
+  to: AssemblySolution['values'];
+}
+
+/** The legs from each solved pose to the next, where no value turns back. */
+export const legsBetween = (way: readonly AssemblySolution[]): SweptLeg[] =>
+  way.slice(1).map((next, i) => ({
+    at: way[i]!,
+    from: way[i]!.values,
+    to: next.values
+  }));
+
 /**
- * The box around all that moves along a way of solved poses, all along it.
- * Between one pose and the next every joint goes straight from its value to
- * its next, as a joint being swept and the ones coupled to it do. `own` is
- * the box around a part as it was modelled, or null for one that is not
- * drawn. Where a part has several motions between it and its root, the way
- * is cut into `spans` pieces at most, or one from each pose to the next.
+ * The box around all that moves along a way, all along it. `own` is the box
+ * around a part as it was modelled, or null for one that is not drawn.
+ *
+ * Where a part has several motions between it and its root, any of the values
+ * one takes in a leg may meet any of another's, so the box is as close as
+ * the legs are short. On a way with one motion driven and the rest coupled
+ * to it every value goes `straight` from one end of a leg to the other: the
+ * legs are then cut, into this many pieces at most in all.
  */
 export function sweptReach(
-  set: Pick<AssemblySet, 'joints'>,
-  way: readonly AssemblySolution[],
-  spans: number,
-  own: (componentId: string) => THREE.Box3 | null
+  set: Pick<AssemblySet, 'joints' | 'couplings'>,
+  legs: readonly SweptLeg[],
+  own: (componentId: string) => THREE.Box3 | null,
+  {
+    straight = 0,
+    stale
+  }: { straight?: number; stale?: ReadonlySet<string> } = {}
 ): THREE.Box3 {
   const reach = new THREE.Box3();
+  const [first] = legs;
+  if (!first) return reach;
   const joints = new Map(set.joints.map((joint) => [joint.id, joint]));
   const boxes = new Map<string, THREE.Box3 | null>();
-  const legs = way.length - 1;
-  const cuts = Math.max(1, Math.floor(spans / legs));
-  for (let leg = 0; leg < legs; leg += 1) {
-    const [start, end] = [way[leg]!, way[leg + 1]!];
+  const cuts = Math.max(1, Math.floor(straight / legs.length));
+  // As the solve has them: what it leaves out does not go in step.
+  const groups = couplingGroupKeys({
+    joints: set.joints,
+    couplings: liveAssemblyCouplings(
+      set.couplings ?? [],
+      first.at.unsolved,
+      stale
+    )
+  });
+  for (const { at: start, from, to } of legs) {
     /** How many of its motions each joint makes, of those that move. */
     const moves = new Map<string, number>();
-    for (const [id, values] of start.values) {
-      const next = end.values.get(id)!;
+    for (const [id, values] of from) {
+      const next = to.get(id)!;
       const count = values.filter(
         (value, dof) => Math.abs(value - next[dof]!) > STILL
       ).length;
@@ -349,22 +486,22 @@ export function sweptReach(
       const pieces = motions > 1 ? cuts : 1;
       for (let piece = 0; piece < pieces; piece += 1) {
         const between = ({ id }: AssemblyJoint, share: number) =>
-          start.values
+          from
             .get(id)!
-            .map(
-              (value, dof) =>
-                value + (end.values.get(id)![dof]! - value) * share
+            .map((value, dof) => value + (to.get(id)![dof]! - value) * share);
+        const links = joined(
+          hops.flatMap(({ still, carrier }) => {
+            if (!carrier) return [still];
+            const { joint, forward } = carrier;
+            const own = jointLinks(
+              joint.kind,
+              between(joint, piece / pieces),
+              between(joint, (piece + 1) / pieces),
+              (dof) => groups.get(couplingEndKey({ jointId: joint.id, dof }))
             );
-        const links = hops.flatMap(({ still, carrier }) => {
-          if (!carrier) return [still];
-          const { joint, forward } = carrier;
-          const own = jointLinks(
-            joint.kind,
-            between(joint, piece / pieces),
-            between(joint, (piece + 1) / pieces)
-          );
-          return [still, ...(forward ? own : undone(own))];
-        });
+            return [still, ...(forward ? own : undone(own))];
+          })
+        );
         const room = carriedBox(box, links);
         reach.union(
           motions > 1 ? room.intersect(carriedBox(box, links, true)) : room
