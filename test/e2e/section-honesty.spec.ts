@@ -45,7 +45,7 @@ test('the bracket says which faces stop the exact cut, and Build shows a cut lef
   // The side cut (YZ at x = 40) runs along the boss bore's axis, which the
   // paired kernel still refuses; the panel names that instead of the
   // generic "can only be shown approximately".
-  await panel.getByRole('button', { name: 'Side (YZ plane)' }).click();
+  await panel.getByRole('button', { name: 'Right (YZ plane)' }).click();
   await expect(detail).toContainText('hole, boss or fillet', {
     timeout: 30_000
   });

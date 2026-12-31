@@ -1,8 +1,9 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectDocument } from '@openzcad/shared';
 import { ChevronRight, Cloud, Copy, Monitor, Pause } from 'lucide-react';
 import type {
   ConflictResolution,
+  ConflictSource,
   ProjectConflict
 } from '../lib/conflictRecovery';
 import { useModalFocus } from '../lib/useModalFocus';
@@ -123,6 +124,58 @@ function ModifiedAt({ value, now }: { value: string; now: number }) {
   );
 }
 
+/** The two choices that replace a version, and so ask once more. */
+type Replacing = Exclude<ConflictResolution, 'save-local-copy'>;
+
+/**
+ * How long the confirm waits before it takes a press. It can stand where the
+ * version was, and a touch screen may report a double-tap as two separate
+ * clicks, so the count alone does not tell the second tap from an answer.
+ */
+const CONFIRM_WAIT_MS = 500;
+
+/** The versions a question is about: a newer one is a new question. */
+function versionsOf(conflict: ProjectConflict): string {
+  const { projectId, source, localDocument, expectedRemoteVersion } = conflict;
+  return [projectId, source, localDocument.version, expectedRemoteVersion].join(
+    ':'
+  );
+}
+
+/**
+ * The second step's words: what is replaced, where, and what stays.
+ *
+ * Taking the other version overwrites only this browser's current copy. Its
+ * save points are stored apart (`saveLocalProject`), and Revisions lists them
+ * whatever the adopted version names; the store keeps the newest of them
+ * (`MAX_LOCAL_CHECKPOINT_DOCUMENTS`), so only recent ones are promised.
+ * Keeping this one overwrites the other version, whose own save points leave
+ * the project's list with it.
+ */
+function replacing(
+  choice: Replacing,
+  source: ConflictSource
+): { question: string; consequence: string; confirm: string } {
+  if (choice === 'keep-mine') {
+    return {
+      question: 'Use this browser’s version?',
+      consequence: `It replaces ${
+        source === 'account'
+          ? 'the Cloud version on every device'
+          : 'the live session’s version for everyone in it'
+      }. Edits and save points made only there can’t be restored here.`,
+      confirm: 'Use this browser’s version'
+    };
+  }
+  const other = source === 'account' ? 'Cloud' : 'Live session';
+  return {
+    question: `Use the ${other} version?`,
+    consequence:
+      'It replaces the version in this browser. Edits made here since the last save point are lost; recent save points made here stay in Revisions.',
+    confirm: `Use ${other} version`
+  };
+}
+
 /** One choice dialog for account and live-session conflicts; close defers it. */
 export function ProjectConflictDialog({
   conflict,
@@ -136,13 +189,50 @@ export function ProjectConflictDialog({
   // highlight moved between choices and Enter meant different things. The
   // non-destructive action is the same target in every dialog.
   const decideLaterRef = useRef<HTMLButtonElement>(null);
+  const localRowRef = useRef<HTMLButtonElement>(null);
+  const remoteRowRef = useRef<HTMLButtonElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const working = busy || resolving;
+  // The choice being confirmed: replacing a version takes a second step. It
+  // is about the versions that were compared. Should another one arrive (a
+  // live session's), the question goes back to the choices rather than
+  // answer for a version nobody has seen.
+  const versions = versionsOf(conflict);
+  const [asked, setAsked] = useState<{
+    choice: Replacing;
+    versions: string;
+  } | null>(null);
+  const outdated = asked !== null && asked.versions !== versions && !working;
+  const asking = outdated ? null : (asked?.choice ?? null);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    const timer = window.setTimeout(() => setArmed(true), CONFIRM_WAIT_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setArmed(false);
+    };
+  }, [asking]);
   useModalFocus(dialogRef, {
     autoFocus: true,
     initialFocusRef: decideLaterRef
   });
+  // Each step swaps the control that had focus for the next one's: the way
+  // back first, then the choice it came from.
+  const askedRef = useRef<Replacing | null>(null);
+  useLayoutEffect(() => {
+    const asked = askedRef.current;
+    askedRef.current = asking;
+    if (asking) {
+      backRef.current?.focus();
+    } else if (asked) {
+      const row = asked === 'keep-mine' ? localRowRef : remoteRowRef;
+      // Its lease can end while the question is open.
+      (row.current?.disabled ? decideLaterRef : row).current?.focus();
+    }
+  }, [asking]);
   const { localDocument, remoteDocument } = conflict;
   const difference = useMemo(
     () => differenceSummary(localDocument, remoteDocument),
@@ -166,6 +256,12 @@ export function ProjectConflictDialog({
   const namesDiffer = localDocument.name !== remoteDocument.name;
   const [now] = useState(() => Date.now());
 
+  function ask(choice: Replacing | null) {
+    if (working) return;
+    setError(null);
+    setAsked(choice && { choice, versions });
+  }
+
   async function resolve(resolution: ConflictResolution) {
     if (working) return;
     setError(null);
@@ -181,24 +277,79 @@ export function ProjectConflictDialog({
     }
   }
 
-  return (
-    <div className="modal-backdrop">
-      <div
-        ref={dialogRef}
-        className="conflict-dialog oz-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="project-conflict-title"
-        aria-describedby="project-conflict-consequence"
-        aria-busy={working}
-        tabIndex={-1}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.stopPropagation();
-            if (!working) onClose();
-          }
-        }}
-      >
+  const outcome = (
+    <>
+      {working && (
+        <p className="conflict-dialog-note" role="status">
+          Waiting for confirmation…
+        </p>
+      )}
+      {error && (
+        <p className="conflict-dialog-error" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  );
+
+  function confirmation(choice: Replacing) {
+    const { question, consequence, confirm } = replacing(
+      choice,
+      conflict.source
+    );
+    const blocked = choice === 'keep-mine' ? keepMineDisabledReason : null;
+    return (
+      <>
+        <h2 id="project-conflict-title">{question}</h2>
+        <p id="project-conflict-consequence">{consequence}</p>
+        {outcome}
+        {blocked !== null && (
+          <p
+            id="project-conflict-keep-mine-note"
+            className="conflict-dialog-note"
+          >
+            {blocked}
+          </p>
+        )}
+        <div className="oz-dialog-footer">
+          <button
+            ref={backRef}
+            type="button"
+            className="secondary"
+            aria-disabled={working || undefined}
+            // The dialog was already open, so its new question is not read
+            // out: the button focus lands on says it.
+            aria-describedby="project-conflict-title project-conflict-consequence"
+            onClick={() => ask(null)}
+          >
+            Back
+          </button>
+          <button
+            type="button"
+            className="primary"
+            aria-disabled={working || blocked !== null || !armed || undefined}
+            // Only a moment: it does not dim for it.
+            data-waiting={(!armed && !working && blocked === null) || undefined}
+            aria-describedby={
+              blocked !== null ? 'project-conflict-keep-mine-note' : undefined
+            }
+            onClick={(event) => {
+              // The second click of a slow double-click is not an answer
+              // either, however long it took.
+              if (event.detail > 1 || !armed || blocked !== null) return;
+              void resolve(choice);
+            }}
+          >
+            {confirm}
+          </button>
+        </div>
+      </>
+    );
+  }
+
+  function choices() {
+    return (
+      <>
         <div className="conflict-dialog-header">
           <span className="conflict-project-name">
             {conflict.localDocument.name}
@@ -222,6 +373,7 @@ export function ProjectConflictDialog({
               so errors and Escape remain reachable after a failed resolution. */}
           <button
             type="button"
+            ref={localRowRef}
             className="conflict-choice"
             disabled={keepMineDisabledReason !== null}
             aria-disabled={working || undefined}
@@ -230,7 +382,7 @@ export function ProjectConflictDialog({
                 ? 'project-conflict-keep-mine-note'
                 : undefined
             }
-            onClick={() => void resolve('keep-mine')}
+            onClick={() => ask('keep-mine')}
           >
             <Monitor size={18} aria-hidden="true" />
             <span className="conflict-choice-content">
@@ -259,9 +411,10 @@ export function ProjectConflictDialog({
           </button>
           <button
             type="button"
+            ref={remoteRowRef}
             className="conflict-choice"
             aria-disabled={working || undefined}
-            onClick={() => void resolve('use-remote')}
+            onClick={() => ask('use-remote')}
           >
             <Cloud size={18} aria-hidden="true" />
             <span className="conflict-choice-content">
@@ -304,14 +457,10 @@ export function ProjectConflictDialog({
             <ChevronRight size={16} aria-hidden="true" />
           </button>
         </div>
-        {working && (
+        {outcome}
+        {outdated && error === null && (
           <p className="conflict-dialog-note" role="status">
-            Waiting for confirmation…
-          </p>
-        )}
-        {error && (
-          <p className="conflict-dialog-error" role="alert">
-            {error}
+            A newer version arrived. Compare them again.
           </p>
         )}
         {keepMineDisabledReason !== null && (
@@ -335,6 +484,33 @@ export function ProjectConflictDialog({
             Decide later
           </button>
         </div>
+      </>
+    );
+  }
+
+  return (
+    <div className="modal-backdrop">
+      <div
+        ref={dialogRef}
+        className="conflict-dialog oz-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="project-conflict-title"
+        aria-describedby="project-conflict-consequence"
+        aria-busy={working}
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            if (asking) ask(null);
+            else if (!working) onClose();
+          } else if (event.key === 'Enter' && event.repeat) {
+            // Held on a version, it would press Back and the version in turn.
+            event.preventDefault();
+          }
+        }}
+      >
+        {asking ? confirmation(asking) : choices()}
       </div>
     </div>
   );

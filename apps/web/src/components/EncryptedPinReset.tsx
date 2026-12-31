@@ -159,6 +159,16 @@ export function PinResetConfirm({
       </label>
       <span className={titleId ? 'oz-dialog-footer' : 'encryption-actions'}>
         <button
+          className="secondary"
+          type="button"
+          onClick={() => {
+            setUnderstood(false);
+            onCancel();
+          }}
+        >
+          {copy.keep}
+        </button>
+        <button
           className="danger-ghost"
           type="button"
           disabled={!understood}
@@ -170,16 +180,6 @@ export function PinResetConfirm({
         >
           <LockOpen size={13} aria-hidden="true" />
           {copy.action}
-        </button>
-        <button
-          className="secondary"
-          type="button"
-          onClick={() => {
-            setUnderstood(false);
-            onCancel();
-          }}
-        >
-          {copy.keep}
         </button>
       </span>
     </div>

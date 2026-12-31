@@ -78,7 +78,7 @@ async function drawnBounds(canvas: Locator) {
 /** Puts a section cut on `plane` at `position`, then puts the controls away. */
 async function cutAt(
   page: Page,
-  plane: 'Top (XY plane)' | 'Side (YZ plane)',
+  plane: 'Top (XY plane)' | 'Right (YZ plane)',
   position: number,
   flipped = false
 ) {
@@ -213,7 +213,7 @@ test(
     const centre = (bounds.min[0]! + bounds.max[0]!) / 2;
     expect(bounds.max[0]! - centre).toBeCloseTo(10, 3);
     // The cut keeps x ≤ centre + 13: the radius 10 wall is whole.
-    await cutAt(page, 'Side (YZ plane)', centre + 13);
+    await cutAt(page, 'Right (YZ plane)', centre + 13);
 
     let handle: { x: number; y: number; dx: number; dy: number; scale: number };
     await expect

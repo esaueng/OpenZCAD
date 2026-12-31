@@ -1064,13 +1064,178 @@ describe('StartScreen library discovery', () => {
     expect(document.querySelectorAll('.start-screen .primary')).toHaveLength(1);
     unmount();
 
-    // With projects on the shelf there is no prompt, and New project leads.
+    // With projects on the shelf there is no prompt, and opening one leads:
+    // New project rests (design choice 5, 31 Dec 2026).
     renderStartScreen();
     expect(
       screen.queryByRole('button', { name: 'Create a project' })
     ).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
-      'primary'
+      'secondary'
+    );
+    expect(document.querySelectorAll('.start-screen .primary')).toHaveLength(0);
+  });
+
+  describe('Model library photos', () => {
+    const row = () =>
+      screen.queryByRole('region', { name: 'From the Model library' });
+
+    it('link each photo to its model, after the examples', () => {
+      renderStartScreen({ projects: [], showModelLibrary: true });
+      const links = within(row()!).getAllByRole('link');
+      expect(
+        links.map((link) => [link.textContent, link.getAttribute('href')])
+      ).toEqual([
+        ['Hammer Holder Wall Mount', '/models/hammer-holder-wall-mount'],
+        ['Apple TV 4K Wall Mount', '/models/apple-tv-4k-wall-mount'],
+        ['Walking Stick Foot', '/models/walking-stick-foot'],
+        ['Easy Classic Clothes Pin', '/models/easy-classic-clothes-pin'],
+        [
+          'Security Camera Weather Shield',
+          '/models/security-camera-weather-shield'
+        ]
+      ]);
+      const examples = screen.getByRole('region', { name: 'Example projects' });
+      expect(
+        examples.compareDocumentPosition(row()!) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    });
+
+    it('load late, in a space their size already gives them', () => {
+      renderStartScreen({ projects: [], showModelLibrary: true });
+      const photos = row()!.querySelectorAll('img');
+      expect(photos).toHaveLength(5);
+      for (const photo of photos) {
+        expect(photo).toHaveAttribute('loading', 'lazy');
+        expect(photo).toHaveAttribute('width', '1248');
+        expect(photo).toHaveAttribute('height', '832');
+        // The name under it is the link's name; the picture adds none.
+        expect(photo).toHaveAttribute('alt', '');
+      }
+    });
+
+    it('keep the link and its name when a photo does not load', () => {
+      renderStartScreen({ projects: [], showModelLibrary: true });
+      const link = screen.getByRole('link', { name: 'Walking Stick Foot' });
+      fireEvent.error(link.querySelector('img')!);
+      expect(link.querySelector('img')).toBeNull();
+      expect(link.querySelector('.start-model-photo > svg')).not.toBeNull();
+      expect(link).toHaveAccessibleName('Walking Stick Foot');
+      expect(row()!.querySelectorAll('img')).toHaveLength(4);
+    });
+
+    it('are for the first run, and for a build with the Model library', () => {
+      const { unmount } = renderStartScreen({
+        projects: [localProject],
+        showModelLibrary: true
+      });
+      expect(row()).toBeNull();
+      unmount();
+      renderStartScreen({ projects: [], showModelLibrary: false });
+      expect(row()).toBeNull();
+    });
+  });
+
+  describe('New project’s weight', () => {
+    const on = (status: 'active' | 'archived' | 'deleted') => ({
+      ...localProject,
+      organization: { status, pinned: false, sortOrder: 0 }
+    });
+    const weight = () => {
+      const button = screen.getByRole('button', { name: 'New project' });
+      return button.classList.contains('primary') ? 'primary' : 'secondary';
+    };
+    const oneColumn = () => {
+      const { matchMedia } = window;
+      window.matchMedia = (query) =>
+        ({
+          ...matchMedia.call(window, query),
+          matches: query === '(max-width: 900px)',
+          addEventListener() {},
+          removeEventListener() {}
+        }) as MediaQueryList;
+      onTestFinished(() => {
+        window.matchMedia = matchMedia;
+      });
+    };
+
+    it.each(['archived', 'deleted'] as const)(
+      'leads while every project is %s: the empty shelf offers no other way in',
+      (status) => {
+        renderStartScreen({ projects: [on(status)] });
+        expect(screen.getByText('No projects on this shelf')).toBeVisible();
+        expect(weight()).toBe('primary');
+        expect(
+          document.querySelectorAll('.start-screen .primary')
+        ).toHaveLength(1);
+      }
+    );
+
+    it('stays quiet on another shelf, and under a search that finds nothing', () => {
+      renderStartScreen({ projects: [on('active')] });
+      fireEvent.click(screen.getByRole('tab', { name: /Archive/ }));
+      expect(screen.getByText('Nothing archived.')).toBeVisible();
+      expect(weight()).toBe('secondary');
+      fireEvent.click(screen.getByRole('tab', { name: /Projects/ }));
+      fireEvent.change(screen.getByLabelText('Search projects'), {
+        target: { value: 'no such project' }
+      });
+      expect(screen.getByText(/No projects match/)).toBeVisible();
+      expect(weight()).toBe('secondary');
+    });
+
+    it('is quiet for a project the account holds and this device does not', () => {
+      renderStartScreen({
+        projects: [on('active')],
+        signedIn: true,
+        cloudProjectIds: new Set([localProject.projectId])
+      });
+      expect(weight()).toBe('secondary');
+    });
+
+    it('leads in one column, where the empty shelf offers no button', () => {
+      oneColumn();
+      renderStartScreen({ projects: [], signedIn: false });
+      expect(
+        screen.queryByRole('button', { name: 'Create a project' })
+      ).not.toBeInTheDocument();
+      expect(weight()).toBe('primary');
+    });
+
+    it.each([
+      ['a reload', 'projects', [on('active')], false],
+      ['a reload', 'projects, in one column', [on('active')], true],
+      ['a reload', 'nothing', [], false],
+      ['a reload', 'nothing, in one column', [], true],
+      ['a reload', 'only archived projects', [on('archived')], false],
+      ['a new tab', 'projects', [on('active')], false],
+      ['a new tab', 'nothing', [], false],
+      ['a new tab', 'only archived projects', [on('archived')], false]
+    ] as const)(
+      'does not change as %s lists %s',
+      (visit, _, projects, narrow) => {
+        if (narrow) oneColumn();
+        onTestFinished(() =>
+          localStorage.removeItem(LIBRARY_EMPTY_STORAGE_KEY)
+        );
+        const { unmount } = renderStartScreen({
+          projects: [...projects],
+          signedIn: true
+        });
+        const settled = weight();
+        unmount();
+        // What the tab remembers goes with it.
+        if (visit === 'a new tab') sessionStorage.clear();
+        renderStartScreen({
+          projects: [],
+          signedIn: false,
+          accountProjectListReached: false,
+          loading: true,
+          busy: true
+        });
+        expect(weight()).toBe(settled);
+      }
     );
   });
 

@@ -104,7 +104,9 @@ export async function keepLocalRoomVersion(
   } = controls;
 
   if (keepMinePendingRef.current) {
-    throw new Error('Keep my version is already waiting for confirmation.');
+    throw new Error(
+      'This browser’s version is already waiting for confirmation.'
+    );
   }
   const { pending, activeLease, socket, current, roomEpoch } = snapshot;
   const isCurrentRoom = () =>
@@ -120,7 +122,7 @@ export async function keepLocalRoomVersion(
     serverVersionRef.current !== expectedRemoteVersion
   ) {
     throw new Error(
-      'The room version changed before Keep my version was submitted.'
+      'The room version changed before this browser’s version was sent.'
     );
   }
   if (roleRef.current === 'viewer') {
@@ -132,7 +134,9 @@ export async function keepLocalRoomVersion(
     activeLease.leaseId !== leaseIdRef.current ||
     activeLease.expiresAt <= Date.now()
   ) {
-    throw new Error('Keep my version requires an active project edit lease.');
+    throw new Error(
+      'Using this browser’s version requires an active project edit lease.'
+    );
   }
   // The kept copy is a new committed choice, so it gets its own save revision
   // and a version past the room's. The browser mints both and the room only
@@ -183,7 +187,9 @@ export async function keepLocalRoomVersion(
       await new Promise<void>((resolve, reject) => {
         const timer = window.setTimeout(() => {
           settleKeepMine(
-            new Error('The room did not confirm Keep my version. Please retry.')
+            new Error(
+              'The room did not confirm this browser’s version. Please retry.'
+            )
           );
           // Reconnect before retrying, so a late ack cannot acknowledge
           // a different submission on the same socket.
@@ -212,7 +218,7 @@ export async function keepLocalRoomVersion(
         settleKeepMine(
           error instanceof Error
             ? error
-            : new Error('Could not submit Keep my version.')
+            : new Error('Could not send this browser’s version.')
         );
         setStatus('conflict');
       }
@@ -263,7 +269,9 @@ export async function keepLocalRoomVersion(
       conflictRef.current = next;
       setConflict(next);
       conflictHandlerRef.current(message.document);
-      throw new Error('The room changed before Keep my version completed.');
+      throw new Error(
+        'The room changed before it took this browser’s version.'
+      );
     }
     const rejected = rejectionStatus(message);
     if (!response.ok || rejected || message.type !== 'ack') {
@@ -271,8 +279,8 @@ export async function keepLocalRoomVersion(
         rejected
           ? message.type === 'error'
             ? message.message
-            : 'The room rejected Keep my version.'
-          : 'The room did not acknowledge Keep my version.'
+            : 'The room rejected this browser’s version.'
+          : 'The room did not acknowledge this browser’s version.'
       );
     }
     const latest = documentRef.current;

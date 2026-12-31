@@ -1737,6 +1737,32 @@ for (const resolution of [
         } else {
           await conflict.getByRole('button', { name: choice }).click();
         }
+        if (resolution !== 'save-local-copy') {
+          // Replacing a version asks once more, with focus on the way back;
+          // Escape there only returns to the choices.
+          const ask = pageB.getByRole('dialog', {
+            name:
+              resolution === 'keep-mine'
+                ? 'Use this browser’s version?'
+                : 'Use the Cloud version?'
+          });
+          await expect(
+            ask.getByRole('button', { name: 'Back', exact: true })
+          ).toBeFocused();
+          await pageB.keyboard.press('Escape');
+          const row = conflict.getByRole('button', { name: choice });
+          await expect(row).toBeFocused();
+          await pageB.keyboard.press('Enter');
+          await ask
+            .getByRole('button', {
+              name:
+                resolution === 'keep-mine'
+                  ? 'Use this browser’s version'
+                  : 'Use Cloud version',
+              exact: true
+            })
+            .click();
+        }
         await pageB.keyboard.press('Escape');
         await expect(
           pageB.getByRole('button', { name: 'Rename project' })

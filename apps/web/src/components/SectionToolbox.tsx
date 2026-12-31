@@ -37,7 +37,7 @@ import { useTypedRefusal } from './typedRefusal';
 const PLANES = [
   { id: 'XY', name: 'Top', axis: 'z' },
   { id: 'XZ', name: 'Front', axis: 'y' },
-  { id: 'YZ', name: 'Side', axis: 'x' }
+  { id: 'YZ', name: 'Right', axis: 'x' }
 ] as const;
 
 const STATUS_LABELS = {

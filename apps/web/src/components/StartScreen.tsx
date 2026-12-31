@@ -1,4 +1,5 @@
 import { ProjectImportButton } from './ProjectImportButton';
+import { StartModelPhotos } from './StartModelPhotos';
 import { TileName } from './TileName';
 import { LibraryListHead } from './LibraryListHead';
 import { noticeName } from '../lib/noticeName';
@@ -96,6 +97,7 @@ import { generateCutePartName } from '../lib/cutePartName';
 import { projectNameProblem, sameNamedProject } from '../lib/projectNameHints';
 import {
   readLibraryEmpty,
+  readProjectsShelfEmpty,
   readLibraryLayout,
   saveLibraryEmpty,
   saveLibraryLayout,
@@ -1108,6 +1110,9 @@ export function StartScreen({
       !loadAccountShapeHint().signedIn &&
       (readLibraryEmpty() ?? (!previousLayout && !hasSeenWelcome()))
   );
+  // The same, whoever was signed in: only New project's weight reads it.
+  const [wasEmpty] = useState(() => expectEmpty || readLibraryEmpty() === true);
+  const [shelfWasEmpty] = useState(() => readProjectsShelfEmpty() === true);
   // One column (start-screen.css): the launch form and the empty shelf stand
   // in the same view, and the examples under every shelf.
   const narrow = useMediaQuery('(max-width: 900px)');
@@ -3859,6 +3864,7 @@ export function StartScreen({
 
   const { all, pinned, shared, attention, local } = filterCounts;
   const libraryEmpty = userProjects.length === 0;
+  const activeCount = shelves.active.length;
   const footerPositions = shelfGroups
     .flatMap((group) => group.items)
     .flatMap((item, index) =>
@@ -3883,7 +3889,7 @@ export function StartScreen({
   );
   useEffect(() => {
     if (loading) return;
-    saveLibraryEmpty(libraryEmpty);
+    saveLibraryEmpty(libraryEmpty, activeCount === 0);
     saveLibraryLayout({
       all,
       pinned,
@@ -3908,7 +3914,8 @@ export function StartScreen({
     local,
     footerPositions,
     groupLayout,
-    restingTileCount
+    restingTileCount,
+    activeCount
   ]);
 
   // Matches the loaded shelf: an all-pinned shelf keeps its pinned cards
@@ -4026,6 +4033,18 @@ export function StartScreen({
 
   // In one column the form above already creates a project.
   const promptCreates = firstProjectPrompt && (compact || !narrow);
+  // New project is the page's primary while the Projects shelf holds none,
+  // whatever Archive and Trash hold, and steps down for an empty shelf's own
+  // "Create a project". With projects to open it is a secondary: a filter or
+  // a search that finds none, or another shelf, changes nothing. Until the
+  // list has answered, what it last held decides, so the weight does not
+  // change as it lands.
+  const shelfPending = loading && activeCount === 0;
+  const newProjectLeads = shelfPending
+    ? wasEmpty
+      ? shelf !== 'active' || sharedSegment || (narrow && !compact)
+      : shelfWasEmpty
+    : activeCount === 0 && !promptCreates;
   // The examples are a way to start: beside a wide shelf they stay put, but
   // under another shelf in one column they read as part of it.
   const examplesHere =
@@ -4265,6 +4284,7 @@ export function StartScreen({
             rootRef={screenRef}
             onCreate={createPart}
             canCreate={canCreate}
+            createLeads={newProjectLeads}
             sort={sort}
             sortable={layoutCounts.all > 1}
             onSort={setSort}
@@ -4362,10 +4382,7 @@ export function StartScreen({
             <div className="start-launch-head">
               <button
                 type="submit"
-                // One primary on the page: while the empty shelf offers
-                // "Create a project", that is it, and this steps
-                // down beside it rather than compete.
-                className={`${promptCreates || (loading && fresh && !narrow) ? 'secondary' : 'primary'} start-launch-create`}
+                className={`${newProjectLeads ? 'primary' : 'secondary'} start-launch-create`}
                 disabled={!canCreate}
               >
                 <Plus size={14} aria-hidden="true" />
@@ -5412,6 +5429,8 @@ export function StartScreen({
           })}
         </div>
       </section>
+
+      {fresh && showModelLibrary && !compact && !narrow && <StartModelPhotos />}
 
       <section className="start-column-foot" aria-label="Account and app">
         <aside className="start-cloud" aria-label="Cloud sync">

@@ -647,7 +647,7 @@ test('a negative Diameter or Radius on the bore is refused at its field', async 
 });
 
 /**
- * Cell 4. Under a section view (Side, YZ at x = 45, keeping x < 45) a valid
+ * Cell 4. Under a section view (Right, YZ at x = 45, keeping x < 45) a valid
  * Offset Face edit that the section only partly hides, one it hides wholly,
  * and a refused one: the refusal is told apart (an alert, the field invalid,
  * Apply held) from both valid edits. Whether the two valid edits are told
@@ -670,7 +670,7 @@ test('under a section, a refused face edit is told apart from valid ones', async
   const section = page.getByRole('button', { name: /^Section view — now:/ });
   const panel = page.getByRole('group', { name: 'Section view', exact: true });
   await section.click();
-  await panel.getByRole('button', { name: 'Side (YZ plane)' }).click();
+  await panel.getByRole('button', { name: 'Right (YZ plane)' }).click();
   const cut = panel.getByRole('spinbutton', { name: 'Cut position' });
   await cut.fill('45');
   await cut.press('Enter');
@@ -724,7 +724,7 @@ test('under a section, a refused face edit is told apart from valid ones', async
  * planar face on the clipped side of a planar cut the visibility is exact
  * (the Right face's plane x = 90 lies wholly past the cut at x = 45), as
  * Extrude's `isExtrudeChangeClipped` already decides for its own preview.
- * Smallest failing prefix: open Fixture A, set Section view Side at 45, pick
+ * Smallest failing prefix: open Fixture A, set Section view Right at 45, pick
  * the Right face (flip the cut to reach it, then flip it back), open the
  * Offset keypad, type 2. Expected: the keypad says
  * "Section view hides this change" with Show full model for the wholly
@@ -743,7 +743,7 @@ test.fixme('a face edit hidden wholly by the section says so and can reveal it',
   const panel = page.getByRole('group', { name: 'Section view', exact: true });
   const flip = panel.getByRole('button', { name: 'Flip cut direction' });
   await section.click();
-  await panel.getByRole('button', { name: 'Side (YZ plane)' }).click();
+  await panel.getByRole('button', { name: 'Right (YZ plane)' }).click();
   const cut = panel.getByRole('spinbutton', { name: 'Cut position' });
   await cut.fill('45');
   await cut.press('Enter');

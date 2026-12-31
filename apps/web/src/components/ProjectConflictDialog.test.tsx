@@ -1,4 +1,10 @@
-import { act, render, screen } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
@@ -28,6 +34,13 @@ function setModified(document: ProjectDocument, value: string) {
   document.revisions.at(-1)!.createdAt = value;
 }
 
+/** The second step's confirm, once it takes a press (CONFIRM_WAIT_MS). */
+async function confirmButton(name: string) {
+  const button = screen.getByRole('button', { name });
+  await waitFor(() => expect(button).not.toHaveAttribute('aria-disabled'));
+  return button;
+}
+
 describe('ProjectConflictDialog', () => {
   it.each([
     new TypeError(
@@ -50,13 +63,14 @@ describe('ProjectConflictDialog', () => {
           onClose={onClose}
         />
       );
-      const keep = screen.getByRole('button', {
-        name: /^This browser/
-      });
+      await user.click(screen.getByRole('button', { name: /^This browser/ }));
+      const keep = await confirmButton('Use this browser’s version');
       await user.click(keep);
       expect(screen.getByRole('alert')).toHaveTextContent(STALE_CHUNK_MESSAGE);
       expect(keep).toBeEnabled();
       expect(keep).not.toHaveAttribute('aria-disabled');
+      await user.click(screen.getByRole('button', { name: 'Back' }));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(
         screen.getByRole('button', { name: /^Live session/ })
       ).toBeEnabled();
@@ -240,7 +254,11 @@ describe('ProjectConflictDialog', () => {
         .getByRole('button', { name: /^This browser/ })
         .querySelector('time')!
     );
+    await user.click(await confirmButton('Use this browser’s version'));
+    await user.click(screen.getByRole('button', { name: 'Back' }));
     await user.click(screen.getByRole('button', { name: /^Cloud/ }));
+    await user.click(await confirmButton('Use Cloud version'));
+    await user.click(screen.getByRole('button', { name: 'Back' }));
     await user.click(
       screen.getByRole('button', {
         name: /^Keep both/
@@ -339,9 +357,8 @@ describe('ProjectConflictDialog', () => {
         onClose={onClose}
       />
     );
-    const keep = screen.getByRole('button', {
-      name: /^This browser/
-    });
+    await user.click(screen.getByRole('button', { name: /^This browser/ }));
+    const keep = await confirmButton('Use this browser’s version');
     await user.click(keep);
     // aria-disabled rather than disabled: disabling the focused choice
     // dropped focus on the body, where Escape and the error were lost.
@@ -352,8 +369,12 @@ describe('ProjectConflictDialog', () => {
     );
     await user.click(keep);
     expect(onResolve).toHaveBeenCalledOnce();
+    // Neither leaves the step while the answer is on its way.
     await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Back' }));
+    keep.focus();
     expect(onClose).not.toHaveBeenCalled();
+    expect(keep).toBeInTheDocument();
     await act(async () => {
       reject(new Error('The room disconnected. Please retry.'));
     });
@@ -388,6 +409,208 @@ describe('ProjectConflictDialog', () => {
       ).toHaveFocus();
     }
   );
+
+  describe('before one version replaces the other', () => {
+    function open(
+      source: ConflictSource,
+      props: Partial<Parameters<typeof ProjectConflictDialog>[0]> = {},
+      value = conflict(source)
+    ) {
+      const onResolve = vi.fn();
+      const onClose = vi.fn();
+      const element = (
+        more: Partial<Parameters<typeof ProjectConflictDialog>[0]> = {}
+      ) => (
+        <ProjectConflictDialog
+          conflict={value}
+          busy={false}
+          onResolve={onResolve}
+          onClose={onClose}
+          {...props}
+          {...more}
+        />
+      );
+      const { rerender } = render(element());
+      return {
+        user: userEvent.setup(),
+        onResolve,
+        onClose,
+        update: (more: Partial<Parameters<typeof ProjectConflictDialog>[0]>) =>
+          rerender(element(more))
+      };
+    }
+
+    it.each([
+      [
+        'account',
+        /^This browser/,
+        'Use this browser’s version?',
+        'It replaces the Cloud version on every device. Edits and save points made only there can’t be restored here.',
+        'Use this browser’s version',
+        'keep-mine'
+      ],
+      [
+        'room',
+        /^This browser/,
+        'Use this browser’s version?',
+        'It replaces the live session’s version for everyone in it. Edits and save points made only there can’t be restored here.',
+        'Use this browser’s version',
+        'keep-mine'
+      ],
+      [
+        'account',
+        /^Cloud/,
+        'Use the Cloud version?',
+        'It replaces the version in this browser. Edits made here since the last save point are lost; recent save points made here stay in Revisions.',
+        'Use Cloud version',
+        'use-remote'
+      ],
+      [
+        'room',
+        /^Live session/,
+        'Use the Live session version?',
+        'It replaces the version in this browser. Edits made here since the last save point are lost; recent save points made here stay in Revisions.',
+        'Use Live session version',
+        'use-remote'
+      ]
+    ] as const)(
+      'asks once more for %s %s, and says what it replaces',
+      async (source, row, question, consequence, confirm, resolution) => {
+        const { user, onResolve } = open(source);
+        await user.click(screen.getByRole('button', { name: row }));
+        expect(onResolve).not.toHaveBeenCalled();
+        const dialog = screen.getByRole('dialog', { name: question });
+        expect(dialog).toHaveAccessibleDescription(consequence);
+        const back = screen.getByRole('button', { name: 'Back' });
+        expect(back).toHaveFocus();
+        expect(back).toHaveAccessibleDescription(`${question} ${consequence}`);
+        expect(
+          screen.queryByRole('button', { name: /^Keep both/ })
+        ).not.toBeInTheDocument();
+        await user.click(await confirmButton(confirm));
+        expect(onResolve).toHaveBeenCalledExactlyOnceWith(resolution);
+      }
+    );
+
+    it.each([/^This browser/, /^Cloud/])(
+      'returns to %s by Back or Escape, resolving and closing nothing',
+      async (row) => {
+        const { user, onResolve, onClose } = open('account');
+        for (const leave of [
+          () => user.click(screen.getByRole('button', { name: 'Back' })),
+          () => user.keyboard('{Escape}')
+        ]) {
+          await user.click(screen.getByRole('button', { name: row }));
+          await leave();
+          expect(
+            screen.getByRole('dialog', { name: 'Choose a version to keep' })
+          ).toBeInTheDocument();
+          expect(screen.getByRole('button', { name: row })).toHaveFocus();
+        }
+        expect(onClose).not.toHaveBeenCalled();
+        expect(onResolve).not.toHaveBeenCalled();
+        await user.keyboard('{Escape}');
+        expect(onClose).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('is not answered by the second click of a double-click', async () => {
+      const { user, onResolve } = open('account');
+      await user.click(screen.getByRole('button', { name: /^Cloud/ }));
+      const confirm = await confirmButton('Use Cloud version');
+      fireEvent.click(confirm, { detail: 2 });
+      expect(onResolve).not.toHaveBeenCalled();
+      fireEvent.click(confirm, { detail: 1 });
+      expect(onResolve).toHaveBeenCalledOnce();
+    });
+
+    it('is not answered by a double-tap reported as two single clicks', async () => {
+      // A touch screen may count each tap as its own click, and the confirm
+      // can stand where the version was (review of #3421).
+      const { onResolve } = open('account');
+      fireEvent.click(screen.getByRole('button', { name: /^Cloud/ }), {
+        detail: 1
+      });
+      const confirm = screen.getByRole('button', { name: 'Use Cloud version' });
+      fireEvent.click(confirm, { detail: 1 });
+      expect(onResolve).not.toHaveBeenCalled();
+      // The wait is not drawn: only what is really held back dims.
+      expect(confirm).toHaveAttribute('data-waiting');
+      fireEvent.click(await confirmButton('Use Cloud version'), { detail: 1 });
+      expect(onResolve).toHaveBeenCalledExactlyOnceWith('use-remote');
+      expect(confirm).not.toHaveAttribute('data-waiting');
+    });
+
+    it.each([/^This browser/, /^Live session/])(
+      'asks %s again when another version arrives on the question',
+      async (row) => {
+        // The live session went on to version 10 while the question was
+        // about 9: the answer would have replaced, or taken, a version
+        // nobody had compared (review of #3421).
+        const value = conflict('room');
+        const { user, onResolve, update } = open('room', {}, value);
+        await user.click(screen.getByRole('button', { name: row }));
+        update({
+          conflict: {
+            ...value,
+            remoteDocument: { ...value.remoteDocument, version: 10 },
+            expectedRemoteVersion: 10
+          }
+        });
+        expect(
+          screen.getByRole('dialog', { name: 'Choose a version to keep' })
+        ).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent(
+          'A newer version arrived. Compare them again.'
+        );
+        expect(screen.getByRole('button', { name: row })).toHaveFocus();
+        // Asked anew, it is about the version now shown.
+        await user.click(screen.getByRole('button', { name: row }));
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Back' })).toHaveFocus();
+        expect(onResolve).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps the question for the same versions raised again', async () => {
+      // Every room frame raises the conflict anew while it stands.
+      const value = conflict('room');
+      const { user, update } = open('room', {}, value);
+      await user.click(screen.getByRole('button', { name: /^This browser/ }));
+      update({ conflict: structuredClone(value) });
+      expect(
+        screen.getByRole('dialog', { name: 'Use this browser’s version?' })
+      ).toBeInTheDocument();
+    });
+
+    it('is not answered by a held Enter, which stays on Back', async () => {
+      const { user, onResolve } = open('account');
+      screen.getByRole('button', { name: /^Cloud/ }).focus();
+      await user.keyboard('{Enter>4/}');
+      expect(screen.getByRole('button', { name: 'Back' })).toHaveFocus();
+      expect(onResolve).not.toHaveBeenCalled();
+    });
+
+    it('holds the confirm when the edit lease ends on the question', async () => {
+      const reason =
+        'Keeping this device’s version requires an active edit lease.';
+      const { user, onResolve, update } = open('room');
+      await user.click(screen.getByRole('button', { name: /^This browser/ }));
+      update({ keepMineDisabledReason: reason });
+      const confirm = screen.getByRole('button', {
+        name: 'Use this browser’s version'
+      });
+      expect(confirm).toHaveAttribute('aria-disabled', 'true');
+      expect(confirm).toHaveAccessibleDescription(reason);
+      await user.click(confirm);
+      expect(onResolve).not.toHaveBeenCalled();
+      // The version's own row takes no focus now.
+      await user.click(screen.getByRole('button', { name: 'Back' }));
+      expect(
+        screen.getByRole('button', { name: 'Decide later' })
+      ).toHaveFocus();
+    });
+  });
 
   it('says where two otherwise identical-looking copies differ', () => {
     const value = conflict('account');

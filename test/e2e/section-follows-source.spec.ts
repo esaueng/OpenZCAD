@@ -119,7 +119,7 @@ test('a face cut follows a height edit and stays when the face is gone', async (
   for (const name of [
     'Top (XY plane)',
     'Front (XZ plane)',
-    'Side (YZ plane)'
+    'Right (YZ plane)'
   ]) {
     await expect(page.getByRole('button', { name })).toHaveAttribute(
       'aria-pressed',

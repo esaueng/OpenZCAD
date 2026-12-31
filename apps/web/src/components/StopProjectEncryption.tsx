@@ -313,14 +313,6 @@ function StopRow({
           </label>
           <span className="encryption-actions">
             <button
-              className="danger-ghost"
-              type="button"
-              disabled={!understood || busy}
-              onClick={start}
-            >
-              Stop encrypting
-            </button>
-            <button
               className="secondary"
               type="button"
               onClick={() => {
@@ -329,6 +321,14 @@ function StopRow({
               }}
             >
               Keep it encrypted
+            </button>
+            <button
+              className="danger-ghost"
+              type="button"
+              disabled={!understood || busy}
+              onClick={start}
+            >
+              Stop encrypting
             </button>
           </span>
         </div>

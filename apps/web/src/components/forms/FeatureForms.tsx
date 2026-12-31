@@ -26,6 +26,7 @@ import {
   paramValueText,
   previewExpression
 } from '../../lib/model';
+import { lengthFieldLabel } from '../../lib/displayUnits';
 
 export interface BodyOption {
   bodyId: BodyId;
@@ -553,7 +554,7 @@ export function TextSketchForm({
       <TextObjectFields value={text} onChange={setText} />
       <div className="field-pair">
         <ExprInput
-          label={`Em size (${length.documentUnits === 'inch' ? 'in' : length.documentUnits})`}
+          label={lengthFieldLabel('Em size', units)}
           ariaLabel="Em size"
           value={values.size ?? ''}
           scope={scope}
@@ -571,14 +572,16 @@ export function TextSketchForm({
       </div>
       <div className="field-pair">
         <ExprInput
-          label="X"
+          label={lengthFieldLabel('X', units)}
+          ariaLabel="X"
           value={values.x ?? ''}
           scope={scope}
           quantity={length}
           onChange={setValue('x')}
         />
         <ExprInput
-          label="Y"
+          label={lengthFieldLabel('Y', units)}
+          ariaLabel="Y"
           value={values.y ?? ''}
           scope={scope}
           quantity={length}
@@ -746,7 +749,8 @@ export function SketchForm({
       {shape === 'rectangle' && (
         <>
           <ExprInput
-            label="Width"
+            label={lengthFieldLabel('Width', units)}
+            ariaLabel="Width"
             value={values.width ?? ''}
             scope={scope}
             quantity={length}
@@ -755,7 +759,8 @@ export function SketchForm({
             error={shapeErrors.width}
           />
           <ExprInput
-            label="Height"
+            label={lengthFieldLabel('Height', units)}
+            ariaLabel="Height"
             value={values.height ?? ''}
             scope={scope}
             quantity={length}
@@ -766,7 +771,8 @@ export function SketchForm({
       )}
       {shape !== 'rectangle' && (
         <ExprInput
-          label="Radius"
+          label={lengthFieldLabel('Radius', units)}
+          ariaLabel="Radius"
           value={values.radius ?? ''}
           scope={scope}
           quantity={length}
@@ -787,14 +793,16 @@ export function SketchForm({
       )}
       <div className="field-pair">
         <ExprInput
-          label="Center X"
+          label={lengthFieldLabel('Center X', units)}
+          ariaLabel="Center X"
           value={values.centerX ?? ''}
           scope={scope}
           quantity={length}
           onChange={setValue('centerX')}
         />
         <ExprInput
-          label="Center Y"
+          label={lengthFieldLabel('Center Y', units)}
+          ariaLabel="Center Y"
           value={values.centerY ?? ''}
           scope={scope}
           quantity={length}
@@ -802,7 +810,8 @@ export function SketchForm({
         />
       </div>
       <ExprInput
-        label="Plane offset"
+        label={lengthFieldLabel('Plane offset', units)}
+        ariaLabel="Plane offset"
         value={offset}
         scope={scope}
         quantity={length}

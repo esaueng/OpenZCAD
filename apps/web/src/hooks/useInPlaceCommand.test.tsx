@@ -30,6 +30,7 @@ import {
   type UseInPlaceCommandOptions
 } from './useInPlaceCommand';
 import type {
+  BodyPick,
   FacePick,
   InPlaceRequest,
   ProfilePick
@@ -2368,6 +2369,84 @@ describe('review: option and plane resets', () => {
     expect(hook.result.current.options).toMatchObject({
       axis: 'y',
       axis2: 'x'
+    });
+  });
+});
+
+describe("a new pattern's spacing", () => {
+  const BLOCK: BodyPick = {
+    bodyId: 'body_block' as BodyId,
+    min: { x: 0, y: 0, z: 0 },
+    max: { x: 30, y: 10, z: 60 }
+  };
+  const row = () => setup({ units: 'mm' });
+
+  it('is built once, at the spacing that clears the body', async () => {
+    const { hook, built } = row();
+    act(() => hook.result.current.start('linear-pattern', [], [], [BLOCK]));
+    expect(hook.result.current.values).toMatchObject({ spacing: 40, count: 3 });
+    expect(hook.result.current.touched).toEqual([]);
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    // Never the tool's own 20 first: those copies are one solid to union.
+    expect(
+      built.map((request) => 'spacing' in request && request.spacing)
+    ).toEqual([40]);
+  });
+
+  it('is built once for a body picked after the tool too', async () => {
+    const { hook, built } = row();
+    act(() => hook.result.current.start('grid-pattern'));
+    expect(hook.result.current.values).toMatchObject({
+      spacing: 20,
+      spacing2: 20
+    });
+    act(() => void hook.result.current.pickBody(BLOCK));
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(built).toHaveLength(1);
+    expect(built[0]).toMatchObject({ spacing: 40, spacing2: 20 });
+  });
+
+  it('follows the direction until it is set, then stays', () => {
+    const { hook } = row();
+    act(() => hook.result.current.start('linear-pattern', [], [], [BLOCK]));
+    act(() => hook.result.current.setOption('axis', 'z'));
+    expect(hook.result.current.values.spacing).toBe(75);
+    act(() => {
+      hook.result.current.pickDirection({ x: 0, y: 1, z: 0 });
+    });
+    expect(hook.result.current.options.axis).toBe('y');
+    expect(hook.result.current.values.spacing).toBe(20);
+    act(() => {
+      hook.result.current.setValue('spacing', 12);
+    });
+    act(() => hook.result.current.setOption('axis', 'z'));
+    expect(hook.result.current.values.spacing).toBe(12);
+  });
+
+  it('is shared by Total length, which a count makes longer until it is set', () => {
+    const { hook } = row();
+    act(() => hook.result.current.start('linear-pattern', [], [], [BLOCK]));
+    act(() => hook.result.current.setOption('extent', 'total'));
+    expect(hook.result.current.request).toMatchObject({
+      spacing: 80,
+      spacingMode: 'total'
+    });
+    act(() => {
+      hook.result.current.setValue('count', 5);
+    });
+    expect(hook.result.current.request).toMatchObject({
+      count: 5,
+      spacing: 160
+    });
+    act(() => {
+      hook.result.current.setValue('total', 100);
+    });
+    act(() => {
+      hook.result.current.setValue('count', 3);
+    });
+    expect(hook.result.current.request).toMatchObject({
+      count: 3,
+      spacing: 100
     });
   });
 });
