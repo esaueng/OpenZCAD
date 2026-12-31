@@ -267,7 +267,9 @@ export function ViewportScaleIndicator({
         : scaleRulePlacement(
             corner,
             box('.instrument-rail')?.top ?? stage.top,
-            box('.workspace-column-float'),
+            // Assemble's sidebar stands where the tool rail does elsewhere,
+            // and often ends well above the corner.
+            box('.workspace-column-float') ?? box('.assembly-panel-float > *'),
             box('.command-bar-row'),
             box('.measurement-dock')
           );
@@ -298,12 +300,16 @@ export function ViewportScaleIndicator({
       // only replaces its options; a remounted shell is new.
       const shell = area?.querySelector('.viewer-shell');
       if (shell) mounts?.observe(shell, { childList: true });
+      // The sidebar's panel is loaded into its float, and grows in it.
+      const sidebar = area?.querySelector('.assembly-panel-float');
+      if (sidebar) mounts?.observe(sidebar, { childList: true });
       // Observing an element twice is a no-op; a remounted rail is new.
       for (const target of [
         area,
         area?.querySelector('.command-bar-lane'),
         area?.querySelector('.command-bar-row'),
         area?.querySelector('.workspace-column-float'),
+        area?.querySelector('.assembly-panel-float > *'),
         area?.querySelector('.measurement-dock'),
         // A sheet opening in the right lane resizes it.
         area?.querySelector('.stage-right')

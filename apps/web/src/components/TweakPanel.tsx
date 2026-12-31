@@ -6,6 +6,7 @@ import { RailMore, TWEAK_TOOL_ORDER } from './RailMore';
 import { Tooltip } from './Tooltip';
 import { PartsListIdProvider, PartsListModeProvider } from './ViewModeRail';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { SIDEBAR_OVER_MODEL_MEDIA } from '../lib/panelLayout';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
 import type { ExactExportControls } from '../lib/exactExportScope';
 
@@ -14,9 +15,10 @@ const MESH_FORMATS = '3MF, STL, OBJ, glTF or PLY';
 
 interface TweakPanelProps {
   /**
-   * A phone's sheet (the parameters or the parts list) has just come up
-   * over the stage, on its own or with a mode change. Nothing else here
-   * asks the camera to move: a wider stage keeps the view where it was.
+   * The parameters or the parts list have just come up over the model, on
+   * their own or with a mode change: as a phone's sheet, or as the card that
+   * takes a third of an upright tablet or a phone on its side. Nothing else
+   * here asks the camera to move: a wider stage keeps the view where it was.
    */
   onPhoneSheetShown?(): void;
   units?: UnitSystem;
@@ -123,6 +125,7 @@ export function TweakPanel({
   // up, Parameters showed its hint and not one value.
   const short = useMediaQuery('(max-height: 540px)');
   const oneList = phone || short;
+  const overModel = useMediaQuery(SIDEBAR_OVER_MODEL_MEDIA);
   // F06: the row last picked while its switch is still pending. The picker
   // shows it instead of the model's row, so picking the model's row again
   // (to cancel a slower switch) is a real change that reaches onActivate.
@@ -174,7 +177,7 @@ export function TweakPanel({
   const showParameters =
     panelOpen && (!oneList || selectedPhonePanel === 'parameters');
   const showParts = partsOpen && (!oneList || selectedPhonePanel === 'parts');
-  const phoneSheetShown = phone && (showParameters || showParts);
+  const phoneSheetShown = overModel && (showParameters || showParts);
   const phoneSheetCallback = useRef(onPhoneSheetShown);
   phoneSheetCallback.current = onPhoneSheetShown;
   useEffect(() => {
@@ -281,7 +284,6 @@ export function TweakPanel({
           rail=".tweak-rail"
           order={TWEAK_TOOL_ORDER}
           label="More Tweak tools"
-          className="tweak-rail-button"
         />
       </div>
       <div

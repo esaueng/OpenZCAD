@@ -166,6 +166,47 @@ describe('ViewportScaleIndicator', () => {
     ).toEqual({ left: 10, bottom: 834, maxLengthPx: 200 });
   });
 
+  it('keeps the corner under a short Assemble sidebar, and stands beside a tall one', () => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    const moved = (root: HTMLElement) =>
+      parseFloat(root.style.getPropertyValue('--viewport-scale-dx')) || 0;
+    const place = (sidebarBottom: number) => {
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+        function (this: Element) {
+          if (this.matches('.viewer-area')) return new DOMRect(0, 0, 1000, 842);
+          if (this.matches('.assembly-panel-float > *'))
+            return new DOMRect(10, 60, 300, sidebarBottom - 60);
+          if (this.matches('.viewport-scale-indicator'))
+            return new DOMRect(10 + moved(this as HTMLElement), 812, 60, 20);
+          return new DOMRect();
+        }
+      );
+      const sinkRef: MutableRefObject<ViewportScaleSink | null> = {
+        current: null
+      };
+      const { unmount } = render(
+        <div className="viewer-area">
+          <div className="assembly-panel-float">
+            <aside />
+          </div>
+          <ViewportScaleIndicator scaleSinkRef={sinkRef} units="mm" />
+        </div>
+      );
+      act(() => sinkRef.current?.({ value: 10, widthPx: 120 }));
+      act(() => void window.dispatchEvent(new Event('resize')));
+      const root = document.querySelector<HTMLElement>(
+        '.viewport-scale-indicator'
+      )!;
+      const dx = moved(root);
+      unmount();
+      return dx;
+    };
+    // The first run's card is 280px tall: the rule stood 300px in, on the
+    // model, for a sidebar that never came near it.
+    expect(place(340)).toBe(0);
+    expect(place(830)).toBe(310);
+  });
+
   it('strokes the rule in the stage ink, not the chrome text colours', () => {
     // The rule sits straight on the stage, so it follows the stage's ink
     // rather than the chrome's, which can differ from it.

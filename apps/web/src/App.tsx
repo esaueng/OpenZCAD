@@ -2160,7 +2160,7 @@ const MEASUREMENT_SHEET_MEDIA = '(max-width: 620px)';
 const PHONE_PARTS_LIST_MEDIA = `(max-width: ${PANEL_LANE_REST_MAX_WIDTH}px)`;
 // phone-stage.css's one-column rails, where the Tools drawer opens over the
 // stage beside the instrument rail.
-const ONE_COLUMN_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 621px)`;
+const ONE_COLUMN_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 541px)`;
 const ROOM_SETTLE_TIMEOUT_MS = 5000;
 
 const LazyProjectConflictDialog = lazyWithStaleChunkNotice(() =>
@@ -2923,6 +2923,7 @@ import {
   presentPanel,
   restPhoneLane,
   savePanelLayout,
+  SIDEBAR_OVER_MODEL_MEDIA,
   setOption,
   togglePanel,
   unpinPanel,
@@ -23524,6 +23525,7 @@ export function App() {
   // the window has now, not the one the project opened at: a wider stage
   // never moves the camera.
   const phoneStage = useMediaQuery(PHONE_PARTS_LIST_MEDIA);
+  const sidebarOverModel = useMediaQuery(SIDEBAR_OVER_MODEL_MEDIA);
   // There the "Panels hidden" pill leaves the rail, whose foot the drawer
   // covers, for the stage's foot (phone-stage.css).
   const oneColumnPhoneStage = useMediaQuery(ONE_COLUMN_PHONE_STAGE_MEDIA);
@@ -48637,9 +48639,8 @@ export function App() {
                 tool and the first run all live here (AS01). */}
             <div className="assembly-panel-float">
               <AssemblyPanel
-                // A phone's sidebar is most of the stage's width, over the
-                // model: it slides clear, once, as Tweak's sheet has it.
-                {...(phoneStage ? { onShown: requestClearStage } : {})}
+                // Over the model, which moves clear once, as for Tweak's.
+                {...(sidebarOverModel ? { onShown: requestClearStage } : {})}
                 document={doc}
                 displayDocument={configurationDisplayDocument}
                 execute={assembleApp.execute}

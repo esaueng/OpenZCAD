@@ -35,16 +35,19 @@ function renderPanel(parameters: ParameterNode[]) {
 
 describe('TweakPanel', () => {
   // The model stays where the user left it when the table opens (no Fit on
-  // a panel change). Only a phone's sheet, which covers the model's half of
-  // the stage, says that it came up, so the model can slide above it once.
+  // a panel change). Only where the table stands on the model (a phone's
+  // sheet, the card over a third of an upright tablet) does it say that it
+  // came up, so the model can move clear of it once.
   it.each([
-    [false, 0],
-    [true, 1]
-  ])('on a phone (%s) reports a shown sheet %i time(s)', (phone, calls) => {
+    [1180, 0],
+    [768, 1],
+    [390, 1]
+  ])('%i px wide reports a shown table %i time(s)', (windowWidth, calls) => {
     const media = vi.spyOn(window, 'matchMedia').mockImplementation(
       (query) =>
         ({
-          matches: phone && query.includes('479px'),
+          matches:
+            windowWidth <= Number(/max-width: (\d+)px/.exec(query)?.[1] ?? 0),
           addEventListener: () => undefined,
           removeEventListener: () => undefined
         }) as unknown as MediaQueryList
