@@ -1,17 +1,22 @@
 import { convertLength, type UnitSystem, type Vector3 } from '@openzcad/shared';
 
 /**
- * The spacing a new linear or grid pattern starts from: decided here for
- * every direction, and only when a pattern is created. A stored pattern keeps
+ * The spacing a new linear, grid or path pattern starts from: decided here
+ * for all of them, and only when a pattern is created. A stored pattern keeps
  * what it stores, and one that stores no spacing keeps the build's fallback.
  *
  * The spacing is the size of what is repeated along the direction and a
  * quarter of it again as the gap, rounded up to a tidy number in the unit
  * lengths are shown in. A small body keeps the 20 mm it always started from,
  * so only a pattern whose copies would run into each other starts elsewhere.
+ * A path has a length to share out instead: its copies start as far apart as
+ * it has room for.
  */
 
-/** A small body's spacing, in millimetres, rounded like any other. */
+/**
+ * A small body's spacing, in millimetres, rounded like any other, and any
+ * pattern's until what it repeats and the way it runs are known.
+ */
 const SMALL_BODY_MM = 20;
 
 /** The gap between two copies, as a share of the size repeated. */
@@ -38,6 +43,12 @@ const STEP_SLACK = 1e-3;
 
 /** The share of a step that is arithmetic's own: 0.6 / 0.1 is not quite 6. */
 const ROUNDING = 1e-9;
+
+/**
+ * The same as a share of a path's length, well under the 1e-9 of it by which
+ * the last copy may pass the end.
+ */
+const PATH_ROUNDING = 1e-12;
 
 /** A direction's part this small runs along the other axes. */
 const ALONG = 1e-9;
@@ -87,11 +98,23 @@ function roomAlong(
   return Math.min(...ways);
 }
 
+/** A path copies run along, in the unit of the boxes. */
+export interface PatternRun {
+  length: number;
+  /** Whether it ends where it starts, where the original already stands. */
+  closed: boolean;
+  /** How a copy `distance` along the path is moved from the original. */
+  at(distance: number): Vector3;
+}
+
 export interface PatternSpacingInput {
   /** What is repeated: a body, or each repeated feature's own box. */
   boxes: readonly PatternBox[];
-  /** The way the copies run; any length. */
-  direction: Vector3;
+  /**
+   * The way the copies run: a direction of any length, or a path. Null while
+   * a path is not picked, or cannot be read.
+   */
+  along: Vector3 | PatternRun | null;
   /** The unit the boxes and the answer are in. */
   units: UnitSystem;
   /** The unit lengths are shown in, whose tidy numbers are used. */
@@ -106,27 +129,127 @@ export interface PatternSpacingInput {
 }
 
 /**
- * The spacing a new pattern starts from, in `units`, or null when nothing is
- * measured (no pick, a body with no mesh, no direction): the tool's own
- * first value then stands.
+ * `length`, or the next tidy number under it: a whole fine step, and two
+ * figures under a coarse one, where a fine step is too much of the length to
+ * lose. The numbers do not depend on the length asked for, so a shorter one
+ * never comes out longer.
+ */
+function tidyUnder(length: number, coarse: number, fine: number): number {
+  const step =
+    length < coarse ? 10 ** (Math.floor(Math.log10(length)) - 1) : fine;
+  const steps = Math.floor((length / step) * (1 + PATH_ROUNDING));
+  return Number((steps * step).toPrecision(12));
+}
+
+/**
+ * The widest tidy spacing, `share` or less, that keeps every copy on a path
+ * clear of the others and on the part. Lengths are in the unit shown.
+ */
+function spacingOnPath(
+  share: number,
+  [coarse, fine]: readonly [number, number],
+  /** How the copies are moved that far apart, the original first. */
+  copiesAt: (spacing: number) => Vector3[],
+  apart: (a: Vector3, b: Vector3) => boolean,
+  onPart: (copy: Vector3) => boolean
+): number {
+  const most = tidyUnder(share, coarse, fine);
+  const least = Math.min(most, fine) / 100;
+  let closest: number | null = null;
+  for (
+    let spacing = most;
+    spacing > least;
+    spacing = tidyUnder(spacing * (1 - ROUNDING), coarse, fine)
+  ) {
+    const copies = copiesAt(spacing);
+    const clear = copies.every((copy, index) =>
+      copies.slice(0, index).every((other) => apart(other, copy))
+    );
+    if (!clear) continue;
+    if (copies.every(onPart)) return spacing;
+    closest = spacing;
+  }
+  // Where the part has no room for them all, apart wins, as close as that
+  // allows. Where the path has none, they share it out all the same: past
+  // its end there is nowhere to put a copy.
+  return closest ?? most;
+}
+
+/**
+ * The spacing a new pattern starts from, in `units`. With nothing measured
+ * (no pick, a body with no mesh, no direction, a path not known yet) it is a
+ * small body's.
  */
 export function defaultPatternSpacing({
   boxes,
-  direction,
+  along,
   units,
   shown = units,
   part = null,
   count = 3
-}: PatternSpacingInput): number | null {
+}: PatternSpacingInput): number {
   const box = boxAround(boxes);
-  const length = Math.hypot(direction.x, direction.y, direction.z);
-  if (!box || !Number.isFinite(length) || length <= ALONG) return null;
-  const way = {
-    x: direction.x / length,
-    y: direction.y / length,
-    z: direction.z / length
-  };
   const inShown = (value: number) => convertLength(value, units, shown);
+  const inUnits = (value: number) => convertLength(value, shown, units);
+  const [coarse, fine] = TIDY_STEPS[shown];
+  const slack = coarse * STEP_SLACK;
+  const stored = (steps: number) =>
+    Number(inUnits(steps * fine).toPrecision(12));
+
+  if (along && 'at' in along) {
+    // On a closed path the last gap leads back to the original.
+    const gaps = Math.max(along.closed ? count : count - 1, 1);
+    const within = part && boxAround([part]);
+    const loose = inUnits(slack);
+    const spacing = spacingOnPath(
+      inShown(along.length) / gaps,
+      TIDY_STEPS[shown],
+      (between) =>
+        Array.from({ length: count }, (_unused, index) =>
+          along.at(inUnits(between) * index)
+        ),
+      // The copies are moved, so two are apart where one axis parts their
+      // boxes. One that turns to follow the path is measured as it stands.
+      (a, b) =>
+        !box ||
+        AXES.some(
+          (axis) =>
+            Math.abs(a[axis] - b[axis]) >=
+            (box.max[axis] - box.min[axis]) * (1 + GAP) - loose
+        ),
+      (copy) =>
+        !box ||
+        !within ||
+        AXES.every(
+          (axis) =>
+            box.min[axis] + copy[axis] >= within.min[axis] - loose &&
+            box.max[axis] + copy[axis] <= within.max[axis] + loose
+        )
+    );
+    return Number(inUnits(spacing).toPrecision(12));
+  }
+
+  // Each length is counted in whole fine steps once, and only those counts are
+  // compared: rounded twice, one length could fall on both sides of a step and
+  // the spacing would grow with the count.
+  const toCoarse = Math.round(coarse / fine);
+  const reaching = (length: number) =>
+    Math.max(1, Math.ceil((length - slack) / fine - ROUNDING));
+  const clearing = (least: number) =>
+    Math.ceil(
+      Math.max(least, reaching(convertLength(SMALL_BODY_MM, 'mm', shown))) /
+        toCoarse
+    ) * toCoarse;
+
+  const length = along ? Math.hypot(along.x, along.y, along.z) : 0;
+  if (!along || !box || !Number.isFinite(length) || length <= ALONG) {
+    return stored(clearing(0));
+  }
+  const way = {
+    x: along.x / length,
+    y: along.y / length,
+    z: along.z / length
+  };
   // The box's shadow on the direction: copies this far apart never meet,
   // whatever the direction and the shape inside the box.
   const extent = inShown(
@@ -136,21 +259,8 @@ export function defaultPatternSpacing({
       0
     )
   );
-  const apart = extent * (1 + GAP);
-  const [coarse, fine] = TIDY_STEPS[shown];
-  // Each length is counted in whole fine steps once, and only those counts are
-  // compared: rounded twice, one length could fall on both sides of a step and
-  // the spacing would grow with the count.
-  const toCoarse = Math.round(coarse / fine);
-  const slack = coarse * STEP_SLACK;
-  const reaching = (length: number) =>
-    Math.max(1, Math.ceil((length - slack) / fine - ROUNDING));
-  const stored = (steps: number) =>
-    Number(convertLength(steps * fine, shown, units).toPrecision(12));
-
-  const least = reaching(apart);
-  const smallBody = reaching(convertLength(SMALL_BODY_MM, 'mm', shown));
-  const wanted = Math.ceil(Math.max(least, smallBody) / toCoarse) * toCoarse;
+  const least = reaching(extent * (1 + GAP));
+  const wanted = clearing(least);
 
   // A feature with no size along the direction (one the mesh cannot measure)
   // says nothing of how close its copies may come.

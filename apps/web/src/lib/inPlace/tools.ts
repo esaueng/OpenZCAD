@@ -102,7 +102,7 @@ import {
   type ThreadRequest
 } from './thread';
 import { referenceImage, type ImageSlot } from './image';
-import { defaultPatternSpacing } from './patternSpacing';
+import { defaultPatternSpacing, type PatternRun } from './patternSpacing';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
 import { chamferSetbackLabels, chamferSetbackSummary } from './chamferSetbacks';
@@ -6994,21 +6994,20 @@ function patternSeed(
 }
 
 /**
- * The spacing a new pattern starts from along `direction`, or null while
- * nothing measured is picked. Read again as the picks and the direction
- * change, until the user sets the value; never for an edit, which keeps what
- * its pattern stores.
+ * The spacing a new pattern starts from along a direction or a path. Read
+ * again as the picks and the way it runs change, until the user sets the
+ * value; null for an edit, which keeps what its pattern stores.
  */
 function newPatternSpacing(
   slots: InPlaceSlots,
   options: Readonly<Record<string, string>>,
   ctx: InPlaceContext,
-  direction: Vector3,
+  along: Vector3 | PatternRun | null,
   count: number
 ): number | null {
   if (ctx.saved) return null;
   const units = ctx.units ?? 'mm';
-  const measure = { direction, units, shown: ctx.displayUnits ?? units, count };
+  const measure = { along, units, shown: ctx.displayUnits ?? units, count };
   if (!repeatsFeatures(options)) {
     return defaultPatternSpacing({ ...measure, boxes: slots.bodies });
   }
@@ -7029,11 +7028,10 @@ function newPatternSpacing(
     });
     return [{ min: corner(-reach), max: corner(reach) }];
   });
-  if (boxes.length === 0) return null;
   return defaultPatternSpacing({
     ...measure,
     boxes,
-    part: ctx.bodyBounds?.(faces[0]!.bodyId) ?? null
+    part: (faces[0] && ctx.bodyBounds?.(faces[0].bodyId)) ?? null
   });
 }
 
@@ -8053,6 +8051,27 @@ function pathPatternPlan(
   };
 }
 
+/** The path as a new pattern's spacing is worked out from it. */
+function pathRun({ chain, basis }: PathPatternPlan): PatternRun {
+  const stationAt = (distance: number) =>
+    pathStationAt(chain, Math.min(distance, chain.length))!.point;
+  const from = stationAt(0);
+  return {
+    length: chain.length,
+    closed: chain.closed,
+    at(distance) {
+      const to = stationAt(distance);
+      const across = to.x - from.x;
+      const up = to.y - from.y;
+      return {
+        x: basis.u.x * across + basis.v.x * up,
+        y: basis.u.y * across + basis.v.y * up,
+        z: basis.u.z * across + basis.v.z * up
+      };
+    }
+  };
+}
+
 const pathPattern: InPlaceToolSpec = {
   id: 'path-pattern',
   title: 'Path pattern',
@@ -8077,6 +8096,20 @@ const pathPattern: InPlaceToolSpec = {
     }
   ],
   options: [REPEAT_OPTION, PATH_ORIENT_OPTION, PATH_START_OPTION],
+  // The copies share the path out, however many there are and however long it
+  // is: at one fixed step they would run into each other or off its end.
+  defaults(slots, ctx, numbers, options = {}): Record<string, number> {
+    if (ctx.saved) return {};
+    const plan = pathPatternPlan(slots, numbers, options, ctx);
+    const spacing = newPatternSpacing(
+      slots,
+      options,
+      ctx,
+      plan && typeof plan !== 'string' ? pathRun(plan) : null,
+      wholeCount(numbers.count, PATTERN_COUNT)
+    );
+    return spacing === null ? {} : { spacing };
+  },
   editOptions(slots, options, ctx) {
     // The end the stored start stands at, as Start names it.
     const stored = ctx.saved?.featureKind === 'pattern' && ctx.saved.path;

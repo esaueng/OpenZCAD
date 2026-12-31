@@ -245,10 +245,10 @@ test(
     await expect(page.getByTestId('command-handle-instance:2')).toBeVisible();
 
     // Drag the spacing arrow, which points along the path's start (+x),
-    // from 20 back to about 15.
+    // from half the 45 mm path back to about 15.
     await waitForStillViewport(page);
     const grip = (await commandHandle(canvas, 'spacing'))!;
-    expect(grip.value).toBe(20);
+    expect(grip.value).toBe(22);
     const target = await projected(canvas, [
       PLATE.x / 2 + 15,
       PLATE.y / 2,
