@@ -166,6 +166,15 @@ describe('dialog layout', () => {
   });
 });
 
+describe('dialog scroll edge', () => {
+  it('fades a control above the footer instead of cutting it with a line', () => {
+    // A 28px fade over a hairline sliced through a 44px field.
+    const fade = rule('.oz-dialog-footer::before', primitives);
+    expect(Number(/height:\s*(\d+)px/.exec(fade)?.[1])).toBeGreaterThan(44);
+    expect(fade).not.toMatch(/border/);
+  });
+});
+
 describe('dialog fields', () => {
   it('sets every named field in one column, each as wide as the rest', () => {
     // Each field started where its own name ended and took its value's
