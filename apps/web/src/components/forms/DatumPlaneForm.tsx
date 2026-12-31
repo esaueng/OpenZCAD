@@ -20,6 +20,7 @@ import type { useValidatedFeatureCommit } from '../../hooks/useValidatedFeatureC
 import { CardHeader } from '../CardHeader';
 import { PanelOverflow } from '../PanelOverflow';
 import { ExprInput } from '../ExprInput';
+import { lengthFieldLabel } from '../../lib/displayUnits';
 import { evalParamValue } from '../../lib/model';
 import {
   buildDatumPlaneDefinition,
@@ -413,7 +414,11 @@ export function DatumPlaneForm({
           ? (['x', 'y', 'z'] as const).map((axis) => (
               <ExprInput
                 key={axis}
-                label={`${label} ${axis.toUpperCase()}`}
+                label={lengthFieldLabel(
+                  `${label} ${axis.toUpperCase()}`,
+                  units
+                )}
+                ariaLabel={`${label} ${axis.toUpperCase()}`}
                 value={draft[axis]}
                 scope={scope}
                 {...(units
@@ -478,7 +483,8 @@ export function DatumPlaneForm({
           {slot('sourceA', 'Offset from', 'The plane or face to offset')}
           <div ref={offsetField} style={{ display: 'contents' }}>
             <ExprInput
-              label="Offset"
+              label={lengthFieldLabel('Offset', units)}
+              ariaLabel="Offset"
               value={state.offset}
               scope={scope}
               optional
@@ -539,7 +545,8 @@ export function DatumPlaneForm({
             'The plane the angle is measured from'
           )}
           <ExprInput
-            label="Angle"
+            label="Angle (°)"
+            ariaLabel="Angle"
             value={state.angle ?? '0'}
             scope={scope}
             {...(units

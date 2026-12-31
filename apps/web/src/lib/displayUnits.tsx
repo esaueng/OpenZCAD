@@ -126,10 +126,37 @@ export function storedLengthText(
  * The label of a field that holds a length, with its unit: `Radius (mm)`.
  * `stored` is the unit its value is in; `ExprInput` puts the display unit in
  * its place where the document is shown in another. The field keeps its plain
- * name (`ariaLabel`) for assistive tech and the keyboard.
+ * name (`ariaLabel`) for assistive tech and the keyboard. An axis in brackets
+ * gives them up to the unit: `Width (X)` reads `Width X (mm)`. A form that is
+ * not told its unit names none.
  */
-export function lengthFieldLabel(label: string, stored: UnitSystem): string {
-  return `${label} (${displayLengthName(stored)})`;
+export function lengthFieldLabel(
+  label: string,
+  stored: UnitSystem | undefined
+): string {
+  if (!stored) return label;
+  return `${label.replace(/ \((\w+)\)$/, ' $1')} (${displayLengthName(stored)})`;
+}
+
+/** A unit drawn beside a row's name; the row keeps its plain spoken name. */
+export function RowUnit({ children }: { children: ReactNode }) {
+  return (
+    <span className="row-unit" aria-hidden="true">
+      {' '}
+      ({children})
+    </span>
+  );
+}
+
+/**
+ * The unit of a row of lengths, beside the row's own name, where three narrow
+ * fields have no room to say it each. In a document shown in another unit
+ * `ExprInput` names that unit on every field, so the row says nothing.
+ */
+export function RowLengthUnit({ stored }: { stored: UnitSystem }) {
+  const shown = useDisplayUnits(stored);
+  if (shown !== stored) return null;
+  return <RowUnit>{displayLengthName(stored)}</RowUnit>;
 }
 
 /** A stored-unit length written in `shown`, with its unit: `0.787 in`. */
