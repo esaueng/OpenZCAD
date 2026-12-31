@@ -192,6 +192,7 @@
   "pattern-ribs.spec.ts": 12,
   "pattern-total-length.spec.ts": 10,
   "pattern-wraps.spec.ts": 16,
+  "phone-overlaps.spec.ts": 25,
   "phone-panel-conflicts.spec.ts": 7,
   "phone-stage.spec.ts": 35,
   "picked-feature-delete.spec.ts": 30,
