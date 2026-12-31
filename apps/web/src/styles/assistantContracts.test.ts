@@ -90,3 +90,12 @@ describe('ask hint beside the stream', () => {
     );
   });
 });
+
+describe('assistant card actions on touch', () => {
+  it('gives Apply and Retry a finger’s height', () => {
+    // The mouse's 26px outweighed touch-targets.css's 44px.
+    expect(css).toMatch(
+      /@media \(pointer: coarse\) \{\s*\.assistant-card\.proposal \.assistant-card-actions button,\s*\.assistant-card\.message\.error \.assistant-card-actions button \{\s*min-height:\s*44px/
+    );
+  });
+});

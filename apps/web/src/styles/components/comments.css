@@ -40,6 +40,8 @@
    docked past it: over the window's corner it lay across the Parameters
    panel's header and first rows. */
 .comments-panel {
+  --comments-fs: var(--fs-sm);
+  --comments-fs-small: var(--fs-xs);
   position: absolute;
   top: var(--stage-top);
   right: var(--lane-end);
@@ -53,11 +55,33 @@
   overflow-y: auto;
   padding: var(--sp-3);
   color: var(--color-text);
-  font-size: var(--fs-sm);
+  font-size: var(--comments-fs);
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-3);
+}
+
+/* On touch the reply field holds 16px text (touch.css); the thread it
+   answers goes up a step with it, as a dialog's words do. */
+@media (pointer: coarse) {
+  .comments-panel {
+    --comments-fs: var(--fs-base);
+    --comments-fs-small: var(--fs-sm);
+  }
+
+  [data-shell='compact'] .comments-panel {
+    --comments-fs: var(--fs-sm);
+    --comments-fs-small: var(--fs-xs);
+  }
+}
+
+/* Between a phone's rails the panel is 200px wide: "0 open" broke over two
+   lines beside the title. The icon gives up its room. */
+@media (max-width: 480px) {
+  .comments-panel-head h2 > svg {
+    display: none;
+  }
 }
 
 .comments-panel-head {
@@ -75,9 +99,17 @@
   font-size: var(--fs-base);
 }
 
+/* It takes the focus as the panel opens, so a reader starts here; it is
+   never a control. Opened by keyboard, a ring boxed the title and was the
+   strongest thing in the panel (Settings' head does the same). */
+.comments-panel-head h2:focus {
+  outline: none;
+}
+
 .comments-count {
+  white-space: nowrap;
   color: var(--color-text-muted);
-  font-size: var(--fs-xs);
+  font-size: var(--comments-fs-small);
   font-weight: 400;
 }
 
@@ -86,13 +118,13 @@
   display: grid;
   gap: 2px;
   color: var(--color-text-muted);
-  font-size: var(--fs-xs);
+  font-size: var(--comments-fs-small);
 }
 
 .comments-visitor-name input {
   min-height: 28px;
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: var(--comments-fs);
 }
 
 .comments-note {
@@ -136,17 +168,28 @@
   field-sizing: content;
 }
 
+/* As tall as the 44px button beside it, with its one line centred. */
+@media (pointer: coarse) {
+  .comment-composer.is-inline textarea {
+    min-height: 44px;
+    padding-block: 10px;
+  }
+}
+
 .comment-composer-actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--sp-1);
 }
 
-/* What the opened thread's reader may do to it, before its replies. */
+/* What the opened thread's reader may do to it, before its replies. A bare
+   action's own padding and border hang outside, so its icon starts on the
+   text's edge. */
 .comment-thread-actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-1);
+  margin-inline-start: -7px;
 }
 
 .comment-threads,
@@ -209,7 +252,7 @@
   min-width: 20px;
   height: 20px;
   color: var(--color-on-accent);
-  font-size: var(--fs-xs);
+  font-size: var(--comments-fs-small);
   font-weight: var(--fw-bold);
   background: var(--color-accent);
   border-radius: 10px 10px 10px 2px;
@@ -234,7 +277,7 @@
 .comment-time {
   flex: none;
   color: var(--color-text-subtle);
-  font-size: var(--fs-xs);
+  font-size: var(--comments-fs-small);
   font-variant-numeric: tabular-nums;
 }
 
@@ -248,7 +291,7 @@
 .comment-meta {
   margin: 0;
   color: var(--color-text-subtle);
-  font-size: var(--fs-xs);
+  font-size: var(--comments-fs-small);
 }
 
 /* Under the opened thread, level with its text rather than its number. */
@@ -287,7 +330,7 @@
   padding: 0 6px;
   color: var(--color-text-muted);
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: var(--comments-fs-small);
   background: none;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -320,7 +363,7 @@
   padding: 0 var(--sp-1) 0 0;
   color: var(--color-text-muted);
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: var(--comments-fs-small);
   font-weight: var(--fw-semibold);
   background: none;
   border: 0;

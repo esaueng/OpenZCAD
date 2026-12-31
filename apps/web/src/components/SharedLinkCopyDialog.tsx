@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { Copy } from 'lucide-react';
 import { useModalFocus } from '../lib/useModalFocus';
 import { MoreText } from './MoreText';
 
@@ -50,7 +51,10 @@ export function SharedLinkCopyDialog({
           }
         }}
       >
-        <h2 id="shared-link-copy-title">Make a copy</h2>
+        <h2 id="shared-link-copy-title">
+          <Copy size={16} aria-hidden="true" />
+          Make a copy
+        </h2>
         <p>
           {withoutHistory && parameters
             ? 'Your own copy as you tweaked it, as solids only.'

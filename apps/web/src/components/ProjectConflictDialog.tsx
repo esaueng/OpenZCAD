@@ -321,17 +321,19 @@ export function ProjectConflictDialog({
             {keepMineDisabledReason}
           </p>
         )}
-        <button
-          ref={decideLaterRef}
-          type="button"
-          className="secondary"
-          aria-disabled={working || undefined}
-          onClick={() => {
-            if (!working) onClose();
-          }}
-        >
-          Decide later
-        </button>
+        <div className="oz-dialog-footer">
+          <button
+            ref={decideLaterRef}
+            type="button"
+            className="secondary"
+            aria-disabled={working || undefined}
+            onClick={() => {
+              if (!working) onClose();
+            }}
+          >
+            Decide later
+          </button>
+        </div>
       </div>
     </div>
   );

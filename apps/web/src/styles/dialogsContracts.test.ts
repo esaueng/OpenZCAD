@@ -64,7 +64,6 @@ const DIALOGS = [
 const NO_FOOTER = [
   'SaveStateCompareDialog',
   'FolderCoverDialog',
-  'ProjectConflictDialog',
   'ProjectPropertiesDialog',
   'AboutDialog',
   'ShortcutsOverlay',
@@ -142,7 +141,7 @@ describe('dialog layout', () => {
     expect(restated).toEqual([]);
   });
 
-  it.each(['.export-dialog-group', '.palette-list'])(
+  it.each(['.export-dialog-group', '.palette-list', '.sharing-list'])(
     'clamps the %s track so unbroken text cannot widen it past its box',
     (selector) => {
       expect(rule(selector)).toMatch(
@@ -164,6 +163,65 @@ describe('dialog layout', () => {
     expect(bare).toEqual([
       '.oz-dialog-footer .secondary:not(.danger, :hover:not(:disabled), :focus-visible)'
     ]);
+  });
+});
+
+describe('dialog scroll edge', () => {
+  it('fades a control above the footer instead of cutting it with a line', () => {
+    // A 28px fade over a hairline sliced through a 44px field.
+    const fade = rule('.oz-dialog-footer::before', primitives);
+    expect(Number(/height:\s*(\d+)px/.exec(fade)?.[1])).toBeGreaterThan(44);
+    expect(fade).not.toMatch(/border/);
+  });
+});
+
+describe('dialog fields', () => {
+  it('sets every named field in one column, each as wide as the rest', () => {
+    // Each field started where its own name ended and took its value's
+    // width, so a long sketch name pushed the select out of the dialog.
+    const fields = rule('.dialog-fields');
+    expect(fields).toMatch(/display:\s*grid/);
+    expect(fields).toMatch(/grid-template-columns:.*minmax\(0, 1fr\)/);
+    expect(rule('.dialog-fields > label')).toMatch(/display:\s*contents/);
+    expect(rule('.dialog-fields :is(input, select)')).toMatch(/width:\s*100%/);
+    for (const name of [
+      'ExportDialog',
+      'ImageExportDialog',
+      'FlatPatternDialog'
+    ]) {
+      expect(
+        readFileSync(resolve(__dirname, `../components/${name}.tsx`), 'utf8')
+      ).toMatch(/\bdialog-fields\b/);
+    }
+  });
+
+  it('sets a field and its name in one size, 16px on touch', () => {
+    // touch.css holds a field at 16px; its name stayed at 13px beside it.
+    expect(rule('.dialog-fields')).toMatch(
+      /font-size:\s*var\(--dialog-control-fs\)/
+    );
+    const touch = modals.slice(modals.indexOf('@media (pointer: coarse)'));
+    expect(touch).toMatch(
+      /^@media \(pointer: coarse\) \{\s*:is\(\.oz-dialog, \.sharing-popover\) \{[^}]*--dialog-control-fs:\s*16px/
+    );
+  });
+});
+
+describe('export footer', () => {
+  it('gives its progress and errors a line of their own on a phone', () => {
+    // Beside Cancel they fitted at 390px and left Export alone below.
+    expect(modals).toMatch(
+      /@media \(max-width: 480px\) \{\s*\.oz-dialog-footer > \.export-dialog-status \{\s*flex-basis:\s*100%/
+    );
+  });
+});
+
+describe('help sheet', () => {
+  it('fades its list while more lies below', () => {
+    const fade = rule('.shortcuts-card[data-more]::after');
+    expect(fade).toMatch(/position:\s*absolute/);
+    expect(fade).toMatch(/pointer-events:\s*none/);
+    expect(rule('.shortcuts-card')).toMatch(/position:\s*relative/);
   });
 });
 

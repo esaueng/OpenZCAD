@@ -293,7 +293,7 @@ export function ImageExportDialog({
                   </button>
                 ))}
               </div>
-              <div className="export-dialog-size">
+              <div className="dialog-fields">
                 <label>
                   <span>Width (px)</span>
                   <NumberInput
@@ -347,19 +347,21 @@ export function ImageExportDialog({
                 ? 'Rectangles and polygons become their edge lines. Construction geometry, text, ellipses and splines are left out or refused by name.'
                 : 'Construction geometry is left out.'}
             </MoreText>
-            <label className="export-dialog-custom">
-              <span>Sketch</span>
-              <select
-                value={sketchId}
-                onChange={(event) => setSketchId(event.target.value)}
-              >
-                {sketches.map((entry) => (
-                  <option key={entry.sketchId} value={entry.sketchId}>
-                    {entry.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <div className="dialog-fields">
+              <label>
+                <span>Sketch</span>
+                <select
+                  value={sketchId}
+                  onChange={(event) => setSketchId(event.target.value)}
+                >
+                  {sketches.map((entry) => (
+                    <option key={entry.sketchId} value={entry.sketchId}>
+                      {entry.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
           </>
         )}
         {kind !== 'dxf' ? (

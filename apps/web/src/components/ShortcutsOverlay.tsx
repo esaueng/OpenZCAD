@@ -70,13 +70,22 @@ export function ShortcutsOverlay({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [moreBelow, setMoreBelow] = useState(false);
+  const [entered, setEntered] = useState(false);
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    const measure = () =>
-      setMoreBelow(list.scrollHeight - list.scrollTop > list.clientHeight + 2);
+    const measure = () => {
+      // Only the list's own foot padding left is nothing more to read.
+      const foot = parseFloat(getComputedStyle(list).paddingBottom) || 0;
+      setMoreBelow(
+        list.scrollHeight - list.scrollTop - list.clientHeight > foot + 2
+      );
+    };
     measure();
     list.addEventListener('scroll', measure, { passive: true });
+    // Opening the keys on touch lengthens the list inside a box that keeps
+    // its size. A details' toggle does not bubble, so it is caught going down.
+    list.addEventListener('toggle', measure, true);
     const observer =
       typeof ResizeObserver === 'undefined'
         ? null
@@ -84,6 +93,7 @@ export function ShortcutsOverlay({
     observer?.observe(list);
     return () => {
       list.removeEventListener('scroll', measure);
+      list.removeEventListener('toggle', measure, true);
       observer?.disconnect();
     };
   }, []);
@@ -97,10 +107,16 @@ export function ShortcutsOverlay({
     ...POINTER_CONTROL_GROUPS
   ].map((group) => <ControlSection key={group.id} group={group} />);
 
-  // Opened by "?" from the workspace, so nothing inside has focus yet.
+  // Opened by "?" from the workspace, so nothing inside has focus yet: the
+  // list takes it, so the arrows and Page Down scroll at once. On Close, the
+  // first control, the ring was the strongest thing on the sheet.
   // The workspace keymap toggles and closes this sheet, so it must still
   // reach the map while the sheet is up.
-  useModalFocus(dialogRef, { autoFocus: true, workspaceKeys: true });
+  useModalFocus(dialogRef, {
+    autoFocus: true,
+    initialFocusRef: listRef,
+    workspaceKeys: true
+  });
 
   return (
     <div
@@ -118,6 +134,7 @@ export function ShortcutsOverlay({
         // Named by its title: it lists pointer controls too, and was
         // announced as "Keyboard shortcuts" under a heading reading Controls.
         aria-labelledby="shortcuts-title"
+        data-more={moreBelow || undefined}
         ref={dialogRef}
       >
         <div className="oz-dialog-header">
@@ -137,6 +154,10 @@ export function ShortcutsOverlay({
           className="shortcuts-grid"
           ref={listRef}
           tabIndex={0}
+          // The list fills the sheet, so the focus it opens with needs no
+          // ring; one the user moves back to it does.
+          data-opened={!entered || undefined}
+          onBlur={() => setEntered(true)}
           role="region"
           aria-label="Controls list"
         >
@@ -187,9 +208,6 @@ export function ShortcutsOverlay({
             <div className="shortcuts-columns">{keySections}</div>
           )}
         </div>
-        {moreBelow && (
-          <p className="shortcuts-scroll-cue">Scroll for more controls ↓</p>
-        )}
       </div>
     </div>
   );

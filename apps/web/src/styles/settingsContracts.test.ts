@@ -41,6 +41,21 @@ describe('settings switches', () => {
   });
 });
 
+describe('settings type on touch', () => {
+  it('steps the words up beside its 16px fields', () => {
+    // Every menu and number out-shouted its own label at 13 and 14px.
+    expect(css).toMatch(
+      /@media \(pointer: coarse\) \{\s*\.settings-page:not\(\[data-shell='compact'\]\) \{\s*--settings-fs:\s*var\(--fs-base\);\s*--settings-fs-small:\s*var\(--fs-sm\);\s*\}\s*\.settings-page:not\(\[data-shell='compact'\]\) \.settings-content \{\s*font-size:\s*16px/
+    );
+  });
+
+  it('reads the encryption lists it shares with their dialogs at its own size', () => {
+    expect(rule('.settings-page')).toMatch(
+      /--dialog-fs:\s*var\(--settings-fs\)/
+    );
+  });
+});
+
 describe('settings notices', () => {
   it('wraps instead of pushing its action over the message', () => {
     expect(rule('.settings-notice')).toMatch(/flex-wrap:\s*wrap/);
