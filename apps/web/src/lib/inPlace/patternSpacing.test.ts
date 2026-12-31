@@ -148,15 +148,44 @@ describe('defaultPatternSpacing', () => {
       ).toBe(4);
     });
 
-    it('fits the copies the pattern starts with', () => {
+    it('fits as many copies as the pattern has, never wider for more', () => {
       const part = box(60, 60, 10);
-      expect(spacing(hole(6, 30), { part, count: 2 })).toBe(20);
-      expect(spacing(hole(6, 30), { part, count: 3 })).toBe(10);
+      const by = (count: number) => spacing(hole(6, 30), { part, count });
+      expect([1, 2, 3, 4].map(by)).toEqual([20, 20, 10, 8]);
+      // Five have no room 7.5 mm apart, and stay as close as four.
+      expect([5, 6, 100].map(by)).toEqual([8, 8, 8]);
     });
 
     it('keeps the copies apart where the part has no room for them', () => {
-      expect(spacing(hole(30, 20), { part: box(40, 60, 10) })).toBe(40);
-      expect(spacing(hole(6, 57), { part: box(60, 60, 10) })).toBe(20);
+      expect(spacing(hole(30, 20), { part: box(40, 60, 10) })).toBe(38);
+      expect(spacing(hole(6, 57), { part: box(60, 60, 10) })).toBe(8);
+    });
+
+    it('takes a step mesh noise puts a hair under the size', () => {
+      const at = (round: (value: number) => number) =>
+        spacing(
+          {
+            min: { x: round(9.2), y: 0, z: 0 },
+            max: { x: round(17.2), y: 8, z: 10 }
+          },
+          { part: box(40, 40, 10) }
+        );
+      expect(at((value) => value)).toBe(10);
+      expect(at(Math.fround)).toBe(10);
+    });
+
+    it('starts a feature of no known size 20 mm apart, in any unit', () => {
+      const point = (at: number) => box(0, 0, 0, { x: at, y: at, z: at });
+      expect(
+        spacing(point(0.05), { part: box(0.3, 0.3, 0.1), units: 'm' })
+      ).toBe(0.02);
+      expect(
+        spacing(point(0.05), { part: box(0.08, 0.3, 0.1), units: 'm' })
+      ).toBe(0.015);
+      // At the very edge there is no room at all.
+      expect(
+        spacing(point(0.08), { part: box(0.08, 0.3, 0.1), units: 'm' })
+      ).toBe(0.02);
     });
 
     it('reads the room along an oblique direction', () => {

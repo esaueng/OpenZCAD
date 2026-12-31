@@ -2230,12 +2230,61 @@ describe('patterns', () => {
         spacing: 35,
         total: 70
       });
-      // A mesh that cannot size it leaves the box its handles stand on.
-      const { bounds: _bounds, ...unsized } = bore(50, 6).feature!;
-      expect(on(300, { ...bore(50, 6), feature: unsized })).toEqual({
-        spacing: 20,
-        total: 40
+      // One the mesh cannot size takes nothing from the one beside it.
+      const { bounds: _bounds, ...unsized } = bore(50, 40).feature!;
+      const point = { ...bore(50, 40), feature: unsized };
+      expect(on(300, point)).toEqual({ spacing: 20, total: 40 });
+      expect(on(300, point, bore(50, 40))).toEqual({ spacing: 50, total: 100 });
+      // Nor does it stand 4 m wide on a 0.1 m plate, as its handles' box does.
+      const plate = {
+        min: { x: 0, y: 0, z: 0 },
+        max: { x: 0.1, y: 0.1, z: 0.01 }
+      };
+      expect(
+        of(
+          linear,
+          features,
+          {},
+          { ...mm, units: 'm', bodyBounds: () => plate },
+          {
+            ...EMPTY,
+            faces: [{ ...point, centroid: { x: 0.03, y: 0.05, z: 0.01 } }]
+          }
+        )
+      ).toEqual({ spacing: 0.02, total: 0.04 });
+    });
+
+    it('closes a repeated feature up where one more copy would leave the part', () => {
+      const hole: FacePick = {
+        bodyId: 'body_a' as BodyId,
+        hash: 1,
+        topologyId: 'f1',
+        centroid: { x: 30, y: 30, z: 5 },
+        feature: {
+          featureId: 'feature_1' as FeatureId,
+          name: 'Hole',
+          bounds: {
+            min: { x: 27, y: 27, z: 0 },
+            max: { x: 33, y: 33, z: 10 }
+          }
+        }
+      };
+      const ctx: InPlaceContext = {
+        ...mm,
+        bodyBounds: () => ({
+          min: { x: 0, y: 0, z: 0 },
+          max: { x: 60, y: 60, z: 10 }
+        })
+      };
+      const picks = { ...EMPTY, faces: [hole] };
+      const features = { repeat: 'features' };
+      expect(of(linear, features, { count: 4 }, ctx, picks)).toEqual({
+        spacing: 8,
+        total: 24
       });
+      expect(
+        of(grid, features, { count: 4, count2: 2 }, ctx, picks)
+      ).toMatchObject({ spacing: 8, spacing2: 20 });
     });
   });
 

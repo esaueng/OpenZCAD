@@ -7012,16 +7012,28 @@ function newPatternSpacing(
   if (!repeatsFeatures(options)) {
     return defaultPatternSpacing({ ...measure, boxes: slots.bodies });
   }
-  // A feature is measured by its own faces, never by the part it is on; the
-  // box its handles stand on is a stand-in where the mesh cannot say.
-  const seed = patternSeed(slots, options, ctx);
-  if (!seed) return null;
+  // A feature is measured by its own faces, never by the part it is on. One
+  // the mesh cannot size stands as the point picked, or as wide as its bore:
+  // the box its handles stand on is at least 2 units either way, 4 m of a
+  // part in metres.
   const faces = slots.faces.filter((face) => face.feature);
-  const boxes = faces.flatMap((face) => face.feature?.bounds ?? []);
+  const boxes = faces.flatMap((face) => {
+    if (face.feature?.bounds) return [face.feature.bounds];
+    const at = face.centroid ?? face.center ?? face.point;
+    if (!at) return [];
+    const reach = face.cylinder?.radius ?? 0;
+    const corner = (by: number) => ({
+      x: at.x + by,
+      y: at.y + by,
+      z: at.z + by
+    });
+    return [{ min: corner(-reach), max: corner(reach) }];
+  });
+  if (boxes.length === 0) return null;
   return defaultPatternSpacing({
     ...measure,
-    boxes: boxes.length > 0 && boxes.length === faces.length ? boxes : [seed],
-    part: ctx.bodyBounds?.(seed.bodyId) ?? null
+    boxes,
+    part: ctx.bodyBounds?.(faces[0]!.bodyId) ?? null
   });
 }
 
@@ -7267,7 +7279,7 @@ function linearCopies(
   return rowCopies(count, (index) => offset(origin, vector, spacing * index));
 }
 
-/** The counts a new pattern starts with, which its spacing makes room for. */
+/** The counts a new pattern starts with. */
 const PATTERN_COUNT = 3;
 const PATTERN_LAYERS = 2;
 
@@ -7392,15 +7404,16 @@ const linearPattern: InPlaceToolSpec = {
     LINEAR_EXTENT_OPTION
   ],
   // Spacing starts wide enough that the copies stay apart, and Total at the
-  // same step over the count, so choosing it moves no copy. A count changes
-  // the total, not the step.
+  // same step over the count, so choosing it moves no copy. A body's count
+  // changes the total, not the step; a feature's copies close up where one
+  // more would leave the part.
   defaults(slots, ctx, numbers, options = {}): Record<string, number> {
     const spacing = newPatternSpacing(
       slots,
       options,
       ctx,
       linearDirection(options, numbers),
-      PATTERN_COUNT
+      wholeCount(numbers.count, PATTERN_COUNT)
     );
     return spacing === null
       ? {}
@@ -8353,12 +8366,24 @@ const gridPattern: InPlaceToolSpec = {
   defaults(slots, ctx, numbers, options = {}): Record<string, number> {
     const saved = ctx.saved;
     if (!saved) {
-      const along = (axis: string, count: number) =>
-        newPatternSpacing(slots, options, ctx, AXIS_VECTORS[axis]!, count);
+      const along = (axis: string, count: number | undefined, first: number) =>
+        newPatternSpacing(
+          slots,
+          options,
+          ctx,
+          AXIS_VECTORS[axis]!,
+          wholeCount(count, first)
+        );
       const third = gridThirdAxis(options);
-      const spacing = along(axisOf(options.axis), PATTERN_COUNT);
-      const spacing2 = along(axisOf(options.axis2 ?? 'y'), PATTERN_COUNT);
-      const spacing3 = third ? along(third, PATTERN_LAYERS) : null;
+      const spacing = along(axisOf(options.axis), numbers.count, PATTERN_COUNT);
+      const spacing2 = along(
+        axisOf(options.axis2 ?? 'y'),
+        numbers.count2,
+        PATTERN_COUNT
+      );
+      const spacing3 = third
+        ? along(third, numbers.count3, PATTERN_LAYERS)
+        : null;
       return {
         ...(spacing === null ? {} : { spacing }),
         ...(spacing2 === null ? {} : { spacing2 }),

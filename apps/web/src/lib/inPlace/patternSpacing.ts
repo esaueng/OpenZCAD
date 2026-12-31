@@ -97,7 +97,7 @@ export interface PatternSpacingInput {
    * the room; absent for a body, which has nothing to stay on.
    */
   part?: PatternBox | null;
-  /** How many the pattern starts with, the original included. */
+  /** How many the pattern has, the original included. */
   count?: number;
 }
 
@@ -152,9 +152,15 @@ export function defaultPatternSpacing({
     if (wanted * coarse > most) {
       for (const step of [coarse, fine]) {
         const steps = Math.floor(most / step + STEP_SLACK);
-        if (steps > 0 && steps * step >= apart) return stored(steps, step);
+        // Mesh noise on the size is no reason to refuse the step it is on.
+        if (steps > 0 && steps * step >= apart - step * STEP_SLACK) {
+          return stored(steps, step);
+        }
       }
-      // No spacing keeps the copies both apart and on the part: apart wins.
+      // No spacing keeps the copies both apart and on the part: apart wins,
+      // as close as that allows, so one more copy never spreads the others.
+      const closest = Math.ceil(apart / fine - STEP_SLACK);
+      if (closest > 0) return stored(closest, fine);
     }
   }
   return stored(wanted, coarse);
