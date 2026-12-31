@@ -5,7 +5,7 @@ import {
 } from '../lib/cloudMode';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell } from '../lib/nativeShell';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { SettingRow, Status, Toggle } from './settingsControls';
 import {
   hasAnalyticsConsent,
@@ -24,11 +24,25 @@ import { ExternalAnchor } from './ExternalAnchor';
 export const ACCOUNT_STATISTICS_TEXT =
   'Separately allow hourly aggregate snapshots for 30 days, across your devices: account, owned-project, revision and known storage-byte totals, and how many accounts saved a project in the last 7 and 30 days or have not saved one for 90 days or more. Only opted-in accounts are included, and an activity count that would describe fewer than 5 accounts is withheld. No account or project identifiers or save dates leave OpenZCAD. Includes retained trash and storage metadata, never model contents. Withdraw here at any time; published aggregates remain up to 90 days. This account-wide permission is separate from browser DNT/GPC and this device’s cloud switch.';
 
-function grantStatus(v: {
+/** The account's Cloud statistics permission as the server last said it. */
+interface AccountStatisticsGrant {
   enabled: boolean;
   expiresAt: string | null;
   version?: number | null;
-}): string {
+}
+
+/** The last answer Settings read, and the account it was about. */
+export interface AccountStatisticsAnswer {
+  accountKey: string;
+  grant: AccountStatisticsGrant;
+}
+
+const readStatus = (grant: AccountStatisticsGrant) =>
+  grant.enabled
+    ? grantStatus(grant)
+    : 'Off. No cloud-account statistics are collected.';
+
+function grantStatus(v: AccountStatisticsGrant): string {
   const until = `Enabled until ${v.expiresAt?.slice(0, 10)} UTC.`;
   // An older grant accepted text without save activity: it stays limited to
   // totals, and saying so asks for a fresh choice instead of assuming one.
@@ -182,22 +196,39 @@ export function AnalyticsConsent() {
 // It is never inferred from sign-in, old analytics preferences or another app.
 export function CloudStatisticsConsent({
   accountKey,
-  cloudEnabled
+  cloudEnabled,
+  answerRef
 }: {
   accountKey: string;
   /** The device's cloud switch; while off the row explains the way back. */
   cloudEnabled: boolean;
+  /**
+   * Keeps the last answer while Settings is open: coming back to the page
+   * shows it at once and reads it again, rather than going through a
+   * disabled "Loading" switch each time.
+   */
+  answerRef?: RefObject<AccountStatisticsAnswer | null>;
 }) {
-  const [enabled, setEnabled] = useState(false);
-  const [ready, setReady] = useState(false);
+  const [last] = useState(() => {
+    const answer = cloudEnabled ? answerRef?.current : null;
+    return answer?.accountKey === accountKey ? answer.grant : null;
+  });
+  const [enabled, setEnabled] = useState(last?.enabled ?? false);
+  const [ready, setReady] = useState(last !== null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState(
-    'Loading account statistics permission…'
+    last ? readStatus(last) : 'Loading account statistics permission…'
   );
+  // The read in flight: a choice made meanwhile is newer than its answer.
+  const reading = useRef<AbortController | null>(null);
+  const keep = (grant: AccountStatisticsGrant | null) => {
+    if (answerRef) answerRef.current = grant && { accountKey, grant };
+  };
   useEffect(() => {
     const controller = new AbortController();
-    setReady(false);
+    reading.current = controller;
     if (isDesktopApp() || !cloudEnabled || !cloudFunctionsAreEnabled()) {
+      setReady(false);
       setStatus(
         'Turn on cloud features to manage this. An existing grant lasts until withdrawn or 30 days.'
       );
@@ -212,29 +243,28 @@ export function CloudStatisticsConsent({
     })
       .then(async (r) => {
         if (!r.ok) throw new Error();
-        return r.json() as Promise<{
-          enabled: boolean;
-          expiresAt: string | null;
-          version?: number | null;
-        }>;
+        return r.json() as Promise<AccountStatisticsGrant>;
       })
       .then((v) => {
+        if (controller.signal.aborted) return;
+        keep(v);
         setEnabled(v.enabled);
         setReady(true);
-        setStatus(
-          v.enabled
-            ? grantStatus(v)
-            : 'Off. No cloud-account statistics are collected.'
-        );
+        setStatus(readStatus(v));
       })
       .catch(() => {
-        if (!controller.signal.aborted)
-          setStatus('Account statistics are unavailable.');
+        if (controller.signal.aborted) return;
+        keep(null);
+        setReady(false);
+        setStatus('Account statistics are unavailable.');
       })
       .finally(request.release);
     return () => controller.abort();
+    // `keep` writes a ref for this same account.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountKey, cloudEnabled]);
   async function change(checked: boolean) {
+    reading.current?.abort();
     setBusy(true);
     try {
       if (isDesktopApp() || !cloudFunctionsAreEnabled())
@@ -251,11 +281,8 @@ export function CloudStatisticsConsent({
         })
       });
       if (!r.ok) throw new Error();
-      const v = (await r.json()) as {
-        enabled: boolean;
-        expiresAt: string | null;
-        version?: number | null;
-      };
+      const v = (await r.json()) as AccountStatisticsGrant;
+      keep(v);
       setEnabled(v.enabled);
       setStatus(
         v.enabled
@@ -263,6 +290,7 @@ export function CloudStatisticsConsent({
           : 'Withdrawn. Future cloud snapshots exclude this account.'
       );
     } catch {
+      keep(null);
       setStatus('Could not confirm this change. Refresh before trying again.');
     } finally {
       setBusy(false);

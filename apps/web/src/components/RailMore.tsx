@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { Check, Ellipsis } from 'lucide-react';
 import {
+  focusRailMore,
   isFlatRail,
   isViewSetting,
   useRailMore,
@@ -34,8 +35,8 @@ export const VIEW_TOOL_ORDER = [
   'section',
   'measure',
   'multi-select',
-  'fit',
   'diagnostics',
+  'fit',
   'revisions',
   'parameters',
   'history',
@@ -140,6 +141,7 @@ export function RailOverflowRows({
       key={row.tool}
       type="button"
       className="rail-more-row"
+      data-rail-row={row.tool}
       aria-label={row.name}
       aria-pressed={row.pressed ?? undefined}
       aria-disabled={row.disabled || undefined}
@@ -234,11 +236,19 @@ export function RailMore({
       if (event.key === 'Escape') {
         event.stopPropagation();
         setAsked(false);
-        moreRef.current?.focus();
+        if (moreRef.current) focusRailMore(moreRef.current);
         return;
       }
-      // A shortcut goes on to its tool; the menu steps aside (I54).
-      if (isWorkspaceShortcutKey(event)) setAsked(false);
+      // A shortcut goes on to its tool; the menu steps aside (I54), and the
+      // keyboard does not go with it.
+      if (isWorkspaceShortcutKey(event)) {
+        setAsked(false);
+        if (
+          moreRef.current &&
+          menuRef.current?.contains(document.activeElement)
+        )
+          focusRailMore(moreRef.current);
+      }
     }
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown, true);

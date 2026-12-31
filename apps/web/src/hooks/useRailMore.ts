@@ -165,10 +165,11 @@ function trimDividers(rail: Element) {
 
 /**
  * Lays the rail out whole, then puts buttons away in `order` until it fits:
- * everything that is off, then, only where even those do not make the room
- * (a phone on its side with five panels open), what is on, and last of all
- * what was used last. `overBy` says how many pixels past its room the rail
- * stands as it is drawn now.
+ * everything that is off, a tool just switched off last of those; then, only
+ * where even that does not make the room (a phone on its side with five
+ * panels open), what is on, and last of all what was just switched on.
+ * `overBy` says how many pixels past its room the rail stands as it is drawn
+ * now.
  */
 export function fitRail(
   rail: Element,
@@ -177,10 +178,13 @@ export function fitRail(
     order,
     alwaysShown = false,
     held = null,
+    opening = false,
     overBy
   }: Pick<RailOverflowOptions, 'order' | 'alwaysShown'> & {
-    /** A tool just used on the rail: it stays under the finger that used it. */
+    /** The tool used last: switched off, it stays under the finger there. */
     held?: string | null;
+    /** `held` is about to turn on, and needs its place before it does. */
+    opening?: boolean;
     overBy(): number;
   }
 ): RailOverflowRow[] {
@@ -193,12 +197,12 @@ export function fitRail(
   more.hidden = false;
   const drawn = railButtons(rail).filter(isDrawn);
   const rank = new Map(order.map((tool, index) => [tool, index]));
-  const stays = (button: HTMLElement) =>
-    button.dataset.railTool === held
-      ? 2
-      : isOn(button) && !isViewSetting(button.dataset.railTool)
-        ? 1
-        : 0;
+  const stays = (button: HTMLElement) => {
+    const tool = button.dataset.railTool;
+    if (isViewSetting(tool)) return 0;
+    if (tool === held) return opening || isOn(button) ? 3 : 1;
+    return isOn(button) ? 2 : 0;
+  };
   const going = drawn
     .filter((button) => rank.has(button.dataset.railTool!))
     .sort(
@@ -221,6 +225,22 @@ export function fitRail(
     }
     trimDividers(rail);
     over = overBy();
+  }
+  // A flyout hangs from its button and would go with it. With one place left
+  // (a small phone on its side) the button has it, and "…" is back when the
+  // flyout closes.
+  const host = drawn.find(
+    (button) =>
+      away.has(button) &&
+      cellOf(button, rail) !== button &&
+      (button.getAttribute('aria-expanded') === 'true' ||
+        (opening && button.dataset.railTool === held))
+  );
+  if (host) {
+    cellOf(host, rail).removeAttribute(RAIL_OVERFLOW);
+    away.delete(host);
+    more.setAttribute(RAIL_OVERFLOW, '');
+    trimDividers(rail);
   }
   // Nothing here to put away (a phone's sketch, where the relations are what
   // fills the rail): no button for an empty menu.
@@ -259,6 +279,62 @@ function sameRows(
       );
     })
   );
+}
+
+/**
+ * Hands the keyboard to the first of these that can take it, as a disabled
+ * button cannot, or to the rail itself: Tab then goes on from there and not
+ * from the top of the page.
+ */
+function focusFirst(
+  candidates: readonly (HTMLElement | undefined)[],
+  rail: HTMLElement
+) {
+  const next = candidates.find(
+    (item) =>
+      item &&
+      !item.hidden &&
+      !item.closest(`[${RAIL_OVERFLOW}]`) &&
+      isDrawn(item) &&
+      !item.matches(':disabled')
+  );
+  if (!next && !rail.hasAttribute('tabindex')) {
+    rail.tabIndex = -1;
+    rail.addEventListener('blur', () => rail.removeAttribute('tabindex'), {
+      once: true
+    });
+  }
+  const target = next ?? rail;
+  if (document.activeElement !== target) target.focus({ preventScroll: true });
+}
+
+/** The button that has the place of "…" while its flyout is open. */
+function inPlaceOfMore(
+  rail: Element,
+  more: HTMLElement
+): HTMLButtonElement | undefined {
+  return more.hasAttribute(RAIL_OVERFLOW)
+    ? railButtons(rail).find(
+        (button) =>
+          button.getAttribute('aria-expanded') === 'true' &&
+          !button.closest(`[${RAIL_OVERFLOW}]`)
+      )
+    : undefined;
+}
+
+/** Gives the keyboard to a rail's "…", or to the button in its place. */
+export function focusRailMore(more: HTMLElement) {
+  const rail = more.closest<HTMLElement>(`[${FITTED}]`);
+  if (rail) {
+    focusFirst(
+      [
+        more,
+        inPlaceOfMore(rail, more),
+        ...ownParts<HTMLElement>(rail, 'button').reverse()
+      ],
+      rail
+    );
+  } else more.focus({ preventScroll: true });
 }
 
 /** The state of the rail's buttons, read without a style or layout pass. */
@@ -316,6 +392,8 @@ export function useRailMore(
     let limit = -1;
     let width = -1;
     let held: string | null = null;
+    let opening = false;
+    let away: readonly RailOverflowRow[] = [];
     // A tool that turns on or opens something beside itself is back on the
     // rail before it does, so what it opens has a button to stand by.
     const press = (button: HTMLButtonElement) => {
@@ -325,9 +403,11 @@ export function useRailMore(
           button.hasAttribute('aria-expanded'))
       ) {
         held = button.dataset.railTool ?? null;
+        opening = true;
         fit();
       }
       button.click();
+      opening = false;
     };
     let first = true;
     const fit = () => {
@@ -338,6 +418,7 @@ export function useRailMore(
         order: orderRef.current,
         alwaysShown,
         held,
+        opening,
         overBy: () =>
           flat
             ? flatOverBy(rail)
@@ -350,11 +431,33 @@ export function useRailMore(
       width = rail.offsetWidth;
       // The keyboard goes with its button, to the one that now leads to it.
       // Measured without its "…", the rail let go of a focus that was there.
+      const row = (focused as HTMLElement | null)?.dataset?.railRow;
+      // A row of the open menu, whose own button is back on the rail.
+      const cameBack =
+        row !== undefined &&
+        away.some((item) => item.tool === row) &&
+        !next.some((item) => item.tool === row);
       if (
-        next.some((row) => row.button === focused) ||
-        (focused === more && document.activeElement !== more && !more.hidden)
-      )
-        more.focus({ preventScroll: true });
+        cameBack ||
+        focused === more ||
+        next.some((item) => item.button === focused)
+      ) {
+        focusFirst(
+          [
+            cameBack
+              ? railButtons(rail).find(
+                  (button) => button.dataset.railTool === row
+                )
+              : more,
+            inPlaceOfMore(rail, more),
+            // Everything fits again: the first tool that came back.
+            ...away.map(({ button }) => button),
+            ...ownParts<HTMLElement>(rail, 'button').reverse()
+          ],
+          rail
+        );
+      }
+      away = next;
       const fresh = first;
       first = false;
       setRows((current) =>

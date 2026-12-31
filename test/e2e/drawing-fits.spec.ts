@@ -3,7 +3,8 @@ import {
   createPrimitiveInPlace,
   test,
   expect,
-  stubApi
+  stubApi,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -68,10 +69,9 @@ test(
     await expect(
       canvas.locator('[data-view="top"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 20_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // The rim, seen face-on from above, at its leftmost point.
-    await tools.getByRole('button', { name: 'Diameter' }).click();
+    await pressDrawingTool(page, 'Diameter');
     const top = await viewBox(canvas, 'top');
     await page.mouse.click(top.left, top.centreY);
     await page.mouse.click(top.right + 10 * top.pxPerMm, top.centreY);

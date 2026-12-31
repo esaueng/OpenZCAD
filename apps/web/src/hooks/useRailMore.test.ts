@@ -50,10 +50,11 @@ describe('fitRail', () => {
           ':scope > button:not([data-rail-overflow])'
         )
       ].filter((button) => !button.hidden);
-    const fit = (places: number, held: string | null = null) =>
+    const fit = (places: number, held: string | null = null, opening = false) =>
       fitRail(element, more, {
         order: ['e', 'd', 'c', 'b', 'a'],
         held,
+        opening,
         overBy: () => (drawn().length - places) * 10
       }).map((row) => row.tool);
     return {
@@ -79,12 +80,58 @@ describe('fitRail', () => {
     expect(drawn()).toEqual(['Undo', 'a', 'b', '…']);
   });
 
-  it('keeps what is on over what is off, and the tool just used longest', () => {
+  it('keeps what is on over what is off, and the tool just switched on longest', () => {
     const { fit, drawn } = rail(['e']);
     fit(4);
     expect(drawn()).toEqual(['Undo', 'a', 'e', '…']);
-    fit(3, 'd');
+    fit(3, 'd', true);
     expect(drawn()).toEqual(['Undo', 'd', '…']);
+  });
+
+  it('keeps the tool used last under the finger, though not for one still on', () => {
+    const { fit, drawn } = rail(['e']);
+    fit(4, 'd');
+    expect(drawn()).toEqual(['Undo', 'd', 'e', '…']);
+    fit(3, 'd');
+    expect(drawn()).toEqual(['Undo', 'e', '…']);
+  });
+
+  it('keeps no place for a view setting, on or just used', () => {
+    const { fit, drawn, element } = rail(['c', 'e']);
+    element
+      .querySelector('[data-rail-tool="e"]')!
+      .setAttribute('data-rail-tool', 'grid');
+    // Its place in the order is its own; being on or pressed adds nothing.
+    const places = () =>
+      fitRail(element, document.querySelector('#more')!, {
+        order: ['grid', 'd', 'c', 'b', 'a'],
+        held: 'grid',
+        overBy: () => (drawn().length - 3) * 10
+      }).map((row) => row.tool);
+    fit(6);
+    expect(places()).toEqual(['a', 'b', 'd', 'grid']);
+    expect(drawn()).toEqual(['Undo', 'c', '…']);
+  });
+
+  it('gives an open flyout’s button the last place, and "…" when it closes', () => {
+    const { fit, drawn, element } = rail();
+    const button = element.querySelector('[data-rail-tool="b"]')!;
+    const cell = document.createElement('span');
+    cell.className = 'rail-views-anchor';
+    button.replaceWith(cell);
+    cell.append(button);
+    // Undo and one more: `drawn` counts the rail's own buttons, not b.
+    fit(1, 'b', true);
+    expect(cell).not.toHaveAttribute('data-rail-overflow');
+    expect(drawn()).toEqual(['Undo']);
+    button.setAttribute('aria-expanded', 'true');
+    fit(1, 'b');
+    expect(cell).not.toHaveAttribute('data-rail-overflow');
+    expect(drawn()).toEqual(['Undo']);
+    button.setAttribute('aria-expanded', 'false');
+    fit(1, 'b');
+    expect(cell).toHaveAttribute('data-rail-overflow');
+    expect(drawn()).toEqual(['Undo', '…']);
   });
 
   it('never puts away a button it was not given: Undo stays', () => {
