@@ -174,7 +174,9 @@ for (const { name, viewport, hasTouch, tag } of [
         const name = cells.find((each) => each.text?.startsWith('boss_outer'))!;
         expect(name.lines).toBeGreaterThan(1);
         expect(name.width).toBeGreaterThan(100);
-        expect(Math.max(...cells.map((each) => each.width))).toBeLessThan(
+        // The empty cell that ends a short row spans the columns it leaves out.
+        const written = cells.filter((each) => each.text);
+        expect(Math.max(...written.map((each) => each.width))).toBeLessThan(
           wide.panel * 0.75
         );
       }
