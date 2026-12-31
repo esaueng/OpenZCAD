@@ -20,6 +20,9 @@ Touch and compact polish, and one column for every rail (owner, 30 December
   stands at one place in every mode, set in one size, with whole rows in its
   list and no Tools drawer open behind it. Phones 541 to 620 px tall place the
   modeling guide and the hidden panels' pill as taller ones do.
+- **Section panel.** On a phone on its side it runs down to the notice row and
+  keeps its measurement and DXF in view, which its foot cut off
+  (`design-review-followups.spec.ts`).
 - **Compact sheets.** "Pick a sketch plane" has equal tiles, one focus mark, a
   quiet Cancel and its Offset on the tiles' columns; group titles share the
   sheet title's edge, and the Display tiles line up.

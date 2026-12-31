@@ -3,7 +3,8 @@ import {
   createPrimitiveInPlace,
   test,
   expect,
-  stubApi
+  stubApi,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -60,10 +61,9 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 20_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // Between the left and right edges, each picked away from its ends.
-    await tools.getByRole('button', { name: 'Distance', exact: true }).click();
+    await pressDrawingTool(page, 'Distance');
     let front = await frontViewBox(canvas);
     await page.mouse.click(front.left, front.centreY);
     await page.mouse.click(front.right, front.centreY);
@@ -73,9 +73,7 @@ test(
     ).toBeVisible();
 
     // A centreline midway up, then the distance from it to the top edge.
-    await tools
-      .getByRole('button', { name: 'Centerline', exact: true })
-      .click();
+    await pressDrawingTool(page, 'Centerline');
     front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.top);
     await page.mouse.click(front.centreX, front.bottom);
@@ -83,7 +81,7 @@ test(
       name: 'Centerline between lines'
     });
     await expect(centreline).toBeVisible();
-    await tools.getByRole('button', { name: 'Distance', exact: true }).click();
+    await pressDrawingTool(page, 'Distance');
     const lineBox = (await centreline.boundingBox())!;
     await page.mouse.click(
       lineBox.x + lineBox.width / 2,

@@ -25,6 +25,9 @@ import { Group, Meter, Notice, SettingRow, Status } from '../settingsControls';
 import { MoreText } from '../MoreText';
 import { preSwitchDeletion } from '../../lib/e2ee/pqDeletionGate';
 import { realmStorageName } from '../../lib/deploymentRealm';
+import { keepShown, lastShown } from '../../lib/e2ee/shownEncryption';
+import { unlockedAccount } from '../../lib/e2ee/unlockedKeys';
+import { useHoldReveal } from '../RevealTogether';
 import { EncryptionDialog } from './EncryptionDialog';
 import {
   isWrongRecoveryKey,
@@ -69,6 +72,8 @@ export interface LoadedPqActions {
   readonly actions: PqSwitchActions;
   /** `E2EE_PQ_SWITCH_ENABLED` admits the account: it may start the switch. */
   readonly canSwitch: boolean;
+  /** The same for another opening of the page, with nothing to load. */
+  rebind?(ctx: E2eeContext): LoadedPqActions;
 }
 
 /**
@@ -91,7 +96,12 @@ export async function loadPqActions(
   }
   if (!canSwitch && !switched) return null;
   const { pagePqSwitchActions } = await import('../../lib/e2ee/pagePqSwitch');
-  return { actions: pagePqSwitchActions(ctx), canSwitch };
+  const bind = (page: E2eeContext): LoadedPqActions => ({
+    actions: pagePqSwitchActions(page),
+    canSwitch,
+    rebind: bind
+  });
+  return bind(ctx);
 }
 
 /** The verified list carries a floor: the account has switched. */
@@ -482,7 +492,14 @@ export function PostQuantumSettings({
   ) => Promise<LoadedPqActions | null>;
 }) {
   const { ctx, busy, run } = shared;
-  const [loaded, setLoaded] = useState<LoadedPqActions | null>(null);
+  const { userId } = account;
+  // The card, or its absence, when the section was last open.
+  const [last] = useState(() =>
+    lastShown<LoadedPqActions | null>(userId, 'post-quantum')
+  );
+  const [loaded, setLoaded] = useState<LoadedPqActions | null>(
+    () => last?.rebind?.(ctx) ?? null
+  );
   const [dialog, setDialog] = useState<PqDialog>(null);
   const [fingerprint, setFingerprint] = useState<string | null>(null);
   const [fingerprintError, setFingerprintError] = useState<string | null>(null);
@@ -513,21 +530,33 @@ export function PostQuantumSettings({
       );
   }, [account, switchedList]);
 
+  // The page waits for this card's first answer, unless it is drawn as it
+  // last was.
+  const [answered, setAnswered] = useState(last === null || loaded !== null);
+  useHoldReveal(!answered);
+
   const unsettled = pending !== null && !switchedList;
   useEffect(() => {
     let live = true;
+    const held = unlockedAccount(userId);
+    const show = (next: LoadedPqActions | null) => {
+      setLoaded(next);
+      setAnswered(true);
+    };
     load(ctx, { switched: switchedList || unsettled }).then(
       (next) => {
-        if (live) setLoaded(next);
+        if (!live) return;
+        show(next);
+        keepShown(held, 'post-quantum', next);
       },
       () => {
-        if (live) setLoaded(null);
+        if (live) show(null);
       }
     );
     return () => {
       live = false;
     };
-  }, [ctx, load, switchedList, unsettled]);
+  }, [ctx, load, switchedList, unsettled, userId]);
 
   useEffect(() => {
     setFingerprint(null);

@@ -621,11 +621,71 @@
   width: min(320px, 34vw);
 }
 
-/* Here, not in encryption.css: it stands in while that file loads. */
+/* One part of the page still loading after the rest is shown. */
 .encryption-loading {
   margin: 0;
   padding: var(--sp-3) var(--sp-4);
   color: var(--color-text-muted);
+}
+
+/* A page whose parts load separately, shown in one step (RevealTogether).
+   It eases in only where it replaces a placeholder. */
+.settings-reveal {
+  min-width: 0;
+  display: grid;
+  gap: var(--sp-5);
+}
+
+.settings-reveal[hidden] {
+  display: none;
+}
+
+.settings-reveal[data-arrived] {
+  animation: oz-fade var(--dur-base) var(--ease-out);
+}
+
+/* Its shape meanwhile (SectionPlaceholder). Most loads end before the delay,
+   and so show no placeholder that would only blink. */
+.settings-placeholder {
+  display: grid;
+  gap: var(--sp-5);
+  animation: oz-fade var(--dur-base) var(--ease-out) 250ms both;
+}
+
+.settings-placeholder-copy {
+  min-width: 0;
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.settings-placeholder-icon,
+.settings-placeholder-title,
+.settings-placeholder-hint,
+.settings-placeholder-control {
+  display: block;
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+  border-radius: var(--radius-sm);
+}
+
+.settings-placeholder-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.settings-placeholder-title {
+  width: min(140px, 60%);
+  height: 12px;
+}
+
+.settings-placeholder-hint {
+  width: min(320px, 90%);
+  height: 10px;
+}
+
+.settings-placeholder-control {
+  width: 72px;
+  height: 26px;
 }
 
 .settings-unit-input {

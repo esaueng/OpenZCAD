@@ -40,6 +40,7 @@ import {
   treatProjectAsNotEncrypted
 } from '../lib/api';
 import { ExistingProjectEncryption } from './ExistingProjectEncryption';
+import { RevealTogether } from './RevealTogether';
 
 const followUps = vi.hoisted(() => ({
   reissued: [] as unknown[],
@@ -983,6 +984,39 @@ describe('Settings › Encryption › Encrypt existing projects', () => {
     );
     await act(async () => undefined);
     expect(container.textContent).toBe('');
+  });
+
+  it('is waited for by the page until its projects are listed', async () => {
+    let list!: () => void;
+    const controller = controllerWith(
+      fakeEngine(async () => undefined),
+      null,
+      {
+        plaintext: {
+          listProjects: () =>
+            new Promise((resolve) => {
+              list = () => resolve(PROJECTS);
+            })
+        } as unknown as MigrationPlaintextSource
+      }
+    );
+    render(
+      <RevealTogether placeholder={<p>Placeholder</p>}>
+        <ExistingProjectEncryption
+          userId="user_alice"
+          unlocked
+          controller={controller}
+          isOpen={async () => true}
+        />
+      </RevealTogether>
+    );
+    await act(async () => undefined);
+    expect(screen.getByText('Placeholder')).toBeTruthy();
+    await act(async () => list());
+    expect(screen.queryByText('Placeholder')).toBeNull();
+    expect(
+      screen.getByRole('heading', { name: 'Encrypt existing projects' })
+    ).toBeVisible();
   });
 
   it('shows no card when every project is already encrypted (L11 plan §6)', async () => {

@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test';
 import {
   createPrimitiveInPlace,
   expect,
+  pressDrawingTool,
   stubApi,
   test
 } from './openzcad-fixtures';
@@ -60,10 +61,9 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 30_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // A section across the front view's middle, placed above it.
-    await tools.getByRole('button', { name: 'Section view' }).click();
+    await pressDrawingTool(page, 'Section view');
     const front = await viewBox(canvas, 'front');
     await page.mouse.move(front.left + 2 * front.pxPerMm, front.centreY);
     await page.mouse.down();
@@ -82,7 +82,7 @@ test(
     await drawings.getByRole('button', { name: 'Fit views to sheet' }).click();
 
     // The section's own top edge, cut from the box's back face: 30 long.
-    await tools.getByRole('button', { name: 'Horizontal' }).click();
+    await pressDrawingTool(page, 'Horizontal');
     const section = await viewBox(canvas, 'section-A');
     await page.mouse.click(section.centreX, section.top);
     await page.mouse.click(section.centreX, section.top - 10 * section.pxPerMm);

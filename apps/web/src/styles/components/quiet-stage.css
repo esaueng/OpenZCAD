@@ -312,6 +312,39 @@
   }
 }
 
+/* A phone on its side: the panel runs down to the notice row over the
+   search bar, and where that is still too short for it, what the cut
+   measures and DXF stay in view while the rest scrolls under them. They are
+   one line there; the second is kept for a drag only where there is room. */
+@media (max-height: 540px) {
+  .instrument-rail .rail-section-panel {
+    max-height: calc(
+      100dvh - var(--stage-top) - var(--command-bar-h) - var(--status-row-h) -
+        var(--island-gap) * 2
+    );
+    /* The foot's height, so a control the keyboard goes to stops over it. */
+    scroll-padding-bottom: 68px;
+  }
+
+  .instrument-rail .rail-section-footer {
+    position: sticky;
+    bottom: 0;
+    margin-bottom: -8px;
+    padding-bottom: 8px;
+    background: var(--color-surface);
+  }
+
+  /* Its notes, opened, can be taller than the panel: held to the foot they
+     would cover the controls and lose their own first lines. */
+  .instrument-rail .rail-section-footer:has(details[open]) {
+    position: static;
+  }
+
+  .instrument-rail .rail-section-state-text {
+    min-height: 0;
+  }
+}
+
 /* Each island is a stacking context. Lift the viewer island while its
    toolbox is open so the later panel island cannot paint over its controls. */
 .instrument-rail > .viewer-rail:has(.rail-section-panel) {
@@ -5294,11 +5327,12 @@ button.model-panel-grip[aria-expanded='true'] {
 
 .sketch-point-relations {
   position: absolute;
-  /* An open menu stands over the rail's passive notes. The "Panels hidden ·
-     Show" pill is the rail's later child, so at the same level it painted
-     over this menu's last row (Disconnect) at a full desktop size. */
+  /* An open menu stands over the rail's passive notes, the "Panels hidden ·
+     Show" pill among them: the rail's later child, at the same level. */
   z-index: 1;
-  top: 0;
+  /* Up from its button, which is the last of the relations: down from it, the
+     menu's last rows ran past a short window's edge. */
+  bottom: 0;
   right: calc(100% + var(--island-gap));
   display: grid;
   gap: 2px;
@@ -5308,6 +5342,14 @@ button.model-panel-grip[aria-expanded='true'] {
   border: var(--border-thin);
   border-radius: var(--radius-lg);
   box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+/* A phone on its side with little height: two and two, or the first of them
+   stood under the top bar. */
+@media (max-height: 380px) and (min-width: 480px) {
+  .sketch-point-relations {
+    grid-template-columns: repeat(2, auto);
+  }
 }
 
 .sketch-point-relation {
