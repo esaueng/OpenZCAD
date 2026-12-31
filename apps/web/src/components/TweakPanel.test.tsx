@@ -35,16 +35,19 @@ function renderPanel(parameters: ParameterNode[]) {
 
 describe('TweakPanel', () => {
   // The model stays where the user left it when the table opens (no Fit on
-  // a panel change). Only a phone's sheet, which covers the model's half of
-  // the stage, says that it came up, so the model can slide above it once.
+  // a panel change). Only where the table stands on the model (a phone's
+  // sheet, the card over a third of an upright tablet) does it say that it
+  // came up, so the model can move clear of it once.
   it.each([
-    [false, 0],
-    [true, 1]
-  ])('on a phone (%s) reports a shown sheet %i time(s)', (phone, calls) => {
+    [1180, 0],
+    [768, 1],
+    [390, 1]
+  ])('%i px wide reports a shown table %i time(s)', (windowWidth, calls) => {
     const media = vi.spyOn(window, 'matchMedia').mockImplementation(
       (query) =>
         ({
-          matches: phone && query.includes('479px'),
+          matches:
+            windowWidth <= Number(/max-width: (\d+)px/.exec(query)?.[1] ?? 0),
           addEventListener: () => undefined,
           removeEventListener: () => undefined
         }) as unknown as MediaQueryList
@@ -89,6 +92,49 @@ describe('TweakPanel', () => {
       media.mockRestore();
     }
   });
+  it('shows one list at a time in a short window, and both in a tall one', () => {
+    const shown = (short: boolean) => {
+      const media = vi.spyOn(window, 'matchMedia').mockImplementation(
+        (query) =>
+          ({
+            matches: short && query.includes('max-height: 540px'),
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined
+          }) as unknown as MediaQueryList
+      );
+      const { unmount } = render(
+        <TweakPanel
+          parameters={[width]}
+          parameterValues={{ width: 80 }}
+          canExport
+          exportScope={null}
+          onSetParameter={vi.fn()}
+          onViewActivityLog={vi.fn()}
+          onExportStep={vi.fn()}
+          onOpenMeshExport={vi.fn()}
+          share={null}
+          panelOpen
+          onTogglePanel={vi.fn()}
+          parts={{
+            open: true,
+            buttons: () => null,
+            list: <p>Every part</p>
+          }}
+        />
+      );
+      const lists = [
+        screen.queryByRole('complementary', { name: 'Parameters' }),
+        screen.queryByText('Every part')
+      ].map((list) => list !== null);
+      unmount();
+      media.mockRestore();
+      return lists;
+    };
+    // On a phone on its side Parameters had room for its hint and no value.
+    expect(shown(true)).toEqual([true, false]);
+    expect(shown(false)).toEqual([true, true]);
+  });
+
   /*
     A model with no parameters used to get the how-to intro ("Change a value
     and press Enter…") over an empty table and a two-sentence empty state:

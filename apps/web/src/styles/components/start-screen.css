@@ -332,13 +332,30 @@
 /* The library's notices stand over the shelf, below Settings: centred on
    what they are about, not on the window with its column, and clear of the
    home indicator. As wide as their words up to the cap: held by its centre,
-   a box left to shrink on its own stops at half the window. */
+   a box left to shrink on its own stops at half the window. A step larger
+   than the stage's: that one stands in a lane among tool cards, this one
+   alone at the foot of a whole window of cards, where 12px in a 28px row
+   went unnoticed with its Undo. */
 .start-screen ~ .toast {
   bottom: calc(env(safe-area-inset-bottom) + var(--sp-4));
   left: calc(50% + var(--start-column-w) / 2);
   z-index: calc(var(--z-start-screen) + 1);
   width: max-content;
-  max-width: min(560px, calc(100% - var(--start-column-w) - 32px));
+  max-width: min(660px, calc(100% - var(--start-column-w) - 32px));
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 14px;
+  box-shadow: var(--shadow-2);
+  font-size: var(--fs-base);
+}
+
+.start-screen ~ .toast .oz-toast-glyph {
+  width: 16px;
+  height: 16px;
+}
+
+.start-screen ~ .toast .oz-toast-action {
+  min-height: 28px;
 }
 
 /* Over the selection bar, never on it, at whatever height the bar has
@@ -368,15 +385,17 @@
   .start-screen ~ .toast {
     left: 50%;
     max-width: min(
-      560px,
+      660px,
       calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right))
     );
-    padding-block: 4px;
+    padding-block: 6px;
   }
 
-  /* Its end says where the project went, so it wraps rather than lose it. */
+  /* Its end says where the project went, so it wraps rather than lose it;
+     inside a name with no spaces, where a 320px phone has no room for it. */
   .start-screen ~ .toast .oz-toast-message {
     white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 

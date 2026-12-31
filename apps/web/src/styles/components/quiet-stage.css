@@ -312,6 +312,39 @@
   }
 }
 
+/* A phone on its side: the panel runs down to the notice row over the
+   search bar, and where that is still too short for it, what the cut
+   measures and DXF stay in view while the rest scrolls under them. They are
+   one line there; the second is kept for a drag only where there is room. */
+@media (max-height: 540px) {
+  .instrument-rail .rail-section-panel {
+    max-height: calc(
+      100dvh - var(--stage-top) - var(--command-bar-h) - var(--status-row-h) -
+        var(--island-gap) * 2
+    );
+    /* The foot's height, so a control the keyboard goes to stops over it. */
+    scroll-padding-bottom: 68px;
+  }
+
+  .instrument-rail .rail-section-footer {
+    position: sticky;
+    bottom: 0;
+    margin-bottom: -8px;
+    padding-bottom: 8px;
+    background: var(--color-surface);
+  }
+
+  /* Its notes, opened, can be taller than the panel: held to the foot they
+     would cover the controls and lose their own first lines. */
+  .instrument-rail .rail-section-footer:has(details[open]) {
+    position: static;
+  }
+
+  .instrument-rail .rail-section-state-text {
+    min-height: 0;
+  }
+}
+
 /* Each island is a stacking context. Lift the viewer island while its
    toolbox is open so the later panel island cannot paint over its controls. */
 .instrument-rail > .viewer-rail:has(.rail-section-panel) {
@@ -474,9 +507,10 @@
 
 /* Over the head of both rails, which start lower instead. Only where one
    column of instruments still fits under it: a mouse-sized rail is 554px,
-   so from 720px tall, or at 600px and under where the rail folds to two
-   columns. Not at 960px and narrower, where the cube stands under the
-   rail, and not with touch-sized buttons, which are taller. */
+   so from 720px tall, or at 600px and under, where the rail puts tools away
+   whatever stands over it and the relations need the room. Not at 960px and
+   narrower, where the cube stands under the rail, and not with touch-sized
+   buttons, which are taller. */
 @media (min-width: 961px) and (pointer: fine) and (min-height: 720px),
   (min-width: 961px) and (pointer: fine) and (max-height: 600px) {
   .workspace.column-layout:has(.viewport-readout .viewport-dock-snap) {
@@ -592,9 +626,8 @@
   }
 }
 
-/* 540px and under the rail folds to columns that fill the stage's height
-   (a rotated phone's touch rail has no 40px to spare without scrolling its
-   last row away), so it keeps the band and the bar stands beside it. */
+/* 540px and under the rail fills the stage's height (a rotated phone's has
+   no 40px to spare), so it keeps the band and the bar stands beside it. */
 @media (max-height: 540px) {
   .workspace.column-layout,
   .workspace.column-layout:has(.viewport-readout .viewport-dock-snap) {
@@ -1748,9 +1781,9 @@
   box-shadow: var(--shadow-2);
 }
 
-/* As Build's instrument rail does with a mouse and the room: undo and redo
-   on an island of their own over the view controls. */
-@media (pointer: fine) and (min-height: 601px) {
+/* As Build's instrument rail does with a mouse: undo and redo on an island
+   of their own over the view controls. */
+@media (pointer: fine) {
   .workspace.column-layout .view-mode-bar:has(> .view-mode-group) {
     gap: 6px;
     padding: 0;
@@ -2354,57 +2387,14 @@
   );
 }
 
-/* A window too short for the viewer bar and the panels' buttons in one
-   column (Undo slid under Settings and the activity log fell off the
-   bottom at 390px) stands the two islands side by side, the viewer bar at
-   the edge. Not a scroller: the bar's panels hang from anchors inside it,
-   and a scrolling bar clipped them to its own 40px. The right lane steps
-   left by the second island. 540px since Measure joined the bar: one
-   column of both islands was 458px tall and ran to the window's edge
-   by 501px. */
-@media (max-height: 540px) {
-  .workspace.column-layout .instrument-rail {
-    flex-direction: row-reverse;
-    align-items: flex-start;
-  }
-
-  .workspace.column-layout {
-    --lane-end: calc(
-      var(--rail-w) * 2 + var(--island-gap) * 3 + var(--right-panels-w)
-    );
-  }
-
-  /* The views button is the bar's last; its panel rises from it rather
-     than hanging past the window's foot. */
-  .instrument-rail .rail-views-panel {
-    top: auto;
-    bottom: -4px;
-  }
-}
-
-/* Orbit mode's button makes the viewer bar one button taller, and the bar
-   is sized to the shortest windows it must fit: with it, the views button
-   ended 11px past a phone on its side (844 x 390), a touch rail ran to
-   612px and a one-column mouse rail to 639px. Where that would pass the
-   window's foot, the button leaves the bar, as X-ray has no button of its
-   own; Shift+O and the command bar still switch it. Each band starts where
-   the bar without it already fits. */
-@media (max-height: 540px),
-  (pointer: coarse) and (max-height: 611px),
-  (pointer: fine) and (min-height: 601px) and (max-height: 638px) {
-  .instrument-rail .rail-orbit-mode {
-    display: none;
-  }
-}
-
-/* Lifted as far as the top islands, the rail still ends 518px down (374px
-   as two islands). At 960px and narrower the cube stands above the search
+/* Lifted as far as the top islands, the rail still ends 518px down. At
+   960px and narrower the cube stands above the search
    row (and on a phone above its status row too), so below about 660px
    (700px) tall the rail's foot, or the viewer bar beside the cube in a
    phone held sideways, still lay over the cube's top facets and roll
    button. There the cube steps left past the rail — and past the relations
    while sketching — as the right lane does. Wider windows keep the corner:
-   the lifted rail clears it down to about 590px (465px as two islands),
+   the lifted rail clears it down to about 590px,
    and the ruler beside the cube and the centred search bar have no room to
    give. */
 @media (max-width: 960px) and (max-height: 657px),
@@ -2417,9 +2407,9 @@
 
 /* The rail's foot reaches the notice rows' band here too. */
 @media (min-width: 521px) and (max-width: 960px) and (max-height: 657px) {
-  /* Lifted to the top islands, it stands 374px down as two islands and 518px down as
-     one. The lane ran under it, and the rail took a refusal card's
-     Dismiss at 844 × 390, 768 × 350 and 768 × 600 (#2783). The rows end
+  /* Lifted to the top islands, it runs down to the bar. The lane ran under
+     it, and the rail took a refusal card's Dismiss at 844 × 390, 768 × 350
+     and 768 × 600 (#2783). The rows end
      past the rail, as the cube does. Centred on the bar, the start gave
      way alike and left the card 170px wide. That is narrow enough that
      its Dismiss wrapped to a line of its own, under the card's capped
@@ -3422,25 +3412,6 @@ button.command-rail.is-suggested {
     transform: none;
   }
 
-  /* Above the open sheet the bar has room for seven controls, not eight:
-     Section waits for View and Build here, as it waits behind More on
-     Build's short phone rail. The order of the rest is unchanged (I52). */
-  .workspace.column-layout:has(.tweak-flyouts.is-open)
-    .view-mode-bar
-    .view-mode-section-toggle {
-    display: none;
-  }
-
-  /* Undo and redo need a tall phone over that sheet: the touch bar's two
-     columns take them as a row of their own (touch-targets.css). */
-  @media (pointer: fine), (max-height: 829px) {
-    .workspace.column-layout:has(.tweak-flyouts.is-open)
-      .view-mode-bar
-      > :is(.view-mode-group[aria-label='Edit'], .view-mode-group-break) {
-      display: none;
-    }
-  }
-
   .tweak-flyouts {
     top: auto;
     bottom: 0;
@@ -3550,45 +3521,39 @@ button.command-rail.is-suggested {
   gap: 8px;
 }
 
-/* In one column the two are one island: a shared surface with a hairline
-   between the viewer bar and the panels' buttons, where two boxes stacked
-   8px apart read as boxes inside boxes. A window too short for one column
-   stands them side by side (above), and there they stay two islands: one
-   surface would fill the corner under the shorter island and take the
-   clicks on the cube beneath it. */
-@media (min-height: 541px) {
-  .instrument-rail:has(> .viewer-rail) {
-    gap: 0;
-    background: var(--color-surface);
-    border: var(--border-thin);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-2);
-  }
-
-  .instrument-rail > .viewer-rail {
-    /* The island's border is the rail's width, as each rail's own was. */
-    width: calc(var(--rail-w) - 2px);
-    background: none;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-  }
-
-  /* `~`, not `+`: while sketching the relations stand between the two
-     rails in the markup (drawn beside the rail, out of flow). */
-  .instrument-rail > .viewer-rail ~ .viewer-rail {
-    border-top: var(--border-thin);
-  }
+/* The two are one island: a shared surface with a hairline between the
+   viewer bar and the panels' buttons, where two boxes stacked 8px apart
+   read as boxes inside boxes. */
+.instrument-rail:has(> .viewer-rail) {
+  gap: 0;
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-2);
 }
 
-/* With a mouse and room for one column, the rail is three islands rather
-   than one strip of fifteen buttons: what changes the document (undo,
-   redo), how it is looked at, and the model panels. The group hairline and
+.instrument-rail > .viewer-rail {
+  /* The island's border is the rail's width, as each rail's own was. */
+  width: calc(var(--rail-w) - 2px);
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* `~`, not `+`: while sketching the relations stand between the two rails
+   in the markup (drawn beside the rail, out of flow). */
+.instrument-rail > .viewer-rail ~ .viewer-rail {
+  border-top: var(--border-thin);
+}
+
+/* With a mouse, the rail is three islands rather than one strip of fifteen
+   buttons: what changes the document (undo, redo), how it is looked at, and
+   the model panels. The group hairline and
    the one before the views give way to the 6px between islands, so the
-   column is no taller than the single surface was. Touch-sized rails
-   and the two-column fold at 600px and under keep the one surface: their
-   grids lay the groups' buttons out as the bar's own. */
-@media (pointer: fine) and (min-height: 601px) {
+   column is no taller than the single surface was. Touch-sized rails keep
+   the one surface. */
+@media (pointer: fine) {
   .instrument-rail:has(> .viewer-rail) {
     gap: 6px;
     background: none;
@@ -3623,18 +3588,6 @@ button.command-rail.is-suggested {
   .instrument-rail > .viewer-rail > .rail-group-break,
   .instrument-rail > .viewer-rail .rail-views-break {
     display: none;
-  }
-}
-
-/* Revisions and Diagnostics made one column of both islands 522px tall,
-   past a 541–600px window. Rather than stand the islands side by side
-   there too (which took 50px more of a phone's width and squeezed the
-   sketch flyouts beside the relations to 68px at 320 × 568), the buttons
-   use 24px targets. That also clears the taller two-row header at 320px
-   wide, where 26px buttons still put Activity below the viewport. */
-@media (min-height: 541px) and (max-height: 600px) {
-  .workspace.column-layout .instrument-rail .rail-button {
-    height: 24px;
   }
 }
 
@@ -4239,6 +4192,7 @@ button.command-rail.is-suggested {
   --activity-pill-live-h: initial;
   --assembly-notice-foot: initial;
   --assembly-notice-status: initial;
+  --column-band-room: initial;
   --in-place-command-h: initial;
   --keypad-sheet-h: initial;
   --lane-base: initial;
@@ -4247,12 +4201,19 @@ button.command-rail.is-suggested {
   --motion-timeline-h: initial;
   --panel-lane-bottom: initial;
   --panel-lane-status: initial;
+  --rail-room: initial;
+  --rail-under-command: initial;
+  --readout-reserve: initial;
+  --sheet-h: initial;
+  --sheet-top: initial;
+  --sketch-flyout-drop: initial;
   --stage-foot-claim: initial;
   --tour-bottom: initial;
   --tour-cube-room: initial;
   --tour-lane-bottom: initial;
   --tour-notice-room: initial;
   --tour-phone-notice-room: initial;
+  --tweak-sheet-h: initial;
   --workspace-guidance-h: initial;
   --workspace-status-live-h: initial;
   --workspace-toast-live-h: initial;
@@ -5366,11 +5327,12 @@ button.model-panel-grip[aria-expanded='true'] {
 
 .sketch-point-relations {
   position: absolute;
-  /* An open menu stands over the rail's passive notes. The "Panels hidden ·
-     Show" pill is the rail's later child, so at the same level it painted
-     over this menu's last row (Disconnect) at a full desktop size. */
+  /* An open menu stands over the rail's passive notes, the "Panels hidden ·
+     Show" pill among them: the rail's later child, at the same level. */
   z-index: 1;
-  top: 0;
+  /* Up from its button, which is the last of the relations: down from it, the
+     menu's last rows ran past a short window's edge. */
+  bottom: 0;
   right: calc(100% + var(--island-gap));
   display: grid;
   gap: 2px;
@@ -5380,6 +5342,14 @@ button.model-panel-grip[aria-expanded='true'] {
   border: var(--border-thin);
   border-radius: var(--radius-lg);
   box-shadow: var(--surface-rim), var(--shadow-2);
+}
+
+/* A phone on its side with little height: two and two, or the first of them
+   stood under the top bar. */
+@media (max-height: 380px) and (min-width: 480px) {
+  .sketch-point-relations {
+    grid-template-columns: repeat(2, auto);
+  }
 }
 
 .sketch-point-relation {
@@ -5413,49 +5383,6 @@ button.model-panel-grip[aria-expanded='true'] {
   cursor: not-allowed;
 }
 
-/* A window too short for the relations in one column (Angle fell off the
-   bottom at 390px) packs them a little tighter and, if they still do not
-   fit, wraps them into a second column, outboard of the first so the order
-   still starts beside the instrument rail. A scroller would clip the names
-   that stand outside the rail's edge; wrapping keeps every relation in
-   view. Under 540px the second column is certain, so the right lane steps
-   left by it. */
-@media (max-height: 600px) {
-  .instrument-rail > .sketch-relations {
-    display: grid;
-    grid-auto-flow: column;
-    grid-template-rows: repeat(auto-fill, 30px);
-    grid-auto-columns: 30px;
-    gap: 2px;
-    width: auto;
-    padding: 5px 4px;
-    direction: rtl;
-    max-height: calc(
-      (100dvh - var(--stage-top) - var(--island-gap) + 100%) / 2 -
-        var(--readout-head, 0px) - var(--rail-head, 0px)
-    );
-  }
-
-  .instrument-rail > .sketch-relations .sketch-relation {
-    height: 30px;
-    direction: ltr;
-  }
-
-  .instrument-rail > .sketch-relations .sketch-relations-divider {
-    display: none;
-  }
-}
-
-/* Two columns leave the inner one no room for its names: they were drawn
-   over the outer column's icons and over each other ("Angle" on
-   "Parallel"). The relations that fit the pick are still the ones not
-   greyed, and each one's tooltip names it. */
-@media (max-height: 540px) {
-  .instrument-rail > .sketch-relations .sketch-relation-name {
-    display: none;
-  }
-}
-
 /* A narrow sketch flyout needs the space reserved beside the icon rails.
    Relation labels would otherwise cover its recovery and editor controls;
    the existing tooltips and accessible button names still name each tool. */
@@ -5465,16 +5392,6 @@ button.model-panel-grip[aria-expanded='true'] {
     > .sketch-relations
     .sketch-relation-name {
     display: none;
-  }
-}
-
-/* From the same height the instrument rail stands two islands wide as well,
-   and the relations step left past both. */
-@media (max-height: 540px) {
-  .workspace.column-layout .viewer-area:has(.sketch-relations) {
-    --lane-end: calc(
-      var(--rail-w) * 2 + 72px + var(--island-gap) * 4 + var(--right-panels-w)
-    );
   }
 }
 
@@ -5491,7 +5408,6 @@ button.model-panel-grip[aria-expanded='true'] {
     );
   }
 
-  /* Specific enough to win over phone-stage.css's one-column rail. */
   .workspace.column-layout
     .viewer-area
     .instrument-rail:has(> .sketch-relations)
@@ -5509,18 +5425,8 @@ button.model-panel-grip[aria-expanded='true'] {
     display: none;
   }
 
-  .workspace.column-layout
-    .viewer-area
-    .instrument-rail:has(> .sketch-relations)
-    > .viewer-rail:not(.rail-panels) {
-    display: flex;
-    flex-direction: column;
-    width: auto;
-  }
-
   .viewer-area .instrument-rail > .sketch-relations {
     position: static;
-    max-height: none;
   }
 
   .viewer-area .instrument-rail > .sketch-relations .sketch-relation-name {
@@ -6915,14 +6821,5 @@ button.model-panel-grip[aria-expanded='true'] {
   /* From the stage's top at any height, so past the whole of the heading. */
   .workspace.column-layout:has(.sketch-rail) .sketch-flyouts {
     --sketch-flyout-drop: var(--sketch-heading-h, 0px);
-  }
-
-  .workspace.column-layout:has(.sketch-rail)
-    .instrument-rail
-    > .sketch-relations {
-    max-height: calc(
-      100dvh - var(--stage-top) - var(--command-bar-h) - var(--island-gap) * 3 -
-        64px - var(--readout-head, 0px)
-    );
   }
 }

@@ -58,8 +58,10 @@ import {
 import { toolCommandId, useKeymap } from '../lib/keymap';
 import { selectionRailHeld } from '../lib/selectionRailHold';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useRailMore } from '../hooks/useRailMore';
 import { useRovingToolbar } from '../hooks/useRovingToolbar';
 import { SelectionRail, useHeldPick } from './SelectionRail';
+import { pressRailRow, RailOverflowRows } from './RailMore';
 import { Tooltip } from './Tooltip';
 
 const TOOL_COUNT = Object.keys(TOOL_META).length;
@@ -284,6 +286,14 @@ export function CommandCard({
     activeTool,
     drag !== null
   );
+  // A pick's verbs too, which head the drawer while they wait there.
+  const moreToggleRef = useRef<HTMLButtonElement>(null);
+  const roomRef = useRef<HTMLSpanElement>(null);
+  const offRailVerbs = useRailMore(moreToggleRef, roomRef, {
+    rail: 'div.command-rail',
+    order: pick ? pick.verbs.map((verb) => verb.id).reverse() : NO_TOOLS,
+    alwaysShown: true
+  });
   const shownPins = pins.filter((tool) => !offRail.has(tool));
   const suggested = pick ? [] : settled.filter((tool) => !offRail.has(tool));
   const onRail = new Set<ToolId>([...shownPins, ...suggested]);
@@ -320,15 +330,23 @@ export function CommandCard({
     activeTool
   );
   // The simple list is what the rail does not already show: the advanced
-  // sheet lists everything, so pins can be managed from it.
+  // sheet lists everything, so pins can be managed from it. A pin the rail
+  // has no room for is listed whether it fits or not, as the rail draws it.
+  const pinsAway = pins.filter((tool) => offRail.has(tool));
+  const fitting = new Set(listed.flatMap((group) => group.tools));
   const groups = advanced
     ? listed
-    : listed
+    : (pinsAway.length > 0
+        ? drawerGroups(context, availability, 'all', '', activeTool)
+        : listed
+      )
         .map((group) => ({
           ...group,
           tools: group.tools.filter(
             (tool) =>
-              tool === activeTool || (!onRail.has(tool) && !pickTools.has(tool))
+              tool === activeTool ||
+              pinsAway.includes(tool) ||
+              (fitting.has(tool) && !onRail.has(tool) && !pickTools.has(tool))
           )
         }))
         .filter((group) => group.tools.length > 0);
@@ -349,7 +367,6 @@ export function CommandCard({
     searching ? undefined : onDrawerSectionChange
   );
   const canPin = onPinnedToolsChange !== undefined;
-  const moreToggleRef = useRef<HTMLButtonElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   useRovingToolbar(toolbarRef, {
     items: RAIL_STOPS,
@@ -731,6 +748,7 @@ export function CommandCard({
         focusedTool.current = undefined;
       }}
     >
+      <span className="rail-room" ref={roomRef} aria-hidden="true" />
       {pick ? (
         <SelectionRail
           content={pick}
@@ -917,6 +935,20 @@ export function CommandCard({
               className="command-flyout-list"
               data-tooltip-rail="vertical"
             >
+              {pick && !searching && offRailVerbs.length > 0 && (
+                <>
+                  <span className="command-flyout-heading">
+                    {PICK_KINDS[context.kind] ?? 'Pick'}
+                  </span>
+                  <RailOverflowRows
+                    rows={offRailVerbs}
+                    onChoose={(row) => {
+                      onToggleMore();
+                      pressRailRow(row, moreToggleRef.current);
+                    }}
+                  />
+                </>
+              )}
               {groups.map((group) => (
                 <Fragment key={group.label}>
                   <span
@@ -1063,7 +1095,7 @@ const NO_TOOLS: readonly ToolId[] = [];
  *
  * Measured, since a button's size follows the pointer and the room follows
  * the window, the readout and whatever else the stage carries. Each pass
- * drops what overflows by, before anything is painted; a stage that grew
+ * drops what overflows by, before anything is painted; room that grew
  * since the count was made starts over with every tool, also when it grew
  * while nothing was measured. A drag keeps the rail as it is: the source must
  * not leave the page under the pointer.
@@ -1087,10 +1119,13 @@ function useRailOverflow(
     const scroller = rail?.parentElement;
     if (!rail || !scroller || held || most === 0) return;
     const stage = rail.closest<HTMLElement>('.viewer-area');
-    const stageHeight = () => stage?.clientHeight ?? 0;
-    const startOver = () => setCut({ key, count: 0, height: stageHeight() });
-    // A pick or a drag stops the measuring; the window may have grown since.
-    if (count > 0 && stageHeight() > countedAt) {
+    // As tall as the rail may be (--rail-room, target-size.css): the window
+    // is not all that gives it room, a command's bar under it takes some.
+    const room = scroller.querySelector<HTMLElement>('.rail-room');
+    const roomHeight = () => room?.clientHeight || stage?.clientHeight || 0;
+    const startOver = () => setCut({ key, count: 0, height: roomHeight() });
+    // A pick or a drag stops the measuring; the room may have grown since.
+    if (count > 0 && roomHeight() > countedAt) {
       startOver();
       return;
     }
@@ -1100,19 +1135,20 @@ function useRailOverflow(
       const button = rail.querySelector<HTMLElement>('button.command-rail');
       const step = Math.max(1, (button?.offsetHeight ?? 0) + RAIL_GAP_PX);
       const next = Math.min(most, count + Math.ceil(over / step));
-      setCut({ key, count: next, height: stageHeight() });
+      setCut({ key, count: next, height: roomHeight() });
     };
     trim();
     if (typeof ResizeObserver === 'undefined') return;
-    let height = stageHeight();
+    let height = roomHeight();
     const observer = new ResizeObserver(() => {
-      const now = stageHeight();
+      const now = roomHeight();
       if (now > height && count > 0) startOver();
       else trim();
       height = now;
     });
     observer.observe(scroller);
     if (stage) observer.observe(stage);
+    if (room) observer.observe(room);
     return () => observer.disconnect();
   }, [railRef, key, count, countedAt, most, held]);
   return new Set(spare.slice(most - count));

@@ -2,7 +2,7 @@ import type { Download, Page } from '@playwright/test';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, type BodyId } from '@openzcad/shared';
-import { test, expect, stubApi } from './openzcad-fixtures';
+import { test, expect, stubApi, pressDrawingTool } from './openzcad-fixtures';
 
 /**
  * AS03 exploded drawing views (schema v114): a drawing's front view, set to
@@ -124,7 +124,6 @@ test(
     await expect(drawings.locator('.drawing-sync.is-outdated')).toHaveCount(0);
 
     // A dimension is refused on it, with the reason; a balloon is not.
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
     // Measured after each tool is chosen: choosing one can refit the sheet.
     const pinTop = async () => {
       const box = (await front.boundingBox())!;
@@ -135,14 +134,14 @@ test(
         pxPerMm
       };
     };
-    await tools.getByRole('button', { name: 'Horizontal' }).click();
+    await pressDrawingTool(page, 'Horizontal');
     let at = await pinTop();
     await page.mouse.click(at.x, at.y);
     await expect(page.getByRole('contentinfo')).toContainText(
       'An exploded view takes notes and balloons only'
     );
     await page.keyboard.press('Escape');
-    await tools.getByRole('button', { name: 'Balloon' }).click();
+    await pressDrawingTool(page, 'Balloon');
     at = await pinTop();
     await page.mouse.click(at.x, at.y);
     await page.mouse.click(at.x, at.y - 15 * at.pxPerMm);

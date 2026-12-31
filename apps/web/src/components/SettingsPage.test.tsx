@@ -2854,6 +2854,33 @@ describe('settings privacy and data section', () => {
     expect(screen.getByText('120 MB of 100 MB · over allowance')).toBeVisible();
   });
 
+  it('keeps the storage figure on return to Account, and never for another account', async () => {
+    const view = renderSettings(readyHealth, {
+      initialSection: 'account',
+      session
+    });
+    const meter = () => screen.queryByRole('meter', { name: 'Storage used' });
+    await waitFor(() => expect(meter()).toBeVisible());
+
+    const nav = screen.getByRole('complementary', {
+      name: 'Settings sections'
+    });
+    fireEvent.click(within(nav).getByRole('button', { name: 'General' }));
+    vi.mocked(api.storageUsage).mockReturnValue(new Promise(() => undefined));
+    fireEvent.click(within(nav).getByRole('button', { name: 'Account' }));
+    // Asked again, with the last figure standing meanwhile.
+    expect(api.storageUsage).toHaveBeenCalledTimes(2);
+    expect(meter()).toBeVisible();
+
+    view.rerender(
+      settingsElement(readyHealth, {
+        initialSection: 'account',
+        session: { ...session, userId: toUserId('user_someone_else') }
+      })
+    );
+    expect(meter()).toBeNull();
+  });
+
   it('shows one storage row: projects and files in one meter, with the breakdown', async () => {
     renderSettings(readyHealth, { initialSection: 'account', session });
 

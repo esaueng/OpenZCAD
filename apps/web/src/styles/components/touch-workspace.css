@@ -404,7 +404,7 @@
 /* The sketch's planes on one row (compact-shell.css). */
 .app-shell[data-tablet]
   .compact-sheet[data-detent='peek']:has(.sketch-plane-prompt) {
-  width: min(712px, 100% - 2 * var(--tablet-gap));
+  width: min(744px, 100% - 2 * var(--tablet-gap));
 }
 
 /* One height for the bottom row whatever the stage holds: on the middle of

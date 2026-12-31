@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react';
 import {
   Camera,
-  Ellipsis,
   Grid3x3,
   ListPlus,
   Magnet,
@@ -37,6 +36,7 @@ import {
   sectionLabel as sectionCutLabel
 } from '../lib/sectionPlaneLabels';
 import { UNDO_FLOOR_TRIMMED_REASON } from '../lib/toasts';
+import { RailMore, VIEW_TOOL_ORDER } from './RailMore';
 import { Tooltip } from './Tooltip';
 import { labelWithKey, useKeymap, type Keymap } from '../lib/keymap';
 import { platformShortcutLabel } from '../lib/platformShortcut';
@@ -48,13 +48,6 @@ import {
   storedUnitFactor
 } from '../lib/storedUnitView';
 import type { TouchModifiers } from './viewer/touchNavigation';
-
-/**
- * Where the instrument rail folds to a short set behind "More view tools":
- * a touch phone held upright. The same query as phone-stage.css.
- */
-const PHONE_RAIL_QUERY =
-  '(pointer: coarse) and (max-width: 520px) and (min-height: 541px)';
 
 /**
  * Every standard view, in reading order down the flyout. Back, left and
@@ -306,59 +299,6 @@ export function ViewerToolbar({
   const keymap = useKeymap();
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const [viewsOpen, setViewsOpen] = useState(false);
-  // A phone held upright has no room for the whole rail beside the model: it
-  // shows a short set, and this button brings out the rest
-  // (phone-stage.css, which reads the button's `aria-expanded`).
-  const phoneRail = useMediaQuery(PHONE_RAIL_QUERY);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreRef = useRef<HTMLButtonElement | null>(null);
-  const moreShown = phoneRail && moreOpen;
-  useEffect(() => {
-    if (!moreShown) {
-      return;
-    }
-    // Put away by a press anywhere off the rail, and by a panel's button:
-    // the panel it opens stands where the rest of the rail was drawn. The
-    // button's own click, not its press: folding the rail under a finger
-    // still down moved another button there, which took the click.
-    function onPointerDown(event: PointerEvent) {
-      const rail = moreRef.current?.closest('.instrument-rail');
-      if (!rail?.contains(event.target as Node)) {
-        setMoreOpen(false);
-      }
-    }
-    function onClick(event: MouseEvent) {
-      if (
-        (event.target as Element | null)?.closest('[data-model-panel-rail]')
-      ) {
-        setMoreOpen(false);
-      }
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') {
-        return;
-      }
-      const rail = moreRef.current?.closest('.instrument-rail');
-      // The views flyout takes its own Escape first.
-      if (rail?.querySelector('.rail-views-panel')) {
-        return;
-      }
-      // Escape keeps its workspace meaning unless the keyboard is here.
-      if (rail?.contains(document.activeElement)) {
-        event.stopPropagation();
-        moreRef.current?.focus();
-      }
-      setMoreOpen(false);
-    }
-    window.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('click', onClick);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('click', onClick);
-      window.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [moreShown]);
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const sectionAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -647,6 +587,7 @@ export function ViewerToolbar({
                     multiSelect: !touchModifiers.multiSelect
                   })
                 }
+                data-rail-tool="multi-select"
                 aria-label="Multi-select"
                 aria-pressed={touchModifiers.multiSelect}
               >
@@ -666,6 +607,7 @@ export function ViewerToolbar({
                     freeValues: !touchModifiers.freeValues
                   })
                 }
+                data-rail-tool="free-values"
                 aria-label="Free values"
                 aria-pressed={touchModifiers.freeValues}
               >
@@ -688,12 +630,8 @@ export function ViewerToolbar({
             <button
               type="button"
               className={`rail-button ${measuring ? 'active' : ''}`}
-              onClick={() => {
-                onMeasure(!measuring);
-                // Its panel opens where the rest of a phone's rail was
-                // drawn; left out, the rail hid Angle and Ø/R (I47).
-                setMoreOpen(false);
-              }}
+              onClick={() => onMeasure(!measuring)}
+              data-rail-tool="measure"
               aria-label="Measure"
               aria-pressed={measuring}
             >
@@ -710,6 +648,7 @@ export function ViewerToolbar({
             type="button"
             className="rail-button"
             onClick={onFit}
+            data-rail-tool="fit"
             aria-label={labelWithKey('Fit view', keymap.label('view-fit'))}
           >
             <Maximize2 size={16} aria-hidden="true" />
@@ -735,6 +674,7 @@ export function ViewerToolbar({
             type="button"
             className={`rail-button ${settings.showGrid ? 'active' : ''}`}
             onClick={onToggleGrid}
+            data-rail-tool="grid"
             aria-label={labelWithKey('Toggle grid', keymap.label('view-grid'))}
             aria-pressed={settings.showGrid}
           >
@@ -750,6 +690,7 @@ export function ViewerToolbar({
             type="button"
             className={`rail-button ${projection === 'orthographic' ? 'active' : ''}`}
             onClick={onToggleProjection}
+            data-rail-tool="projection"
             aria-label={`${labelWithKey('Orthographic projection', keymap.label('view-projection'))} — now: ${projectionLabel}`}
             aria-pressed={projection === 'orthographic'}
           >
@@ -766,6 +707,7 @@ export function ViewerToolbar({
               type="button"
               className={`rail-button rail-orbit-mode ${orbitMode === 'turntable' ? 'active' : ''}`}
               onClick={onToggleOrbitMode}
+              data-rail-tool="orbit"
               aria-label={`${labelWithKey('Turntable orbit', orbitKey)} — now: ${ORBIT_MODE_LABELS[orbitMode]}`}
               aria-pressed={orbitMode === 'turntable'}
             >
@@ -801,6 +743,7 @@ export function ViewerToolbar({
                 sectionControlsShown ? 'open' : ''
               }`}
               onClick={(event) => pressSection(event.currentTarget)}
+              data-rail-tool="section"
               aria-label={`Section view — now: ${sectionLabel}`}
               aria-pressed={sectionOn}
               // Greyed by aria, like Undo: a disabled button cannot take
@@ -860,6 +803,7 @@ export function ViewerToolbar({
               ref={triggerRef}
               className={`rail-button ${viewsOpen ? 'open' : ''}`}
               onClick={toggleViews}
+              data-rail-tool="views"
               aria-label="Standard views"
               aria-expanded={viewsOpen}
               aria-controls={viewsOpen ? panelId : undefined}
@@ -910,27 +854,13 @@ export function ViewerToolbar({
           )}
         </div>
       </div>
-      {phoneRail && (
-        <Tooltip
-          label={moreShown ? 'Fewer view tools' : 'More view tools'}
-          description={
-            moreShown
-              ? 'Back to the short rail'
-              : 'Measure, grid, section, display and more'
-          }
-        >
-          <button
-            type="button"
-            ref={moreRef}
-            className={`rail-button rail-more-toggle${moreShown ? ' open' : ''}`}
-            onClick={() => setMoreOpen((open) => !open)}
-            aria-label="More view tools"
-            aria-expanded={moreShown}
-          >
-            <Ellipsis size={16} aria-hidden="true" />
-          </button>
-        </Tooltip>
-      )}
+      {/* What a window this short has no room for, by name. */}
+      <RailMore
+        rail={roving ? '.viewer-rail' : '.instrument-rail'}
+        order={VIEW_TOOL_ORDER}
+        label="More view tools"
+        className="rail-button"
+      />
     </div>
   );
 }

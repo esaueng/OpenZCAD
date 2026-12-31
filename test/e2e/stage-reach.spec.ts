@@ -3,6 +3,7 @@ import {
   ALL_PANELS_DOCKED,
   MODEL_ONLY,
   createPrimitiveInPlace,
+  pressInstrument,
   stubApi
 } from './openzcad-fixtures';
 
@@ -94,6 +95,9 @@ test('UI-08: every instrument rail control keeps its own click in a short window
   const panels = page.getByRole('toolbar', { name: 'Model panels' });
   // Undo stands clear of Settings, and the panels' buttons are inside the
   // window.
+  await expect(
+    viewerBar.getByRole('button', { name: 'More view tools' })
+  ).toBeVisible();
   for (const button of [
     ...(await viewerBar.getByRole('button').all()),
     ...(await panels.getByRole('button').all())
@@ -104,10 +108,8 @@ test('UI-08: every instrument rail control keeps its own click in a short window
     panels.getByRole('button', { name: 'Open activity log', exact: true })
   ).toHaveCount(0);
   // The bar's panels still open where they can be used.
-  await clickCentre(
-    page,
-    viewerBar.getByRole('button', { name: 'Standard views' })
-  );
+  // Standard views, with no height for it here, is named behind "…".
+  await pressInstrument(page, /^Standard views/);
   await expectReachable(page.getByRole('button', { name: /^Isometric view/ }));
   await page.keyboard.press('Escape');
 
@@ -180,9 +182,25 @@ test('UI-02: Finish sketch and every relation stay reachable in short windows', 
     await expectReachable(
       page.getByRole('button', { name: /^Finish sketch/i })
     );
-    const relations = page.locator('.sketch-relations .sketch-relation');
-    for (const relation of await relations.all()) {
-      await expectReachable(relation);
+    const rail = page.locator('.sketch-relations');
+    const more = rail.getByRole('button', { name: 'More relations' });
+    if (size.height < 600) await expect(more).toBeVisible();
+    const relations = rail.locator('.sketch-relation[data-rail-tool]');
+    const all = await relations.count();
+    const shown = await relations.filter({ visible: true }).all();
+    for (const relation of shown) await expectReachable(relation);
+    // What has no height on the rail is named behind its "…".
+    if (shown.length < all) {
+      await more.click();
+      const rows = page
+        .getByRole('group', { name: 'More relations' })
+        .getByRole('button');
+      await expect(rows).toHaveCount(all - shown.length);
+      for (const row of await rows.all()) {
+        await row.scrollIntoViewIfNeeded();
+        await expectReachable(row);
+      }
+      await page.keyboard.press('Escape');
     }
   }
 

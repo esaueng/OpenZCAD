@@ -1,4 +1,8 @@
-import { AnalyticsConsent, CloudStatisticsConsent } from './AnalyticsConsent';
+import {
+  AnalyticsConsent,
+  CloudStatisticsConsent,
+  type AccountStatisticsAnswer
+} from './AnalyticsConsent';
 import type { DeviceKeySignOutChoice } from '../lib/e2ee/signOut';
 import {
   MIDDLE_DRAG_LABELS,
@@ -76,6 +80,7 @@ import {
 } from '../lib/accountShapeHint';
 import { lazyWithStaleChunkNotice } from '../lib/staleChunk';
 import { ErrorBoundary } from './ErrorBoundary';
+import { RevealHold, RevealTogether } from './RevealTogether';
 import { BrandMark } from './BrandMark';
 import { ChannelTag } from './ChannelTag';
 import { ExternalAnchor } from './ExternalAnchor';
@@ -138,6 +143,7 @@ import {
   Notice,
   NumberSetting,
   Section,
+  SectionPlaceholder,
   Segmented,
   SettingRow,
   Status,
@@ -1013,9 +1019,12 @@ export function SettingsPage({
     loginEmail.trim().toLowerCase() === authConfig.qaTurnstileBypassEmail
   );
   const loginSecurityToken = qaTurnstileBypass ? 'qa-cookie' : turnstileToken;
-  const [storageUsage, setStorageUsage] = useState<AccountStorageUsage | null>(
-    null
-  );
+  const [storedUsage, setStoredUsage] = useState<{
+    userId: string;
+    usage: AccountStorageUsage;
+  } | null>(null);
+  /** The Cloud account statistics answer Privacy & data last showed. */
+  const statisticsAnswerRef = useRef<AccountStatisticsAnswer | null>(null);
   const [deletionScope, setDeletionScope] =
     useState<AccountDeletionScope | null>(null);
   /** Null until the server answers, so a restored Encryption view waits. */
@@ -1088,19 +1097,26 @@ export function SettingsPage({
         : {})
     });
 
-  // Fetched only when the panel that shows it is open, and dropped on sign-out
-  // so one account's totals never linger in front of another.
+  // Fetched each time the panel that shows it opens. The last totals stay
+  // meanwhile, so the figure does not blink to a dash and back; they belong
+  // to one account, so they never linger in front of another.
+  const storageUsage =
+    cloudFunctionsEnabled && session && storedUsage?.userId === session.userId
+      ? storedUsage.usage
+      : null;
   useEffect(() => {
-    if (active !== 'account' || !session || !cloudFunctionsEnabled) {
-      setStorageUsage(null);
+    if (!session || !cloudFunctionsEnabled) {
+      setStoredUsage(null);
       return;
     }
+    if (active !== 'account') return;
+    const { userId } = session;
     let cancelled = false;
     void api
       .storageUsage()
       .then((usage) => {
         if (!cancelled) {
-          setStorageUsage(usage);
+          setStoredUsage({ userId, usage });
         }
       })
       .catch(() => undefined);
@@ -3562,37 +3578,35 @@ export function SettingsPage({
 
           {active === 'encryption' &&
             sectionShown &&
-            encryptionAvailable === null &&
+            encryptionAvailable !== false &&
             (Boolean(session) || awaitingSession) && (
               <Section title="Encryption">
-                <p className="encryption-loading" role="status">
-                  Loading encryption keys…
-                </p>
-              </Section>
-            )}
-          {active === 'encryption' &&
-            sectionShown &&
-            session &&
-            encryptionAvailable && (
-              <Section title="Encryption">
-                <ErrorBoundary label="Encryption settings">
-                  <Suspense
-                    fallback={
-                      <p className="encryption-loading" role="status">
-                        Loading encryption keys…
-                      </p>
-                    }
-                  >
-                    <EncryptionSettings userId={session.userId} />
-                  </Suspense>
-                </ErrorBoundary>
-                <div className="settings-footnote">
-                  <ShieldCheck size={14} aria-hidden="true" />
-                  <span>
-                    Beta. Encrypted cloud projects can be read only on your
-                    devices.
-                  </span>
-                </div>
+                {/* One wait, from the server's answer to the last card. */}
+                <RevealTogether
+                  placeholder={
+                    <SectionPlaceholder
+                      label="Loading encryption keys…"
+                      rows={[1, 3, 3]}
+                    />
+                  }
+                >
+                  <ErrorBoundary label="Encryption settings">
+                    {session && encryptionAvailable ? (
+                      <Suspense fallback={<RevealHold />}>
+                        <EncryptionSettings userId={session.userId} />
+                      </Suspense>
+                    ) : (
+                      <RevealHold />
+                    )}
+                  </ErrorBoundary>
+                  <div className="settings-footnote">
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    <span>
+                      Beta. Encrypted cloud projects can be read only on your
+                      devices.
+                    </span>
+                  </div>
+                </RevealTogether>
               </Section>
             )}
 
@@ -3605,6 +3619,7 @@ export function SettingsPage({
                     key={session.userId}
                     accountKey={session.userId}
                     cloudEnabled={cloudFunctionsEnabled}
+                    answerRef={statisticsAnswerRef}
                   />
                 ) : null}
                 <SettingRow

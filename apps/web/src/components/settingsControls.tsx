@@ -170,6 +170,53 @@ export function Segmented<T extends string>({
   );
 }
 
+/**
+ * A page's shape while its first answer loads: a status card, then one card
+ * per entry of `rows` with that many rows. Quiet bars, no values, and only
+ * once the wait is long enough to notice (settings.css), so a quick load
+ * shows no placeholder at all. `label` says it to assistive technology.
+ */
+export function SectionPlaceholder({
+  label,
+  rows
+}: {
+  label: string;
+  rows: readonly number[];
+}) {
+  return (
+    <div className="settings-placeholder">
+      <p className="visually-hidden" role="status">
+        {label}
+      </p>
+      <div className="settings-card" aria-hidden="true">
+        <div className="settings-summary">
+          <span className="settings-placeholder-icon" />
+          <PlaceholderCopy />
+        </div>
+      </div>
+      {rows.map((count, card) => (
+        <div className="settings-card" aria-hidden="true" key={card}>
+          {Array.from({ length: count }, (_, row) => (
+            <div className="setting-row" key={row}>
+              <PlaceholderCopy />
+              <span className="settings-placeholder-control" />
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PlaceholderCopy() {
+  return (
+    <div className="settings-placeholder-copy">
+      <span className="settings-placeholder-title" />
+      <span className="settings-placeholder-hint" />
+    </div>
+  );
+}
+
 /** A read-only value. `good` and `warning` add a coloured dot. */
 export function Status({
   tone,

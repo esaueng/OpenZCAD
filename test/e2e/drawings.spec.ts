@@ -5,7 +5,8 @@ import {
   test,
   expect,
   stubApi,
-  selectBodyFromObjects
+  selectBodyFromObjects,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -463,10 +464,7 @@ test('a notice that lasts stands above the paper, and holds still under a drag',
   expect(notice.y + notice.height).toBeLessThanOrEqual(blocked.y);
 
   // A step hint hangs under the notice, over the paper, and moves neither.
-  await drawings
-    .getByRole('toolbar', { name: 'Annotation tools' })
-    .getByRole('button', { name: 'Note' })
-    .click();
+  await pressDrawingTool(page, 'Note');
   const hint = drawings.locator('.drawing-tool-hint');
   await expect(hint).toBeVisible();
   expect((await box(hint)).y).toBeGreaterThanOrEqual(blocked.y);
@@ -490,10 +488,7 @@ test('a notice that lasts stands above the paper, and holds still under a drag',
   expect(clear.height).toBeGreaterThan(blocked.height);
 
   // Nor does a note carried over the paper's edge, until it is let go there.
-  await drawings
-    .getByRole('toolbar', { name: 'Annotation tools' })
-    .getByRole('button', { name: 'Note' })
-    .click();
+  await pressDrawingTool(page, 'Note');
   await page.mouse.click(
     clear.x + clear.width * 0.5,
     clear.y + clear.height * 0.5

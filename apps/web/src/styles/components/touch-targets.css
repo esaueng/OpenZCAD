@@ -300,6 +300,11 @@
     height: auto;
   }
 
+  /* Whole rows at rest here too: 45px each with the gap (quiet-stage.css). */
+  .command-bar-float .palette-list {
+    max-height: calc(round(down, min(322px, 55vh - 38px), 45px) + 7px);
+  }
+
   /* A trashed card's Restore and its Delete forever icon, side by side:
      drawn at 44 px rather than reaching over each other. */
   .start-tile-footer button {
@@ -875,50 +880,15 @@
   }
 }
 
-/* The sketch relations, in two columns: thirteen of them in one would be
-   taller than an iPad on its side. Two columns leave no room for the names
-   beside them (as on a short window, quiet-stage.css), and the lane that
-   keeps clear of the rails steps left by the second. A phone's relations
-   stand in its one rail (600 px and under) and keep its size. */
-@media (pointer: coarse) and (min-width: 601px) and (min-height: 541px) {
-  .instrument-rail > .sketch-relations {
-    display: grid;
-    grid-template-columns: repeat(2, 44px);
-    width: auto;
-    padding: 4px;
-  }
-
-  .instrument-rail > .sketch-relations .sketch-relation {
+/* The sketch relations, and the point relations' menu beside them. */
+@media (pointer: coarse) {
+  .sketch-relation {
     width: 44px;
     height: 44px;
   }
 
-  .instrument-rail > .sketch-relations .sketch-relations-divider {
-    grid-column: 1 / -1;
-    justify-self: center;
-  }
-
-  .instrument-rail > .sketch-relations .sketch-relation-name {
-    display: none;
-  }
-
   .sketch-point-relation {
     height: 44px;
-  }
-
-  .workspace.column-layout .viewer-area:has(.sketch-relations) {
-    --lane-end: calc(
-      var(--rail-w) * 3 + var(--island-gap) * 3 + var(--right-panels-w)
-    );
-  }
-}
-
-/* The instrument rail beside them is two columns too (target-size.css). */
-@media (pointer: coarse) and (min-width: 601px) and (min-height: 541px) and (max-height: 900px) {
-  .workspace.column-layout .viewer-area:has(.sketch-relations) {
-    --lane-end: calc(
-      var(--rail-w) * 4 + var(--island-gap) * 3 + var(--right-panels-w)
-    );
   }
 }
 
@@ -930,9 +900,28 @@
   .palette-row kbd,
   .command-tile kbd,
   .command-bar > kbd,
+  .command-bar-lane.command-bar-lane .command-bar:not(.open) > kbd,
   .form-actions kbd,
   .in-place-command kbd {
     display: none;
+  }
+
+  /* The key's room goes back to the line, which was cut at "? shor…". */
+  .workspace-hint > .workspace-hint-text.workspace-hint-text {
+    margin-right: 0;
+  }
+
+  /* Nor does a short bar spare the word "commands" to keep the key: a phone
+     read "Search · ?". */
+  @container workspace-hint (max-width: 240px) {
+    .workspace-hint-spare {
+      display: inline;
+    }
+
+    .workspace-hint-key,
+    .workspace-hint-key + .workspace-hint-spare {
+      display: none;
+    }
   }
 }
 
@@ -974,25 +963,5 @@
 @media (pointer: coarse) and (max-width: 620px) and (min-height: 541px) {
   .workspace.column-layout {
     --scale-rule-reserve: calc(var(--command-bar-h) - 2px);
-  }
-}
-
-/* View's bar stands over Tweak's sheet on a phone: seven 30 px tools ended
-   above the sheet, but at 44 px the bar is 339 px tall and ran 95 px down
-   into it at 390 × 844. With the sheet up it takes two columns, as the
-   touch instrument rail does (target-size.css), and ends above it, its
-   groups closed up: their two rules put it 12 px into the sheet there. */
-@media (pointer: coarse) and (max-width: 520px) {
-  .workspace.column-layout:has(.tweak-flyouts.is-open) .view-mode-bar {
-    display: grid;
-    grid-template-columns: repeat(2, 44px);
-    justify-content: center;
-    width: calc(var(--rail-w) * 2 - 8px);
-  }
-
-  .workspace.column-layout:has(.tweak-flyouts.is-open)
-    .view-mode-bar
-    :is(.view-mode-divider, .view-mode-group-break) {
-    display: none;
   }
 }
