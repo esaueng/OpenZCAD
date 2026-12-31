@@ -322,6 +322,8 @@
       100dvh - var(--stage-top) - var(--command-bar-h) - var(--status-row-h) -
         var(--island-gap) * 2
     );
+    /* The foot's height, so a control the keyboard goes to stops over it. */
+    scroll-padding-bottom: 68px;
   }
 
   .instrument-rail .rail-section-footer {
@@ -330,6 +332,12 @@
     margin-bottom: -8px;
     padding-bottom: 8px;
     background: var(--color-surface);
+  }
+
+  /* Its notes, opened, can be taller than the panel: held to the foot they
+     would cover the controls and lose their own first lines. */
+  .instrument-rail .rail-section-footer:has(details[open]) {
+    position: static;
   }
 
   .instrument-rail .rail-section-state-text {

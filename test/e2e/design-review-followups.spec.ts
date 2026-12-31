@@ -947,6 +947,52 @@ for (const colorScheme of ['light', 'dark'] as const) {
       }
     });
 
+    test('every section control scrolls clear of the panel’s foot in a very short window', async ({
+      page
+    }) => {
+      await page.setViewportSize({ width: 640, height: 340 });
+      await openPart(page);
+      await pressInstrument(page, /^Section view — now:/);
+      const section = page.getByRole('group', {
+        name: 'Section view',
+        exact: true
+      });
+      const dxf = section.getByRole('button', {
+        name: 'Export the section as DXF'
+      });
+      await expect(dxf).toBeEnabled({ timeout: 30_000 });
+      // In view as the panel opens, without a scroll.
+      await reachable(dxf);
+      // What the keyboard goes to is not left behind the foot.
+      const covered = () =>
+        section.evaluate((panel) =>
+          [...panel.querySelectorAll<HTMLElement>('button, input, summary, li')]
+            .filter((control) => {
+              control.scrollIntoView({ block: 'nearest' });
+              const box = control.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                box.x + box.width / 2,
+                box.y + box.height / 2
+              );
+              return hit === null || !control.contains(hit);
+            })
+            .map(
+              (control) =>
+                control.getAttribute('aria-label') ?? control.textContent
+            )
+        );
+      expect(await covered()).toEqual([]);
+      // Notes longer than the panel, as a cut through many bodies has.
+      await section.locator('.rail-section-state-text').evaluate((text) => {
+        const notes = document.createElement('details');
+        notes.className = 'more-text rail-section-more';
+        notes.innerHTML = `<summary>Details</summary><ul>${'<li>A body the plane cuts was left out of the section.</li>'.repeat(9)}</ul>`;
+        text.append(notes);
+      });
+      await section.locator('summary').click();
+      expect(await covered()).toEqual([]);
+    });
+
     test('narrow shortcut descriptions and compact settings rows do not collide', async ({
       page
     }, testInfo) => {
