@@ -356,7 +356,7 @@ test.describe('the workspace on an upright phone', () => {
         expect(opened.railWidths.instruments).toBeLessThanOrEqual(56);
         expect(opened.toolsReachable).toBe(true);
         // As many as fit, the least used first behind one button. The grid
-        // is on, and goes in its turn: Fit view keeps its place before it.
+        // is on, and goes in its turn: Fit view keeps its place to the last.
         expect(opened.instruments).toEqual([
           'Undo',
           'Redo',
@@ -368,7 +368,7 @@ test.describe('the workspace on an upright phone', () => {
           'History panel',
           'Parameters panel',
           'Revisions panel',
-          'Diagnostics panel'
+          ...(fit ? ['Diagnostics panel'] : [])
         ]);
 
         // The rest, by name, on screen, at touch size.
@@ -378,7 +378,14 @@ test.describe('the workspace on an upright phone', () => {
         for (const name of [
           /^Free values/,
           /^Toggle grid/,
-          ...(fit ? [] : [/^Multi-select/, /^Measure/, /^Section view/]),
+          ...(fit
+            ? []
+            : [
+                /^Multi-select/,
+                /^Measure/,
+                /^Section view/,
+                'Diagnostics panel'
+              ]),
           /^Standard views/,
           'Panel layout'
         ]) {
