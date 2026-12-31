@@ -328,60 +328,69 @@ test.describe('leaving Assemble', () => {
   // View's player loads as it is first shown, and lifts the cube by its being
   // there: no class or style of an ancestor changes, and the still view was
   // not drawn again. The cube stayed painted 66px under its click targets.
-  test(
-    'the view cube is painted where it stands',
-    { tag: '@ci-smoke' },
-    async ({ page }) => {
-      test.setTimeout(120_000);
-      const document = animated();
-      await stubApi(page, { commandFoldClosed: true });
-      await seedDismissedWorkspaceTour(page);
-      await page.route('**/api/projects', (route) =>
-        route.request().method() === 'POST'
-          ? route.fulfill({
-              status: 201,
-              json: {
-                project: {
-                  projectId: document.projectId,
-                  name: document.name,
-                  revisionCount: 1,
-                  updatedAt: new Date().toISOString()
-                },
-                document
-              }
-            })
-          : route.fulfill({ json: { projects: [] } })
-      );
-      // Held until the view has come to rest without it.
-      let arrive = () => {};
-      const held = new Promise<void>((resolve) => (arrive = resolve));
-      await page.route('**/AssemblyPlayer-*.js', async (route) => {
-        await held;
-        await route.continue();
-      });
-      await createProject(page, document.name);
-      await expectBodyCount(page, 2);
-      await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
-      await expect(
-        page.getByRole('complementary', { name: 'Assembly' })
-      ).toBeVisible();
-      await waitForStillViewport(page);
-      await page.getByRole('button', { name: 'View', exact: true }).tap();
-      await expect(cube(page)).toBeVisible();
-      await waitForStillViewport(page);
-      const rest = await boxOf(cube(page));
-      expect(await paintedOff(page)).toBeLessThan(1);
+  // What hears of the lift is measured from the window's edges, so it has to
+  // be set again once the window has another size.
+  for (const grown of [false, true]) {
+    test(
+      `the view cube is painted where it stands${grown ? ', in a window that has grown' : ''}`,
+      { tag: '@ci-smoke' },
+      async ({ page }) => {
+        test.setTimeout(120_000);
+        const document = animated();
+        await stubApi(page, { commandFoldClosed: true });
+        await seedDismissedWorkspaceTour(page);
+        await page.route('**/api/projects', (route) =>
+          route.request().method() === 'POST'
+            ? route.fulfill({
+                status: 201,
+                json: {
+                  project: {
+                    projectId: document.projectId,
+                    name: document.name,
+                    revisionCount: 1,
+                    updatedAt: new Date().toISOString()
+                  },
+                  document
+                }
+              })
+            : route.fulfill({ json: { projects: [] } })
+        );
+        // Held until the view has come to rest without it.
+        let arrive = () => {};
+        const held = new Promise<void>((resolve) => (arrive = resolve));
+        await page.route('**/AssemblyPlayer-*.js', async (route) => {
+          await held;
+          await route.continue();
+        });
+        await createProject(page, document.name);
+        await expectBodyCount(page, 2);
+        await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
+        await expect(
+          page.getByRole('complementary', { name: 'Assembly' })
+        ).toBeVisible();
+        await waitForStillViewport(page);
+        await page.getByRole('button', { name: 'View', exact: true }).tap();
+        await expect(cube(page)).toBeVisible();
+        await waitForStillViewport(page);
+        if (grown) {
+          // As a browser's own bars slide away.
+          await page.setViewportSize({ width: 390, height: 944 });
+          await waitForStillViewport(page);
+        }
+        const rest = await boxOf(cube(page));
+        expect(await paintedOff(page)).toBeLessThan(1);
 
-      arrive();
-      await expect(page.locator('.assembly-player')).toBeVisible();
-      await expect
-        .poll(async () => rest.y - (await boxOf(cube(page))).y)
-        .toBeGreaterThan(40);
-      await expect
-        .poll(() => paintedOff(page), { timeout: 2_000 })
-        .toBeLessThan(1);
-      // It asked for the frames it needed, and no more.
-      await waitForStillViewport(page);
-    }
-  );
+        arrive();
+        await expect(page.locator('.assembly-player')).toBeVisible();
+        await expect
+          .poll(async () => rest.y - (await boxOf(cube(page))).y)
+          .toBeGreaterThan(40);
+        await expect
+          .poll(() => paintedOff(page), { timeout: 2_000 })
+          .toBeLessThan(1);
+        // It asked for the frames it needed, and no more.
+        await waitForStillViewport(page);
+      }
+    );
+  }
 });
