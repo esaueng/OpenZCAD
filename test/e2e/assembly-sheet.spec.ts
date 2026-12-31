@@ -846,6 +846,11 @@ test.describe('the smallest phones', () => {
       const reason = timeline.getByText('“abc” is not a number.');
       await expect(reason).toBeInViewport({ ratio: 1 });
       expect(await reachable(reason)).toBe(true);
+      // The status line borrows a row from the sheet for some eight seconds
+      // after the new value.
+      await expect(
+        page.locator('.workspace-toast.ready:not(.hidden)')
+      ).toHaveCount(0, { timeout: 15_000 });
       await expect.poll(rows).toBeGreaterThanOrEqual(3 * 44);
       await duration.press('Escape');
       await expect(reason).toBeHidden();

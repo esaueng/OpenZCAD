@@ -81,8 +81,9 @@ function spread<T>(items: readonly T[], most: number): readonly T[] {
  * steps between one and the next, however short the time between them.
  * Several tracks do not go straight from step to step together (one eases, or
  * stops at its limit first), so they get as many steps as there are poses to
- * spend. With more keys than that, first where each track is lowest and
- * highest, then evenly among the rest.
+ * spend. With more keys than that, first at the start and the end, as a key
+ * outside the looks is not seen from either side, then where each track is
+ * lowest and highest, then evenly among the rest.
  */
 export function studyTimes({
   durationS,
@@ -122,7 +123,14 @@ export function studyTimes({
       return [low.t, high.t];
     })
   );
-  const kept = spread(furthest, MOST_POSES);
+  const ends = [keyed[0]!, keyed.at(-1)!];
+  const kept = [
+    ...ends,
+    ...spread(
+      furthest.filter((time) => !ends.includes(time)),
+      MOST_POSES - ends.length
+    )
+  ];
   const rest = keyed.filter((time) => !kept.includes(time));
   return inOrder([...kept, ...spread(rest, MOST_POSES - kept.length)]);
 }

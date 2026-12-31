@@ -314,12 +314,37 @@ describe('what Assemble’s sheet keeps in view', () => {
     }
   });
 
+  it('looks at the first and the last moment, however many tracks turn back', () => {
+    // 32 tracks, each lowest and highest at two times of its own: 1 to 64.
+    // Two of them set off again after 64, seen by the last look alone.
+    const key = (t: number, value: number) => ({
+      t,
+      value,
+      easing: 'linear' as const
+    });
+    const times = studyTimes({
+      durationS: 65,
+      tracks: Array.from({ length: 32 }, (_, i) => ({
+        jointId: `joint_${i}`,
+        dof: 0,
+        keys: [
+          key(2 * i + 1, -10),
+          key(2 * i + 2, i < 2 ? 100 : 1),
+          key(2 * i + 2.5, 0),
+          ...(i < 2 ? [key(64, 0), key(65, 90)] : [])
+        ]
+      }))
+    });
+    expect(times.length).toBeLessThanOrEqual(64);
+    expect([times[0], times.at(-1)]).toEqual([0, 65]);
+  });
+
   it('spends the poses left over on times not already looked at', () => {
-    // 65 times keyed and 63 of them turned back at: all but 33 and 64.
+    // 65 times keyed and 63 of them looked at: all but 33 and 34.
     const times = studyTimes({
       durationS: 64,
       tracks: Array.from({ length: 64 }, (_, i) => i)
-        .filter((turn) => turn !== 0 && turn !== 33)
+        .filter((turn) => ![0, 33, 34].includes(turn))
         .map((turn) => ({
           jointId: `joint_${turn}`,
           dof: 0,
