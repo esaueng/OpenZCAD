@@ -2340,6 +2340,21 @@ describe('patterns', () => {
         ).toEqual({ spacing: 44 });
       });
 
+      it('finds the few spacings that do on a path that runs back', () => {
+        const back: [number, number][] = [
+          [0, 0],
+          [50.2, 0],
+          [50.2, 2],
+          [0.4, 2]
+        ];
+        const cube = {
+          min: { x: -12.525, y: -12.525, z: 0 },
+          max: { x: 12.525, y: 12.525, z: 25.05 }
+        };
+        // At 51 mm each, the last would stand 0.4 mm from the original.
+        expect(onLines(back, cube).start).toEqual({ spacing: 25.1 });
+      });
+
       it('is not worked out while a spacing the user set stands', () => {
         const long: [number, number][] = [
           [0, 0],

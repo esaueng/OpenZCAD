@@ -66,14 +66,10 @@ async function openDocument(page: Page, document: ProjectDocument) {
     ),
     { timeout: 30_000 }
   );
-  await page.keyboard.press('f');
+  // The view a project opens with is close on the cube, and undoes a Fit
+  // pressed before it. Fitted after it, the path is in view as well.
   await waitForStillViewport(page);
-  // Fit frames the bodies; the path beside them needs the room round them.
-  await page.mouse.move(720, 420);
-  for (let notch = 0; notch < 8; notch += 1) {
-    await page.mouse.wheel(0, 240);
-    await page.waitForTimeout(60);
-  }
+  await page.keyboard.press('f');
   await waitForStillViewport(page);
   return canvas;
 }
@@ -136,11 +132,15 @@ async function projected(
   );
 }
 
-/** Path pattern on the cube, with each line of the sketch clicked. */
+/**
+ * Path pattern on the cube, with each line of the sketch clicked, `share` of
+ * the way along it: the chips of the lines before must not stand there.
+ */
 async function startAlong(
   page: Page,
   canvas: Locator,
-  lines: readonly Line[]
+  lines: readonly Line[],
+  share = 0.5
 ): Promise<Locator> {
   await pressTool(page, /^Path pattern/);
   const bar = page.getByRole('group', { name: 'Path pattern command' });
@@ -150,7 +150,11 @@ async function startAlong(
   );
   for (const [x1, y1, x2, y2] of lines) {
     await waitForStillViewport(page);
-    const at = await projected(canvas, [(x1 + x2) / 2, (y1 + y2) / 2, 0]);
+    const at = await projected(canvas, [
+      x1 + (x2 - x1) * share,
+      y1 + (y2 - y1) * share,
+      0
+    ]);
     await page.mouse.move(at.x, at.y);
     await page.mouse.click(at.x, at.y);
   }
@@ -216,12 +220,13 @@ test('a new Path pattern fits a path too short for 20 mm steps', async ({
 }) => {
   test.setTimeout(90_000);
   // An L 32 mm long: three copies 20 mm apart were refused as it opened.
+  // The far leg first: picked second, the spacing chip can stand over it.
   const lines: Line[] = [
-    [0, -4, 20, -4],
-    [20, -4, 20, 8]
+    [20, -4, 20, 8],
+    [0, -4, 20, -4]
   ];
   const canvas = await openDocument(page, cubeAndPath(8, lines));
-  const bar = await startAlong(page, canvas, lines);
+  const bar = await startAlong(page, canvas, lines, 0.9);
   await expect(page.getByTestId('command-handle-spacing')).toHaveText(
     'Spacing 16 mm'
   );

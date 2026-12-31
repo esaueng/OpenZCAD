@@ -346,6 +346,33 @@ describe('defaultPatternSpacing', () => {
       expect(spacing(box(10, 10, 10), { along: slot })).toBe(44);
     });
 
+    /** Out along +x, across a slot and back, moved and never turned. */
+    const slot = (out: number, across: number, back: number): PatternRun => ({
+      length: out + across + back,
+      closed: false,
+      at: (distance) =>
+        moved({
+          x: Math.min(distance, out) - Math.max(distance - out - across, 0),
+          y: Math.min(Math.max(distance - out, 0), across),
+          z: 0
+        })
+    });
+
+    it('finds the few spacings that do where nearly none does', () => {
+      // Only from 25.05 to 25.15 mm does the last of three stand on the way
+      // out, clear of the second: further on, it is back on the first.
+      const narrow = slot(50.2, 2, 49.8);
+      expect(along(narrow, 25.05)).toBe(25.1);
+      expect(spacing(box(25.05, 25.05, 0.5), { along: narrow })).toBe(25.1);
+      expect(
+        along(slot(50.2 / 25.4, 0.1, 1.96), 25.05 / 25.4, { units: 'inch' })
+      ).toBe(0.9875);
+      expect(along(narrow, 25.05, { shown: 'inch' })).toBe(25.0825);
+      // On longer paths, and for more copies, they are narrower still.
+      expect(along(slot(5002, 2, 4998), 2500.5)).toBe(2501);
+      expect(along(slot(300.1, 2, 299), 100, { count: 4 })).toBe(100.01);
+    });
+
     it('places a bounded number of copies, however long the path is', () => {
       let placed = 0;
       const counted = (run: PatternRun): PatternRun => ({
