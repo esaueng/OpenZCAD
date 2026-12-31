@@ -87,6 +87,47 @@ test('the plane chooser draws three equal tiles, one ring and an aligned offset'
   near(field.right, boxes[2]!.right);
 });
 
+for (const { layout, width, height } of [
+  { layout: 'compact', width: 390, height: 844 },
+  { layout: 'tablet', width: 1024, height: 768 }
+]) {
+  test.describe(`the plane sheet of the ${layout} shell`, () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test('keeps the offset’s value clear of its unit', async ({ page }) => {
+      await stubApi(page);
+      await page.addInitScript(
+        (value) => localStorage.setItem('openzcad.layout:v1', value),
+        layout
+      );
+      await page.setViewportSize({ width, height });
+      await page.goto('/');
+      await page
+        .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+        .click(READY);
+      await expect(
+        page.locator('.app-shell[data-shell="compact"] .viewer-host canvas')
+      ).toBeVisible(READY);
+      await page.keyboard.press('s');
+      const chooser = page.locator('.compact-sheet .sketch-plane-prompt');
+      await expect(chooser).toBeVisible();
+      const field = chooser.getByRole('spinbutton', {
+        name: 'Sketch plane offset'
+      });
+      const unit = await box(chooser.locator('.sketch-plane-offset-units'));
+      const edges = await box(field);
+      const padding = await field.evaluate((element) =>
+        parseFloat(getComputedStyle(element).paddingRight)
+      );
+      // The number is set against the field's right padding: with the unit
+      // wider than that, 0 stood on the "mm".
+      expect(edges.right - padding).toBeLessThanOrEqual(unit.left);
+      expect(unit.right).toBeLessThanOrEqual(edges.right);
+      near((unit.top + unit.bottom) / 2, (edges.top + edges.bottom) / 2);
+    });
+  });
+}
+
 test('a canceled command’s message leaves when the next one opens', async ({
   page
 }) => {
