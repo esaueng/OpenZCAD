@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { DisplayMode } from '@openzcad/viewport';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
 import { analysisRuntime } from '../lib/analysis/analysisRuntime';
@@ -121,6 +121,39 @@ describe('the Display menu (I52)', () => {
     // S arms Sketch: the menu steps aside rather than stand over it.
     fireEvent.keyDown(trigger, { key: 's' });
     expect(screen.queryByRole('group', { name: 'Display' })).toBeNull();
+  });
+
+  it('hands the keyboard to its button when a shortcut closes it', () => {
+    const { trigger, menu } = renderMenu();
+    fireEvent.click(trigger);
+    // Tab put the keyboard on an item, which leaves with the menu.
+    const item = menu().getByRole('button', { name: 'Wireframe' });
+    item.focus();
+    fireEvent.keyDown(item, { key: 'g' });
+    expect(screen.queryByRole('group', { name: 'Display' })).toBeNull();
+    expect(trigger).toHaveFocus();
+  });
+
+  it('leaves the keyboard where it is outside the menu', () => {
+    const { trigger, menu } = renderMenu();
+    const outside = document.createElement('button');
+    document.body.append(outside);
+    onTestFinished(() => outside.remove());
+
+    // A shortcut pressed from elsewhere, with the menu open.
+    fireEvent.click(trigger);
+    outside.focus();
+    fireEvent.keyDown(outside, { key: 'g' });
+    expect(screen.queryByRole('group', { name: 'Display' })).toBeNull();
+    expect(outside).toHaveFocus();
+
+    // A press elsewhere closes it, and what was pressed has the keyboard.
+    fireEvent.click(trigger);
+    menu().getByRole('button', { name: 'Wireframe' }).focus();
+    fireEvent.pointerDown(outside);
+    outside.focus();
+    expect(screen.queryByRole('group', { name: 'Display' })).toBeNull();
+    expect(outside).toHaveFocus();
   });
 });
 

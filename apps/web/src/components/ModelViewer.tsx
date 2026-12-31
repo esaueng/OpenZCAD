@@ -17271,6 +17271,8 @@ export function ModelViewer({
         cubeOverlay.render(renderer, cubeProjection, cubeBox);
         if (e2eCanvasHooksEnabled) {
           renderer.domElement.dataset.e2eCubeOverlay = String(cubeBox.width);
+          // Where it was painted, for a spec to hold against its click targets.
+          renderer.domElement.dataset.e2eCubeAt = `${cubeBox.left},${cubeBox.top}`;
         }
       }
       updateDimensionLabels(context, canvasWidth(), canvasHeight());

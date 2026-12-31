@@ -1137,6 +1137,21 @@ describe('the standard views flyout', () => {
     expect(trigger).toHaveAttribute('aria-expanded', 'true');
     fireEvent.keyDown(trigger, { key: 's' });
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    // From a tile, which leaves with the flyout, the keyboard goes to the
+    // button; from anywhere else it stays.
+    fireEvent.click(trigger);
+    const top = screen.getByRole('button', { name: 'Top view (2)' });
+    top.focus();
+    fireEvent.keyDown(top, { key: 'g' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    const fit = screen.getByRole('button', { name: /^Fit view/ });
+    fit.focus();
+    fireEvent.keyDown(fit, { key: 'g' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(fit).toHaveFocus();
   });
 });
 
