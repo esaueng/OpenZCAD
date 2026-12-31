@@ -1310,9 +1310,15 @@ export function StartScreen({
     const section = body?.closest<HTMLElement>('.start-section');
     if (!screen || !body || !section) return;
     body.scrollTop = 0;
-    // Below 900px the whole screen scrolls, with the launch row above.
+    // Below 900px the whole screen scrolls, with the launch row above. The
+    // compact layout pins its shelves over the top of it, and says so in the
+    // screen's scroll padding: the folder's name stops below them.
+    const pinned =
+      Number.parseFloat(getComputedStyle(screen).scrollPaddingTop) || 0;
     const above =
-      section.getBoundingClientRect().top - screen.getBoundingClientRect().top;
+      section.getBoundingClientRect().top -
+      screen.getBoundingClientRect().top -
+      pinned;
     if (above < 0) screen.scrollTop += above;
   }, [shelf, openFolderId]);
   // Once the shelf scrolls, its line fades the cards out beneath it. A flag,

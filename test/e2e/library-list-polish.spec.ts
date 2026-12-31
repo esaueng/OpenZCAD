@@ -468,3 +468,74 @@ for (const width of [360, 390])
     expect(new Set(boxes.map(({ top }) => top)).size).toBe(1);
     expect(boxes.at(-1)!.right).toBeLessThanOrEqual(width - 16);
   });
+
+// Where the welcome can come back About offers it too: a fourth on that line
+// ran off the dialog.
+for (const layout of ['classic', 'compact'] as const)
+  test(`About keeps Show welcome again on the screen in the ${layout} layout`, async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.addInitScript((chosen) => {
+      (window as { __ozWelcome?: boolean }).__ozWelcome = true;
+      localStorage.setItem('openzcad-welcome-seen:v1', '1');
+      if (chosen === 'compact')
+        localStorage.setItem('openzcad.layout:v1', 'compact');
+    }, layout);
+    await openLibrary(page, false);
+    await page
+      .getByRole('button', { name: /About OpenZCAD/ })
+      .first()
+      .click();
+    const about = page.getByRole('dialog');
+    const links = about.locator('.about-link');
+    await expect(links).toHaveCount(4);
+    const rows = await links.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const { top, left, right } = node.getBoundingClientRect();
+        const icon = node.querySelector('svg')!.getBoundingClientRect();
+        return { top: Math.round(top), left, right, icon: icon.width };
+      })
+    );
+    for (const { left, right } of rows) {
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(right).toBeLessThanOrEqual(360);
+    }
+    if (layout === 'compact') {
+      // A row each, with its icon.
+      expect(new Set(rows.map(({ top }) => top)).size).toBe(4);
+      for (const { icon } of rows) expect(icon).toBeGreaterThan(0);
+    } else {
+      expect(new Set(rows.slice(0, 3).map(({ top }) => top)).size).toBe(1);
+      expect(rows[3]!.top).toBeGreaterThan(rows[0]!.top);
+    }
+  });
+
+test('a folder opens below the compact layout’s pinned shelves', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 480 });
+  await page.addInitScript(() =>
+    localStorage.setItem('openzcad.layout:v1', 'compact')
+  );
+  await openLibrary(page);
+  const folder = page.getByRole('button', { name: /^Open folder Brackets/ });
+  await folder.evaluate((element) =>
+    element.scrollIntoView({ block: 'start' })
+  );
+  const scrolled = () =>
+    page.locator('.start-screen').evaluate((screen) => screen.scrollTop);
+  const before = await scrolled();
+  expect(before).toBeGreaterThan(0);
+  await folder.click();
+  const title = page.locator('.start-folder-title');
+  await expect(title).toHaveText('Brackets');
+  // Still scrolled, so the shelves are pinned over the page's top.
+  expect(await scrolled()).toBeGreaterThan(0);
+  const shelves = (await page
+    .locator('.compact-library-shelves')
+    .boundingBox())!;
+  expect((await title.boundingBox())!.y).toBeGreaterThanOrEqual(
+    shelves.y + shelves.height
+  );
+});

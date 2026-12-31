@@ -435,23 +435,28 @@
 }
 
 @media (max-width: 480px) {
-  /* The three on one line: with an icon each as well as the arrow, Privacy
-     policy was left on a row of its own. */
-  .about-links {
-    flex-wrap: nowrap;
+  /* The three pages on one line: with an icon each as well as the arrow,
+     Privacy policy was left on a row of its own. Show welcome again, where
+     it is offered, takes the line below: four do not fit. The compact
+     layout has a row for each, icon and all. */
+  :root:not([data-shell='compact']) .about-links {
     justify-content: space-between;
     gap: 0;
     padding-inline: var(--sp-3);
   }
 
-  .about-link {
+  :root:not([data-shell='compact']) .about-link {
     gap: var(--sp-1);
     padding-inline: var(--sp-1);
     white-space: nowrap;
   }
 
-  .about-link > svg:first-child {
+  :root:not([data-shell='compact']) .about-link > svg:first-child {
     display: none;
+  }
+
+  :root:not([data-shell='compact']) .about-welcome-again {
+    width: 100%;
   }
 
   .about-plan-card {
