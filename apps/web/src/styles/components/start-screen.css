@@ -3002,7 +3002,7 @@
       'launch  body'
       'library body'
       '.       learn'
-      'account .';
+      'account models';
   }
 
   .start-screen.is-fresh .start-column-foot {
@@ -3027,6 +3027,125 @@
     padding: var(--sp-4) calc(var(--island-gap) + 8px) var(--island-gap)
       var(--sp-5);
     overflow: visible;
+  }
+}
+
+/* ── Model library photos ── */
+
+/* What the first run leaves under its examples, beside the account line. Its
+   size is contained, so the row takes that room and never asks for more: no
+   height of its own, no scrollbar. Shown only where a photo keeps at least
+   half its width in height. */
+.start-models {
+  grid-area: models;
+  min-width: 0;
+  min-height: 0;
+  /* The examples' edges (.start-learn above). */
+  margin: 0 calc(var(--island-gap) + 8px) 0 var(--sp-5);
+  container: start-models / size;
+}
+
+.start-models-row {
+  display: none;
+}
+
+@container start-models (min-height: 210px) and ((max-width: 1160px) or ((min-height: 236px) and (max-aspect-ratio: 7 / 1))) {
+  .start-models-row {
+    /* One column line with the example cards: four of these over their two or
+       four, five once all five cards share a row (.demo-list, 260px each). */
+    --models-shown: 4;
+    display: grid;
+    gap: var(--sp-3);
+    padding-top: var(--sp-2);
+  }
+}
+
+@container start-models (min-width: 1348px) {
+  .start-models-row {
+    --models-shown: 5;
+  }
+}
+
+@container start-models (max-width: 1347.98px) {
+  .start-models-row li:nth-child(n + 5) {
+    display: none;
+  }
+}
+
+.start-models-row h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+}
+
+.start-models-row ul {
+  display: grid;
+  grid-template-columns: repeat(var(--models-shown), minmax(0, 1fr));
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.start-model {
+  display: grid;
+  gap: 6px;
+  /* The photo's corners above; square enough below to clear the name. */
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-sm)
+    var(--radius-sm);
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  text-decoration: none;
+}
+
+/* Its own 3:2 while that fits, else what the heading, the name and the page's
+   foot leave of the room. */
+.start-model-photo {
+  display: grid;
+  /* A set track: an automatic one is as tall as the whole photo, which then
+     ran past a shorter frame and lost its foot. */
+  grid-template-rows: minmax(0, 1fr);
+  place-items: center;
+  height: min(
+    (100cqw - (var(--models-shown) - 1) * var(--sp-3)) /
+      (var(--models-shown) * 1.5),
+    100cqh - 84px
+  );
+  overflow: hidden;
+  color: var(--color-text-subtle);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-rim);
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.start-model-photo > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* The parts stand a little below the middle: a shorter frame keeps them. */
+  object-position: 50% 60%;
+}
+
+.start-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (any-hover: hover) and (any-pointer: fine) {
+  .start-model:hover .start-model-photo {
+    border-color: var(--color-accent-border);
+  }
+}
+
+/* Under a photo this narrow the name takes a second line; its height is
+   spare, since the photo is short of the room it could have. */
+@container start-models (max-width: 700px) {
+  .start-model-name {
+    white-space: normal;
   }
 }
 

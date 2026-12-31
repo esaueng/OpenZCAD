@@ -248,6 +248,7 @@
   "standard-parts-holes.spec.ts": 14,
   "standard-parts-threads.spec.ts": 10,
   "standard-parts.spec.ts": 21,
+  "start-model-photos.spec.ts": 3,
   "start-screen-import-rename.spec.ts": 26,
   "start-screen-refresh.spec.ts": 4,
   "start-screen-responsive.spec.ts": 7,

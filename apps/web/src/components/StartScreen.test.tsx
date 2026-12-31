@@ -1076,6 +1076,67 @@ describe('StartScreen library discovery', () => {
     expect(document.querySelectorAll('.start-screen .primary')).toHaveLength(0);
   });
 
+  describe('Model library photos', () => {
+    const row = () =>
+      screen.queryByRole('region', { name: 'From the Model library' });
+
+    it('link each photo to its model, after the examples', () => {
+      renderStartScreen({ projects: [], showModelLibrary: true });
+      const links = within(row()!).getAllByRole('link');
+      expect(
+        links.map((link) => [link.textContent, link.getAttribute('href')])
+      ).toEqual([
+        ['Hammer Holder Wall Mount', '/models/hammer-holder-wall-mount'],
+        ['Apple TV 4K Wall Mount', '/models/apple-tv-4k-wall-mount'],
+        ['Walking Stick Foot', '/models/walking-stick-foot'],
+        ['Easy Classic Clothes Pin', '/models/easy-classic-clothes-pin'],
+        [
+          'Security Camera Weather Shield',
+          '/models/security-camera-weather-shield'
+        ]
+      ]);
+      const examples = screen.getByRole('region', { name: 'Example projects' });
+      expect(
+        examples.compareDocumentPosition(row()!) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ).toBeTruthy();
+    });
+
+    it('load late, in a space their size already gives them', () => {
+      renderStartScreen({ projects: [], showModelLibrary: true });
+      const photos = row()!.querySelectorAll('img');
+      expect(photos).toHaveLength(5);
+      for (const photo of photos) {
+        expect(photo).toHaveAttribute('loading', 'lazy');
+        expect(photo).toHaveAttribute('width', '1248');
+        expect(photo).toHaveAttribute('height', '832');
+        // The name under it is the link's name; the picture adds none.
+        expect(photo).toHaveAttribute('alt', '');
+      }
+    });
+
+    it('keep the link and its name when a photo does not load', () => {
+      renderStartScreen({ projects: [], showModelLibrary: true });
+      const link = screen.getByRole('link', { name: 'Walking Stick Foot' });
+      fireEvent.error(link.querySelector('img')!);
+      expect(link.querySelector('img')).toBeNull();
+      expect(link.querySelector('.start-model-photo > svg')).not.toBeNull();
+      expect(link).toHaveAccessibleName('Walking Stick Foot');
+      expect(row()!.querySelectorAll('img')).toHaveLength(4);
+    });
+
+    it('are for the first run, and for a build with the Model library', () => {
+      const { unmount } = renderStartScreen({
+        projects: [localProject],
+        showModelLibrary: true
+      });
+      expect(row()).toBeNull();
+      unmount();
+      renderStartScreen({ projects: [], showModelLibrary: false });
+      expect(row()).toBeNull();
+    });
+  });
+
   describe('New project’s weight', () => {
     const on = (status: 'active' | 'archived' | 'deleted') => ({
       ...localProject,

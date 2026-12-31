@@ -1,4 +1,5 @@
 import { ProjectImportButton } from './ProjectImportButton';
+import { StartModelPhotos } from './StartModelPhotos';
 import { TileName } from './TileName';
 import { LibraryListHead } from './LibraryListHead';
 import { noticeName } from '../lib/noticeName';
@@ -5427,6 +5428,8 @@ export function StartScreen({
           })}
         </div>
       </section>
+
+      {fresh && showModelLibrary && !compact && !narrow && <StartModelPhotos />}
 
       <section className="start-column-foot" aria-label="Account and app">
         <aside className="start-cloud" aria-label="Cloud sync">
