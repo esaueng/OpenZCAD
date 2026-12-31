@@ -10289,12 +10289,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         {compactTray(null, null)}
         {/* Deleting the last sheet lands here; its Undo stays on screen. */}
         {historySteps}
-        <div className="drawing-empty">
-          <PencilRuler
-            className="drawing-empty-mark"
-            size={40}
-            aria-hidden="true"
-          />
+        <div className={`drawing-empty${compact ? '' : ' is-paper'}`}>
+          {compact ? (
+            <PencilRuler
+              className="drawing-empty-mark"
+              size={40}
+              aria-hidden="true"
+            />
+          ) : null}
           <h2>Drawings</h2>
           <p>Front, top, side and isometric views, ready for PDF or SVG.</p>
           {/* On the phone the tray's New sheet, in thumb reach, is the one
@@ -12083,9 +12085,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 </button>
               </div>
               <div className="drawing-export">
+                {/* Out of date, Update is the one thing to press first. */}
                 <button
                   type="button"
-                  className="primary"
+                  className={canUpdate ? 'secondary' : 'primary'}
                   disabled={exportReason !== null}
                   title={exportTitle('pdf')}
                   onClick={() => void exportSheet('pdf')}
