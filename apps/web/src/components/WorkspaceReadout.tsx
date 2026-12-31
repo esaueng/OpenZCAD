@@ -18,6 +18,7 @@ import { statusLead, touchWording } from '../lib/touchWording';
 import type { WorkspaceSaveState } from '../lib/cloudProjectAutosave';
 import { OVERLAY_EXIT_MS, useDelayedUnmount } from '../hooks/useDelayedUnmount';
 import { TOUCH_ONLY_QUERY, useMediaQuery } from '../hooks/useMediaQuery';
+import { useNoticePlaced } from '../hooks/useNoticePlaced';
 import { usePacedStatus } from '../hooks/usePacedStatus';
 import {
   advanceStatusClock,
@@ -664,6 +665,7 @@ export function WorkspaceReadout({
   // publishes a second one, which holds through its fade.
   const [statusBody, setStatusBody] = useState<HTMLElement | null>(null);
   const drawn = refusal || shown;
+  useNoticePlaced(shown && statusBody ? statusRow(statusBody) : null);
   useLayoutEffect(() => {
     if (!drawn || !statusBody) return;
     const viewer = statusBody.closest<HTMLElement>('.viewer-area');

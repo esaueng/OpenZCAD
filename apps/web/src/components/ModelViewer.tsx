@@ -94,6 +94,7 @@ import {
   buildSketchFilletHud,
   type SketchFilletHudState
 } from './viewer/sketchFilletHud';
+import { NOTICE_PLACED_EVENT } from '../hooks/useNoticePlaced';
 import type { SketchEditOverlay } from '../hooks/useSketchEditPreview';
 import {
   alreadyFacesSketch,
@@ -5534,6 +5535,8 @@ export function ModelViewer({
     );
     // A command's Options open over its value chips (`toggle` only captures).
     shellElement?.addEventListener('toggle', onPalettePlaced, true);
+    // A notice comes, opens its Why? and goes over a model standing still.
+    shellElement?.addEventListener(NOTICE_PLACED_EVENT, onPalettePlaced);
     const areaObserver = new MutationObserver(watchPanelLayer);
     if (viewerArea) areaObserver.observe(viewerArea, { childList: true });
     watchPanelLayer();
@@ -17444,6 +17447,7 @@ export function ModelViewer({
         onPalettePlaced
       );
       shellElement?.removeEventListener('toggle', onPalettePlaced, true);
+      shellElement?.removeEventListener(NOTICE_PLACED_EVENT, onPalettePlaced);
       stopWatchingTheme();
       document.fonts?.removeEventListener?.('loadingdone', onCubeFontsLoaded);
       // The SVG paints the cube again for as long as it outlives this canvas.

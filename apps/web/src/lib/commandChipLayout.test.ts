@@ -250,8 +250,19 @@ describe('commandChipKeepOuts', () => {
           </div>
           <svg class="orientation-cube" data-at="379"></svg>
           <aside class="workspace-tour" style="visibility: hidden" data-at="225"></aside>
-          <div class="workspace-toast hidden"><span class="workspace-toast-body" data-at="420"></span></div>
-          <div class="workspace-toast"><span class="workspace-toast-body" data-at="430"></span></div>
+          <div class="workspace-toast hidden">
+            <div class="workspace-toast-pill" data-at="410"></div>
+          </div>
+          <div class="workspace-toast" style="opacity: 0">
+            <div class="workspace-toast-pill" data-at="420"></div>
+          </div>
+          <div class="workspace-toast">
+            <div class="workspace-toast-pill" data-at="430">
+              <span class="workspace-toast-body" data-at="440"></span>
+            </div>
+          </div>
+          <div class="toast" data-at="450"></div>
+          <div class="toast closing" data-at="460"></div>
         </div>
       </div>
       <div class="workspace-tour" data-at="9"></div>`;
@@ -264,8 +275,14 @@ describe('commandChipKeepOuts', () => {
     );
     expect(
       commandChipKeepOuts(document.querySelector('canvas')!).map(({ y }) => y)
-    ).toEqual([54, 100, 379, 430]);
+    ).toEqual([54, 100, 379, 430, 450]);
     expect(commandChipKeepOuts(document.createElement('canvas'))).toEqual([]);
+    // The unseen one counts from the start of its fade in.
+    const fading = document.querySelector('[style="opacity: 0"]')!;
+    fading.getAnimations = () => [{} as Animation];
+    expect(
+      commandChipKeepOuts(document.querySelector('canvas')!).map(({ y }) => y)
+    ).toEqual([54, 100, 379, 420, 430, 450]);
   });
 });
 

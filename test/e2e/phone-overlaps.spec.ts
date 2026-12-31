@@ -408,6 +408,44 @@ for (const { width, height } of [
   });
 }
 
+// Nothing draws the model again for a message: held upright it lifts the
+// cube up into the shape's Radius, sideways it stands on the value itself.
+for (const { width, height } of [
+  { width: 320, height: 568 },
+  { width: 740, height: 360 }
+]) {
+  test.describe(`a message over a still model at ${width} × ${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
+
+    test('the values step clear of it and the cube, and back', async ({
+      page
+    }) => {
+      test.setTimeout(120_000);
+      await stubApi(page, { commandFoldClosed: true, panelLayout: MODEL_ONLY });
+      await seedDismissedWorkspaceTour(page);
+      await createProject(page, 'Message');
+      await arm(page, 'Cylinder');
+      const radius = values(page).filter({ hasText: 'Radius' });
+      const place = await boxOf(radius);
+      const message = page.locator(
+        '.workspace-toast:not(.hidden) .workspace-toast-pill'
+      );
+      await expect(message).toHaveCount(0);
+      await page.keyboard.press('ControlOrMeta+s');
+      await expect(message).toContainText('Made a save point.');
+      await expect
+        .poll(() => boxOf(radius), { timeout: 2_000 })
+        .not.toEqual(place);
+      for (const value of await values(page).all())
+        for (const other of [message, cube(page)])
+          await expectApart(value, other);
+      await message.getByRole('button', { name: 'Dismiss' }).tap();
+      await expect(message).toHaveCount(0);
+      await expect.poll(() => boxOf(radius), { timeout: 2_000 }).toEqual(place);
+    });
+  });
+}
+
 test.describe('with the modeling guide up', () => {
   test.use({
     viewport: { width: 360, height: 640 },

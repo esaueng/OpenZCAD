@@ -43,7 +43,7 @@ export const COMMAND_CHIP_GAP_PX = 4;
  * stood under the mode switch, its Radius over the cube.
  */
 const COMMAND_CHIP_KEEP_OUTS =
-  '.topbar > .topbar-island, .workspace-column-float > *, .instrument-rail, .orientation-cube, .workspace-tour, .workspace-toast:not(.hidden) .workspace-toast-body, .toast:not(.closing)';
+  '.topbar > .topbar-island, .workspace-column-float > *, .instrument-rail, .orientation-cube, .workspace-tour, .workspace-toast:not(.hidden) .workspace-toast-pill, .toast:not(.closing)';
 
 /** Those as drawn now, in viewport pixels. */
 export function commandChipKeepOuts(canvas: Element): DOMRect[] {
@@ -52,7 +52,17 @@ export function commandChipKeepOuts(canvas: Element): DOMRect[] {
       .closest('.app-shell')
       ?.querySelectorAll<HTMLElement>(COMMAND_CHIP_KEEP_OUTS) ?? [])
   ]
-    .filter((element) => getComputedStyle(element).visibility !== 'hidden')
+    .filter((element) => {
+      if (getComputedStyle(element).visibility === 'hidden') return false;
+      // A status steps aside unseen while a toast or progress has its row.
+      // One fading in counts from the start, or a chip would move twice.
+      const notice = element.closest('.workspace-toast, .toast');
+      return (
+        !notice ||
+        getComputedStyle(notice).opacity !== '0' ||
+        Boolean(notice.getAnimations?.().length)
+      );
+    })
     .map((element) => element.getBoundingClientRect())
     .filter((rect) => rect.width > 0 && rect.height > 0);
 }
