@@ -82,7 +82,15 @@ import {
 } from '../lib/sketch/edits';
 import { DEFAULT_SKETCH_OFFSET_OPTIONS } from '../lib/sketch/offset';
 import { ArcGlyph, CONSTRAINT_ICONS } from './constraintIcons';
+import {
+  pressRailRow,
+  RailMore,
+  RailOverflowRows,
+  RELATION_ORDER,
+  SKETCH_TOOL_ORDER
+} from './RailMore';
 import { Tooltip } from './Tooltip';
+import { useRailOverflow } from '../hooks/useRailOverflow';
 import { SketchModifyFlyout } from './SketchModifyFlyout';
 import { RelationGlyphFilter } from './RelationGlyphFilter';
 import { useKeymap } from '../lib/keymap';
@@ -862,6 +870,14 @@ export function SketchToolRail({
   const [modifyOpen, setModifyOpen] = useState(false);
   const modifyTriggerRef = useRef<HTMLButtonElement>(null);
   const modifyGroupId = useId();
+  // A window too short for every tool puts the rest in the same list, by
+  // name, over the modify tools it always holds.
+  const roomRef = useRef<HTMLSpanElement>(null);
+  const overflow = useRailOverflow(modifyTriggerRef, roomRef, {
+    rail: '.sketch-rail',
+    order: SKETCH_TOOL_ORDER,
+    alwaysShown: true
+  });
   // Named by the palette button's aria-controls, so its help stays hidden
   // while the palette is open beside it (Tooltip's ownFlyoutBoxes).
   const paletteId = useId();
@@ -911,6 +927,7 @@ export function SketchToolRail({
           type="button"
           className={on ? 'active' : undefined}
           aria-pressed={on}
+          data-rail-tool={id}
           aria-label={label}
           onClick={() => {
             setFoldedStripKey(null);
@@ -960,6 +977,7 @@ export function SketchToolRail({
             type="button"
             className={tool === 'circle' ? 'active' : undefined}
             aria-pressed={tool === 'circle'}
+            data-rail-tool="circle"
             aria-label={`Circle: ${circleSpec.label}`}
             onClick={() => {
               setFoldedStripKey(null);
@@ -1041,6 +1059,7 @@ export function SketchToolRail({
             type="button"
             className={shapeOn ? 'active' : undefined}
             aria-pressed={shapeOn}
+            data-rail-tool="shape"
             aria-label={
               shapeSpec.mode === 'polygon' ||
               shapeSpec.mode === 'slot' ||
@@ -1152,6 +1171,7 @@ export function SketchToolRail({
             type="button"
             className={curveOn ? 'active' : undefined}
             aria-pressed={curveOn}
+            data-rail-tool="curve"
             aria-label={`Curve: ${curveSpec.label}`}
             onClick={() => {
               setFoldedStripKey(null);
@@ -1235,6 +1255,7 @@ export function SketchToolRail({
             type="button"
             className={tool === 'project' ? 'active' : undefined}
             aria-pressed={tool === 'project'}
+            data-rail-tool="project"
             aria-label="Project edges"
             onClick={() => {
               setFoldedStripKey(null);
@@ -1312,6 +1333,7 @@ export function SketchToolRail({
           }
           aria-pressed={active}
           aria-label={label}
+          data-rail-tool={inFold ? undefined : kind}
           disabled={!canConstrain}
           onClick={() => {
             if (inFold) setModifyOpen(false);
@@ -1390,6 +1412,18 @@ export function SketchToolRail({
             id={modifyGroupId}
             onClose={() => setModifyOpen(false)}
           >
+            {overflow.length > 0 && (
+              <>
+                <RailOverflowRows
+                  rows={overflow}
+                  onChoose={(row) => {
+                    setModifyOpen(false);
+                    pressRailRow(row, modifyTriggerRef.current);
+                  }}
+                />
+                <span className="rail-more-divider" aria-hidden="true" />
+              </>
+            )}
             {SKETCH_EDIT_TOOL_SPECS.filter(({ kind }) =>
               FOLDED_EDIT_TOOLS.has(kind)
             ).map((spec) => editTool(spec, true))}
@@ -1555,6 +1589,7 @@ export function SketchToolRail({
       >
         <button
           type="button"
+          data-rail-tool="solve"
           aria-label="Solve"
           data-tone={solveStatus?.tone}
           disabled={!canConstrain || constraints.length === 0 || solving}
@@ -1618,6 +1653,7 @@ export function SketchToolRail({
           type="button"
           className={construction ? 'active' : undefined}
           aria-pressed={construction}
+          data-rail-tool="construction"
           aria-label="Construction"
           onClick={() => onConstruction(!construction)}
         >
@@ -1628,7 +1664,12 @@ export function SketchToolRail({
         label="Diagnostics"
         description="Find open endpoints and invalid profile geometry"
       >
-        <button type="button" aria-label="Diagnostics" onClick={onDiagnostics}>
+        <button
+          type="button"
+          data-rail-tool="diagnostics"
+          aria-label="Diagnostics"
+          onClick={onDiagnostics}
+        >
           <ScanSearch size={16} aria-hidden="true" />
         </button>
       </Tooltip>
@@ -1643,6 +1684,7 @@ export function SketchToolRail({
       >
         <button
           type="button"
+          data-rail-tool="extrude"
           aria-label="Extrude"
           disabled={!canExtrude || solving}
           onClick={onExtrude}
@@ -1660,6 +1702,7 @@ export function SketchToolRail({
       <button
         type="button"
         className={paletteOpen ? 'active' : undefined}
+        data-rail-tool="palette"
         aria-label="Sketch palette"
         aria-expanded={paletteOpen}
         aria-controls={paletteOpen ? paletteId : undefined}
@@ -1716,6 +1759,7 @@ export function SketchToolRail({
         aria-label="Sketch tools"
         aria-orientation="vertical"
       >
+        <span className="rail-room" ref={roomRef} aria-hidden="true" />
         <div className="sketch-rail-group draw">{drawTools}</div>
         <span className="sketch-rail-divider" aria-hidden="true" />
         <div className="sketch-rail-group modify">{modifyTools}</div>
@@ -2237,6 +2281,7 @@ export function SketchRelationsRail({
             type="button"
             className={`${inGroup ? 'sketch-point-relation' : 'sketch-relation'}${armed ? ' active' : ''}`}
             aria-pressed={armed}
+            data-rail-tool={inGroup ? undefined : kind}
             aria-label={label}
             aria-describedby={reason ? `${reasonId}-${kind}` : undefined}
             // An armed relation can always be put down again.
@@ -2296,6 +2341,7 @@ export function SketchRelationsRail({
           <button
             type="button"
             className={`sketch-relation${pointArmed ? ' active' : ''}`}
+            data-rail-tool="point-relations"
             aria-label="Point relations"
             aria-expanded={pointsOpen}
             aria-controls={pointsOpen ? groupId : undefined}
@@ -2320,6 +2366,12 @@ export function SketchRelationsRail({
           </div>
         )}
       </span>
+      <RailMore
+        rail=".sketch-relations"
+        order={RELATION_ORDER}
+        label="More relations"
+        className="sketch-relation"
+      />
     </div>
   );
 }

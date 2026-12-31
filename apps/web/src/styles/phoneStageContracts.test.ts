@@ -30,26 +30,30 @@ function mediaBlock(query: string): string {
 }
 
 describe('the phone stage', () => {
-  it('folds the rail under the same query the toolbar draws its toggle for', () => {
-    const toolbar = readFileSync(
-      resolve(stylesDir, '..', 'components', 'ViewerToolbar.tsx'),
-      'utf8'
-    );
-    const query = /PHONE_RAIL_QUERY =\s*'([^']+)'/.exec(toolbar)?.[1];
-    expect(query).toBe(PHONE);
-    // The toggle is drawn only there, and only there is anything hidden.
-    expect(css).toContain(`@media ${PHONE} {`);
+  it('puts no tool away itself, and leaves every rail one column', () => {
+    // What a short stage has no height for goes behind the rail's "…" by
+    // name (useRailOverflow, target-size.css). A rule here that hid a tool
+    // or gave a rail columns would leave it with no way back.
+    for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/-rail\b|\.view-mode-bar|\.sketch-relations/.test(selector!))
+        continue;
+      expect(body, selector).not.toMatch(/display:\s*(?:none|grid)/);
+      expect(body, selector).not.toMatch(/grid-template-columns/);
+    }
   });
 
-  it('applies to an upright touch phone and nothing else', () => {
-    // A rule outside these would reach a tablet, a mouse or a phone on its
-    // side, whose rails have their own layouts.
+  it('applies to a phone and nothing else', () => {
+    // A rule outside these would reach a tablet or a desktop, whose stage
+    // has the room these take back.
     const queries = [...css.matchAll(/@media ([^{]+)\{/g)].map((match) =>
       match[1]!.trim()
     );
     expect(queries.length).toBeGreaterThan(0);
     for (const query of queries) {
-      // The same phone, from 541px tall or a taller band of it.
+      // Its width, held upright; its height, on its side.
+      if (query === '(max-width: 520px)') continue;
+      if (query === '(max-height: 540px)') continue;
+      // The same phone under a finger, from 541px tall or a taller band.
       const height =
         /^\(pointer: coarse\) and \(max-width: 520px\) and \(min-height: (\d+)px\)/.exec(
           query
@@ -60,7 +64,7 @@ describe('the phone stage', () => {
     expect(outside.trim()).toBe('');
   });
 
-  it('follows target-size.css, whose touch grids it undoes', () => {
+  it('follows target-size.css, whose rail widths its lanes start from', () => {
     const app = readFileSync(join(stylesDir, 'app.css'), 'utf8');
     const order = [
       ...app.matchAll(/@import '\.\/components\/([\w-]+)\.css'/g)
@@ -86,48 +90,8 @@ describe('the phone stage', () => {
     );
   });
 
-  it('hides tools only while the toggle that brings them back is closed', () => {
-    // Every rule that hides part of the instrument rail is conditioned on
-    // the toggle, so nothing can be hidden with no way to reach it.
-    const hiding = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
-      .map((match) => ({
-        selector: match[1]!.replace(/@media[^{]*$/, '').trim(),
-        body: match[2]!
-      }))
-      .filter(
-        ({ selector, body }) =>
-          /display:\s*none/.test(body) && selector.includes('.instrument-rail')
-      );
-    expect(hiding.length).toBeGreaterThan(0);
-    for (const { selector } of hiding) {
-      // One selector a line; a comma inside `:is()` is not a new selector.
-      for (const part of selector.split(/,\s*\n/)) {
-        expect(part).toMatch(
-          /:has\(\.rail-more-toggle\[aria-expanded='true'\]\)/
-        );
-      }
-    }
-  });
-
-  it('steps the right lane past the opened rail, as wide as it draws it', () => {
-    // The workbench (or a phone's panel) stood over the opened rail and its
-    // own toggle, so a tap could not fold it again (UX-011).
-    const block = mediaBlock(PHONE);
-    expect(block).toMatch(
-      /> \.viewer-rail \{[^}]*grid-template-columns:\s*repeat\(3, 44px\);[^}]*width:\s*var\(--rail-open-w\)/
-    );
-    expect(block).toMatch(
-      /\.workspace\.column-layout:has\(\.rail-more-toggle\[aria-expanded='true'\]\)\s+\.viewer-area\s+\.stage-right \{[^}]*right:\s*calc\(\s*var\(--rail-open-w\)/
-    );
-    // From the stage's left edge meanwhile, with a model panel open too:
-    // between the two rails the workbench was 150px and cut Hide.
-    expect(block).toMatch(
-      /\.workspace\.column-layout:has\(\.rail-more-toggle\[aria-expanded='true'\]\)\s+\.viewer-area\s+\.stage-right \{[^}]*left:\s*var\(--island-gap\);/
-    );
-  });
-
   it('keeps what opens over the bar between the two one-column rails', () => {
-    const block = mediaBlock(`${PHONE.replace('541px', '621px')}`);
+    const block = mediaBlock(PHONE);
     // A pick's card: from the tool rail to the instrument rail, not on to
     // the window's edge under the rail's foot.
     expect(block).toMatch(
@@ -141,29 +105,24 @@ describe('the phone stage', () => {
     // #2546): after the tool column only where there is one, and short of
     // the instrument rail only where its one-column foot reaches the bar.
     // Less a 180px sidebar Draw does not have, its text stood 16px wide.
-    expect(mediaBlock(PHONE)).toMatch(
+    expect(block).toMatch(
       /\.workspace-hint-help > p \{[^}]*--help-start:\s*calc\(var\(--island-gap\) \+ 8px\);[^}]*--help-end:\s*0px;[^}]*right:\s*var\(--help-end\);[^}]*width:\s*min\(\s*360px,\s*calc\(100vw - var\(--island-gap\) - var\(--help-end\) - var\(--help-start\)\)/
     );
-    expect(mediaBlock(PHONE)).toMatch(
+    expect(block).toMatch(
       /\.workspace\.has-column \.workspace-hint-help > p \{\s*--help-start:\s*calc\(var\(--column-w\) \+ var\(--island-gap\) \* 2 \+ 8px\)/
     );
-    expect(css).toMatch(
-      /@media \(pointer: coarse\) and \(max-width: 520px\) and \(min-height: 621px\) \{[^@]*\.viewer-area:has\(\.instrument-rail\) \.workspace-hint-help > p \{\s*--help-end:\s*calc\(var\(--rail-w\) \+ 8px\)/
+    expect(block).toMatch(
+      /\.viewer-area:has\(\.instrument-rail\) \.workspace-hint-help > p \{\s*--help-end:\s*calc\(var\(--rail-w\) \+ 8px\)/
     );
   });
 
-  it('keeps one column and Tools at the rail’s foot from 621px', () => {
-    const block = mediaBlock(`${PHONE.replace('541px', '621px')}`);
+  it('starts the search bar at one place in every mode', () => {
+    // View, Assemble and Draw kept the 200px sidebar's lane with no sidebar:
+    // the bar was 180px of a 390px screen and read "Search comm".
+    const block = mediaBlock('(max-width: 520px)');
     expect(block).toMatch(/--column-w:\s*var\(--rail-w\)/);
     expect(block).toMatch(
-      /--lane-end:\s*calc\(\s*var\(--rail-w\) \+ var\(--island-gap\) \* 2 \+ var\(--right-panels-w\)\s*\)/
-    );
-    expect(block).toMatch(
-      /div\.command-rail \.command-more \{[^}]*position:\s*sticky;[^}]*bottom:\s*0/
-    );
-    // Sticky, Tools would otherwise become the catalog's containing block.
-    expect(block).toMatch(
-      /\.command-more > \.command-flyout \{[^}]*position:\s*fixed/
+      /--lane-start:\s*calc\(\s*max\(var\(--rail-w\), var\(--readout-min-w\)\) \+ var\(--island-gap\) \* 2\s*\)/
     );
   });
 });

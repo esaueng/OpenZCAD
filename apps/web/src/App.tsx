@@ -2962,10 +2962,19 @@ const LazyAssemblyPanel = preloadableLazy(() =>
     default: module.AssemblyPanel
   }))
 );
-function AssemblyPanel(props: ComponentProps<typeof LazyAssemblyPanel>) {
+/** Says that the lazy panel beside it is on screen. */
+function PanelShown({ onShown }: { onShown: () => void }) {
+  useEffect(() => onShown(), [onShown]);
+  return null;
+}
+function AssemblyPanel({
+  onShown,
+  ...props
+}: ComponentProps<typeof LazyAssemblyPanel> & { onShown?: () => void }) {
   return (
     <Suspense fallback={<AssemblyPanelPending />}>
       <LazyAssemblyPanel {...props} />
+      {onShown && <PanelShown onShown={onShown} />}
     </Suspense>
   );
 }
@@ -47344,6 +47353,7 @@ export function App() {
                           className={`rail-button${showing ? ' active' : ''}${parked ? ' parked' : ''}`}
                           aria-label={`${label} panel`}
                           data-model-panel-rail={id}
+                          data-rail-tool={id}
                           aria-pressed={showing}
                           onPointerDown={(event) =>
                             panelDockRef.current?.pressRail(id, event)
@@ -48627,6 +48637,9 @@ export function App() {
                 tool and the first run all live here (AS01). */}
             <div className="assembly-panel-float">
               <AssemblyPanel
+                // A phone's sidebar is most of the stage's width, over the
+                // model: it slides clear, once, as Tweak's sheet has it.
+                {...(phoneStage ? { onShown: requestClearStage } : {})}
                 document={doc}
                 displayDocument={configurationDisplayDocument}
                 execute={assembleApp.execute}

@@ -2,6 +2,7 @@ import { Copy, FileAxis3d, FileBox, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { ParameterNode, UnitSystem } from '@openzcad/shared';
 import { ParameterRow, parameterTable } from './ParameterRows';
+import { RailMore, TWEAK_TOOL_ORDER } from './RailMore';
 import { Tooltip } from './Tooltip';
 import { PartsListIdProvider, PartsListModeProvider } from './ViewModeRail';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -118,6 +119,10 @@ export function TweakPanel({
   parts
 }: TweakPanelProps) {
   const phone = useMediaQuery('(max-width: 479px)');
+  // A phone on its side has the height for one of the two lists: with both
+  // up, Parameters showed its hint and not one value.
+  const short = useMediaQuery('(max-height: 540px)');
+  const oneList = phone || short;
   // F06: the row last picked while its switch is still pending. The picker
   // shows it instead of the model's row, so picking the model's row again
   // (to cancel a slower switch) is a real change that reaches onActivate.
@@ -167,8 +172,8 @@ export function TweakPanel({
         ? 'parts'
         : 'parameters';
   const showParameters =
-    panelOpen && (!phone || selectedPhonePanel === 'parameters');
-  const showParts = partsOpen && (!phone || selectedPhonePanel === 'parts');
+    panelOpen && (!oneList || selectedPhonePanel === 'parameters');
+  const showParts = partsOpen && (!oneList || selectedPhonePanel === 'parts');
   const phoneSheetShown = phone && (showParameters || showParts);
   const phoneSheetCallback = useRef(onPhoneSheetShown);
   phoneSheetCallback.current = onPhoneSheetShown;
@@ -202,7 +207,7 @@ export function TweakPanel({
         {parts && (
           <>
             {parts.buttons(showParts, (open) => {
-              if (phone && open) setPhonePanel('parts');
+              if (oneList && open) setPhonePanel('parts');
               parts.onOpenChange?.(open);
             })}
             <span className="tweak-rail-divider" aria-hidden="true" />
@@ -222,7 +227,7 @@ export function TweakPanel({
             aria-expanded={showParameters}
             aria-controls={showParameters ? parametersPanelId : undefined}
             onClick={() => {
-              if (phone && !showParameters) {
+              if (oneList && !showParameters) {
                 setPhonePanel('parameters');
                 if (!panelOpen) onTogglePanel();
               } else onTogglePanel();
@@ -235,6 +240,7 @@ export function TweakPanel({
         <Tooltip label="Export STEP" description={stepTitle}>
           <button
             type="button"
+            data-rail-tool="export-step"
             aria-label={`Export STEP — ${stepScope ?? 'all bodies'}`}
             disabled={!canExportStep}
             onClick={onExportStep}
@@ -248,6 +254,7 @@ export function TweakPanel({
         >
           <button
             type="button"
+            data-rail-tool="export-mesh"
             aria-label={`Export mesh… — ${MESH_FORMATS}`}
             disabled={!canExport}
             onClick={onOpenMeshExport}
@@ -262,6 +269,7 @@ export function TweakPanel({
           >
             <button
               type="button"
+              data-rail-tool="copy"
               aria-label="Make a copy"
               onClick={share.onMakeCopy}
             >
@@ -269,6 +277,12 @@ export function TweakPanel({
             </button>
           </Tooltip>
         )}
+        <RailMore
+          rail=".tweak-rail"
+          order={TWEAK_TOOL_ORDER}
+          label="More Tweak tools"
+          className="tweak-rail-button"
+        />
       </div>
       <div
         className={`tweak-flyouts${panelOpen || partsOpen ? ' is-open' : ''}`}

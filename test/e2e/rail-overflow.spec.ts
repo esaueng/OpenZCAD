@@ -1,0 +1,268 @@
+import type { Page } from '@playwright/test';
+import { expect, pickPlanarFace, stubApi, test } from './openzcad-fixtures';
+
+/**
+ * Every rail is one column of full-size targets in any window, and names what
+ * it has no height for behind its "…" (owner, 30 Dec 2026: "I don't like how
+ * it makes two columns"). The rails used to fold into two columns on an iPad
+ * and three on a phone on its side.
+ */
+const WINDOWS = [
+  { width: 1024, height: 768, touch: true, tag: '@ci-smoke' },
+  { width: 768, height: 1024, touch: true },
+  { width: 1180, height: 820, touch: true },
+  { width: 390, height: 844, touch: true },
+  { width: 360, height: 640, touch: true },
+  { width: 844, height: 390, touch: true, tag: '@ci-smoke' },
+  { width: 1280, height: 600, touch: false }
+];
+
+/** Each rail, its "…" (the drawer or list that also names other tools). */
+const MORE = {
+  'div.command-rail': '.command-more-toggle',
+  '.instrument-rail': ':scope > .viewer-rail > .rail-more-toggle',
+  '.view-mode-bar': '.rail-more-toggle',
+  '.tweak-rail': '.rail-more-toggle',
+  '.sketch-rail': '[aria-label="More modify tools"]',
+  '.sketch-relations': '.rail-more-toggle'
+} as const;
+type Rail = keyof typeof MORE;
+
+const BUILD = ['div.command-rail', '.instrument-rail'] as const;
+
+interface RailReport {
+  /** What is wrong with how the rail stands. */
+  faults: string[];
+  /** The names of what it has put away. */
+  away: string[];
+}
+
+function readRail(
+  page: Page,
+  selector: string,
+  least: number
+): Promise<RailReport | null> {
+  return page.evaluate(
+    ([railSelector, leastSize]) => {
+      const rail = [...document.querySelectorAll(railSelector)].find((node) =>
+        node.checkVisibility()
+      );
+      if (!rail) return null;
+      const own = <T extends Element>(query: string) =>
+        [...rail.querySelectorAll<T & HTMLElement>(query)].filter((node) => {
+          const inner = node.closest(
+            '[data-rail-flyout], .command-flyout, .sketch-type-strip, .sketch-relations, .view-flyouts, .panels-hidden-pill, .viewport-readout'
+          );
+          return !inner || inner === rail || !rail.contains(inner);
+        });
+      const faults: string[] = [];
+      const buttons = own<HTMLButtonElement>('button');
+      const drawn = buttons.filter((button) => button.checkVisibility());
+      const name = (node: Element) =>
+        node.getAttribute('aria-label') ?? node.textContent ?? '';
+      if (drawn.length === 0) return { faults: ['empty'], away: [] };
+      const middles = drawn.map((button) => {
+        const box = button.getBoundingClientRect();
+        if (box.width < leastSize - 0.5 || box.height < leastSize - 0.5) {
+          faults.push(`${name(button)} is ${box.width} × ${box.height}`);
+        }
+        return box.left + box.width / 2;
+      });
+      if (Math.max(...middles) - Math.min(...middles) > 1) {
+        faults.push('more than one column');
+      }
+      const box = rail.getBoundingClientRect();
+      const clear = (query: string, side: 'top' | 'bottom') => {
+        const other = document.querySelector(query)?.getBoundingClientRect();
+        if (!other || other.right <= box.left || other.left >= box.right) {
+          return;
+        }
+        const past =
+          side === 'top' ? other.bottom - box.top : box.bottom - other.top;
+        if (past > 0.5) faults.push(`${Math.round(past)}px over ${query}`);
+      };
+      clear('.app-shell > .topbar', 'top');
+      clear('.command-bar-row', 'bottom');
+      if (box.bottom > innerHeight - 4) faults.push('runs off the window');
+      // Nothing scrolls out of sight without saying so.
+      const last = drawn.at(-1)!.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        last.left + last.width / 2,
+        last.top + last.height / 2
+      );
+      if (!drawn.at(-1)!.contains(hit)) {
+        faults.push(`${name(drawn.at(-1)!)} is covered or out of reach`);
+      }
+      // The lines between the groups run edge to edge.
+      for (const line of own(
+        '.rail-divider, .command-rail-divider, .sketch-rail-divider, .sketch-relations-divider, .tweak-rail-divider, .view-mode-divider'
+      )) {
+        if (!line.checkVisibility()) continue;
+        if (line.getBoundingClientRect().width < box.width - 6) {
+          faults.push(
+            `a ${Math.round(line.getBoundingClientRect().width)}px line`
+          );
+        }
+      }
+      const away = buttons.filter((button) =>
+        button.closest('[data-rail-overflow]')
+      );
+      for (const button of away) {
+        if (/^(Undo|Redo)/.test(name(button)))
+          faults.push(`no ${name(button)}`);
+      }
+      return { faults, away: away.map(name) };
+    },
+    [selector, least] as const
+  );
+}
+
+/** The rails of this mode stand right, and "…" names what each put away. */
+async function expectRails(
+  page: Page,
+  where: string,
+  least: number,
+  rails: readonly Rail[]
+) {
+  for (const rail of rails) {
+    let report: RailReport | null = null;
+    // The rail of the mode before leaves over a few frames.
+    await expect
+      .poll(
+        async () => {
+          report = await readRail(page, rail, least);
+          return report?.faults ?? ['not on screen'];
+        },
+        { message: `${rail} in ${where}`, timeout: 10_000 }
+      )
+      .toEqual([]);
+    const { away } = report!;
+    if (away.length === 0) continue;
+    const toggle = page.locator(rail).locator(MORE[rail]);
+    await toggle.click();
+    const menu = page.locator(
+      '.rail-more-menu, .sketch-modify-flyout, .command-flyout'
+    );
+    await expect(menu).toBeVisible();
+    for (const name of away) {
+      await expect(
+        // The Tools drawer names a tool without what the rail adds to it.
+        rail === 'div.command-rail'
+          ? menu
+              .getByRole('button', { name: name.split(/ — | \(/)[0]! })
+              .first()
+          : menu.getByRole('button', { name, exact: true }),
+        `${name}, put away in ${where}`
+      ).toBeAttached();
+    }
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  }
+}
+
+for (const { width, height, touch, tag } of WINDOWS) {
+  test.describe(`a ${width} × ${height} ${touch ? 'touch' : 'mouse'} window`, () => {
+    test.use({
+      viewport: { width, height },
+      hasTouch: touch,
+      isMobile: touch
+    });
+
+    test(
+      'keeps every rail one column, with every tool on it or named behind its …',
+      tag ? { tag } : {},
+      async ({ page }) => {
+        test.setTimeout(150_000);
+        const least = touch ? 44 : 30;
+        await stubApi(page, { commandFoldClosed: true });
+        await page.goto('/');
+        await page
+          .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+          .click();
+        await expect(page.locator('.command-more-toggle')).toBeVisible({
+          timeout: 120_000
+        });
+        const mode = (name: string) =>
+          page
+            .locator('.mode-switch')
+            .getByRole('button', { name, exact: true })
+            .click();
+
+        await expectRails(page, 'Build', least, BUILD);
+
+        await expect
+          .poll(() => pickPlanarFace(page, { x: 0, y: 0, z: 1 }), {
+            timeout: 60_000
+          })
+          .not.toBeNull();
+        await expect(page.locator('.selection-rail')).toBeVisible();
+        await expectRails(page, 'a pick', least, BUILD);
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Escape');
+
+        await mode('View');
+        await expectRails(page, 'View', least, ['.view-mode-bar']);
+
+        await mode('Tweak');
+        await expectRails(page, 'Tweak', least, [
+          '.tweak-rail',
+          '.view-mode-bar'
+        ]);
+
+        await mode('Build');
+        await expect(page.locator('.command-more-toggle')).toBeVisible();
+        await page.keyboard.press('s');
+        await page
+          .locator('.sketch-plane-prompt .sketch-plane-tile')
+          .first()
+          .click();
+        await expectRails(page, 'a sketch', least, [
+          '.sketch-rail',
+          '.instrument-rail',
+          '.sketch-relations'
+        ]);
+      }
+    );
+  });
+}
+
+test.describe('a tool behind the …', () => {
+  test.use({
+    viewport: { width: 844, height: 390 },
+    hasTouch: true,
+    isMobile: true
+  });
+
+  test('does what its button does, and comes back to the rail while it is on', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await stubApi(page, { commandFoldClosed: true });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .click();
+    await expect(page.locator('.command-more-toggle')).toBeVisible({
+      timeout: 120_000
+    });
+    const rail = page.locator('.instrument-rail');
+    const more = rail.getByRole('button', { name: 'More view tools' });
+    const section = rail.locator('.rail-button[data-rail-tool="section"]');
+    await expect(section).toBeHidden();
+    await more.click();
+    await page
+      .locator('.rail-more-menu')
+      .getByRole('button', { name: /^Section/ })
+      .click();
+    await expect(page.locator('.rail-more-menu')).toHaveCount(0);
+    await expect(section).toBeVisible();
+    await expect(section).toHaveAttribute('aria-expanded', 'true');
+    await expect(rail.getByRole('button', { name: 'Undo' })).toBeVisible();
+
+    // Escape closes the menu and gives the keyboard back to its button.
+    await more.click();
+    await page.keyboard.press('Escape');
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await expect(more).toBeFocused();
+  });
+});

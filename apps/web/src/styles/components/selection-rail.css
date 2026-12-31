@@ -66,16 +66,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A short window or a touch screen lays the rail out in columns
-   (quiet-stage.css), and the pick's verbs keep to the first. The rail fills
-   that column's width there, so the heading caps it from the island's edge
-   instead of floating as a chip the width of a button. */
-@media (max-height: 540px), (pointer: coarse) and (max-height: 900px) {
-  div.command-rail .selection-rail {
-    justify-self: stretch;
-  }
-}
-
 /* The island itself takes the accent's edge while a pick owns the rail. */
 .workspace-column-float:has(.selection-rail) .workspace-column {
   border-color: var(--color-accent-border);

@@ -97,12 +97,6 @@ describe('the Tools drawer', () => {
       /@media \(hover: hover\) \{\s*\.command-tile-row:not\(\.is-pinned\):is\(:hover, :focus-within\) \.command-tile \{\s*padding-right:\s*30px/
     );
   });
-
-  it('stands an odd suggestion on the two-column rail’s middle', () => {
-    expect(css).toMatch(
-      /\.command-rail-suggested > button\.command-rail:last-child:nth-child\(odd\) \{\s*grid-column:\s*var\(--tool-rail-last, 1 \/ -1\)/
-    );
-  });
 });
 
 describe('keycaps', () => {

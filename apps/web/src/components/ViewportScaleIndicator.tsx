@@ -250,13 +250,14 @@ export function ViewportScaleIndicator({
           .getPropertyValue('--viewport-scale-pinned')
           .trim() === '1';
       // Pinned from the top while a phone's sheet takes the foot: the rule
-      // hangs toward that sheet, so it ends a clearance above it rather
-      // than at a fixed 200px that a tall sheet or a short stage reaches.
+      // hangs toward that sheet, and keeps to the first third of the stage
+      // it leaves. Down to a clearance above the sheet, it and its value
+      // were drawn across the model framed there.
       const sheet =
         box('.stage-right > .panel-lane-float') ??
         box('.tweak-flyouts.is-open');
       const pinnedRoom = sheet
-        ? Math.max(MIN_RULE_ROOM_PX, sheet.top - rect.top - CLEARANCE_PX)
+        ? Math.max(MIN_RULE_ROOM_PX, (sheet.top - rect.top - CLEARANCE_PX) / 3)
         : DEFAULT_SCALE_BAR_MAX_WIDTH_PX;
       const placement = pinned
         ? {

@@ -58,8 +58,10 @@ import {
 import { toolCommandId, useKeymap } from '../lib/keymap';
 import { selectionRailHeld } from '../lib/selectionRailHold';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useRailOverflow } from '../hooks/useRailOverflow';
 import { useRovingToolbar } from '../hooks/useRovingToolbar';
 import { SelectionRail, useHeldPick } from './SelectionRail';
+import { pressRailRow, RailOverflowRows } from './RailMore';
 import { Tooltip } from './Tooltip';
 
 const TOOL_COUNT = Object.keys(TOOL_META).length;
@@ -272,7 +274,21 @@ export function CommandCard({
     if (!pick) shownSuggestions.current = settled;
   });
   const suggested = pick ? [] : settled;
-  const onRail = new Set<ToolId>([...pins, ...suggested]);
+  const moreToggleRef = useRef<HTMLButtonElement>(null);
+  const roomRef = useRef<HTMLSpanElement>(null);
+  // A window too short for the rail puts its last tools away: the drawer
+  // names every tool, and a pick's own verbs lead it while they are there.
+  const overflow = useRailOverflow(moreToggleRef, roomRef, {
+    rail: 'div.command-rail',
+    order: pick
+      ? pick.verbs.map((verb) => verb.id).reverse()
+      : [...suggested].reverse().concat([...pins].reverse()),
+    alwaysShown: true
+  });
+  const putAway = new Set(overflow.map((row) => row.tool));
+  const onRail = new Set<ToolId>(
+    [...pins, ...suggested].filter((tool) => !putAway.has(tool))
+  );
   // What the rail draws while a pick owns it: the pick's verbs that are
   // tools. The simple list skips them as it skips pins, so Shell is not
   // offered twice side by side.
@@ -310,15 +326,23 @@ export function CommandCard({
     activeTool
   );
   // The simple list is what the rail does not already show: the advanced
-  // sheet lists everything, so pins can be managed from it.
+  // sheet lists everything, so pins can be managed from it. A pin the rail
+  // had no height for is listed whether it fits or not, as the rail draws it.
+  const fitting = new Set(listed.flatMap((group) => group.tools));
+  const pinsAway = pins.filter((tool) => !pick && putAway.has(tool));
   const groups = advanced
     ? listed
-    : listed
+    : (pinsAway.length > 0
+        ? drawerGroups(context, availability, 'all', '', activeTool)
+        : listed
+      )
         .map((group) => ({
           ...group,
           tools: group.tools.filter(
             (tool) =>
-              tool === activeTool || (!onRail.has(tool) && !pickTools.has(tool))
+              tool === activeTool ||
+              pinsAway.includes(tool) ||
+              (fitting.has(tool) && !onRail.has(tool) && !pickTools.has(tool))
           )
         }))
         .filter((group) => group.tools.length > 0);
@@ -339,7 +363,6 @@ export function CommandCard({
     searching ? undefined : onDrawerSectionChange
   );
   const canPin = onPinnedToolsChange !== undefined;
-  const moreToggleRef = useRef<HTMLButtonElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   useRovingToolbar(toolbarRef, {
@@ -451,25 +474,19 @@ export function CommandCard({
     setLifted(null);
   };
 
-  /** Where a drop lands in the rail's one- or two-column reading order. */
-  const dropIndexAt = (clientX: number, clientY: number, tool: ToolId) => {
+  /** Where a drop lands among the pins. */
+  const dropIndexAt = (clientY: number, tool: ToolId) => {
     const buttons = Array.from(
       railRef.current?.querySelectorAll<HTMLElement>('[data-pinned-tool]') ?? []
     ).filter((button) => button.dataset.pinnedTool !== tool);
-    const boxes = buttons.map((button) => button.getBoundingClientRect());
-    const twoColumns = new Set(boxes.map((box) => box.left)).size > 1;
+    // After the last one above the pointer: a pin the rail has put away
+    // (useRailOverflow) has no place to be above.
     let index = 0;
-    for (const rect of boxes) {
-      if (
-        twoColumns
-          ? clientY > rect.bottom ||
-            (clientY >= rect.top &&
-              clientY <= rect.bottom &&
-              clientX > rect.left + rect.width / 2)
-          : clientY > rect.top + rect.height / 2
-      )
-        index += 1;
-    }
+    buttons.forEach((button, at) => {
+      const rect = button.getBoundingClientRect();
+      if (rect.height > 0 && clientY > rect.top + rect.height / 2)
+        index = at + 1;
+    });
     return index;
   };
 
@@ -477,18 +494,14 @@ export function CommandCard({
     if (!drag) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = drag.from === 'pin' ? 'move' : 'copy';
-    const index = dropIndexAt(event.clientX, event.clientY, drag.tool);
+    const index = dropIndexAt(event.clientY, drag.tool);
     if (index !== dropIndex) setDropIndex(index);
   };
   const onRailDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!drag) return;
     event.preventDefault();
     setPins(
-      pinTool(
-        pinnedTools,
-        drag.tool,
-        dropIndexAt(event.clientX, event.clientY, drag.tool)
-      )
+      pinTool(pinnedTools, drag.tool, dropIndexAt(event.clientY, drag.tool))
     );
     endDrag();
   };
@@ -561,6 +574,7 @@ export function CommandCard({
           }
           aria-pressed={active}
           data-applies={applies ? 'true' : 'false'}
+          data-rail-tool={tool}
           data-pinned-tool={from === 'pin' ? tool : undefined}
           draggable={canPin}
           onDragStart={(event) => startDrag(event, tool, from)}
@@ -704,6 +718,7 @@ export function CommandCard({
       onPointerEnter={() => setPointerOver(true)}
       onPointerLeave={() => setPointerOver(false)}
     >
+      <span className="rail-room" ref={roomRef} aria-hidden="true" />
       {pick ? (
         <SelectionRail
           content={pick}
@@ -890,6 +905,20 @@ export function CommandCard({
               className="command-flyout-list"
               data-tooltip-rail="vertical"
             >
+              {pick && overflow.length > 0 && (
+                <>
+                  <span className="command-flyout-heading">
+                    {PICK_KINDS[context.kind] ?? 'Pick'}
+                  </span>
+                  <RailOverflowRows
+                    rows={overflow}
+                    onChoose={(row) => {
+                      onToggleMore();
+                      pressRailRow(row, moreToggleRef.current);
+                    }}
+                  />
+                </>
+              )}
               {groups.map((group) => (
                 <Fragment key={group.label}>
                   <span

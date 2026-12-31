@@ -131,32 +131,49 @@ describe('touch targets', () => {
     expect(block).toMatch(/--rail-w:\s*52px/);
   });
 
-  it('drops the rail’s group lines where a short iPad page cannot hold them', () => {
-    // Stage Manager at 796 × 556: the rail ran off the bottom, and with it
-    // Panel layout. A phone's rail folds instead.
-    expect(
-      mediaBlock(
-        targetSize,
-        '(pointer: coarse) and (min-width: 521px) and (min-height: 541px) and (max-height: 640px)'
-      )
-    ).toMatch(/\.instrument-rail \.rail-divider \{\s*display:\s*none/);
+  it('keeps every rail one column, at any size and with any pointer', () => {
+    // Owner, 30 Dec 2026: "I don't like how it makes two columns." A rail
+    // that runs out of height puts tools behind its "…" instead.
+    const rail =
+      /(?:\.instrument-rail|\.viewer-rail|\.command-rail|\.command-rail-(?:pins|group)|\.rail-group|\.sketch-rail|\.sketch-relations|\.view-mode-bar|\.view-mode-group|\.tweak-rail)(?::[\w-]+(?:\([^)]*\)+)?)*$/;
+    const folded = regularStylesheets.flatMap(({ path, css }) =>
+      leafRules(css)
+        .filter(([selector]) =>
+          selector.split(/,\s*\n\s*/).some((part) => rail.test(part.trim()))
+        )
+        .filter(([, body]) =>
+          /grid-template-columns:(?!\s*(?:none|44px|minmax\(0, 1fr\));)|grid-auto-flow:\s*column|flex-wrap:\s*wrap(?!-)|flex-direction:\s*row|(?:^|[^-])columns:/.test(
+            body
+          )
+        )
+        .map(([selector]) => `${path.split('/').at(-1)}: ${selector}`)
+    );
+    expect(folded).toEqual([]);
   });
 
-  it('keeps 40 px targets only on a phone on its side, where 44 px rows overflow', () => {
-    const css = targetSize;
-    const coarse = css.indexOf('@media (pointer: coarse) {');
-    const short = css.lastIndexOf(
-      '@media (pointer: coarse) and (max-height: 540px) {'
-    );
-    // Later in the file, so it wins over the 44 px rule at equal specificity.
-    expect(short).toBeGreaterThan(coarse);
-    const block = mediaBlock(
-      css.slice(short),
-      '(pointer: coarse) and (max-height: 540px)'
-    );
-    expect(block).toMatch(/--rail-w:\s*48px/);
-    expect(block).toMatch(/grid-template-columns:\s*repeat\(2, 40px\)/);
-    expect(block).toMatch(/min-height:\s*40px/);
+  it('never shrinks a rail’s 44 px targets to fit a short window', () => {
+    // A phone on its side drew them at 40 px, three abreast.
+    for (const { path, css } of regularStylesheets) {
+      for (const match of css.matchAll(
+        /@media ([^{]*pointer: coarse[^{]*)\{((?:[^{}]|\{[^{}]*\})*)\}/g
+      )) {
+        for (const [selector, body] of leafRules(match[2]!)) {
+          if (
+            !/\.rail-button|button\.command-rail|\.sketch-rail button(?! svg)/.test(
+              selector
+            )
+          )
+            continue;
+          for (const size of body.matchAll(
+            /(?:^|[\s;])(?:min-)?(?:width|height):\s*(\d+)px/g
+          ))
+            expect(
+              Number(size[1]),
+              `${path}: ${match[1]} ${selector}`
+            ).toBeGreaterThanOrEqual(44);
+        }
+      }
+    }
   });
 
   it('draws the start screen storage readout 44 px tall on touch', () => {
@@ -194,12 +211,6 @@ describe('touch targets', () => {
       'summary'
     ])
       expect(panel?.[1]).toContain(control);
-  });
-
-  it('keeps the split instrument rail columns as wide as its buttons', () => {
-    expect(
-      mediaBlock(targetSize, '(pointer: coarse) and (max-height: 900px)')
-    ).toMatch(/grid-template-columns:\s*repeat\(2, 44px\)/);
   });
 });
 
