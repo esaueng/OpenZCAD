@@ -3,7 +3,8 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties
+  type CSSProperties,
+  type ReactNode
 } from 'react';
 import {
   Link2,
@@ -787,7 +788,7 @@ export function JointDetails({
         <div className="assembly-animate" role="group" aria-label="Animate">
           <button
             type="button"
-            className="primary assembly-play"
+            className="secondary assembly-play"
             disabled={
               !playing &&
               (sweepReason !== null || unsolved !== null || inSolvedLoop)
@@ -1069,7 +1070,7 @@ export function ComponentDetails({
       <div className="assembly-detail-actions">
         <button
           type="button"
-          className={`assembly-pin${component.grounded ? ' is-on' : ''}`}
+          className={`assembly-fix${component.grounded ? ' is-fixed' : ''}`}
           aria-pressed={component.grounded}
           onClick={() => toggleComponentGrounded(app, component.id)}
         >
@@ -1114,9 +1115,17 @@ export function ComponentDetails({
 export function AssemblyPositions({
   execute,
   model,
-  onStatus
+  onStatus,
+  frame = (action, chips) => (
+    <>
+      {chips}
+      {action}
+    </>
+  )
 }: Pick<AssemblyDetailsProps, 'execute' | 'model'> & {
   onStatus(message: string, options?: { refusal?: boolean }): void;
+  /** Places Save position (a section's heading) apart from the chips. */
+  frame?(action: ReactNode, chips: ReactNode): ReactNode;
 }) {
   const [saving, setSaving] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -1127,7 +1136,7 @@ export function AssemblyPositions({
         [...(model.solution.values.get(j.id) ?? j.values)]
       ])
     );
-  return (
+  const chips = (
     <div className="assembly-positions" role="group" aria-label="Positions">
       {model.set.positions.map((position) =>
         renaming === position.id ? (
@@ -1220,25 +1229,27 @@ export function AssemblyPositions({
             );
           }}
         />
-      ) : (
-        <button
-          type="button"
-          className="assembly-link-button"
-          title="Save where every joint is now, to come back to"
-          onClick={() => {
-            const refusal = savePositionLoopRefusal(
-              model.set,
-              model.loops,
-              currentValues()
-            );
-            if (refusal) onStatus(refusal, { refusal: true });
-            else setSaving(true);
-          }}
-        >
-          <Plus size={12} aria-hidden="true" />
-          Save position
-        </button>
-      )}
+      ) : null}
     </div>
   );
+  const action = saving ? null : (
+    <button
+      type="button"
+      className="assembly-link-button"
+      title="Save where every joint is now, to come back to"
+      onClick={() => {
+        const refusal = savePositionLoopRefusal(
+          model.set,
+          model.loops,
+          currentValues()
+        );
+        if (refusal) onStatus(refusal, { refusal: true });
+        else setSaving(true);
+      }}
+    >
+      <Plus size={12} aria-hidden="true" />
+      Save position
+    </button>
+  );
+  return frame(action, saving || model.set.positions.length > 0 ? chips : null);
 }

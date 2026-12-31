@@ -310,7 +310,9 @@ function Section({
         <h3 className="assembly-section-title">
           {title}
           {count !== undefined ? (
-            <span className="assembly-count">{count}</span>
+            <span className="assembly-count" hidden={count === 0}>
+              {count}
+            </span>
           ) : null}
         </h3>
         {action}
@@ -757,7 +759,7 @@ function AssemblyLists({
                     <button
                       type="button"
                       className={`assembly-row-action assembly-row-pin${
-                        component.grounded ? ' is-on' : ''
+                        component.grounded ? ' is-fixed' : ''
                       }`}
                       aria-pressed={component.grounded}
                       aria-label={
@@ -1089,17 +1091,21 @@ function AssemblyLists({
         {set.joints.some(
           (joint) => ASSEMBLY_JOINT_DOFS[joint.kind].length > 0
         ) || set.positions.length > 0 ? (
-          <Section
-            title="Positions"
-            count={set.positions.length}
-            shown={shows('positions')}
-          >
-            <AssemblyPositions
-              execute={execute}
-              model={model}
-              onStatus={onStatus}
-            />
-          </Section>
+          <AssemblyPositions
+            execute={execute}
+            model={model}
+            onStatus={onStatus}
+            frame={(action, chips) => (
+              <Section
+                title="Positions"
+                count={set.positions.length}
+                shown={shows('positions')}
+                action={action}
+              >
+                {chips}
+              </Section>
+            )}
+          />
         ) : null}
 
         {studies ??

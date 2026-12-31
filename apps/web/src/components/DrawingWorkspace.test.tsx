@@ -2291,6 +2291,10 @@ describe('DrawingWorkspace', () => {
       ).not.toBeDisabled();
       // One quiet pill offers the Update; nothing forces it.
       expect(screen.getByRole('status')).toHaveTextContent('Model changed');
+      // Update has the accent to itself: Export PDF was a second one.
+      expect(screen.getByRole('button', { name: 'Export PDF' })).toHaveClass(
+        'secondary'
+      );
       expect(document.querySelector('.drawing-banner')).toBeNull();
       expect(onCommand).not.toHaveBeenCalled();
       await userEvent.click(screen.getByRole('button', { name: /Update/ }));
@@ -2322,6 +2326,9 @@ describe('DrawingWorkspace', () => {
       rerender(workspace(12, updated));
       await waitFor(() =>
         expect(document.querySelector('.drawing-sync.is-outdated')).toBeNull()
+      );
+      expect(screen.getByRole('button', { name: 'Export PDF' })).toHaveClass(
+        'primary'
       );
       await waitFor(() =>
         expect(

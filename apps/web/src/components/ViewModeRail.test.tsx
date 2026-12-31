@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -9,18 +10,18 @@ import {
 } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyRepresentation } from '@openzcad/shared';
-import { PartsList, PartsListModeProvider, ViewModeRail } from './ViewModeRail';
+import { ViewModeRail } from './ViewModeRail';
 
 const body = (bodyId: string, name: string): BodyRepresentation =>
   ({ bodyId, name, color: '#c9a55a' }) as unknown as BodyRepresentation;
 
-function renderRail(open: boolean, hidden: string[] = []) {
+function renderRail(open: boolean, hidden: string[] = [], parts = 2) {
   const onOpenChange = vi.fn();
   const onShowAll = vi.fn();
   const onToggleVisibility = vi.fn();
   const view = render(
     <ViewModeRail
-      bodies={[body('b1', 'Plate'), body('b2', 'Boss')]}
+      bodies={[body('b1', 'Plate'), body('b2', 'Boss')].slice(0, parts)}
       hiddenBodyIds={new Set(hidden)}
       selectedBodyIds={[]}
       open={open}
@@ -97,34 +98,30 @@ describe('ViewModeRail', () => {
     );
   });
 
-  it("words the list's footnote for the mode it opens in", () => {
-    renderRail(true);
-    expect(
-      screen.getByText('Visibility only — geometry is locked in View mode.')
-    ).toBeTruthy();
+  // The badge lay over the icon of the one button in the rail, to say 1, or
+  // what the heading of the open list beside it already said.
+  it.each([
+    ['the list is open', true, 2],
+    ['there is one part', false, 1]
+  ])('wears no count while %s', (_when, open, parts) => {
+    renderRail(open, [], parts);
+    expect(document.querySelector('.rail-count')).toBeNull();
   });
 
-  it('does not call the geometry locked in Tweak, where values change', () => {
-    render(
-      <PartsListModeProvider mode="tweak">
-        <PartsList
-          bodies={[body('b1', 'Plate')]}
-          hiddenBodyIds={new Set()}
-          selectedBodyIds={[]}
-          onSelectBody={vi.fn()}
-          onToggleVisibility={vi.fn()}
-          onIsolate={vi.fn()}
-          onShowAll={vi.fn()}
-        />
-      </PartsListModeProvider>
-    );
+  it('gives the list a foot only while a part is hidden', () => {
+    renderRail(true);
     const list = screen.getByRole('complementary', { name: 'Parts' });
-    expect(list.querySelector('.view-mode-rail-foot')).toHaveTextContent(
-      'Show or hide parts here. Change dimensions in Parameters.'
+    expect(list.querySelector('footer')).toBeNull();
+    expect(list.querySelector('p')).toBeNull();
+    cleanup();
+    const { onShowAll } = renderRail(true, ['b2']);
+    fireEvent.click(
+      within(screen.getByRole('complementary', { name: 'Parts' })).getByRole(
+        'button',
+        { name: 'Show all (1 hidden)' }
+      )
     );
-    // Said once, by the lane, not again by every Tweak panel.
-    expect(list).not.toHaveTextContent(/stays locked/);
-    expect(list).not.toHaveTextContent(/View mode/);
+    expect(onShowAll).toHaveBeenCalledTimes(1);
   });
 
   /*

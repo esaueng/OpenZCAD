@@ -2,7 +2,7 @@ import { Layers3, Ruler, SquareSplitVertical } from 'lucide-react';
 import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AxisTriadIcon, DisplayModeIcon } from '../ViewerRailIcons';
-import { PartsList, PartsListModeProvider } from '../ViewModeRail';
+import { PartsList } from '../ViewModeRail';
 import { AssemblyPlayer } from '../assembly/AssemblyPlayer';
 import { useCompactTray, type CompactMeasure } from './compactSlots';
 import { useMeasurePage } from './CompactMeasurePage';
@@ -164,9 +164,7 @@ export function CompactViewTray(props: CompactViewTrayProps) {
         <ViewsPage views={views} onChosen={() => tray?.closePage()} />
       </TrayPage>
       <TrayPage page="parts">
-        <PartsListModeProvider mode="view">
-          <PartsList {...parts} />
-        </PartsListModeProvider>
+        <PartsList {...parts} />
       </TrayPage>
     </>
   );

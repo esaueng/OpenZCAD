@@ -4,7 +4,7 @@ import type { ParameterNode, UnitSystem } from '@openzcad/shared';
 import { ParameterRow, parameterTable } from './ParameterRows';
 import { RailMore, TWEAK_TOOL_ORDER } from './RailMore';
 import { Tooltip } from './Tooltip';
-import { PartsListIdProvider, PartsListModeProvider } from './ViewModeRail';
+import { PartsListCloseProvider, PartsListIdProvider } from './ViewModeRail';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { SIDEBAR_OVER_MODEL_MEDIA } from '../lib/panelLayout';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
@@ -335,12 +335,9 @@ export function TweakPanel({
           </div>
         )}
         {showParts && parts?.list && (
-          <PartsListModeProvider
-            mode="tweak"
-            onClose={() => parts.onOpenChange?.(false)}
-          >
+          <PartsListCloseProvider onClose={() => parts.onOpenChange?.(false)}>
             {parts.list}
-          </PartsListModeProvider>
+          </PartsListCloseProvider>
         )}
         {showParameters && (
           <aside
@@ -379,12 +376,6 @@ export function TweakPanel({
                 <X size={14} aria-hidden="true" />
               </button>
             </header>
-            {/* How to change a value only where there is one to change. */}
-            {parameters.length > 0 && (
-              <p className="muted tweak-panel-intro">
-                Change a value and press Enter, or use an on/off toggle.
-              </p>
-            )}
             {configuration && configuration.rows.length > 0 && (
               <label className="tweak-configuration">
                 <span>Configuration</span>

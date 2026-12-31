@@ -112,12 +112,31 @@ describe('TweakPanel', () => {
     expect(panel.querySelector('.param-list')).toBeNull();
   });
 
-  it('keeps the how-to line over a table of values', () => {
-    renderPanel([width]);
+  /*
+    A standing "Change a value and press Enter…" took two lines of a tablet's
+    panel for good, and each row said its name twice: in words and, in mono
+    under it, as an expression spells it.
+  */
+  it('is a table of values and nothing else, one line a row', () => {
+    renderPanel([
+      width,
+      {
+        ...width,
+        id: 'node_inset',
+        parameterId: 'parameter_inset',
+        name: 'mount_inset'
+      } as ParameterNode
+    ]);
     const panel = screen.getByRole('complementary', { name: 'Parameters' });
-    expect(panel).toHaveTextContent('Change a value and press Enter');
-    expect(within(panel).queryByText(/offers no parameters/)).toBeNull();
-    expect(panel.querySelector('.param-list')).not.toBeNull();
+    expect(panel.querySelector('p')).toBeNull();
+    expect(within(panel).getByText('Mount inset')).toBeInTheDocument();
+    expect(panel.querySelector('code')).toBeNull();
+    // The name an expression uses is still the field's, and the row's title.
+    expect(
+      within(panel)
+        .getByRole('textbox', { name: 'Expression for mount_inset' })
+        .closest('.param-row')
+    ).toHaveAttribute('title', 'mount_inset = 80');
   });
 });
 

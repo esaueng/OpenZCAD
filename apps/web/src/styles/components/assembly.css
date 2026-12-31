@@ -136,46 +136,51 @@
 
 /* ── First run ───────────────────────────────────────────── */
 
+/* The bodies scroll between the question and its one answer, so Add stays
+   in reach however many there are. Where not even two rows fit, the whole
+   card scrolls instead. */
 .assembly-first-run {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   min-height: 0;
   padding: var(--sp-4);
   overflow-y: auto;
 }
 
-/* A phone's rows are a finger tall: closer together they leave the stage as
-   much as before (0.6 of a 390 × 844 screen). */
-@media (pointer: coarse) and (max-width: 520px) {
-  .assembly-first-run {
-    gap: var(--sp-2);
-    padding-bottom: var(--sp-3);
-  }
-}
-
 .assembly-first-run-title {
+  flex: none;
   margin: 0;
   font-size: var(--fs-md);
   font-weight: var(--fw-medium);
 }
 
+.assembly-first-run > .assembly-muted {
+  flex: none;
+}
+
+/* Names start on the text's left edge and pins end on the button's right
+   one; only a row's own ground reaches past them. */
 .assembly-first-run-list {
-  margin: 0;
+  flex: 0 1 auto;
+  min-height: 66px;
+  margin: 0 calc(-1 * var(--sp-2));
   padding: 0;
+  overflow-y: auto;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+}
+
+.assembly-first-run-list:not(:has(> :nth-child(3))) {
+  flex-shrink: 0;
+  min-height: 0;
 }
 
 .assembly-first-run-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--sp-2);
-  min-height: 30px;
-  padding: 0 var(--sp-1) 0 var(--sp-2);
+  min-height: 32px;
+  padding-left: var(--sp-2);
   border-radius: var(--radius-md);
 }
 
@@ -183,6 +188,101 @@
   background: var(--color-surface-hover);
 }
 
+.assembly-first-run-row > .assembly-check {
+  flex: 1 1 auto;
+  padding-block: 6px;
+}
+
+.assembly-first-run-row input {
+  flex: none;
+}
+
+/* Two bodies often differ only at the end of a long name: a second line
+   before it is cut, and the whole of it in the tooltip. */
+.assembly-first-run-name {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: var(--lh-tight);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.assembly-first-run-foot {
+  flex: none;
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+}
+
+/* Fixed is a state, never the card's action: a word and a filled pin on
+   the row, where a loose one is an outline. The accent stays with Add. */
+.assembly-fix {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: stretch;
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  min-height: 24px;
+  padding: 0 var(--sp-2);
+  color: var(--color-text-subtle);
+  background: none;
+  border: 0;
+  border-radius: var(--radius-md);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.assembly-fix.is-fixed,
+.assembly-fix:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.assembly-fix.is-fixed svg,
+.assembly-row-action.assembly-row-pin.is-fixed svg {
+  fill: currentColor;
+}
+
+.assembly-fix:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.assembly-fix:disabled {
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+}
+
+/* The one word in the pins' column is the state. "Fix" waits for the row's
+   pointer or the pin's focus, in the room it already has. */
+@media (hover: hover) {
+  .assembly-first-run-row:not(:hover)
+    > .assembly-fix:not(.is-fixed, :focus-visible)
+    > span {
+    opacity: 0;
+  }
+}
+
+@media (pointer: coarse) {
+  .assembly-first-run-list {
+    min-height: 96px;
+  }
+
+  .assembly-first-run-row input {
+    width: 18px;
+    height: 18px;
+  }
+
+  .assembly-details .assembly-fix {
+    min-height: 44px;
+  }
+}
+
+/* The pins' solid paint, which nothing draws any more: on-state.css and its
+   contract still list both. */
 .assembly-pin {
   display: inline-flex;
   align-items: center;
@@ -206,13 +306,6 @@
   color: var(--color-on-accent);
   background: var(--color-accent);
   border-color: var(--color-accent);
-}
-
-/* Fixed or not reads from the pin's shape as well as its colour: a fixed
-   pin is filled in, a loose one is an outline. */
-.assembly-pin.is-on svg,
-.assembly-row-action.assembly-row-pin.is-on svg {
-  fill: currentColor;
 }
 
 .assembly-pin:disabled {
@@ -399,9 +492,10 @@
 }
 
 .assembly-panel-body {
+  --panel-foot: var(--sp-2);
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: var(--sp-2);
+  padding-bottom: var(--panel-foot);
   /* What takes focus stops clear of the edge, its ring and heading whole. */
   scroll-padding-block: var(--sp-4);
 }
@@ -409,10 +503,11 @@
 /* More below: the last lines fade out at the panel's foot, and clear once
    the end is reached. A short list has no scroll, and no fade. */
 @supports (animation-timeline: scroll()) {
-  .assembly-panel-float .assembly-panel-body::after {
+  .assembly-panel-float
+    :is(.assembly-panel-body, .assembly-first-run-list)::after {
     content: '';
     position: sticky;
-    bottom: calc(-1 * var(--sp-2));
+    bottom: calc(-1 * var(--panel-foot, 0px));
     display: block;
     height: 18px;
     margin-top: -18px;
@@ -463,9 +558,15 @@
 }
 
 /* A text button's word meets the inset, not its hit area. */
-.assembly-positions > .assembly-link-button,
+.assembly-details > .assembly-link-button,
 .assembly-detail-actions > .assembly-link-button:first-child {
+  align-self: flex-start;
   margin-left: calc(-1 * var(--sp-1));
+}
+
+.assembly-detail-actions > .assembly-fix {
+  flex-direction: row-reverse;
+  margin-left: calc(-1 * var(--sp-2));
 }
 
 :is(.assembly-section-head, .assembly-addable-head, .assembly-interference-head)
@@ -587,8 +688,12 @@
 
 .assembly-row-line:hover .assembly-row-pin,
 .assembly-row-pin:focus-visible,
-.assembly-row-action.assembly-row-pin.is-on {
+.assembly-row-action.assembly-row-pin:is(.is-on, .is-fixed) {
   opacity: 1;
+}
+
+.assembly-row-action.assembly-row-pin.is-fixed {
+  color: var(--color-text);
 }
 
 .assembly-row-action.assembly-row-pin.is-on {
@@ -1011,10 +1116,12 @@
   font-size: var(--fs-mini);
 }
 
+/* The range ends where the value above it does, unit under unit. */
 .assembly-limit {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--sp-2);
   min-height: 26px;
   padding-left: 56px;
@@ -1032,7 +1139,7 @@
   max-width: 100%;
 }
 
-.primary.assembly-play {
+.assembly-play {
   display: inline-flex;
   align-items: center;
   justify-content: center;
