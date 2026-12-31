@@ -557,8 +557,10 @@
   font-weight: var(--fw-medium);
 }
 
+/* The title's slack sends it to the end of their line. On a line of its own
+   it starts where the title does: pushed to the far side there, it stood
+   alone in the corner of a phone's card. */
 .assistant-card-head .assistant-disclosure {
-  margin-left: auto;
   font-family: inherit;
 }
 
@@ -794,6 +796,28 @@
   background: var(--color-surface-hover);
 }
 
+/* A finger's height (touch-targets.css gives every card button 44px, which
+   the mouse's 26px above outweighed: Apply changes the model). The fold's
+   reach lies over the lines around it instead of holding them apart. */
+@media (pointer: coarse) {
+  .assistant-card.proposal .assistant-card-actions button,
+  .assistant-card.message.error .assistant-card-actions button {
+    min-height: 44px;
+    padding-inline: 14px;
+  }
+
+  .assistant-card-head .assistant-disclosure {
+    margin-block: -10px;
+  }
+}
+
+/* At the row's far end, so it stays put as Preview becomes Hide preview.
+   Room reserved for the longer words held it still instead, and left Apply's
+   label off centre and a hole before Reject. */
+.assistant-card.proposal .assistant-card-actions .assistant-reject {
+  margin-inline-start: auto;
+}
+
 .assistant-action-hint {
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
@@ -1010,7 +1034,8 @@
 
 .assistant-operations {
   margin: 0;
-  padding-left: 18px;
+  /* The number and its space, so "1." starts on the title's edge. */
+  padding-left: 3ch;
   display: grid;
   gap: 1px;
   color: var(--color-text-muted);
@@ -1263,7 +1288,7 @@
   gap: var(--sp-1);
   margin: 0;
   padding-left: var(--sp-4);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   line-height: 1.45;
 }
 
