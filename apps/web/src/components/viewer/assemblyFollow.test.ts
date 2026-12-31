@@ -223,6 +223,26 @@ describe('what Assemble’s sheet keeps in view', () => {
     }
   });
 
+  it('spends the poses left over on times not already looked at', () => {
+    // 65 times keyed and 63 of them turned back at: all but 33 and 64.
+    const times = studyTimes({
+      durationS: 64,
+      tracks: Array.from({ length: 64 }, (_, i) => i)
+        .filter((turn) => turn !== 0 && turn !== 33)
+        .map((turn) => ({
+          jointId: `joint_${turn}`,
+          dof: 0,
+          keys: Array.from({ length: 65 }, (_, t) => ({
+            t,
+            value: t === turn ? 100 : 0,
+            easing: 'linear' as const
+          }))
+        }))
+    });
+    expect(times).toHaveLength(64);
+    expect(times).toContain(33);
+  });
+
   it('is the part where it stands while its preview is off', () => {
     const { document } = slide();
     setUpSlide(document, 40, true);

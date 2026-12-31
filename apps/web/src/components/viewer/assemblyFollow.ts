@@ -108,7 +108,8 @@ export function studyTimes({
     })
   );
   const kept = spread(furthest, MOST_POSES);
-  return inOrder([...kept, ...spread(keyed, MOST_POSES - kept.length)]);
+  const rest = keyed.filter((time) => !kept.includes(time));
+  return inOrder([...kept, ...spread(rest, MOST_POSES - kept.length)]);
 }
 
 type Followed = Pick<
