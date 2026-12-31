@@ -1217,6 +1217,13 @@
   display: none;
 }
 
+/* Beside Cancel it fitted, and sent Export to a line by itself. */
+@media (max-width: 480px) {
+  .oz-dialog-footer > .export-dialog-status {
+    flex-basis: 100%;
+  }
+}
+
 /* Nothing to say before the first copy or export: an empty line held here
    read as a gap over the answers. */
 .flat-pattern-dialog > .export-dialog-status:empty {

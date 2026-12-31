@@ -83,6 +83,9 @@ export function ShortcutsOverlay({
     };
     measure();
     list.addEventListener('scroll', measure, { passive: true });
+    // Opening the keys on touch lengthens the list inside a box that keeps
+    // its size. A details' toggle does not bubble, so it is caught going down.
+    list.addEventListener('toggle', measure, true);
     const observer =
       typeof ResizeObserver === 'undefined'
         ? null
@@ -90,6 +93,7 @@ export function ShortcutsOverlay({
     observer?.observe(list);
     return () => {
       list.removeEventListener('scroll', measure);
+      list.removeEventListener('toggle', measure, true);
       observer?.disconnect();
     };
   }, []);

@@ -1643,10 +1643,15 @@
     order: 3;
     width: auto;
     min-height: 36px;
-    /* The room kept for the way back is on the title's line only: held on
-       this one too, the field stopped 52px short of the cards under it. */
-    margin-right: calc(-1 * (var(--settings-back-w) + var(--sp-3)));
     margin-bottom: var(--sp-2);
+  }
+
+  /* The room kept for the way back is on the title's line only: held on the
+     search's too, the field stopped 52px short of the cards under it. The
+     compact layout's head keeps no such room, and there the same margin ran
+     the field off the screen. */
+  .settings-page:not([data-shell='compact']) .settings-head .settings-search {
+    margin-right: calc(-1 * (var(--settings-back-w) + var(--sp-3)));
   }
 
   .settings-content {

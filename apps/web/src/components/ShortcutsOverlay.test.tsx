@@ -98,6 +98,21 @@ describe('ShortcutsOverlay', () => {
     expect(dialog).not.toHaveAttribute('data-more');
   });
 
+  it('marks that more lies below when a folded part opens at the end', () => {
+    // Opening it lengthens the list without resizing its box or scrolling.
+    render(<ShortcutsOverlay onClose={vi.fn()} />);
+    const list = screen.getByRole('region', { name: 'Controls list' });
+    const dialog = screen.getByRole('dialog', { name: 'Help & controls' });
+    let height = 400;
+    Object.defineProperty(list, 'clientHeight', { value: 400 });
+    Object.defineProperty(list, 'scrollHeight', { get: () => height });
+    fireEvent.scroll(list);
+    expect(dialog).not.toHaveAttribute('data-more');
+    height = 1000;
+    act(() => void list.firstElementChild!.dispatchEvent(new Event('toggle')));
+    expect(dialog).toHaveAttribute('data-more');
+  });
+
   it('lets the keyboard reach and scroll the whole list', () => {
     // Close was the only tab stop, so the half of the reference below the
     // fold could not be scrolled into view without a mouse.

@@ -207,6 +207,15 @@ describe('dialog fields', () => {
   });
 });
 
+describe('export footer', () => {
+  it('gives its progress and errors a line of their own on a phone', () => {
+    // Beside Cancel they fitted at 390px and left Export alone below.
+    expect(modals).toMatch(
+      /@media \(max-width: 480px\) \{\s*\.oz-dialog-footer > \.export-dialog-status \{\s*flex-basis:\s*100%/
+    );
+  });
+});
+
 describe('help sheet', () => {
   it('fades its list while more lies below', () => {
     const fade = rule('.shortcuts-card[data-more]::after');
