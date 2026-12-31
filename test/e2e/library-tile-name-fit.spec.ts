@@ -109,3 +109,61 @@ test(
     ).toBeVisible();
   }
 );
+
+for (const size of [
+  { width: 1440, height: 900 },
+  { width: 768, height: 1024 },
+  { width: 390, height: 844 }
+])
+  test(`a long folder name leaves the shelf's tools and cards in the window at ${size.width}px`, async ({
+    page
+  }) => {
+    await page.setViewportSize(size);
+    await openLibrary(page);
+    if (size.width > 900) {
+      // The column's row shortens the name, not its icon, and keeps its count.
+      const row = page.locator('.start-folder-link');
+      const [icon, count, list] = await Promise.all([
+        row.locator('svg').first().boundingBox(),
+        row.locator('.start-shelf-count').boundingBox(),
+        page.locator('.start-folders-list').boundingBox()
+      ]);
+      expect(icon!.width).toBeGreaterThanOrEqual(12);
+      expect(count!.x + count!.width).toBeLessThanOrEqual(
+        list!.x + list!.width
+      );
+    }
+    await page
+      .getByRole('button', { name: `Open folder ${LONG_FOLDER}, 0 projects` })
+      .click();
+    const title = page.locator('.start-folder-title');
+    await expect(title).toHaveText(LONG_FOLDER);
+    const tools = (await page.locator('.start-toolbar-tools').boundingBox())!;
+    expect(tools.x + tools.width).toBeLessThanOrEqual(size.width);
+    // Nothing in the tools reaches back over the title's own note.
+    const note = (await page.locator('.start-section-note').boundingBox())!;
+    const first = (await page
+      .locator('.start-toolbar-tools > *')
+      .first()
+      .boundingBox())!;
+    expect(
+      note.x + note.width <= first.x + 0.5 || note.y + note.height <= first.y
+    ).toBe(true);
+  });
+
+test('a folder opens at its name on a phone, however far down it was', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 480 });
+  await openLibrary(page);
+  const folder = page.getByRole('button', {
+    name: `Open folder ${LONG_FOLDER}, 0 projects`
+  });
+  await folder.evaluate((element) =>
+    element.scrollIntoView({ block: 'start' })
+  );
+  await folder.click();
+  await expect(page.locator('.start-folder-title')).toBeInViewport({
+    ratio: 1
+  });
+});

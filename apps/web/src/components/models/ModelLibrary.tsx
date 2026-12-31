@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ArrowUpRight, Search } from 'lucide-react';
+import { ArrowLeft, Search } from 'lucide-react';
 import {
   Suspense,
   useEffect,
@@ -161,7 +161,8 @@ export default function ModelLibrary({
               className="model-link"
               onClick={onBackToProjects}
             >
-              Back to projects <ArrowRight size={17} />
+              <ArrowLeft size={16} />
+              Back to projects
             </button>
           ) : (
             <a href="/models" className="model-link">
@@ -192,10 +193,13 @@ export default function ModelLibrary({
             {consent}
           </Suspense>
         ) : (
-          <>
+          <div className="model-missing">
             <h1>Model not found</h1>
-            <p>Choose a model from the library.</p>
-          </>
+            <p>The link may be old or mistyped.</p>
+            <a href="/models" className="model-link">
+              See all models
+            </a>
+          </div>
         )}
       </main>
     </div>
@@ -321,7 +325,7 @@ function Catalog({
           </p>
         </div>
         <label className="model-search">
-          <Search size={18} />
+          <Search size={15} />
           <input
             type="search"
             value={query}
@@ -367,17 +371,14 @@ function Catalog({
               />
               {model.category === 'Assemblies' && <small>Assembly</small>}
             </div>
-            <h2>
-              {model.name}
-              <ArrowUpRight size={19} />
-            </h2>
+            <h2>{model.name}</h2>
             <p>{model.description}</p>
           </a>
         ))}
       </div>
       {matches.length === 0 && (
-        <div role="status">
-          <p>No matching models.</p>
+        <div className="start-empty" role="status">
+          <strong>No matching models</strong>
           <button
             className="model-link"
             type="button"

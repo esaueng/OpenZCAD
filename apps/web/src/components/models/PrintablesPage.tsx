@@ -1,5 +1,11 @@
 import { useState, type ComponentProps, type ReactNode } from 'react';
-import { ArrowUpRight, Box, Image, ShoppingBag } from 'lucide-react';
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Box,
+  Image,
+  ShoppingBag
+} from 'lucide-react';
 import {
   customHammerSettings,
   printablesModels,
@@ -56,9 +62,14 @@ export default function PrintablesPage({
             still={{ src: '/models/' + model.slug + '.webp', alt: model.photo }}
             showStill={photo}
           >
-            <div className="model-views" role="group" aria-label="Model view">
+            <div
+              className="model-views oz-segmented"
+              role="group"
+              aria-label="Model view"
+            >
               <button
                 type="button"
+                className="oz-segment"
                 aria-pressed={!photo}
                 onClick={() => setPhoto(false)}
               >
@@ -67,6 +78,7 @@ export default function PrintablesPage({
               </button>
               <button
                 type="button"
+                className="oz-segment"
                 aria-pressed={photo}
                 onClick={() => setPhoto(true)}
               >
@@ -98,7 +110,7 @@ export default function PrintablesPage({
             <>
               <h2>{field.label}</h2>
               <div
-                className="print-sizes"
+                className="print-sizes oz-segmented"
                 role="group"
                 aria-label={field.label}
               >
@@ -106,6 +118,7 @@ export default function PrintablesPage({
                   <button
                     key={mm}
                     type="button"
+                    className="oz-segment"
                     disabled={pending}
                     aria-pressed={values.size === String(mm)}
                     onClick={() => edit({ size: String(mm) })}
@@ -124,7 +137,7 @@ export default function PrintablesPage({
                 customHammerSettings(selected.mm)
               )}
             >
-              Customize the fit or add hammers <ArrowUpRight size={16} />
+              Customize the fit or add hammers <ArrowRight size={16} />
             </a>
           )}
           <h2>Fit guide</h2>
@@ -173,7 +186,6 @@ export default function PrintablesPage({
                 height={80}
               />
               {m.name}
-              <ArrowUpRight size={18} />
             </a>
           ))}
         </div>

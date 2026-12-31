@@ -33,17 +33,27 @@ function measuringProbe(): HTMLDivElement {
 }
 
 /**
+ * The laid-out width to its fraction. `clientWidth` rounds, and a card a third
+ * of a pixel narrower than measured wrapped to a third line: the clamp then
+ * cut the very end the short form exists to keep ("…ual inlet (2)").
+ */
+function laidOutWidth(element: HTMLElement): number {
+  return (
+    Number.parseFloat(getComputedStyle(element).width) || element.clientWidth
+  );
+}
+
+/**
  * The longest middle-shortened form of `name` that lays out within two lines
  * at `element`'s width and font. Lines are counted against the height of one
  * line of the same font, so a `line-height: normal` needs no arithmetic.
  */
 function fitToElement(element: HTMLElement, name: string): string {
-  const width = element.clientWidth;
-  if (width <= 0) return name;
+  if (element.clientWidth <= 0) return name;
   const style = getComputedStyle(element);
   const box = measuringProbe();
   Object.assign(box.style, {
-    width: `${width}px`,
+    width: `${laidOutWidth(element)}px`,
     fontFamily: style.fontFamily,
     fontSize: style.fontSize,
     fontStyle: style.fontStyle,
@@ -88,8 +98,9 @@ export function TileName({ name }: { name: string }) {
     if (!element) return;
     let width = -1;
     const fit = () => {
-      if (element.clientWidth === width) return;
-      width = element.clientWidth;
+      const current = laidOutWidth(element);
+      if (current === width) return;
+      width = current;
       const text = fitToElement(element, name);
       setFitted((previous) =>
         previous.name === name && previous.text === text

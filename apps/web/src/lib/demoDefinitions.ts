@@ -22,6 +22,8 @@ export interface DemoDefinition {
   summary?: string;
   /** Stored design stages; empty for samples supplied as a finished project. */
   revisions: [] | [string, string, string];
+  /** What an assembly is made of, shown where a part shows its stages. */
+  components?: [string, string, string];
   /** Open an assembly example with its first joint ready to try. */
   initialWorkspace?: 'assemble';
   /** A transient demonstration when this assembly example opens. */
@@ -64,6 +66,7 @@ export const DEMO_DEFINITIONS: DemoDefinition[] = [
     tagline: 'Scissors assembly with a working revolute pivot',
     summary: 'Assembly, revolute pivot',
     revisions: [],
+    components: ['Lower blade', 'Upper blade', 'Captive pivot pin'],
     initialWorkspace: 'assemble',
     // Three open-and-close cycles (about 9 s), then paused on the saved pose.
     initialPlayback: { mode: 'ping-pong', cycles: 3 }

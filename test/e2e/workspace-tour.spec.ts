@@ -529,6 +529,30 @@ test.describe('on a phone', () => {
   });
 });
 
+// With both panels docked on an upright tablet, the 296px card ran 6px over
+// the rail and the edge of its Objects and History buttons.
+test.describe('on an upright tablet', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('the card stops short of the panel rail', async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await stubApi(page, {
+      workspaceTour: true,
+      panelLayout: null,
+      commandFoldClosed: true
+    });
+    await createProject(page, 'Tablet Tour');
+    await createPrimitiveInPlace(page, 'box');
+    const tour = page.locator('.workspace-tour');
+    await expect(tour).toContainText('Select to edit');
+    await waitForSurfacesToSettle(page, ['.workspace-tour']);
+    const card = (await tour.boundingBox())!;
+    const rail = (await page.locator('.instrument-rail').boundingBox())!;
+    expect(card.x + card.width).toBeLessThan(rail.x);
+  });
+});
+
 test('opened by hand on an empty project, the guide waits for the first shape', async ({
   page
 }) => {

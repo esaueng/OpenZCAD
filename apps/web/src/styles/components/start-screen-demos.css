@@ -90,6 +90,7 @@
   color: var(--color-text-subtle);
   font-size: var(--fs-sm);
   line-height: 1.4;
+  text-wrap: pretty;
 }
 
 /* The column's short form of the tagline; the full one is the card's. */
@@ -99,12 +100,20 @@
 
 /* The three revisions read as a walk, top to bottom, with the connecting line
    drawn between the letters rather than as three disconnected chips. */
-.demo-card-revs {
+/* An assembly's three parts stand where the walk does. They are a set, not a
+   sequence, so no line joins them. */
+.demo-card-revs,
+.demo-card-parts {
   position: relative;
   display: grid;
   gap: 6px;
   margin: 0;
   padding: 0;
+}
+
+/* The compact library lists its examples by name (compact-surfaces.css). */
+.start-screen[data-shell='compact'] .demo-card-parts {
+  display: none;
 }
 
 .demo-card-revs::before {
@@ -256,6 +265,7 @@
   }
 
   .start-screen:not(.is-fresh) .demo-card-revs,
+  .start-screen:not(.is-fresh) .demo-card-parts,
   .start-screen:not(.is-fresh) .demo-card-cta {
     display: none;
   }
@@ -281,8 +291,10 @@
   width: 44px;
   height: 44px;
   color: var(--color-text-subtle);
-  background: var(--color-surface);
-  border: var(--border-thin);
+  background: none;
+  /* The glyph alone at rest, as a list row's is: a 44px box in each card's
+     corner outweighed the demo's own icon. */
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
 }
 
