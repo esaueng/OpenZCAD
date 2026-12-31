@@ -7,6 +7,7 @@ import {
   handleMaterial,
   toVector3,
   type DragRig,
+  type HandleGrab,
   type HandleVec3
 } from './DragRig';
 import { angleAboutAxisDeg, angleRigBasis, unwrapSweepDeg } from './angleRig';
@@ -21,7 +22,9 @@ import { SELECTION_SEMANTICS } from '../render/semantics';
  * along the axis, its angle round the axis (kept continuous past each full
  * turn, as the angle rig does) is how far the coil winds. Seen from the side,
  * where going round reads as going back and forth, its height along the axis
- * divided by the pitch is.
+ * divided by the pitch is. The view the end was taken in decides for the whole
+ * drag: the two agree only at the end itself, so changing over part way round
+ * jumped the coil by whole turns.
  */
 export interface CoilRigParams {
   /** The axis point level with where the coil starts. */
@@ -134,8 +137,13 @@ export function buildCoilHandle(params: CoilRigParams): DragRig {
     value() {
       return current;
     },
-    valueFromRay(ray: THREE.Ray, previous: number) {
-      const along = Math.abs(ray.direction.clone().normalize().dot(axis));
+    valueFromRay(
+      ray: THREE.Ray,
+      previous: number,
+      _snap?: number,
+      grab: HandleGrab = { ray, value: previous }
+    ) {
+      const along = Math.abs(grab.ray.direction.clone().normalize().dot(axis));
       if (along >= EDGE_ON_COS || pitch === 0) {
         // Round the axis, on the plane level with the coil's end now.
         const level = center
@@ -153,13 +161,15 @@ export function buildCoilHandle(params: CoilRigParams): DragRig {
           360
         );
       }
-      // From the side: the height along a line through the coil's end,
-      // parallel to the axis, where the ray passes closest to it — as a
-      // linear rig reads its arrow. Over the signed pitch it is the turns
+      // From the side: the height along a line through the coil's end as it
+      // was taken, parallel to the axis, where the ray passes closest to it —
+      // as a linear rig reads its arrow. Through the end as it is now, which
+      // goes round the axis with every reading, the line moved under a still
+      // pointer and the turns jumped with it. Over the signed pitch it is the turns
       // whichever way the coil runs; the far side of its start is none. (The axis itself sits behind the coil: in
       // perspective the ray's nearest point on it is not level with the
       // pointer.)
-      const end = pointAt(previous);
+      const end = pointAt(grab.value);
       const onLine = new THREE.Vector3();
       ray.distanceSqToSegment(
         end.clone().addScaledVector(axis, -Math.abs(pitch) * (maxTurns + 1)),

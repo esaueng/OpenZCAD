@@ -63,7 +63,13 @@ export interface DragRig {
      * is no multiple of the step (a 12.04 face) still reaches that end.
      * Rigs that omit it are snapped by the viewport after their clamp.
      */
-    snap?: number
+    snap?: number,
+    /**
+     * How the handle was taken hold of. A rig that can read the pointer more
+     * than one way picks the way from it, so a drag that crosses the view
+     * where they part is read the same way to its end.
+     */
+    grab?: HandleGrab
   ): number | null;
   /**
    * Hides the rig's reference/sweep ghost while the body preview shows the
@@ -97,6 +103,12 @@ export interface DragRig {
   beginExit?(): void;
   isGone?(): boolean;
   dispose(): void;
+}
+
+/** The press that took hold of a handle: its ray, and the value it held. */
+export interface HandleGrab {
+  ray: THREE.Ray;
+  value: number;
 }
 
 export interface HandleVec3 {
