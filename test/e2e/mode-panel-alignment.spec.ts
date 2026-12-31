@@ -203,7 +203,10 @@ test.describe('phone, Draw', () => {
     await openDemo(page, /^Open demo: Mounting Bracket/, 'Draw');
     const drawings = page.getByRole('region', { name: 'Drawings' });
     await drawings.getByRole('button', { name: 'New drawing sheet' }).click();
-    await expect(drawings.locator('.drawing-sync.is-current')).toBeHidden();
+    // Drawn first: the chip of a sheet still drawing takes room in the row.
+    const upToDate = drawings.locator('.drawing-sync.is-current');
+    await expect(upToDate).toBeAttached({ timeout: 30_000 });
+    await expect(upToDate).toBeHidden();
     const actions = drawings.locator('.drawing-stage-actions button');
     const lefts = await actions.evaluateAll((buttons) =>
       buttons.map((button) => button.getBoundingClientRect().left)
