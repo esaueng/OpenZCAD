@@ -435,6 +435,25 @@
 }
 
 @media (max-width: 480px) {
+  /* The three on one line: with an icon each as well as the arrow, Privacy
+     policy was left on a row of its own. */
+  .about-links {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 0;
+    padding-inline: var(--sp-3);
+  }
+
+  .about-link {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-1);
+    white-space: nowrap;
+  }
+
+  .about-link > svg:first-child {
+    display: none;
+  }
+
   .about-plan-card {
     padding: var(--sp-3);
   }

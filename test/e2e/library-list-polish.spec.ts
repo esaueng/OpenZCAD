@@ -375,3 +375,96 @@ test('the example projects heading and its library link share one line', async (
   await link.hover();
   await expect(words).toHaveCSS('background-position-x', /^0(%|px)$/);
 });
+
+test('Trash keeps its cards to the shelf’s grid and Restore to one line', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(page, false);
+  await page.unroute('**/api/projects');
+  await page.route('**/api/projects', (route) =>
+    route.fulfill({
+      json: {
+        projects: ['Lid', 'Gearbox housing with a much longer name'].map(
+          (name, index) => ({
+            projectId: `trash-${index}`,
+            name,
+            revisionCount: 1,
+            updatedAt: '2026-11-13T12:00:00.000Z',
+            organization: {
+              status: 'deleted',
+              pinned: false,
+              sortOrder: index,
+              deletedAt: new Date().toISOString()
+            }
+          })
+        )
+      }
+    })
+  );
+  await page.reload();
+  await page.getByRole('tab', { name: /^Trash/ }).click();
+  const cards = page.locator('.start-tile-project');
+  await expect(cards).toHaveCount(2);
+  const [first, second, tools] = await Promise.all([
+    cards
+      .nth(0)
+      .getByRole('button', { name: /^Restore/ })
+      .boundingBox(),
+    cards
+      .nth(1)
+      .getByRole('button', { name: /^Restore/ })
+      .boundingBox(),
+    page.locator('.start-toolbar-tools').boundingBox()
+  ]);
+  expect(Math.abs(first!.y - second!.y)).toBeLessThan(1);
+  // The second column ends where the tools above it do.
+  const last = (await cards.nth(1).boundingBox())!;
+  expect(
+    Math.abs(last.x + last.width - (tools!.x + tools!.width))
+  ).toBeLessThan(1.5);
+});
+
+test('a phone’s selection bar is a count over one row of actions', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(page, false);
+  await page.locator('[data-tile-id="polish-1"] .start-tile-select').click();
+  const bar = page.getByRole('toolbar', { name: '1 project selected' });
+  await expect(bar).toBeVisible();
+  const tops = (selector: string) =>
+    bar
+      .locator(selector)
+      .evaluateAll((nodes) => [
+        ...new Set(
+          nodes.map((node) => Math.round(node.getBoundingClientRect().top))
+        )
+      ]);
+  const actions = await tops('.start-selection-action');
+  expect(actions).toHaveLength(1);
+  const clear = (await bar
+    .getByRole('button', { name: 'Clear selection' })
+    .boundingBox())!;
+  expect(clear.y + clear.height).toBeLessThanOrEqual(actions[0]!);
+});
+
+for (const width of [360, 390])
+  test(`About keeps its links to one line at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openLibrary(page, false);
+    await page
+      .getByRole('button', { name: /About OpenZCAD/ })
+      .first()
+      .click();
+    const links = page.getByRole('dialog').locator('.about-link');
+    await expect(links).toHaveCount(3);
+    const boxes = await links.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const { top, right } = node.getBoundingClientRect();
+        return { top: Math.round(top), right };
+      })
+    );
+    expect(new Set(boxes.map(({ top }) => top)).size).toBe(1);
+    expect(boxes.at(-1)!.right).toBeLessThanOrEqual(width - 16);
+  });

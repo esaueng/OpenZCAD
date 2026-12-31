@@ -104,6 +104,11 @@
   font-size: var(--fs-base);
 }
 
+/* A step of its own, not the guidance's last line. */
+.share-page-card > .failure-details {
+  margin-top: 12px;
+}
+
 .share-page-actions {
   display: flex;
   flex-wrap: wrap;

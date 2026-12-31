@@ -184,6 +184,15 @@
   animation: none;
 }
 
+/* Never under the instrument rail: on an upright tablet with the panels
+   docked, the 296px card covered the edge of the rail's own buttons. A phone
+   places the card between its rails (phone-stage.css, and below). */
+@media (min-width: 521px) {
+  .app-shell:not([data-tablet]) .workspace.column-layout .workspace-tour {
+    max-width: calc(100% - var(--tour-left) - var(--lane-end));
+  }
+}
+
 /* On narrow screens the workspace stacks and the palette floats over less
    room; the card would cover the tools it is pointing at. In a short window
    (a phone held sideways) the card, lifted clear of the notice lane, rose
