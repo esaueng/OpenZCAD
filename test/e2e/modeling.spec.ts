@@ -2231,7 +2231,8 @@ test('resumes a clarified request from an OpenRouter Responses stream', async ({
   await page.getByLabel('Project name').fill('Assistant Clarification');
   await page.getByRole('button', { name: 'New project' }).click();
   await openAssistant(page);
-  await askAssistant(page, 'Parameterize the selected imported body');
+  // Not a plain "parameterize this": the app answers those itself.
+  await askAssistant(page, 'Make the imported bracket editable again');
 
   const questions = page.locator('.assistant-card.questions');
   await expect(questions).toContainText(
