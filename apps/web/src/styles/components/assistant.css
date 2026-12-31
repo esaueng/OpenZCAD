@@ -724,10 +724,12 @@
   font-size: 0.94em;
 }
 
+/* No fill of its own: the stream it stands on has the same one, and Chromium
+   paints a sideways scroller's fill where the block stood before the stream
+   scrolled, as a dark strip over the model and the view cube. */
 .assistant-prose pre {
   margin: 0;
   padding: 7px 8px;
-  background: var(--color-surface);
   border: var(--border-thin);
   border-radius: var(--radius-sm);
   overflow-x: auto;

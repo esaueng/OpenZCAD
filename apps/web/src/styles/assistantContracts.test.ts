@@ -34,6 +34,12 @@ describe('assistant stream width', () => {
   });
 });
 
+describe('a block of code in a reply', () => {
+  it('has no fill of its own for a scroll to leave behind', () => {
+    expect(rule('.assistant-prose pre')).not.toMatch(/background/);
+  });
+});
+
 describe('jump to latest', () => {
   it('stands on the thread’s own foot, not a fixed offset over the footer', () => {
     // `bottom: 48px` from the panel put it on the verified recipes whenever
