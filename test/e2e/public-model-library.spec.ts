@@ -130,7 +130,10 @@ test('Printables designs link to their source and order pages', async ({
   await page.getByRole('link', { name: /Apple TV 4K Wall Mount/ }).click();
   await expect(button('STEP')).toBeEnabled({ timeout: 30000 });
   await expect(page.getByText(/3rd-generation/)).toBeVisible();
-  await expect(order).toHaveAttribute('href', store + 'apple-tv-4k-wall-mount');
+  await expect(order).toHaveAttribute(
+    'href',
+    store + 'apple-tv-4k-wall-mount?utm_source=openzcad-apple-tv'
+  );
 });
 
 test('a Printables link selects the published solid for inspection, export and editing', async ({
@@ -152,7 +155,7 @@ test('a Printables link selects the published solid for inspection, export and e
   await button('36 mm').click();
   await expect(order).toHaveAttribute(
     'href',
-    store + 'hammer-holder-wall-mount?size=36'
+    store + 'hammer-holder-wall-mount?size=36&utm_source=openzcad-hammer'
   );
   const canvas = page.locator('.is-live canvas');
   await expect(canvas).toBeVisible({ timeout: 30000 });
@@ -170,7 +173,7 @@ test('a Printables link selects the published solid for inspection, export and e
   await expect(button('46 mm')).toHaveAttribute('aria-pressed', 'true');
   await expect(order).toHaveAttribute(
     'href',
-    store + 'hammer-holder-wall-mount?size=46'
+    store + 'hammer-holder-wall-mount?size=46&utm_source=openzcad-hammer'
   );
   const stem = 'hammer-holder-46mm-v4';
   const step = await download(page, 'STEP', stem);

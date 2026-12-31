@@ -20,6 +20,18 @@ import {
 } from '../../lib/publicModels';
 import ModelStage from './ModelStage';
 
+function orderLink(model: PrintablesModel, mm: number | null) {
+  const url = new URL('https://esaulabs.com/print/' + model.slug);
+  if (mm !== null) url.searchParams.set('size', String(mm));
+  // Fixed labels only on these two public print links. Shared model links
+  // and orders for custom parts stay independent of the campaign.
+  if (model.slug === 'hammer-holder-wall-mount')
+    url.searchParams.set('utm_source', 'openzcad-hammer');
+  if (model.slug === 'apple-tv-4k-wall-mount')
+    url.searchParams.set('utm_source', 'openzcad-apple-tv');
+  return url.href;
+}
+
 export default function PrintablesPage({
   model,
   stage,
@@ -152,11 +164,7 @@ export default function PrintablesPage({
             <a
               className="print-order"
               onClick={() => trackLibrary('library_order', libraryGroup(model))}
-              href={
-                'https://esaulabs.com/print/' +
-                model.slug +
-                (selected.mm === null ? '' : '?size=' + selected.mm)
-              }
+              href={orderLink(model, selected.mm)}
               target="_blank"
               rel="noopener noreferrer"
             >
