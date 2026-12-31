@@ -577,6 +577,70 @@ describe('MotionStudyTimeline', () => {
     ]);
   });
 
+  it('a finger beside a key’s diamond picks the key, or drags the playhead', () => {
+    // The floating timeline: over a short phone's sheet a key's target is
+    // wider than its diamond, and one stands where the playhead starts.
+    const manager = pivotProject();
+    const { executed } = mount(manager);
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    const [first] = within(row).getAllByRole('button', { name: /^Key at 0/ });
+    const finger = { pointerId: 1, pointerType: 'touch', button: 0 };
+    const time = () => getAssemblyRuntime().studyTimeS;
+    // 16 px along from the key at the start, and level with it: its value is
+    // the least, 90% down the lane.
+    const beside = { clientX: 16, clientY: 32 };
+
+    fireEvent.pointerDown(first!, { ...finger, ...beside });
+    expect(first).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.pointerUp(row, { ...finger, ...beside });
+    expect(first).toHaveAttribute('aria-pressed', 'true');
+    expect(time()).toBe(0);
+
+    fireEvent.pointerDown(first!, { ...finger, ...beside });
+    fireEvent.pointerMove(row, { ...finger, ...beside, clientX: 100 });
+    fireEvent.pointerUp(row, { ...finger, ...beside, clientX: 100 });
+    expect(time()).toBeCloseTo(1, 6);
+    expect(executed).toHaveLength(0);
+
+    // What a finger meant is not what a mouse means next.
+    const [, last] = within(row).getAllByRole('button', { name: /^Key at / });
+    fireEvent.pointerDown(last!, { ...finger, pointerType: 'mouse' });
+    fireEvent.pointerUp(last!, { ...finger, pointerType: 'mouse' });
+    fireEvent.click(last!, { detail: 1 });
+    expect(last).toHaveAttribute('aria-pressed', 'true');
+
+    // On the diamond itself, and with a mouse anywhere on the key, it is
+    // the key that is dragged.
+    for (const [pointerType, clientX] of [
+      ['touch', 4],
+      ['mouse', 16]
+    ] as const) {
+      const count = executed.length;
+      const press = { ...finger, ...beside, pointerType, clientX };
+      const key = within(row).getAllByRole('button', { name: /^Key at / })[0]!;
+      fireEvent.pointerDown(key, press);
+      fireEvent.pointerMove(key, { ...press, clientX: clientX + 30 });
+      fireEvent.pointerUp(key, { ...press, clientX: clientX + 30 });
+      expect(executed).toHaveLength(count + 1);
+    }
+  });
+
+  it('brings a picked key’s fields to the start of a swiped row', () => {
+    mount();
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    const strip = document.querySelector<HTMLElement>(
+      '.motion-transport-strip'
+    )!;
+    strip.scrollLeft = 120;
+    fireEvent.click(
+      within(row).getAllByRole('button', { name: /^Key at/ })[0]!
+    );
+    expect(
+      within(strip).getByRole('textbox', { name: 'Key value' })
+    ).toBeInTheDocument();
+    expect(strip.scrollLeft).toBe(0);
+  });
+
   it('with touch, a lane moves the playhead only for a tap or a sideways scrub', () => {
     mountTouch();
     const row = lane(screen.getByTestId('motion-lane-0'));

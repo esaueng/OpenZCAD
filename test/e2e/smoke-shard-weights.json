@@ -8,7 +8,7 @@
   "assembly-interference-motion.spec.ts": 6,
   "assembly-interference.spec.ts": 12,
   "assembly-joint-fields.spec.ts": 20,
-  "assembly-sheet.spec.ts": 45,
+  "assembly-sheet.spec.ts": 55,
   "assembly-step-roundtrip.spec.ts": 11,
   "assembly.spec.ts": 152,
   "assistant-parameterize.spec.ts": 9,

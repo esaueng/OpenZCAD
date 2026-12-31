@@ -99,6 +99,100 @@ function rig(joined = true): ProjectDocument {
   });
 }
 
+/** The rig with a second joint, keyed as well, and a third that is not. */
+function busyRig(): ProjectDocument {
+  let document = rig();
+  for (const name of ['Arm', 'Flag']) {
+    document = addPrimitiveFeature(document, {
+      name,
+      bodyName: name,
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    document = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: name,
+          name,
+          bodyId: document.bodyOrder.at(-1)!,
+          grounded: false
+        }
+      ]
+    });
+    document = addAssemblyJoint(document, {
+      joint: {
+        id: `turn-${name}`,
+        name: `Turn ${name}`,
+        kind: 'revolute',
+        parent: { componentId: 'plate', frame: at(PLATE_DEPTH) },
+        child: { componentId: name, frame: at(0) },
+        values: [0],
+        limits: [null]
+      }
+    });
+  }
+  const [study] = document.assembly!.studies;
+  return setAssemblyStudy(document, {
+    study: {
+      ...study!,
+      tracks: [
+        ...study!.tracks,
+        {
+          jointId: 'turn-Arm',
+          dof: 0,
+          keys: [
+            { t: 0, value: 0, easing: 'linear' },
+            { t: 2, value: 90, easing: 'linear' }
+          ]
+        }
+      ]
+    }
+  });
+}
+
+const PADDLE = { width: 120, height: 12, depth: 10 };
+
+/**
+ * A paddle turning eight times on a post, end over end: the axis lies along
+ * Y, so it stands 120 mm up, and down, on every turn.
+ */
+function paddleRig(): ProjectDocument {
+  let document = createProjectDocument('Paddle rig', toUserId('user_e2e'));
+  for (const [bodyName, dimensions] of [
+    ['Post', { width: 20, height: 20, depth: 20 }],
+    ['Paddle', PADDLE]
+  ] as const)
+    document = addPrimitiveFeature(document, {
+      name: bodyName,
+      bodyName,
+      primitiveKind: 'box',
+      dimensions
+    });
+  const [post, paddle] = document.bodyOrder as [BodyId, BodyId];
+  document = addAssemblyComponents(document, {
+    components: [
+      { componentId: 'post', name: 'Post', bodyId: post, grounded: true },
+      { componentId: 'paddle', name: 'Paddle', bodyId: paddle, grounded: false }
+    ]
+  });
+  const across: AssemblyFrame = {
+    origin: { x: 0, y: 0, z: 0 },
+    zAxis: { x: 0, y: 1, z: 0 },
+    xAxis: { x: 1, y: 0, z: 0 }
+  };
+  return addAssemblyJoint(document, {
+    joint: {
+      id: 'spin',
+      name: 'Spin',
+      kind: 'revolute',
+      parent: { componentId: 'post', frame: across },
+      child: { componentId: 'paddle', frame: across },
+      values: [0],
+      limits: [{ min: 0, max: 2880 }]
+    }
+  });
+}
+
 async function openAssemble(page: Page, document: ProjectDocument) {
   await stubApi(page);
   await seedDismissedWorkspaceTour(page);
@@ -630,5 +724,221 @@ test.describe('a phone held upright', () => {
       expect(panel.x).toBe(10);
       expect(panel.width).toBe(304);
     }
+  });
+});
+
+/**
+ * How far a finger can land from the middle of `control` and still be on it,
+ * across and down: scrolled into its row first, as a finger would.
+ */
+const target = (control: Locator) =>
+  control.evaluate((element) => {
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const [x, y] = [left + width / 2, top + height / 2];
+    const on = (dx: number, dy: number) => {
+      const hit = document.elementFromPoint(x + dx, y + dy);
+      return hit !== null && element.contains(hit);
+    };
+    const run = (dx: number, dy: number) => {
+      let length = 0;
+      while (length < 200 && on(dx * (length + 1), dy * (length + 1)))
+        length += 1;
+      return length;
+    };
+    return on(0, 0)
+      ? {
+          width: run(1, 0) + run(-1, 0) + 1,
+          height: run(0, 1) + run(0, -1) + 1
+        }
+      : { width: 0, height: 0 };
+  });
+
+test.describe('the smallest phones', () => {
+  test.use({
+    viewport: { width: 360, height: 640 },
+    hasTouch: true,
+    isMobile: true
+  });
+
+  test(
+    'an open animation leaves the sheet three rows, and all of itself in reach',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await openAssemble(page, busyRig());
+      const animation = sheet(page).getByRole('button', {
+        name: /^Animation 1/
+      });
+      await animation.tap();
+      const timeline = page.locator('.motion-timeline-floating');
+      await expect(timeline).toBeVisible();
+      const rows = async () => {
+        const [panel, head, below] = await Promise.all(
+          [
+            sheet(page),
+            sheet(page).locator('.assembly-panel-header'),
+            timeline
+          ].map(async (item) => (await item.boundingBox())!)
+        );
+        expect(panel!.y + panel!.height).toBeLessThanOrEqual(below!.y);
+        return panel!.y + panel!.height - (head!.y + head!.height);
+      };
+      await expect.poll(rows).toBeGreaterThanOrEqual(3 * 44);
+      await expect(animation).toBeInViewport({ ratio: 1 });
+
+      // Play, Key and Close stand still at the ends of the swiped row.
+      const button = (name: string) =>
+        timeline.getByRole('button', { name, exact: true });
+      const ends = [
+        button('Play'),
+        button('Key at playhead'),
+        button('Close animation')
+      ];
+      for (const end of ends)
+        await expect.poll(() => reachable(end)).toBe(true);
+
+      const expectThumbs = async (controls: Locator) => {
+        const count = await controls.count();
+        for (let i = 0; i < count; i += 1) {
+          const control = controls.nth(i);
+          const name = await control.evaluate(
+            (element) =>
+              element.getAttribute('aria-label') ?? element.textContent
+          );
+          const size = await target(control);
+          expect(size.width, `${name}, across`).toBeGreaterThanOrEqual(43);
+          expect(size.height, `${name}, down`).toBeGreaterThanOrEqual(43);
+        }
+        return count;
+      };
+      const controls = timeline.locator('button, input, select');
+      // Six and Playback and Duration, Add track, and for each of two tracks
+      // its name, Remove and its keys.
+      expect(await expectThumbs(controls)).toBe(17);
+
+      // A tap beside the last key of the second track picks it, and its
+      // fields come up beside Play.
+      const arm = timeline.getByRole('group', { name: 'Track Turn Arm' });
+      const key = arm.getByRole('button', { name: /^Key at 2/ });
+      await key.scrollIntoViewIfNeeded();
+      const diamond = (await key.boundingBox())!;
+      await page.touchscreen.tap(
+        diamond.x + diamond.width / 2 - 16,
+        diamond.y + diamond.height / 2
+      );
+      await expect(key).toHaveAttribute('aria-pressed', 'true');
+      const value = timeline.getByRole('textbox', { name: 'Key value' });
+      await expect(value).toBeInViewport({ ratio: 1 });
+      expect(await expectThumbs(controls)).toBe(21);
+      await expect.poll(rows).toBeGreaterThanOrEqual(3 * 44);
+      await value.fill('45');
+      await value.press('Enter');
+      await expect(
+        arm.getByRole('button', { name: 'Key at 2.00 s, 45°' })
+      ).toBeAttached();
+
+      // Why a number is refused is read in the row, without a swipe for it.
+      const duration = timeline.getByRole('textbox', {
+        name: 'Duration in seconds'
+      });
+      await duration.fill('abc');
+      await duration.press('Enter');
+      const reason = timeline.getByText('“abc” is not a number.');
+      await expect(reason).toBeInViewport({ ratio: 1 });
+      expect(await reachable(reason)).toBe(true);
+      // The status line borrows a row from the sheet for some eight seconds
+      // after the new value.
+      await expect(
+        page.locator('.workspace-toast.ready:not(.hidden)')
+      ).toHaveCount(0, { timeout: 15_000 });
+      await expect.poll(rows).toBeGreaterThanOrEqual(3 * 44);
+      await duration.press('Escape');
+      await expect(reason).toBeHidden();
+
+      // Beside a key a drag is still the playhead's.
+      const first = arm.getByRole('button', { name: /^Key at 0/ });
+      const start = (await first.boundingBox())!;
+      const [x, y] = [
+        start.x + start.width / 2 + 14,
+        start.y + start.height / 2
+      ];
+      const finger = await page.context().newCDPSession(page);
+      const touch = (type: string, at?: number) =>
+        finger.send('Input.dispatchTouchEvent', {
+          type: type as 'touchStart',
+          touchPoints: at === undefined ? [] : [{ x: at, y }]
+        });
+      await touch('touchStart', x);
+      for (const step of [20, 40, 60]) await touch('touchMove', x + step);
+      // At rest before it lifts: after a flick the browser takes the next
+      // tap to stop it, and clicks nothing.
+      await page.waitForTimeout(150);
+      await touch('touchMove', x + 60);
+      await touch('touchEnd');
+      await expect(
+        timeline.getByLabel('Playhead', { exact: true })
+      ).not.toHaveText('0.00');
+      await expect(first).toBeAttached();
+
+      // The third joint, from the menu at the end of the tracks.
+      await button('Add track').scrollIntoViewIfNeeded();
+      await button('Add track').tap();
+      // The menu stands over the page, not in the timeline.
+      const options = page.getByRole('menuitem');
+      await expect(options.first()).toBeVisible();
+      expect(await expectThumbs(options)).toBe(1);
+      await options.filter({ hasText: 'Turn Flag' }).tap();
+      await expect(
+        timeline.getByRole('button', { name: 'Turn Flag', exact: true })
+      ).toBeInViewport({ ratio: 1 });
+
+      // Put away, the sheet gives the timeline its room back.
+      await page.getByRole('button', { name: 'Close Assembly panel' }).tap();
+      await expect
+        .poll(async () => (await timeline.boundingBox())!.height)
+        .toBeGreaterThan(180);
+    }
+  );
+
+  test('a part that turns eight times is framed all the way round', async ({
+    page
+  }) => {
+    await openAssemble(page, paddleRig());
+    await sheet(page)
+      .getByRole('region', { name: 'Joints' })
+      .getByRole('button', { name: /^Spin / })
+      .first()
+      .tap();
+    await sheet(page).getByRole('button', { name: 'Play', exact: true }).tap();
+    /** The paddle's corners a quarter turn apart, on screen. */
+    const allRound = async () => {
+      const points = await project(
+        page,
+        [0, 90, 180, 270].flatMap((degrees) => {
+          const [cos, sin] = [
+            Math.cos((degrees * Math.PI) / 180),
+            Math.sin((degrees * Math.PI) / 180)
+          ];
+          return [0, PADDLE.width].flatMap((x) =>
+            [0, PADDLE.height].flatMap((y) =>
+              [0, PADDLE.depth].map((z) => [
+                x * cos + z * sin,
+                y,
+                z * cos - x * sin
+              ])
+            )
+          );
+        })
+      );
+      const [bar, panel] = [
+        (await page.locator('.app-shell > .topbar').boundingBox())!,
+        (await sheet(page).boundingBox())!
+      ];
+      return points.every(
+        ({ x, y }) =>
+          x >= 0 && x <= 360 && y >= bar.y + bar.height && y <= panel.y
+      );
+    };
+    await expect.poll(allRound).toBe(true);
   });
 });

@@ -163,6 +163,7 @@ describe('a finger on a tablet in the regular workspace', () => {
     ['.secondary', /min-height:\s*44px/],
     ['.start-model-library', /min-height:\s*44px/],
     ['.context-menu-item', /min-height:\s*44px/],
+    ['.motion-track-menu-item', /min-height:\s*44px/],
     ['.model-panel-header', /height:\s*44px/],
     ['.model-panel-action', /width:\s*44px/],
     ['button.model-panel-grip', /width:\s*44px/],

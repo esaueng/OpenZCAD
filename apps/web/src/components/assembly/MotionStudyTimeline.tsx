@@ -139,19 +139,21 @@ function timeAt(element: HTMLElement, clientX: number, durationS: number) {
 
 /**
  * Touch (U12 slice 8): the key on `track` whose diamond is nearest a touch
- * over its lane. A key's thumb-sized target covers its close neighbours',
- * so the touch, not the topmost target, says which key it meant.
+ * over its lane, and how far off in px. A key's thumb-sized target covers
+ * its close neighbours', so the touch, not the topmost target, says which
+ * key it meant.
  */
-function nearestKeyIndex(
+function nearestKey(
   lane: HTMLElement,
   track: AssemblyTrack,
   durationS: number,
   clientX: number,
   clientY: number,
   fallback: number
-): number {
+): { keyIndex: number; distance: number } {
   const rect = lane.getBoundingClientRect();
-  if (!(rect.width > 0) || !(durationS > 0)) return fallback;
+  if (!(rect.width > 0) || !(durationS > 0))
+    return { keyIndex: fallback, distance: 0 };
   let best = fallback;
   let bestDistance = Infinity;
   track.keys.forEach((key, index) => {
@@ -164,7 +166,7 @@ function nearestKeyIndex(
       bestDistance = distance;
     }
   });
-  return best;
+  return { keyIndex: best, distance: bestDistance };
 }
 
 /**
@@ -173,6 +175,9 @@ function nearestKeyIndex(
  * the first two.
  */
 const TOUCH_SCRUB_SLOP_PX = 6;
+
+/** As far from a key's middle as its own diamond reaches, and a pixel. */
+const KEY_DIAMOND_PX = 9;
 
 /** What a new animation needs before Play has anything to show. */
 const SET_THE_END = 'Move a part to set where it ends';
@@ -280,6 +285,8 @@ export function MotionStudyTimeline({
     pointerId: number;
     x: number;
     y: number;
+    /** Pressed beside this key's diamond: a tap there picks the key. */
+    key?: KeySelection;
   } | null>(null);
   /** Touch: the key the last press on a key meant, for its click. */
   const pressedKeyRef = useRef<KeySelection | null>(null);
@@ -432,6 +439,11 @@ export function MotionStudyTimeline({
   // viewer area, which lifts the notice lane above it: "New motion study
   // Motion 1 added." sat on the first track (I7).
   const timelineRef = useRef<HTMLElement | null>(null);
+  // A key's fields come first in the swiped row: show them as it is picked.
+  const stripRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (selection && stripRef.current) stripRef.current.scrollLeft = 0;
+  }, [selection]);
   const timelineShown = Boolean(assembly && saved);
   useLayoutEffect(() => {
     const element = timelineRef.current;
@@ -791,8 +803,12 @@ export function MotionStudyTimeline({
       // where it landed. Anything further was a swipe and moves nothing.
       const dx = Math.abs(event.clientX - pending.x);
       const dy = Math.abs(event.clientY - pending.y);
-      if (Math.max(dx, dy) < TOUCH_SCRUB_SLOP_PX)
-        seek(timeAt(event.currentTarget, pending.x, base.durationS));
+      if (Math.max(dx, dy) < TOUCH_SCRUB_SLOP_PX) {
+        if (pending.key) {
+          setSelection(pending.key);
+          setSelectedTrack(pending.key.trackIndex);
+        } else seek(timeAt(event.currentTarget, pending.x, base.durationS));
+      }
     }
     if (scrubRef.current === event.pointerId) scrubRef.current = null;
   }
@@ -812,18 +828,32 @@ export function MotionStudyTimeline({
     event.stopPropagation();
     if (event.button !== 0) return;
     const lane = event.currentTarget.parentElement;
-    if (touch && lane) {
-      const track = base.tracks[trackIndex];
-      if (track)
-        keyIndex = nearestKeyIndex(
-          lane,
-          track,
-          base.durationS,
-          event.clientX,
-          event.clientY,
-          keyIndex
-        );
+    const track = base.tracks[trackIndex];
+    pressedKeyRef.current = null;
+    if (lane && track && (touch || event.pointerType === 'touch')) {
+      const nearest = nearestKey(
+        lane,
+        track,
+        base.durationS,
+        event.clientX,
+        event.clientY,
+        keyIndex
+      );
+      keyIndex = nearest.keyIndex;
       pressedKeyRef.current = { trackIndex, keyIndex };
+      // A target wider than its diamond (a short phone's, motion-study.css)
+      // would take the playhead's drag from where a key stands. Beside the
+      // diamond a tap picks the key, and a drag still scrubs.
+      if (!touch && nearest.distance > KEY_DIAMOND_PX) {
+        pendingScrubRef.current = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          key: { trackIndex, keyIndex }
+        };
+        capture(lane, event.pointerId);
+        return;
+      }
     }
     setSelection({ trackIndex, keyIndex });
     setSelectedTrack(trackIndex);
@@ -902,211 +932,215 @@ export function MotionStudyTimeline({
       onKeyDown={onKeyDown}
     >
       <div className="motion-timeline-transport">
-        <button
-          type="button"
-          className="motion-icon-button"
-          aria-label="Back to start"
-          title="Back to start"
-          onClick={toStart}
-        >
-          <SkipBack size={14} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="motion-play"
-          aria-label={playing ? 'Pause' : 'Play'}
-          aria-disabled={!playing && !moves}
-          title={
-            playing ? 'Pause (Space)' : moves ? 'Play (Space)' : SET_THE_END
-          }
-          onClick={togglePlay}
-        >
-          {playing ? (
-            <Pause size={14} aria-hidden="true" />
-          ) : (
-            <Play size={14} aria-hidden="true" />
-          )}
-        </button>
-        {touch ? (
-          <>
-            <button
-              type="button"
-              className="motion-icon-button"
-              aria-label="Previous key"
-              title="Previous key ([)"
-              disabled={keyTarget(-1, studyTimeS) === null}
-              onClick={() => jumpKey(-1)}
-            >
-              <StepBack size={14} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="motion-icon-button"
-              aria-label="Next key"
-              title="Next key (])"
-              disabled={keyTarget(1, studyTimeS) === null}
-              onClick={() => jumpKey(1)}
-            >
-              <StepForward size={14} aria-hidden="true" />
-            </button>
-          </>
-        ) : null}
-        <span className="motion-time" aria-label="Playhead">
-          {formatStudyTime(t)}
-        </span>
-        <span className="motion-time-of" aria-hidden="true">
-          /
-        </span>
-        <NumberField
-          key={`duration-${saved.durationS}`}
-          value={saved.durationS}
-          unit="s"
-          disabled={readOnly}
-          ariaLabel="Duration in seconds"
-          onCommit={(value) => {
-            const next = setStudyDuration(saved, value);
-            const done = commit(
-              next,
-              'Change motion duration',
-              'Use a duration above 0 s and up to an hour that leaves room for every key.'
-            );
-            if (done && getAssemblyRuntime().studyTimeS > value) seek(value);
-            return done;
-          }}
-        />
-        <span className="motion-playback">
-          <PlaybackControl
-            mode={saved.playback}
-            disabled={readOnly}
-            onModeChange={(playback) =>
-              commit({ ...saved, playback }, 'Change motion playback', '')
-            }
-          />
-        </span>
-        <button
-          type="button"
-          className="motion-speed"
-          aria-label={`Speed ${speed}×`}
-          title="Playback speed"
-          onClick={() =>
-            changeSpeed(
-              SPEEDS[
-                ((SPEEDS as readonly number[]).indexOf(speed) + 1) %
-                  SPEEDS.length
-              ]!
-            )
-          }
-        >
-          {speed}×
-        </button>
-
-        {animationExport && (
-          <MotionStudyExport
-            key={studyKey}
-            assembly={set}
-            study={saved}
-            target={animationExport}
-          />
-        )}
-
-        {selection && selectedKey && selectedKeyTrack && (
-          <div
-            className="motion-key-editor"
-            role="group"
-            aria-label="Selected key"
-            title={selectedKeyJoint?.name ?? 'Missing joint'}
+        {/* One row that a finger swipes along over a short phone's sheet;
+            elsewhere its controls stand in the transport itself. */}
+        <div className="motion-transport-strip" ref={stripRef}>
+          <button
+            type="button"
+            className="motion-icon-button"
+            aria-label="Back to start"
+            title="Back to start"
+            onClick={toStart}
           >
-            <NumberField
-              key={`t-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.t}`}
-              value={selectedKey.t}
-              unit="s"
+            <SkipBack size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="motion-play"
+            aria-label={playing ? 'Pause' : 'Play'}
+            aria-disabled={!playing && !moves}
+            title={
+              playing ? 'Pause (Space)' : moves ? 'Play (Space)' : SET_THE_END
+            }
+            onClick={togglePlay}
+          >
+            {playing ? (
+              <Pause size={14} aria-hidden="true" />
+            ) : (
+              <Play size={14} aria-hidden="true" />
+            )}
+          </button>
+          {touch ? (
+            <>
+              <button
+                type="button"
+                className="motion-icon-button"
+                aria-label="Previous key"
+                title="Previous key ([)"
+                disabled={keyTarget(-1, studyTimeS) === null}
+                onClick={() => jumpKey(-1)}
+              >
+                <StepBack size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="motion-icon-button"
+                aria-label="Next key"
+                title="Next key (])"
+                disabled={keyTarget(1, studyTimeS) === null}
+                onClick={() => jumpKey(1)}
+              >
+                <StepForward size={14} aria-hidden="true" />
+              </button>
+            </>
+          ) : null}
+          <span className="motion-time" aria-label="Playhead">
+            {formatStudyTime(t)}
+          </span>
+          <span className="motion-time-of" aria-hidden="true">
+            /
+          </span>
+          <NumberField
+            key={`duration-${saved.durationS}`}
+            value={saved.durationS}
+            unit="s"
+            disabled={readOnly}
+            ariaLabel="Duration in seconds"
+            onCommit={(value) => {
+              const next = setStudyDuration(saved, value);
+              const done = commit(
+                next,
+                'Change motion duration',
+                'Use a duration above 0 s and up to an hour that leaves room for every key.'
+              );
+              if (done && getAssemblyRuntime().studyTimeS > value) seek(value);
+              return done;
+            }}
+          />
+          <span className="motion-playback">
+            <PlaybackControl
+              mode={saved.playback}
               disabled={readOnly}
-              ariaLabel="Key time in seconds"
-              onCommit={(value) => {
-                const moved = moveKey(
-                  saved,
-                  selection.trackIndex,
-                  selection.keyIndex,
-                  value
-                );
-                return commit(
-                  moved?.study ?? null,
-                  'Move key',
-                  'Use a time in the animation.'
-                );
-              }}
-            />
-            <NumberField
-              key={`v-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.value}`}
-              value={selectedKey.value}
-              unit={keyUnit}
-              disabled={readOnly}
-              ariaLabel="Key value"
-              onCommit={(value) =>
-                commit(
-                  updateKey(saved, selection.trackIndex, selection.keyIndex, {
-                    value
-                  }),
-                  'Change key value',
-                  'Use a finite value.'
-                )
+              onModeChange={(playback) =>
+                commit({ ...saved, playback }, 'Change motion playback', '')
               }
             />
-            <button
-              type="button"
-              className="motion-toggle"
-              aria-pressed={selectedKey.easing === 'ease'}
-              title="Ease into this key"
-              disabled={readOnly}
-              onClick={() =>
-                commit(
-                  updateKey(saved, selection.trackIndex, selection.keyIndex, {
-                    easing: selectedKey.easing === 'ease' ? 'linear' : 'ease'
-                  }),
-                  'Change key easing',
-                  ''
-                )
-              }
-            >
-              Ease
-            </button>
-            <button
-              type="button"
-              className="motion-icon-button"
-              aria-label="Delete key"
-              title={
-                selectedKeyTrack.keys.length <= 1
-                  ? 'A track keeps at least one key'
-                  : 'Delete key (Delete)'
-              }
-              disabled={readOnly || selectedKeyTrack.keys.length <= 1}
-              onClick={removeSelectedKey}
-            >
-              <Trash2 size={13} aria-hidden="true" />
-            </button>
-          </div>
-        )}
+          </span>
+          <button
+            type="button"
+            className="motion-speed"
+            aria-label={`Speed ${speed}×`}
+            title="Playback speed"
+            onClick={() =>
+              changeSpeed(
+                SPEEDS[
+                  ((SPEEDS as readonly number[]).indexOf(speed) + 1) %
+                    SPEEDS.length
+                ]!
+              )
+            }
+          >
+            {speed}×
+          </button>
 
-        {!shownNote && !selection && study.tracks.length === 0 && (
-          <span className="motion-timeline-hint">Add a joint to animate</span>
-        )}
-        {/* While a study is open, moving a part or typing a joint value
-            keys it at the playhead instead of changing the rest pose: say
-            so the whole time, not only before the first key (review I59). */}
-        {!shownNote &&
-          !selection &&
-          !readOnly &&
-          !playing &&
-          study.tracks.length > 0 && (
-            <span className="motion-timeline-recording">
-              <span className="motion-recording-dot" aria-hidden="true" />
-              <span className="motion-recording-text">
-                {moves
-                  ? `Recording keys at ${formatStudyTime(t)} s`
-                  : `${SET_THE_END} · recording at ${formatStudyTime(t)} s`}
-              </span>
-            </span>
+          {animationExport && (
+            <MotionStudyExport
+              key={studyKey}
+              assembly={set}
+              study={saved}
+              target={animationExport}
+            />
           )}
+
+          {selection && selectedKey && selectedKeyTrack && (
+            <div
+              className="motion-key-editor"
+              role="group"
+              aria-label="Selected key"
+              title={selectedKeyJoint?.name ?? 'Missing joint'}
+            >
+              <NumberField
+                key={`t-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.t}`}
+                value={selectedKey.t}
+                unit="s"
+                disabled={readOnly}
+                ariaLabel="Key time in seconds"
+                onCommit={(value) => {
+                  const moved = moveKey(
+                    saved,
+                    selection.trackIndex,
+                    selection.keyIndex,
+                    value
+                  );
+                  return commit(
+                    moved?.study ?? null,
+                    'Move key',
+                    'Use a time in the animation.'
+                  );
+                }}
+              />
+              <NumberField
+                key={`v-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.value}`}
+                value={selectedKey.value}
+                unit={keyUnit}
+                disabled={readOnly}
+                ariaLabel="Key value"
+                onCommit={(value) =>
+                  commit(
+                    updateKey(saved, selection.trackIndex, selection.keyIndex, {
+                      value
+                    }),
+                    'Change key value',
+                    'Use a finite value.'
+                  )
+                }
+              />
+              <button
+                type="button"
+                className="motion-toggle"
+                aria-pressed={selectedKey.easing === 'ease'}
+                title="Ease into this key"
+                disabled={readOnly}
+                onClick={() =>
+                  commit(
+                    updateKey(saved, selection.trackIndex, selection.keyIndex, {
+                      easing: selectedKey.easing === 'ease' ? 'linear' : 'ease'
+                    }),
+                    'Change key easing',
+                    ''
+                  )
+                }
+              >
+                Ease
+              </button>
+              <button
+                type="button"
+                className="motion-icon-button"
+                aria-label="Delete key"
+                title={
+                  selectedKeyTrack.keys.length <= 1
+                    ? 'A track keeps at least one key'
+                    : 'Delete key (Delete)'
+                }
+                disabled={readOnly || selectedKeyTrack.keys.length <= 1}
+                onClick={removeSelectedKey}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {!shownNote && !selection && study.tracks.length === 0 && (
+            <span className="motion-timeline-hint">Add a joint to animate</span>
+          )}
+          {/* While a study is open, moving a part or typing a joint value
+              keys it at the playhead instead of changing the rest pose: say
+              so the whole time, not only before the first key (review I59). */}
+          {!shownNote &&
+            !selection &&
+            !readOnly &&
+            !playing &&
+            study.tracks.length > 0 && (
+              <span className="motion-timeline-recording">
+                <span className="motion-recording-dot" aria-hidden="true" />
+                <span className="motion-recording-text">
+                  {moves
+                    ? `Recording keys at ${formatStudyTime(t)} s`
+                    : `${SET_THE_END} · recording at ${formatStudyTime(t)} s`}
+                </span>
+              </span>
+            )}
+        </div>
         {shownNote && (
           <span className="motion-timeline-note" role="status">
             {shownNote}
@@ -1555,6 +1589,15 @@ function NumberField({
   // Escape (or as it is replaced) must not commit again.
   const settledRef = useRef<string[]>([initial]);
   const refusal = useTypedRefusal();
+  // In a short phone's swiped row the reason can come up past its end.
+  const fieldRef = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    if (refusal.reason !== null)
+      fieldRef.current?.scrollIntoView?.({
+        block: 'nearest',
+        inline: 'nearest'
+      });
+  }, [refusal.reason]);
   function commitText() {
     if (settledRef.current.includes(text)) return;
     if (text.trim() === '') {
@@ -1577,7 +1620,7 @@ function NumberField({
     }
   }
   return (
-    <span className="motion-number">
+    <span className="motion-number" ref={fieldRef}>
       <input
         type="text"
         inputMode={numberKeyboard({})}
