@@ -3065,17 +3065,20 @@
 }
 
 .start-models-row {
+  /* One column line with the example cards: four of these over their two or
+     four, five once all five cards share a row (.demo-list, 260px each). */
+  --models-shown: 4;
+  /* What stands around a photo in the room: the heading, the name and the
+     page's foot. */
+  --models-around: 84px;
   display: none;
+  gap: var(--sp-3);
+  padding-top: var(--sp-2);
 }
 
 @container start-models (min-height: 210px) and ((max-width: 1160px) or ((min-height: 236px) and (max-aspect-ratio: 7 / 1))) {
   .start-models-row {
-    /* One column line with the example cards: four of these over their two or
-       four, five once all five cards share a row (.demo-list, 260px each). */
-    --models-shown: 4;
     display: grid;
-    gap: var(--sp-3);
-    padding-top: var(--sp-2);
   }
 }
 
@@ -3129,7 +3132,7 @@
   height: min(
     (100cqw - (var(--models-shown) - 1) * var(--sp-3)) /
       (var(--models-shown) * 1.5),
-    100cqh - 84px
+    100cqh - var(--models-around)
   );
   overflow: hidden;
   color: var(--color-text-subtle);
@@ -3263,6 +3266,95 @@
     min-height: auto;
     padding: 0 var(--sp-3) var(--sp-3);
     overflow: visible;
+  }
+}
+
+/* An upright tablet has the height for the Model library photos in its one
+   column, once the empty shelf and the page's foot give up what they do not
+   use. Two columns of examples (.demo-list), and a window that holds all of it
+   without scrolling; anywhere else the column has no such row. */
+@media (max-width: 900px) {
+  .start-models {
+    display: none;
+  }
+}
+
+@media (min-width: 721px) and (max-width: 900px) and (min-height: 1010px) {
+  .start-screen.is-fresh:has(> .start-models) {
+    /* The row's own height at most: four 3:2 photos across the page, their
+       heading and names. The account line follows it, as it did the examples,
+       and what is spare stays under that. */
+    --models-around: 68px;
+    grid-template-rows:
+      auto auto auto max-content auto
+      minmax(0, calc((100vw - 5 * var(--sp-3)) / 6 + var(--models-around)))
+      1fr;
+    grid-template-areas:
+      'brand'
+      'launch'
+      'library'
+      'body'
+      'learn'
+      'models'
+      'account';
+  }
+
+  .start-models {
+    display: block;
+    margin: 0 var(--sp-3);
+  }
+
+  .start-models-row {
+    --models-around: 68px;
+  }
+
+  @container start-models (min-height: 156px) {
+    .start-models-row {
+      display: grid;
+    }
+  }
+
+  /* What the page leaves it, up to the height it has without the photos. */
+  .start-screen.is-fresh:has(> .start-models) .start-empty {
+    min-height: clamp(72px, 100dvh - 966px, 220px);
+    padding-block: var(--sp-3);
+  }
+
+  /* The account and About share a line, and so does news of an update, which
+     on a line of its own took the photos' room. */
+  .start-screen.is-fresh:has(> .start-models) .start-column-foot {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: baseline;
+  }
+
+  .start-screen.is-fresh:has(> .start-models)
+    .start-cloud:has(> .start-update) {
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: baseline;
+  }
+
+  /* The line ends the page here, so its details rise over it, as they do
+     beside the shelf: under it they made the page scroll. */
+  .start-screen.is-fresh:has(> .start-models) .storage-panel {
+    top: auto;
+    bottom: calc(100% + var(--sp-2));
+    max-height: calc(100dvh - 96px);
+    animation-name: oz-rise;
+  }
+}
+
+/* Too low to stack them: the mark stands beside its two lines. */
+@media (min-width: 721px) and (max-width: 900px) and (min-height: 1010px) and (max-height: 1089.98px) {
+  .start-screen.is-fresh:has(> .start-models) .start-empty {
+    grid-template-columns: repeat(2, max-content);
+    justify-content: center;
+    justify-items: start;
+    gap: 2px var(--sp-3);
+  }
+
+  .start-screen.is-fresh:has(> .start-models) .start-empty-mark {
+    grid-row: 1 / span 2;
+    align-self: center;
   }
 }
 
