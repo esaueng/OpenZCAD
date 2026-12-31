@@ -9,6 +9,7 @@ import {
 } from '@openzcad/shared';
 import type { AssemblyExecute } from '../../lib/assembly/assembleWorkspace';
 import { assemblyName } from '../../lib/assembly/assemblyUi';
+import { AssemblySheetClose } from './AssemblyFloat';
 
 export interface AssemblyFirstRunCardProps {
   document: ProjectDocument;
@@ -101,9 +102,12 @@ export function AssemblyFirstRunCard({
       className="assembly-first-run"
       aria-labelledby="assembly-first-run-title"
     >
-      <h2 id="assembly-first-run-title" className="assembly-first-run-title">
-        Start an assembly
-      </h2>
+      <div className="assembly-first-run-head">
+        <h2 id="assembly-first-run-title" className="assembly-first-run-title">
+          Start an assembly
+        </h2>
+        <AssemblySheetClose />
+      </div>
       <p className="assembly-muted">
         {bodies.length === 0
           ? 'No bodies yet. Model one in Build first.'

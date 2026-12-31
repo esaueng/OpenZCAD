@@ -137,6 +137,25 @@ describe('measureFitFrame', () => {
     expect(frame.maxX).toBeCloseTo(((972 - 12) / 1024) * 2 - 1);
   });
 
+  it('frames over the whole place of a phone’s Assembly sheet', () => {
+    // From its top to the window's foot it is more than half the canvas, and
+    // a short first run in it stands lower: neither may put the model where
+    // the next list stands.
+    const canvas = stage();
+    const place = placed(document.createElement('div'), 10, 300, 1014, 768);
+    place.className = 'assembly-panel-float is-sheet';
+    const panel = placed(document.createElement('aside'), 10, 520, 1014, 660);
+    place.append(panel);
+    canvas.closest('.viewer-area')!.append(place);
+    const frame = measureFitFrame(canvas)!;
+    expect(frame.minY).toBeCloseTo(1 - (288 / 768) * 2);
+    expect(frame.maxX).toBeCloseTo(((972 - 12) / 1024) * 2 - 1);
+    // Put away, it takes nothing.
+    place.style.display = 'none';
+    panel.remove();
+    expect(measureFitFrame(canvas)!.minY).toBe(-1);
+  });
+
   it('does not reserve space for the covered, inert dock column', () => {
     const canvas = stage('docked');
     const column = canvas

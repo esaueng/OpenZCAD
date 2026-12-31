@@ -55,14 +55,49 @@ export function watchKeyboardInset(
  * while the page is pinch-zoomed, which shrinks the visual viewport too.
  */
 export function watchShellKeyboard(shell: HTMLElement): () => void {
+  return watchWholeKeyboard(shell, () => true).stop;
+}
+
+/**
+ * The same for a sheet over the regular workspace's stage, whose shell stays
+ * as it is: only while the field typed in is the sheet's own. With the
+ * keyboard up for another (the search bar at the window's foot), the browser
+ * pans to it, and undoing that pan would put it back under the keyboard.
+ */
+export function watchSheetKeyboard(sheet: HTMLElement): () => void {
+  const { update, stop } = watchWholeKeyboard(sheet, () =>
+    sheet.contains(sheet.ownerDocument.activeElement)
+  );
+  // Focus going from a field to one elsewhere leaves the keyboard up, with
+  // no change to the viewport to hear of. Focus has left before it arrives.
+  let left = 0;
+  const onFocusOut = () => {
+    cancelAnimationFrame(left);
+    left = requestAnimationFrame(update);
+  };
+  sheet.addEventListener('focusin', update);
+  sheet.addEventListener('focusout', onFocusOut);
+  return () => {
+    cancelAnimationFrame(left);
+    sheet.removeEventListener('focusin', update);
+    sheet.removeEventListener('focusout', onFocusOut);
+    stop();
+  };
+}
+
+function watchWholeKeyboard(
+  shell: HTMLElement,
+  typing: () => boolean
+): { update(): void; stop(): void } {
   const visual = window.visualViewport;
-  if (!visual) return () => undefined;
+  if (!visual) return { update: () => undefined, stop: () => undefined };
   let inset = 0;
   const update = () => {
     const zoomed = Math.abs((visual.scale ?? 1) - 1) > 0.01;
-    const next = zoomed
-      ? 0
-      : Math.max(0, Math.round(window.innerHeight - visual.height));
+    const next =
+      zoomed || !typing()
+        ? 0
+        : Math.max(0, Math.round(window.innerHeight - visual.height));
     if (next !== inset) {
       inset = next;
       shell.style.setProperty('--keyboard-inset', `${inset}px`);
@@ -78,10 +113,13 @@ export function watchShellKeyboard(shell: HTMLElement): () => void {
   update();
   visual.addEventListener('resize', update);
   visual.addEventListener('scroll', update);
-  return () => {
-    visual.removeEventListener('resize', update);
-    visual.removeEventListener('scroll', update);
-    shell.style.removeProperty('--keyboard-inset');
+  return {
+    update,
+    stop: () => {
+      visual.removeEventListener('resize', update);
+      visual.removeEventListener('scroll', update);
+      shell.style.removeProperty('--keyboard-inset');
+    }
   };
 }
 

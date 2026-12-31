@@ -76,6 +76,7 @@ import {
   unavailablePartMessage
 } from './AssemblyDetails';
 import { AssemblyExplodedSection } from './AssemblyExplodedSection';
+import { AssemblySheetClose, useSheetFollowsChoice } from './AssemblyFloat';
 import {
   AssemblyInterferenceSection,
   type CheckInterference
@@ -231,6 +232,7 @@ export function AssemblyPanel(props: AssemblyPanelProps) {
   // what had it, or to Joint where the panel's own button opened it and went
   // with the lists, rather than to <body>.
   const panelRef = useRef<HTMLElement | null>(null);
+  useSheetFollowsChoice(panelRef);
   const toolWasOpen = useRef(tool);
   const toolOpener = useRef<Element | null>(null);
   useEffect(() => {
@@ -557,6 +559,7 @@ function AssemblyLists({
             <Link2 size={13} aria-hidden="true" />
             Joint
           </button>
+          <AssemblySheetClose />
         </header>
       )}
       {solution.grounded === 0 && firstComponent && shows('parts') ? (

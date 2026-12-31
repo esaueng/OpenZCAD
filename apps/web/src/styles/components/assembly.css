@@ -157,8 +157,13 @@
   overflow-y: auto;
 }
 
-.assembly-first-run-title {
+.assembly-first-run-head {
   flex: none;
+  display: flex;
+}
+
+.assembly-first-run-title {
+  flex: 1 1 auto;
   margin: 0;
   font-size: var(--fs-md);
   font-weight: var(--fw-medium);
@@ -1427,9 +1432,11 @@
   cursor: pointer;
 }
 
+/* The card's other way in, on its own row over the buttons that end it: a
+   phone's sheet keeps those two in sight, and this one scrolls. */
 .assembly-setup-pick {
-  flex: 1 0 100%;
   justify-content: flex-start;
+  margin-bottom: calc(var(--sp-2) - var(--sp-3));
 }
 
 .assembly-setup-cta {
