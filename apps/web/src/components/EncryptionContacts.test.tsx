@@ -1,7 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor
+} from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { generateRecoveryKey } from '@openzcad/crypto';
 import type { AccountView, E2eeContext } from '../lib/e2ee/accountKeys';
+import { notifyContactsChanged } from '../lib/e2ee/contactFocus';
 import type * as ContactsModule from '../lib/e2ee/contacts';
 import type { ContactsBook } from '../lib/e2ee/contacts';
 
@@ -13,11 +20,13 @@ import type { ContactsBook } from '../lib/e2ee/contacts';
 
 const loadContacts = vi.fn<() => Promise<ContactsBook>>();
 const sealContactsList = vi.fn<(...args: unknown[]) => Promise<ContactsBook>>();
+const inspectContact = vi.fn<() => Promise<never>>();
 
 vi.mock('../lib/e2ee/contacts', async (importOriginal) => ({
   ...(await importOriginal<typeof ContactsModule>()),
   loadContacts: () => loadContacts(),
   sealContactsList: (...args: unknown[]) => sealContactsList(...args),
+  inspectContact: () => inspectContact(),
   ownVerificationCode: async () => ({
     hash: new Uint8Array(32),
     code: '00000 00000 00000 00000 00000 00000 00000 00000'
@@ -26,6 +35,9 @@ vi.mock('../lib/e2ee/contacts', async (importOriginal) => ({
 
 const { EncryptionContacts, OwnContactCode } =
   await import('./EncryptionContacts');
+const { ContactsError } = await import('../lib/e2ee/contacts');
+const { lockAccount, rememberUnlockedAccount } =
+  await import('../lib/e2ee/unlockedKeys');
 
 const account = {
   userId: 'user_alice',
@@ -56,6 +68,70 @@ function book(listConfirmed: boolean, status = 'verified'): ContactsBook {
 beforeEach(() => {
   loadContacts.mockReset();
   sealContactsList.mockReset();
+});
+
+describe('People opened again', () => {
+  afterEach(() => lockAccount('user_alice'));
+
+  /** Opens People once with the keys unlocked, then leaves it. */
+  async function openOnce() {
+    rememberUnlockedAccount('user_alice', {
+      generation: 1,
+      commitment: '00',
+      accountKey: new Uint8Array(32).fill(7),
+      encryptionPrivateKey: {} as CryptoKey
+    });
+    loadContacts.mockResolvedValue(book(true));
+    const view = render(<EncryptionContacts keys={keys} account={account} />);
+    await screen.findByText('bob@example.com');
+    view.unmount();
+  }
+
+  it.each(['before', 'after'] as const)(
+    'says what the read refuses, though it answers %s the work begun meanwhile ends',
+    async (order) => {
+      await openOnce();
+      let refuse!: () => void;
+      const refusal = new ContactsError('fork', 'The contacts list went back.');
+      loadContacts.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          refuse = () => reject(refusal);
+        })
+      );
+      loadContacts.mockRejectedValue(refusal);
+      let finish!: () => void;
+      inspectContact.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          finish = () => reject(new Error('Not found.'));
+        })
+      );
+      render(<EncryptionContacts keys={keys} account={account} />);
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Check bob@example.com' })
+      );
+      const steps = order === 'before' ? [refuse, finish] : [finish, refuse];
+      for (const step of steps) await act(async () => step());
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'The contacts list went back.'
+      );
+    }
+  );
+
+  it('does not let the read replace people shown since it began', async () => {
+    await openOnce();
+    let arrive!: () => void;
+    loadContacts.mockReturnValueOnce(
+      new Promise((resolve) => {
+        arrive = () => resolve(book(false));
+      })
+    );
+    render(<EncryptionContacts keys={keys} account={account} />);
+    notifyContactsChanged();
+    await waitFor(() => expect(loadContacts).toHaveBeenCalledTimes(3));
+    await act(async () => arrive());
+    expect(screen.getByText('Verified')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });
 
 describe('EncryptionContacts', () => {

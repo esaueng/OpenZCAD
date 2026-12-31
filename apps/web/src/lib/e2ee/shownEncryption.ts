@@ -20,9 +20,9 @@ export type ShownPart =
   | 'new-projects'
   /** Whether "Encrypt existing projects" is open to the account. */
   | 'existing-projects'
-  /** Whether the post-quantum card was there. */
+  /** The post-quantum card's actions, or null while there was no card. */
   | 'post-quantum'
-  /** How many devices were asking to join. */
+  /** The devices that were asking to join. */
   | 'requests';
 
 const shown = new WeakMap<UnlockedAccount, Map<ShownPart, unknown>>();

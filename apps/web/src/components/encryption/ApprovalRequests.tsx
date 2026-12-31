@@ -66,7 +66,13 @@ export function ApprovalRequests({
   whenEmpty?: ReactNode;
 }) {
   const { ctx, busy, run } = shared;
-  const [approvals, setApprovals] = useState<E2eeApprovalRecord[] | null>(null);
+  // Those still open of the ones listed when the section was last open.
+  const [approvals, setApprovals] = useState<E2eeApprovalRecord[] | null>(
+    () =>
+      lastShown<E2eeApprovalRecord[]>(ctx.userId, 'requests')?.filter(
+        ({ expiresAt }) => !(Date.parse(expiresAt) <= Date.now())
+      ) ?? null
+  );
   const [open, setOpen] = useState<{
     id: string;
     mode: 'scan' | 'compare';
@@ -79,10 +85,8 @@ export function ApprovalRequests({
   const [error, setError] = useState<string | null>(null);
 
   // This card stands above most of the page, so the page waits for its first
-  // answer, unless no device was asking when the section was last open.
-  const [answered, setAnswered] = useState(
-    () => lastShown<number>(ctx.userId, 'requests') === 0
-  );
+  // answer, unless it is drawn as it last was.
+  const [answered, setAnswered] = useState(approvals !== null);
   useHoldReveal(!answered);
 
   useEffect(() => {
@@ -94,7 +98,7 @@ export function ApprovalRequests({
         .then(({ approvals: next }) => {
           if (stopped) return;
           setApprovals(next);
-          keepShown(account, 'requests', next.length);
+          keepShown(account, 'requests', next);
         })
         .catch(() => undefined)
         .finally(() => {
@@ -138,6 +142,14 @@ export function ApprovalRequests({
     return () => window.clearTimeout(timer);
   }, [link]);
 
+  /** An answered request is not drawn at the next opening. */
+  const forget = (id: string) =>
+    keepShown(
+      unlockedAccount(ctx.userId),
+      'requests',
+      (approvals ?? []).filter((item) => item.id !== id)
+    );
+
   const approve = (record: E2eeApprovalRecord, proof: ApprovalProof) =>
     void run(
       async () => {
@@ -154,6 +166,7 @@ export function ApprovalRequests({
         }
         const finish = () => {
           setOpen(null);
+          forget(record.id);
           if (proof.kind === 'scan' && proof.code === link)
             clearPendingDeviceApproval();
         };
@@ -198,6 +211,7 @@ export function ApprovalRequests({
         setApprovals(
           (list) => list?.filter((item) => item.id !== record.id) ?? list
         );
+        forget(record.id);
         if (record.id === linked) clearPendingDeviceApproval();
       },
       { onError: setError }

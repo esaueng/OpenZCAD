@@ -21,6 +21,9 @@ vi.mock('../../lib/e2ee/accountKeys', async (original) => ({
   ...keys
 }));
 const { ApprovalRequests } = await import('./ApprovalRequests');
+const { RevealTogether } = await import('../RevealTogether');
+const { lockAccount, rememberUnlockedAccount } =
+  await import('../../lib/e2ee/unlockedKeys');
 
 const CODE = '0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK';
 const approval = {
@@ -39,24 +42,75 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function show() {
+function show(listed: Promise<unknown> = Promise.resolve([approval])) {
   const onAuthorize = vi.fn<(request: AuthorizeRequest) => void>();
   const ctx = {
     userId: 'user_alice',
-    api: { listApprovals: vi.fn(async () => ({ approvals: [approval] })) }
+    api: {
+      listApprovals: vi.fn(async () => ({ approvals: await listed })),
+      denyApproval: vi.fn(async () => undefined)
+    }
   } as unknown as E2eeContext;
-  render(
-    <ApprovalRequests
-      ctx={ctx}
-      busy={false}
-      run={testRun()}
-      account={account}
-      passkey
-      onAuthorize={onAuthorize}
-    />
+  const { unmount } = render(
+    <RevealTogether placeholder={<p>Placeholder</p>}>
+      <ApprovalRequests
+        ctx={ctx}
+        busy={false}
+        run={testRun()}
+        account={account}
+        passkey
+        onAuthorize={onAuthorize}
+      />
+    </RevealTogether>
   );
-  return { onAuthorize, ctx };
+  return { onAuthorize, ctx, unmount };
 }
+
+describe('requests to join, opened again', () => {
+  const never = new Promise<never>(() => {});
+  const unlock = () =>
+    rememberUnlockedAccount('user_alice', {
+      generation: 1,
+      commitment: '00',
+      accountKey: new Uint8Array(32).fill(7),
+      encryptionPrivateKey: {} as CryptoKey
+    });
+  afterEach(() => lockAccount('user_alice'));
+
+  it('draws the devices still asking at once, without the placeholder', async () => {
+    unlock();
+    const late = { ...approval, id: 'apr_old', label: 'Late laptop' };
+    const first = show(
+      Promise.resolve([
+        approval,
+        { ...late, expiresAt: new Date(Date.now() - 1000).toISOString() }
+      ])
+    );
+    await screen.findByText('Safari on iPhone');
+    first.unmount();
+    show(never);
+    expect(screen.getByText('Safari on iPhone')).toBeVisible();
+    expect(screen.queryByText('Placeholder')).toBeNull();
+    expect(screen.queryByText('Late laptop')).toBeNull();
+  });
+
+  it('does not draw a request that was approved', async () => {
+    unlock();
+    keys.approvalMatchesScanCode.mockResolvedValue(true);
+    keys.approvalIsReconfirmation.mockReturnValue(true);
+    keys.approveDevice.mockResolvedValue(undefined);
+    const first = show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Scan code' }));
+    fireEvent.change(screen.getByLabelText('Code from the new device'), {
+      target: { value: CODE }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve device' }));
+    await screen.findByRole('button', { name: 'Scan code' });
+    first.unmount();
+    show(never);
+    expect(screen.queryByText('Safari on iPhone')).toBeNull();
+  });
+});
 
 describe('requests to join, opened from a scanned approval link', () => {
   it('offers to approve the device whose code the camera opened, with a passkey', async () => {

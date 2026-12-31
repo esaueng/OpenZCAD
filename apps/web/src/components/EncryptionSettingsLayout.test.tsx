@@ -234,6 +234,48 @@ describe('Settings › Encryption opened again', () => {
     expect(screen.queryByText('Safari on iOS')).toBeNull();
   });
 
+  // The dialog signs for the account it was opened with.
+  it.each([
+    ['is refused', { kind: 'fork', message: 'It went back.' }, false],
+    ['is unchanged', null, true]
+  ])(
+    'when the account %s, answers for a dialog opened meanwhile',
+    async (_, refused, stays) => {
+      await openOnce();
+      const answer = deferred<EncryptionState>();
+      load.mockReturnValue(answer.promise);
+      render(<EncryptionSettings userId="user_layout" />);
+      fireEvent.click(
+        screen.getByRole('button', { name: /Remove .*Safari on iOS/ })
+      );
+      expect(await screen.findByRole('dialog')).toBeTruthy();
+      await act(async () =>
+        answer.resolve((refused as EncryptionState | null) ?? readyAccount())
+      );
+      expect(screen.queryByRole('dialog') !== null).toBe(stays);
+      expect(screen.queryByText('Device list did not verify') === null).toBe(
+        stays
+      );
+    }
+  );
+
+  it('keeps an action’s failure on the page while it reads again', async () => {
+    await openOnce();
+    load.mockReturnValueOnce(deferred<EncryptionState>().promise);
+    render(<EncryptionSettings userId="user_layout" />);
+    load.mockRejectedValueOnce(new TypeError('offline'));
+    load.mockResolvedValue(readyAccount());
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Refresh', hidden: true })
+      );
+    });
+    expect(load).toHaveBeenCalledTimes(4);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Encryption keys are unavailable'
+    );
+  });
+
   it('says when it could not be read again, with a retry', async () => {
     await openOnce();
     load.mockRejectedValueOnce(new TypeError('offline'));

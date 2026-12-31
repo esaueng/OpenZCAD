@@ -88,8 +88,11 @@ export function ProjectEncryptionPreference({
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  /** Choices saved here: a read begun before one is older than it. */
-  const saves = useRef(0);
+  /**
+   * Counts the reads begun and choices saved here: only the newest shows,
+   * so a slow read never replaces a later answer or a choice.
+   */
+  const turn = useRef(0);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -113,8 +116,8 @@ export function ProjectEncryptionPreference({
 
   const reload = useCallback(async () => {
     setError(null);
-    const since = saves.current;
-    const isCurrent = () => mounted.current && saves.current === since;
+    const mine = ++turn.current;
+    const isCurrent = () => mounted.current && turn.current === mine;
     const account = unlockedAccount(userId);
     let open = false;
     let required = false;
@@ -189,7 +192,7 @@ export function ProjectEncryptionPreference({
         encryptNewProjects,
         preferenceFloor(state)
       );
-      saves.current++;
+      turn.current++;
       setState(saved);
       const shown: ShownPreference = { enabled: true, required, state: saved };
       keepShown(account, 'new-projects', shown);

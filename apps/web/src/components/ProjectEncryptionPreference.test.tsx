@@ -25,6 +25,7 @@ import {
   type PreferencePinStore,
   type ProjectPreferenceApi
 } from '../lib/e2ee/projectPreferences';
+import { encryptionStateChanged } from '../lib/e2ee/encryptionStateEvents';
 import { lastShown } from '../lib/e2ee/shownEncryption';
 import { lockAccount, rememberUnlockedAccount } from '../lib/e2ee/unlockedKeys';
 import { ProjectEncryptionPreference } from './ProjectEncryptionPreference';
@@ -296,6 +297,35 @@ describe('Settings › Encryption › Encrypt new projects (ADR-024 D2)', () => 
     await act(async () => {});
     expect(toggle).not.toBeChecked();
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the newest answer when an earlier read answers last', async () => {
+    unlock();
+    const { api } = fakeApi(OPEN, await stored(4, true));
+    let arrive!: () => void;
+    vi.mocked(api.load).mockReturnValueOnce(
+      new Promise((resolve) => {
+        arrive = () => resolve({ preference: null });
+      })
+    );
+    // Nothing is pinned yet when the early answer is checked.
+    const pins: PreferencePinStore = {
+      ...memoryPreferencePins(),
+      read: async () => null
+    };
+    renderToggle(api, pins);
+    await waitFor(() => expect(api.load).toHaveBeenCalledOnce());
+    act(() => encryptionStateChanged(USER));
+    const toggle = await screen.findByRole('checkbox', {
+      name: 'Encrypt new projects'
+    });
+    expect(toggle).toBeChecked();
+    arrive();
+    await act(async () => {});
+    expect(toggle).toBeChecked();
+    expect(
+      lastShown<{ state: unknown }>(USER, 'new-projects')?.state
+    ).toMatchObject({ kind: 'verified', encryptNewProjects: true });
   });
 
   it('refuses a record whose MAC does not verify, and shows it as unknown', async () => {

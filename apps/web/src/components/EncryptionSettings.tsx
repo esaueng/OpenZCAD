@@ -69,6 +69,7 @@ import {
 import { announcePqDeviceKeysInPassing } from '../lib/e2ee/pqAnnouncement';
 import {
   encryptionStateChanged,
+  encryptionStateKey,
   observeEncryptionState
 } from '../lib/e2ee/encryptionStateEvents';
 import {
@@ -213,14 +214,28 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
         lifetime.generation === generation &&
         (!options.behind || behind.current === scope);
       if (!isCurrent()) return false;
-      if (!options.behind) setBusy(true);
-      setError(null);
+      // The read behind the page leaves a failed action's message standing.
+      if (!options.behind) {
+        setBusy(true);
+        setError(null);
+      }
       try {
         const next = await work();
         if (!isCurrent()) return false;
         if (next) {
           unread.current = false;
           setState(next);
+          // A dialog opened over the remembered page signs for the account
+          // it was opened with: it goes once that turns out refused, or
+          // changed elsewhere.
+          if (
+            options.behind &&
+            (!last || encryptionStateKey(next) !== encryptionStateKey(last))
+          ) {
+            setDialog((open) =>
+              next.kind === 'fork' || open?.kind === 'authorize' ? null : open
+            );
+          }
           // The load is itself what unlocks the account: the keys held now.
           keepShown(unlockedAccount(userId), 'account', next);
           // A change made here (setup, unlock, a device added or removed,
@@ -247,7 +262,7 @@ function AccountEncryptionSettings({ userId }: { userId: string }) {
         if (!options.behind && isCurrent()) setBusy(false);
       }
     },
-    [lifetime, userId]
+    [last, lifetime, userId]
   );
 
   // A page drawn from its last opening is read again behind it, with its

@@ -91,15 +91,12 @@ export function EncryptionContacts({
   const [own, setOwn] = useState<{ hash: Bytes; code: string } | null>(null);
   const [sealing, setSealing] = useState(false);
   const held = useMemo(() => unlockedAccount(account.userId), [account]);
-  // The people were drawn from the last opening: the first read is made
-  // behind them, without pausing their buttons. It gives way to a book shown
-  // since it began, and its failure to any work begun since, whose own
-  // signature can make its answer an old one.
-  const behind = useRef(book !== null);
-  const showing = useRef(0);
-  const working = useRef(0);
+  /** The people are still those of the last opening, not an answer. */
+  const unread = useRef(book !== null);
+  /** Work begun here, how much of it is still going, and reads behind it. */
+  const work = useRef({ begun: 0, going: 0, reads: 0 });
   const show = (next: ContactsBook) => {
-    showing.current++;
+    unread.current = false;
     setBook(next);
     const people: ShownPeople = { head: accountKey, book: next };
     keepShown(held, 'people', people);
@@ -107,43 +104,62 @@ export function EncryptionContacts({
   useHoldReveal(book === null && error === null);
 
   const run = useCallback(
-    async (work: () => Promise<void>, quiet = false) => {
-      if (!quiet) working.current++;
-      const began = working.current;
-      if (!quiet) setBusy(true);
+    async (task: () => Promise<void>) => {
+      work.current.begun++;
+      work.current.going++;
+      setBusy(true);
       setError(null);
       try {
-        await work();
+        await task();
         return true;
       } catch (caught) {
         if (keys.isCurrent?.() === false) return false;
-        if (quiet && working.current !== began) return false;
         setError(messageFor(caught));
         return false;
       } finally {
-        if (!quiet) setBusy(false);
+        work.current.going--;
+        setBusy(false);
+        if (unread.current) void readBehind.current();
       }
     },
     [keys]
   );
 
+  // People drawn from the last opening are read again behind that, with
+  // their buttons live. Any work begun meanwhile drops this read, whose
+  // answer the work's own signature can make an old one, and the last of it
+  // to finish makes the read again if it brought no newer people: what this
+  // read refuses is always said.
+  const readBehind = useRef(async () => {});
+  readBehind.current = async () => {
+    if (work.current.going > 0) return;
+    const { begun } = work.current;
+    const read = ++work.current.reads;
+    const isCurrent = () =>
+      work.current.begun === begun &&
+      work.current.reads === read &&
+      keys.isCurrent?.() !== false;
+    try {
+      const next = await loadContacts(ctx, account);
+      if (isCurrent()) show(next);
+    } catch (caught) {
+      if (isCurrent()) setError(messageFor(caught));
+    }
+  };
+
   const reload = useCallback(
-    () => {
-      const quiet = behind.current;
-      const since = showing.current;
-      behind.current = false;
-      return run(async () => {
-        const next = await loadContacts(ctx, account);
-        if (!quiet || showing.current === since) show(next);
-      }, quiet);
-    },
+    () =>
+      run(async () => {
+        show(await loadContacts(ctx, account));
+      }),
     // The account view changes with every device-list head.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [ctx, run, accountKey]
   );
 
   useEffect(() => {
-    void reload();
+    if (unread.current) void readBehind.current();
+    else void reload();
     void ownVerificationCode(account).then(setOwn);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reload]);
