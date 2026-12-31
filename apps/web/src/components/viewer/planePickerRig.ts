@@ -39,11 +39,27 @@ const CHAMFER_PX = 16;
 /** Trim of the small fillet on each chamfer vertex; under half a chamfer edge. */
 const FILLET_PX = 5;
 const FILLET_SEGMENTS = 8;
-/** Cap height of the label. */
-const LABEL_INK_PX = 11;
 /**
- * Inset of the label's ink box from the two outer edges, chosen so its gap to
- * the chamfer equals its gap to the edges: (2m − c)/√2 = m.
+ * The name is one of the stage's labels: the value chips' face, ink and
+ * surface (`--hud-*`, which never re-theme), smaller than a chip because it
+ * is not a control. Its border carries the plane's colour.
+ */
+const LABEL = {
+  font: '500 12px "Geist Sans", system-ui, sans-serif',
+  height: 20,
+  padding: 6,
+  /** Between the name and its axes. */
+  gap: 4,
+  radius: 6,
+  background: 'rgba(16, 19, 22, 0.88)',
+  ink: '#eaf1ff',
+  axesInk: 'rgba(219, 227, 245, 0.72)'
+} as const;
+/** The label's canvas: its quad in CSS pixels, and canvas pixels to each. */
+const LABEL_QUAD = { width: 128, height: 32, resolution: 4 } as const;
+/**
+ * Inset of the label from the two outer edges, chosen so its gap to the
+ * chamfer equals its gap to the edges: (2m − c)/√2 = m.
  */
 const LABEL_INSET_PX = CHAMFER_PX / (2 - Math.SQRT2);
 /** Floor on the world size of one pixel, so a far-zoomed rig stays a target. */
@@ -69,9 +85,9 @@ const HIDDEN_BORDER_SCALE = 0.45;
 
 /** What each panel says: the plane chooser's own name for it, and its axes. */
 const PLANE_LABEL: Record<PlaneId, string> = {
-  XY: 'Top XY',
-  XZ: 'Front XZ',
-  YZ: 'Right YZ'
+  XY: 'Top',
+  XZ: 'Front',
+  YZ: 'Right'
 };
 
 /** Axis colors, matching the viewport's origin axes. */
@@ -230,17 +246,14 @@ function panelOutline(): THREE.Vector2[] {
   return outline;
 }
 
-/** The label's capitals, centred on its canvas, as a texture. */
-function labelTexture(plane: PlaneId): {
-  texture: THREE.CanvasTexture;
-  aspect: number;
-  inkWidth: number;
-  inkHeight: number;
-} | null {
+/** The label, centred on its canvas, as a texture; `width` is its own. */
+function labelTexture(
+  plane: PlaneId
+): { texture: THREE.CanvasTexture; width: number } | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 128;
+  canvas.width = LABEL_QUAD.width * LABEL_QUAD.resolution;
+  canvas.height = LABEL_QUAD.height * LABEL_QUAD.resolution;
   let context: CanvasRenderingContext2D | null;
   try {
     context = canvas.getContext('2d');
@@ -252,35 +265,46 @@ function labelTexture(plane: PlaneId): {
   const g = context;
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  const font = '700 88px "Geist Mono", ui-monospace, Menlo, monospace';
-  const result = { texture, aspect: 4, inkWidth: 0.5, inkHeight: 0.5 };
-  const text = PLANE_LABEL[plane];
+  const result = { texture, width: 0 };
+  const name = PLANE_LABEL[plane];
   const draw = () => {
-    g.clearRect(0, 0, canvas.width, canvas.height);
-    g.font = font;
+    const { resolution } = LABEL_QUAD;
+    g.setTransform(resolution, 0, 0, resolution, 0, 0);
+    g.clearRect(0, 0, LABEL_QUAD.width, LABEL_QUAD.height);
+    g.font = LABEL.font;
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
-    const m = g.measureText(text);
-    const left = m.actualBoundingBoxLeft ?? 0;
-    const right = m.actualBoundingBoxRight ?? m.width;
-    // The axes' capitals, so the "p" of Top does not make that panel's
-    // label smaller than the other two.
-    const caps = g.measureText(plane).actualBoundingBoxAscent ?? 64;
-    const x = canvas.width / 2 - (right - left) / 2;
-    const y = canvas.height / 2 + caps / 2;
-    g.lineJoin = 'round';
-    g.lineWidth = 14;
-    g.strokeStyle = 'rgba(15, 18, 22, 0.85)';
-    g.strokeText(text, x, y);
-    g.fillStyle = `#${PLANE_COLOR[plane].toString(16).padStart(6, '0')}`;
-    g.fillText(text, x, y);
-    result.inkWidth = (left + right) / canvas.width;
-    result.inkHeight = caps / canvas.height;
+    const nameWidth = g.measureText(name).width;
+    const axes = g.measureText(plane);
+    const width = nameWidth + LABEL.gap + axes.width + LABEL.padding * 2;
+    const left = (LABEL_QUAD.width - width) / 2;
+    const top = (LABEL_QUAD.height - LABEL.height) / 2;
+    g.beginPath();
+    g.roundRect(
+      left + 0.5,
+      top + 0.5,
+      width - 1,
+      LABEL.height - 1,
+      LABEL.radius
+    );
+    g.fillStyle = LABEL.background;
+    g.fill();
+    g.lineWidth = 1;
+    g.strokeStyle = `#${PLANE_COLOR[plane].toString(16).padStart(6, '0')}`;
+    g.stroke();
+    // Centred on the capitals, so the "p" of Top does not lift that name.
+    const baseline =
+      (LABEL_QUAD.height + (axes.actualBoundingBoxAscent ?? 9)) / 2;
+    g.fillStyle = LABEL.ink;
+    g.fillText(name, left + LABEL.padding, baseline);
+    g.fillStyle = LABEL.axesInk;
+    g.fillText(plane, left + LABEL.padding + nameWidth + LABEL.gap, baseline);
+    result.width = width;
     texture.needsUpdate = true;
   };
   draw();
   // Repaint once the web font arrives; the first pass may use the fallback.
-  void document.fonts?.load?.(font).then(draw, () => undefined);
+  void document.fonts?.load?.(LABEL.font).then(draw, () => undefined);
   return result;
 }
 
@@ -380,11 +404,7 @@ export function buildPlanePickerRig(
         depthTest: false,
         depthWrite: false
       });
-      // The quad is sized so the ink is LABEL_INK_PX tall; the ink box is
-      // centred on the canvas, so the quad's centre is the ink's centre.
-      const height = LABEL_INK_PX / label.inkHeight;
       disposables.push(label.texture, labelMaterial);
-      const inkHalfWidth = (height * label.aspect * label.inkWidth) / 2;
       // A sprite: anchored in the panel's outer corner, drawn facing the
       // camera and upright. The name used to lie flat in the panel, so from
       // the default view "XY" was sheared along the floor until it read as
@@ -394,11 +414,11 @@ export function buildPlanePickerRig(
       sprite.name = `plane-picker-label-${plane}`;
       placeLabel = (size) => {
         sprite.position.set(
-          EXTENT_PX - LABEL_INSET_PX - inkHalfWidth * size,
-          EXTENT_PX - LABEL_INSET_PX - (LABEL_INK_PX / 2) * size,
+          EXTENT_PX - LABEL_INSET_PX - (label.width / 2) * size,
+          EXTENT_PX - LABEL_INSET_PX - (LABEL.height / 2) * size,
           0
         );
-        sprite.scale.set(height * label.aspect * size, height * size, 1);
+        sprite.scale.set(LABEL_QUAD.width * size, LABEL_QUAD.height * size, 1);
       };
       placeLabel(1);
       sprite.renderOrder = VIEWPORT_RENDER_ORDER.SKETCH_CURVE;

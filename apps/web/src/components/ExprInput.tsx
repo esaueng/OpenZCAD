@@ -38,6 +38,8 @@ interface ExprInputProps {
    * the gizmo that creates a Move does.
    */
   ariaLabel?: string;
+  /** A layout class for the field's place in its form's grid. */
+  className?: string;
   /**
    * The quantity this field holds, in the document's units. A typed field
    * evaluates unit suffixes (`1 in + 25.4 mm`) into document units and
@@ -63,6 +65,7 @@ export function ExprInput({
   autoFocus,
   error,
   ariaLabel,
+  className,
   quantity
 }: ExprInputProps) {
   const id = useId();
@@ -163,7 +166,10 @@ export function ExprInput({
   // A <div>, not a <label>: the define prompt under the field holds a
   // control of its own, and a label may only contain the one it labels.
   return (
-    <div ref={rootRef} className="field expr-field">
+    <div
+      ref={rootRef}
+      className={`field expr-field${className ? ` ${className}` : ''}`}
+    >
       <label id={`${id}-label`} htmlFor={id}>
         {shownLabel}
         {converting && (

@@ -202,14 +202,20 @@ describe('plane picker labels', () => {
   it('names each panel on a camera-facing sprite at its outer corner', () => {
     // The test DOM has no 2D canvas, so the rig would draw no labels at all.
     const context = {
+      font: '',
+      setTransform: vi.fn(),
       clearRect: vi.fn(),
+      beginPath: vi.fn(),
+      roundRect: vi.fn(),
+      fill: vi.fn(),
+      stroke: vi.fn(),
       strokeText: vi.fn(),
-      fillText: vi.fn(),
+      fillText: vi.fn<(text: string, x: number, y: number) => void>(),
       measureText: () => ({
-        width: 106,
+        width: 26,
         actualBoundingBoxLeft: 0,
-        actualBoundingBoxRight: 106,
-        actualBoundingBoxAscent: 64,
+        actualBoundingBoxRight: 26,
+        actualBoundingBoxAscent: 9,
         actualBoundingBoxDescent: 0
       })
     };
@@ -220,6 +226,19 @@ describe('plane picker labels', () => {
       const rig = buildPlanePickerRig();
       rig.setScale(0.1);
       rig.group.updateMatrixWorld(true);
+      // Drawn as the stage's other labels are, a pill in the interface's own
+      // face, not as text outlined to stand out of whatever is behind it.
+      expect(context.font).toContain('Geist Sans');
+      expect(context.roundRect).toHaveBeenCalledTimes(3);
+      expect(context.strokeText).not.toHaveBeenCalled();
+      expect(context.fillText.mock.calls.map(([text]) => text)).toEqual([
+        'Top',
+        'XY',
+        'Front',
+        'XZ',
+        'Right',
+        'YZ'
+      ]);
       for (const plane of PLANE_PICKER_ORDER) {
         const labels: THREE.Object3D[] = [];
         rig.group.traverse((object) => {
