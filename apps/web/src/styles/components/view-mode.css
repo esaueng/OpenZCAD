@@ -226,6 +226,13 @@
   row-gap: 2px;
 }
 
+/* The rows' own line parts them from a configuration or an error above. With
+   only the heading there (on a phone, the tabs) it doubled that one's. */
+.tweak-panel-heading + .tweak-panel-params {
+  margin-top: 0;
+  border-top: 0;
+}
+
 /* ── Workspace without a sidebar ─────────────────────────── */
 
 /*

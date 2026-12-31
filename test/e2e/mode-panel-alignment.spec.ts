@@ -171,3 +171,21 @@ test.describe('tablet', () => {
     }
   );
 });
+
+test.describe('phone, Tweak', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 844 }
+  });
+
+  test('the first field follows the tabs under one line, not two', async ({
+    page
+  }) => {
+    await openDemo(page, /^Open demo: Mounting Bracket/, 'Tweak');
+    const rows = page.locator('.tweak-panel-params');
+    await expect(rows).toBeVisible();
+    await expect(rows).toHaveCSS('border-top-width', '0px');
+    await expect(rows).toHaveCSS('margin-top', '0px');
+  });
+});
