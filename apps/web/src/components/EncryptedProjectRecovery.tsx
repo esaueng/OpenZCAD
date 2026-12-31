@@ -353,6 +353,24 @@ export function EncryptedProjectRecovery({
           </SettingRow>
           <div className="settings-button-row">
             <button
+              className="secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => setTarget(null)}
+            >
+              Cancel
+            </button>
+            {canUsePasskey ? (
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy || !confirmed}
+                onClick={() => void reset('passkey')}
+              >
+                Confirm with passkey
+              </button>
+            ) : null}
+            <button
               className="secondary danger"
               type="button"
               disabled={busy || !confirmed || text.trim() === ''}
@@ -368,24 +386,6 @@ export function EncryptedProjectRecovery({
               }
             >
               Reset encryption group
-            </button>
-            {canUsePasskey ? (
-              <button
-                className="secondary"
-                type="button"
-                disabled={busy || !confirmed}
-                onClick={() => void reset('passkey')}
-              >
-                Confirm with passkey
-              </button>
-            ) : null}
-            <button
-              className="secondary"
-              type="button"
-              disabled={busy}
-              onClick={() => setTarget(null)}
-            >
-              Cancel
             </button>
           </div>
         </>

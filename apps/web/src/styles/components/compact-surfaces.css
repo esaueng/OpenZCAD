@@ -130,10 +130,12 @@
   height: 26px;
 }
 
-/* New project in the accent, as a phone's nav bar tints its add button:
-   the page's one primary, without a filled bar of its own. */
+/* New project is a button among the head's bare glyphs. It takes the accent
+   (touch-workspace.css) only while there are no projects to open and the
+   empty shelf offers no "Create a project" of its own. */
 .compact-library-new {
-  color: var(--color-accent);
+  background: var(--color-surface);
+  box-shadow: var(--surface-rim);
 }
 
 .compact-library-new:disabled {

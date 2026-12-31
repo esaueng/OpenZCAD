@@ -168,6 +168,12 @@ describe('Settings › Encryption › Stop encrypting a project', () => {
     fireEvent.click(
       within(row).getByRole('button', { name: 'Stop encrypting this project' })
     );
+    // The dangerous answer stands last, after the way out.
+    expect(
+      within(within(row).getByRole('group'))
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    ).toEqual(['Keep it encrypted', 'Stop encrypting']);
     fireEvent.click(
       within(row).getByRole('button', { name: 'Keep it encrypted' })
     );

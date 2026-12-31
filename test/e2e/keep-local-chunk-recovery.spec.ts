@@ -133,7 +133,13 @@ test('a missing Keep my version chunk preserves conflict work and persistent rel
   });
   await expect(keep).toBeEnabled();
   await keep.click();
-  const alert = dialog.getByRole('alert');
+  const ask = page.getByRole('dialog', { name: 'Use this browser’s version?' });
+  const confirm = ask.getByRole('button', {
+    name: 'Use this browser’s version',
+    exact: true
+  });
+  await confirm.click();
+  const alert = ask.getByRole('alert');
   await expect(alert).toBeVisible();
   const error = await alert.textContent();
   // The import fails once; stale-chunk recovery then refreshes its HTTP
@@ -147,7 +153,7 @@ test('a missing Keep my version chunk preserves conflict work and persistent rel
       () => (window as unknown as { __keepRequests: number }).__keepRequests
     )
   ).toBe(0);
-  await expect(keep).not.toHaveAttribute('aria-disabled');
+  await expect(confirm).not.toHaveAttribute('aria-disabled');
   // The reload waits in the top bar as one quiet chip, not a toast, and it
   // claims no update the version watch has not confirmed.
   const chip = page.locator('.topbar-reload-chip');
@@ -183,6 +189,7 @@ test('a missing Keep my version chunk preserves conflict work and persistent rel
   );
   expect(stored.nodes).toEqual(local.nodes);
   expect(stored.commandLog).toEqual(local.commandLog);
+  await ask.getByRole('button', { name: 'Back', exact: true }).click();
   await dialog.getByRole('button', { name: 'Decide later' }).click();
   await expect(chip).toBeVisible();
   await expectBodyCount(page, 1);

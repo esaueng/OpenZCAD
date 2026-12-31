@@ -77,6 +77,8 @@ export interface CompactLibraryProps {
    */
   onCreate(): void;
   canCreate: boolean;
+  /** New project is the page's primary; else it rests as a secondary. */
+  createLeads: boolean;
   sort: CompactLibrarySort;
   /** False while there is nothing to order (one project or none). */
   sortable: boolean;
@@ -641,6 +643,7 @@ export default function CompactLibrary({
   rootRef,
   onCreate,
   canCreate,
+  createLeads,
   sort,
   sortable,
   onSort,
@@ -676,12 +679,12 @@ export default function CompactLibrary({
             <BrandMark compact />
             OpenZCAD
           </h1>
-          {/* New project, the page's one primary, as a phone's nav bar
-              offers it: the name is suggested and the units are the
-              default, both changed later in the project sheet. */}
+          {/* New project as a phone's nav bar offers it: the name is
+              suggested and the units are the default, both changed later in
+              the project sheet. */}
           <button
             type="button"
-            className="compact-icon-button compact-library-new"
+            className={`compact-icon-button compact-library-new${createLeads ? ' is-leading' : ''}`}
             aria-label="New project"
             title="New project"
             disabled={!canCreate}

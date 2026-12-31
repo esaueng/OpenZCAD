@@ -297,6 +297,15 @@ describe('the reset dialog', () => {
       expect(
         within(dialog).getByText(/Retrying the encryption is safer/)
       ).toBeTruthy();
+      // The tick is asked for first, and the reset stands last, after the way
+      // out: in the page, for Tab, and so on screen.
+      expect(within(dialog).getByRole('checkbox')).toHaveFocus();
+      expect(
+        within(dialog)
+          .getAllByRole('button')
+          .slice(-2)
+          .map((button) => button.textContent)
+      ).toEqual(['Keep it encrypted', 'Treat as not encrypted']);
       fireEvent.keyDown(dialog, { key: 'Escape' });
       expect(onClose).toHaveBeenCalledOnce();
       expect(onReset).not.toHaveBeenCalled();

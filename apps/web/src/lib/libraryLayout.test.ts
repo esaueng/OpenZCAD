@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   readLibraryEmpty,
+  readProjectsShelfEmpty,
   readLibraryLayout,
   saveLibraryEmpty,
   saveLibraryLayout
@@ -130,11 +131,24 @@ describe('whether the library was empty', () => {
   it('is unknown until a read says so, and outlives the tab', () => {
     localStorage.clear();
     expect(readLibraryEmpty()).toBeNull();
-    saveLibraryEmpty(true);
+    saveLibraryEmpty(true, true);
     sessionStorage.clear();
     expect(readLibraryEmpty()).toBe(true);
-    saveLibraryEmpty(false);
+    saveLibraryEmpty(false, false);
     expect(readLibraryEmpty()).toBe(false);
+    localStorage.clear();
+  });
+
+  it('tells an empty Projects shelf from an empty library', () => {
+    localStorage.clear();
+    expect(readProjectsShelfEmpty()).toBeNull();
+    saveLibraryEmpty(false, true);
+    expect(readLibraryEmpty()).toBe(false);
+    expect(readProjectsShelfEmpty()).toBe(true);
+    saveLibraryEmpty(false, false);
+    expect(readProjectsShelfEmpty()).toBe(false);
+    saveLibraryEmpty(true, true);
+    expect(readProjectsShelfEmpty()).toBe(true);
     localStorage.clear();
   });
 });

@@ -98,9 +98,16 @@ export function saveLibraryLayout(layout: LibraryLayout) {
   }
 }
 
-export function saveLibraryEmpty(empty: boolean) {
+/**
+ * Whether the library held nothing, or else whether its Projects shelf did
+ * ('2': all of it archived or in Trash).
+ */
+export function saveLibraryEmpty(empty: boolean, shelfEmpty: boolean) {
   try {
-    localStorage.setItem(LIBRARY_EMPTY_STORAGE_KEY, empty ? '1' : '0');
+    localStorage.setItem(
+      LIBRARY_EMPTY_STORAGE_KEY,
+      empty ? '1' : shelfEmpty ? '2' : '0'
+    );
   } catch {
     // As above.
   }
@@ -108,9 +115,20 @@ export function saveLibraryEmpty(empty: boolean) {
 
 /** What the last read found; null when nothing has been read here yet. */
 export function readLibraryEmpty(): boolean | null {
+  const value = readEmptyHint();
+  return value === null ? null : value === '1';
+}
+
+/** The same of the Projects shelf, whatever Archive and Trash hold. */
+export function readProjectsShelfEmpty(): boolean | null {
+  const value = readEmptyHint();
+  return value === null ? null : value !== '0';
+}
+
+function readEmptyHint(): '0' | '1' | '2' | null {
   try {
     const value = localStorage.getItem(LIBRARY_EMPTY_STORAGE_KEY);
-    return value === '1' ? true : value === '0' ? false : null;
+    return value === '0' || value === '1' || value === '2' ? value : null;
   } catch {
     return null;
   }
