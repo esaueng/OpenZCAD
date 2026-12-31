@@ -3,7 +3,6 @@ import {
   coupledJointLimits,
   jointSweepRange,
   solveAssembly,
-  transformToMatrix4,
   ASSEMBLY_JOINT_DOFS,
   type AssemblyDofLimit,
   type AssemblyMotionStudy
@@ -30,6 +29,7 @@ import {
   cornersWithinFrame,
   measureClearStageRequestFrame
 } from '../../lib/fitFrame';
+import { boxCorners, sweptReach } from './assemblySweep';
 
 /** A place along a motion's way: the values shown there, and what drives. */
 type Step = Pick<AssemblyRuntimeState, 'overrides' | 'drivers'>;
@@ -49,11 +49,14 @@ export interface FollowedMotion {
   way(share: number): readonly Step[];
 }
 
-/** Steps a way is sampled in: a quarter turn apart on a full turn, halved. */
+/** Steps a way is solved at. The motion between two is followed, not lost. */
 const WAY_STEPS = 8;
 const STEPS = Array.from({ length: WAY_STEPS + 1 }, (_, i) => i / WAY_STEPS);
 
-/** The most poses solved for a study's way, however many keys it has. */
+/**
+ * The most poses solved for a study's way, however many keys it has, and the
+ * most pieces any way is looked at in, however many turns.
+ */
 const MOST_POSES = 64;
 
 /** At most `most` of `items`, spread evenly from the first to the last. */
@@ -395,7 +398,7 @@ export class AssemblyFollow {
     if (viewStands())
       return cornersClearOfStage(
         canvas,
-        corners(box).map((corner) => corner.project(camera))
+        boxCorners(box).map((corner) => corner.project(camera))
       );
     const frame = measureClearStageRequestFrame(canvas);
     const middle = box.getCenter(new THREE.Vector3()).project(camera);
@@ -420,47 +423,26 @@ export class AssemblyFollow {
     motion: FollowedMotion,
     share: number
   ): THREE.Box3 {
-    const reach = new THREE.Box3();
     // Drawn apart, the parts are not where the joints put them.
     const way = view.exploded ? [] : motion.way(share);
-    const poses = way.map(({ overrides, drivers }) =>
-      solveAssembly(view.set, overrides, drivers, view.staleComponents)
-    );
-    for (const [id, bodyId] of view.renderBodyByComponent) {
-      const object = this.deps.objectsByBodyId.get(bodyId);
-      if (!object?.visible) continue;
-      const matrices = poses.flatMap(({ poses: at }) => {
-        const pose = at.get(id);
-        return pose ? [transformToMatrix4(pose)] : [];
-      });
-      const [first] = matrices;
-      if (
-        !first ||
-        matrices.every((matrix) =>
-          matrix.every((value, i) => Math.abs(value - first[i]!) < 1e-9)
-        )
-      )
-        continue;
-      const box = ownBox(object);
-      for (const matrix of matrices)
-        reach.union(
-          box.clone().applyMatrix4(new THREE.Matrix4().fromArray(matrix))
+    return sweptReach(
+      view.set,
+      way.map(({ overrides, drivers }) =>
+        solveAssembly(view.set, overrides, drivers, view.staleComponents)
+      ),
+      MOST_POSES,
+      (id) => {
+        const object = this.deps.objectsByBodyId.get(
+          view.renderBodyByComponent.get(id)!
         );
-    }
-    return reach;
+        return object?.visible ? ownBox(object) : null;
+      }
+    );
   }
 }
 
 function size(box: THREE.Box3): number {
   return box.getSize(new THREE.Vector3()).length();
-}
-
-function corners({ min, max }: THREE.Box3): THREE.Vector3[] {
-  return [min.x, max.x].flatMap((x) =>
-    [min.y, max.y].flatMap((y) =>
-      [min.z, max.z].map((z) => new THREE.Vector3(x, y, z))
-    )
-  );
 }
 
 /** The box around a body as it was modelled, before its pose. */

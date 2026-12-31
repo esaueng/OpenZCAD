@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import type {
+  AssemblyFrame,
   AssemblyKeyframe,
   AssemblySet,
   ProjectDocument
@@ -53,6 +54,29 @@ function slide(limits: { min: number; max: number } | null = null) {
     }
   };
   return { document, a, b };
+}
+
+/** Blade B turns on Blade A about Y, across the camera's view. */
+function turning(limits: ({ min: number; max: number } | null)[]) {
+  const { document } = slide();
+  const about: AssemblyFrame = {
+    origin: { x: 0, y: 0, z: 0 },
+    zAxis: { x: 0, y: 1, z: 0 },
+    xAxis: { x: 1, y: 0, z: 0 }
+  };
+  return {
+    ...document,
+    assembly: {
+      ...document.assembly!,
+      joints: document.assembly!.joints.map((joint) => ({
+        ...joint,
+        kind: 'revolute' as const,
+        parent: { ...joint.parent, frame: about },
+        child: { ...joint.child, frame: about },
+        limits
+      }))
+    }
+  } satisfies ProjectDocument;
 }
 
 const viewOf = (document: ProjectDocument) =>
@@ -425,6 +449,61 @@ describe('AssemblyFollow', () => {
     show();
     expect(frame).toHaveBeenCalledTimes(1);
     expect(heights(frame.mock.calls[0]![0])).toEqual([-140, 100]);
+  });
+
+  it.each([
+    // Eight steps of a whole turn, and of a half: one pose, or two.
+    [0, 2880],
+    [0, 1440],
+    [-1440, 1440],
+    // Whole turns that the steps do tell apart.
+    [0, 360],
+    [-900, 700]
+  ])(
+    'frames all of a turn from %i° to %i° as it starts to play',
+    (min, max) => {
+      const document = turning([{ min, max }]);
+      const { frame, show } = stage(document);
+      show();
+      expect(frame).not.toHaveBeenCalled();
+      assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 1.5);
+      show();
+      expect(frame).toHaveBeenCalledTimes(1);
+      // The blade's far end, all the way round its pivot.
+      const [low, high] = heights(frame.mock.calls[0]![0]);
+      expect(low).toBeCloseTo(-Math.hypot(10, 100), 6);
+      expect(high).toBeCloseTo(Math.hypot(10, 100), 6);
+    }
+  );
+
+  it('frames no more than the arc of a part of a turn', () => {
+    const document = turning([{ min: 0, max: 130 }]);
+    const { frame, show } = stage(document);
+    show();
+    assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 1.5);
+    show();
+    const { min, max } = frame.mock.calls[0]![0];
+    // Its corner is furthest out near 84°, between two steps, and lowest at
+    // the end.
+    expect(max.x).toBeCloseTo(Math.hypot(10, 100), 6);
+    const end = (130 * Math.PI) / 180;
+    expect(min.z).toBeCloseTo(100 * Math.cos(end) - 10 * Math.sin(end), 6);
+  });
+
+  it('frames all of an animation’s turns between one key and the next', () => {
+    const document = keyed(turning([null]), [
+      [0, 0],
+      [2, 2880]
+    ]);
+    const { frame, show } = stage(document);
+    show();
+    assemblyRuntime.selectStudy('study');
+    assemblyRuntime.startStudy('study');
+    show();
+    expect(heights(frame.mock.calls[0]![0])[0]).toBeCloseTo(
+      -Math.hypot(10, 100),
+      6
+    );
   });
 
   it('stays put as a range is widened with the preview off', () => {
