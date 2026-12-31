@@ -391,9 +391,11 @@
     padding-block: 6px;
   }
 
-  /* Its end says where the project went, so it wraps rather than lose it. */
+  /* Its end says where the project went, so it wraps rather than lose it;
+     inside a name with no spaces, where a 320px phone has no room for it. */
   .start-screen ~ .toast .oz-toast-message {
     white-space: normal;
+    overflow-wrap: anywhere;
   }
 }
 

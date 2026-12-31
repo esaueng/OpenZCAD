@@ -647,7 +647,7 @@ describe('library notices', () => {
     // Held by its centre, a shrink-to-fit box stops at half the window.
     expect(rule(css, '.start-screen ~ .toast')).toMatch(/width:\s*max-content/);
     expect(flat).toMatch(
-      /@media \(max-width: 900px\) \{ \.start-screen ~ \.toast \{[^}]*\} \.start-screen ~ \.toast \.oz-toast-message \{ white-space: normal; \}/
+      /@media \(max-width: 900px\) \{ \.start-screen ~ \.toast \{[^}]*\} \.start-screen ~ \.toast \.oz-toast-message \{ white-space: normal; overflow-wrap: anywhere; \}/
     );
   });
 });

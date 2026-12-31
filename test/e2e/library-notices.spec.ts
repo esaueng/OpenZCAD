@@ -18,11 +18,15 @@ const projects = ['Lid', 'Bracket', 'Gearbox'].map((name, index) => ({
 }));
 const BOTTOM_INSET = 34;
 
-async function openLibrary(page: Page, layout: 'grid' | 'list' = 'grid') {
+async function openLibrary(
+  page: Page,
+  layout: 'grid' | 'list' = 'grid',
+  listed = projects
+) {
   await stubApi(page);
   await page.route('**/api/projects', (route) =>
     route.request().method() === 'GET'
-      ? route.fulfill({ json: { projects } })
+      ? route.fulfill({ json: { projects: listed } })
       : route.fallback()
   );
   await page.route('**/api/library-folders', (route) =>
@@ -170,6 +174,20 @@ test.describe('on a phone', () => {
       timeout: 60_000
     });
     await expect(page.locator('.toast')).toHaveCount(0);
+  });
+
+  test('a long name with no spaces breaks rather than lose its end at 320px', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    const name = 'GearboxAssemblyRevision04';
+    await openLibrary(page, 'grid', [{ ...projects[2]!, name }, projects[0]!]);
+    await chooseAction(page, name, 'Move to trash');
+    const words = page.locator('.toast .oz-toast-message');
+    await expect(words).toContainText(name);
+    expect(
+      await words.evaluate((el) => el.scrollWidth - el.clientWidth)
+    ).toBeLessThanOrEqual(0);
   });
 
   test('renaming to a taken name says so in the list and on a card', async ({
