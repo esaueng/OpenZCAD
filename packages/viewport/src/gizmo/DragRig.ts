@@ -65,11 +65,11 @@ export interface DragRig {
      */
     snap?: number,
     /**
-     * The ray that took hold of the handle. A rig that can read the pointer
-     * more than one way picks the way from this one, so a drag that crosses
-     * the view where they part is read the same way to its end.
+     * How the handle was taken hold of. A rig that can read the pointer more
+     * than one way picks the way from it, so a drag that crosses the view
+     * where they part is read the same way to its end.
      */
-    grab?: THREE.Ray
+    grab?: HandleGrab
   ): number | null;
   /**
    * Hides the rig's reference/sweep ghost while the body preview shows the
@@ -103,6 +103,12 @@ export interface DragRig {
   beginExit?(): void;
   isGone?(): boolean;
   dispose(): void;
+}
+
+/** The press that took hold of a handle: its ray, and the value it held. */
+export interface HandleGrab {
+  ray: THREE.Ray;
+  value: number;
 }
 
 export interface HandleVec3 {

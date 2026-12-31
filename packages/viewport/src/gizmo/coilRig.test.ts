@@ -132,8 +132,8 @@ describe('coil end rig', () => {
       // those through its far side skim it: the drag crosses from one to the
       // other, where the height gave the quarter turn as two whole ones.
       const eye = new THREE.Vector3(22, -22, 19);
-      const grab = rayFrom(eye, at(3));
-      expect(-grab.direction.z).toBeGreaterThan(0.3);
+      const grab = { ray: rayFrom(eye, at(3)), value: 3 };
+      expect(-grab.ray.direction.z).toBeGreaterThan(0.3);
       expect(-rayFrom(eye, at(3.25)).direction.z).toBeLessThan(0.3);
       let turns = 3;
       for (let step = 1; step <= 16; step += 1) {
@@ -152,8 +152,8 @@ describe('coil end rig', () => {
     it('keeps to the height once taken from the side', () => {
       const rig = buildCoilHandle(COIL);
       const eye = new THREE.Vector3(40, 0, 15);
-      const grab = rayFrom(eye, at(3));
-      expect(-grab.direction.z).toBeLessThan(0.3);
+      const grab = { ray: rayFrom(eye, at(3)), value: 3 };
+      expect(-grab.ray.direction.z).toBeLessThan(0.3);
       // Straight down past two turns, to where the view looks down on the
       // coil enough to read an angle: two fewer, where the angle, which had
       // not changed, gave none.
@@ -162,6 +162,25 @@ describe('coil end rig', () => {
       const turns = rig.valueFromRay!(below, 3, undefined, grab)!;
       expect(turns).toBeCloseTo(1, 6);
       expect(rig.valueFromRay!(below, turns, undefined, grab)).toBeCloseTo(1);
+      rig.dispose();
+    });
+
+    it('reads a still pointer from the side as one number of turns', () => {
+      const rig = buildCoilHandle(COIL);
+      const eye = new THREE.Vector3(40, 0, 15);
+      const grab = { ray: rayFrom(eye, at(3)), value: 3 };
+      // Half a turn off, the end is on the coil's far side. Read under it
+      // there, a pointer moved by a hair went from 1.5 turns to 0.1 and 1.2.
+      let turns = 3;
+      for (let step = 0; step < 6; step += 1) {
+        const pointer = new THREE.Vector3(10, 0, 3.75 + step * 0.001);
+        turns =
+          Math.round(
+            rig.valueFromRay!(rayFrom(eye, pointer), turns, undefined, grab)! *
+              10
+          ) / 10;
+        expect(turns).toBeCloseTo(1.5, 6);
+      }
       rig.dispose();
     });
   });

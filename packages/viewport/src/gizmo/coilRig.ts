@@ -7,6 +7,7 @@ import {
   handleMaterial,
   toVector3,
   type DragRig,
+  type HandleGrab,
   type HandleVec3
 } from './DragRig';
 import { angleAboutAxisDeg, angleRigBasis, unwrapSweepDeg } from './angleRig';
@@ -140,9 +141,9 @@ export function buildCoilHandle(params: CoilRigParams): DragRig {
       ray: THREE.Ray,
       previous: number,
       _snap?: number,
-      grab: THREE.Ray = ray
+      grab: HandleGrab = { ray, value: previous }
     ) {
-      const along = Math.abs(grab.direction.clone().normalize().dot(axis));
+      const along = Math.abs(grab.ray.direction.clone().normalize().dot(axis));
       if (along >= EDGE_ON_COS || pitch === 0) {
         // Round the axis, on the plane level with the coil's end now.
         const level = center
@@ -160,13 +161,15 @@ export function buildCoilHandle(params: CoilRigParams): DragRig {
           360
         );
       }
-      // From the side: the height along a line through the coil's end,
-      // parallel to the axis, where the ray passes closest to it — as a
-      // linear rig reads its arrow. Over the signed pitch it is the turns
+      // From the side: the height along a line through the coil's end as it
+      // was taken, parallel to the axis, where the ray passes closest to it —
+      // as a linear rig reads its arrow. Through the end as it is now, which
+      // goes round the axis with every reading, the line moved under a still
+      // pointer and the turns jumped with it. Over the signed pitch it is the turns
       // whichever way the coil runs; the far side of its start is none. (The axis itself sits behind the coil: in
       // perspective the ray's nearest point on it is not level with the
       // pointer.)
-      const end = pointAt(previous);
+      const end = pointAt(grab.value);
       const onLine = new THREE.Vector3();
       ray.distanceSqToSegment(
         end.clone().addScaledVector(axis, -Math.abs(pitch) * (maxTurns + 1)),
