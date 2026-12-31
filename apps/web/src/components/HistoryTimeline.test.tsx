@@ -971,7 +971,8 @@ describe('HistoryTimeline', () => {
     const value = (name: string) =>
       row(name).querySelector('.history-row-value');
     expect(value('Feature 1')).toHaveTextContent('1 mm');
-    expect(value('Feature 1')).toHaveClass('mono');
+    // In the interface's face, as the words other rows have there are.
+    expect(value('Feature 1')).not.toHaveClass('mono');
     expect(value('Feature 2')).toHaveTextContent('2 mm');
     expect(value('Feature 3')).toHaveTextContent('3 mm');
     // The state is said after the name, never in the value's place.

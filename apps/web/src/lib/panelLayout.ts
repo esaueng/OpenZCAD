@@ -168,8 +168,9 @@ export interface PanelLayoutOptions {
    * content): one drawn shorter than its share leaves the rest to the
    * panels beside it, or to the model. Off, the default, every docked panel
    * fills its share, as a window's panels always do — except a panel at its
-   * default weight beside History, which hugs its rows so History takes the
-   * rest (see `capOf`). Stored as `hug`: the
+   * default weight beside a longer list (Objects beside History, Diagnostics
+   * beside any other panel), which hugs its rows so the list takes the rest
+   * (see `capOf`). Stored as `hug`: the
    * `fit` key it replaced defaulted on, and is ignored so every device
    * starts filling.
    */
@@ -2435,14 +2436,24 @@ export function computePanelGeometry(
   // a double-click's even split (both back at weight 1) the moment it was
   // made. A sized Objects (any other weight) keeps its share, and History
   // itself always fills.
+  //
+  // Diagnostics does the same beside any other panel: its one line, "No
+  // warnings in this model.", took as much of a five-panel column as the
+  // Parameters list, which showed three rows and a half of nine. With
+  // warnings to list it takes up to its share, as before. Alone in its
+  // column it fills it.
+  const hugsAtRest = (
+    entry: PanelEntry,
+    column: readonly PanelEntry[]
+  ): boolean =>
+    (entry === 'bodies' && column.includes('history')) ||
+    (entry === 'diagnostics' && column.length > 1);
   const capOf = (entry: PanelEntry, column: readonly PanelEntry[]): number => {
     if (layout.options.hug) {
       return stage.naturals?.[entry] ?? Number.POSITIVE_INFINITY;
     }
     const natural =
-      entry === 'bodies' &&
-      layout.weights[entry] === 1 &&
-      column.includes('history')
+      weightOf(layout, entry) === 1 && hugsAtRest(entry, column)
         ? stage.naturals?.[entry]
         : undefined;
     return natural === undefined

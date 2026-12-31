@@ -23,7 +23,6 @@ import {
   CloudOff,
   Copy,
   Download,
-  Files,
   FolderOpen,
   Info,
   Link2,
@@ -1703,10 +1702,7 @@ export function TopBar({
                 />
               ) : null}
               <div className="topbar-menu-sep" />
-              <strong className="topbar-menu-label">
-                <Files size={12} aria-hidden="true" />
-                Stored files
-              </strong>
+              <strong className="topbar-menu-label">Stored files</strong>
               {artifacts.length === 0 ? (
                 <span className="topbar-menu-empty">
                   No archived imports or exports yet.

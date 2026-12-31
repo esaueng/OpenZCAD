@@ -193,11 +193,16 @@
   border-top: 1px solid var(--color-border);
 }
 
-/* With no parameter yet the form is the first thing in the panel. */
+/* With no parameter yet the form is the first thing in the panel, or stands
+   under the line that says what a parameter is. */
 .param-create:first-child {
   margin-top: 0;
   padding-top: 0;
   border-top: 0;
+}
+
+.sidebar-hint + .param-list > .param-create:first-child {
+  margin-top: 8px;
 }
 
 .param-section-title {
@@ -447,6 +452,103 @@
 
 .param-row:has(> .row-delete) > :is(.param-name-button, .param-name-editor) {
   margin-right: 26px;
+}
+
+/* The identifier under a name is what an expression is typed from. Unset,
+   `code` fell to the browser's own monospace, a third face in the row. */
+.param-row .param-readable-name > code {
+  font-family: var(--font-mono);
+}
+
+/* With a mouse the fields stand in one column down the list. Each sized
+   itself to its own expression, so `width / 2 + 8` pushed its left end 40px
+   out of line, cut its text without a mark, and stood what it works out to
+   against its own edge. The column holds nine characters; a longer
+   expression ends in an ellipsis and opens over the name while it is being
+   edited, and the value it comes to stands under it. (A touch row is laid
+   out in touch-targets.css, Tweak's in view-mode.css.) */
+@media (hover: hover) and (pointer: fine) {
+  :is(.param-row, .param-clearance):not(.tweak-panel *) {
+    --param-field-w: 80px;
+    grid-template-columns: minmax(0, 1fr) var(--param-field-w) 40px 24px;
+    row-gap: 1px;
+  }
+
+  :is(.param-row, .param-clearance):not(.tweak-panel *)
+    > .param-expression:not(.tweak-panel *) {
+    justify-self: end;
+    min-width: 100%;
+    max-width: 100%;
+    text-overflow: ellipsis;
+  }
+
+  .param-row:not(.tweak-panel *) > .param-expression:not(.tweak-panel *):focus {
+    z-index: 1;
+    max-width: calc(var(--param-field-w) * 2);
+    text-overflow: clip;
+  }
+
+  /* The cell's parts take places of their own in the row. */
+  .param-row:not(.tweak-panel *) > .param-value {
+    display: contents;
+  }
+
+  .param-row:not(.tweak-panel *) .param-quantity-chip {
+    grid-area: 1 / 3;
+  }
+
+  .param-row:not(.tweak-panel *) .param-computed {
+    grid-area: 2 / 2;
+    /* On the field's own text edge. */
+    padding-left: 7px;
+    overflow: hidden;
+    line-height: 14px;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .param-row .param-computed::before {
+    content: '= ';
+    color: var(--color-text-subtle);
+  }
+
+  .param-row:has(.param-computed):not(.tweak-panel *)
+    > :is(.param-name, .param-readable-name, .param-name-editor) {
+    grid-row: 1 / span 2;
+  }
+
+  /* Two lines of whole words, then an ellipsis: hyphenated to fit, a long
+     name ran to four and made its row the height of three. */
+  .param-row:not(.tweak-panel *) .param-readable-name > span {
+    display: -webkit-box;
+    overflow: hidden;
+    hyphens: manual;
+    line-height: 1.3;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  /* Delete keeps its room beside the identifier, under the name, and the
+     name has the whole width. A name alone still gives it up. */
+  .param-row:not(.tweak-panel *):has(> .row-delete)
+    > .param-name-button:has(code) {
+    margin-right: 0;
+  }
+
+  .param-row:not(.tweak-panel *):has(> .row-delete)
+    .param-readable-name
+    > code {
+    margin-right: 26px;
+  }
+
+  .param-row:not(.tweak-panel *):has(> .param-name-button code) > .row-delete {
+    align-self: end;
+  }
+
+  .param-row:has(.param-computed):not(.tweak-panel *) > .row-delete {
+    grid-row: 1 / span 2;
+  }
 }
 
 /* An exposed parameter and the gloss beneath it read as one entry, so the
@@ -1111,10 +1213,6 @@
   --history-actions-w: 74px;
   position: relative;
   min-height: 26px;
-  /* Scrolled into view clear of the sticky batch bar above and the
-     Latest button below. */
-  scroll-margin-top: calc(2em + 16px);
-  scroll-margin-bottom: 44px;
   padding: 0 6px 0 20px;
   white-space: nowrap;
   /* Paused rows dim one after another away from the handle; the delay is
@@ -1130,6 +1228,14 @@
 .history-timeline .feature-row.in-batch {
   color: var(--color-on-accent);
   background: var(--color-accent);
+}
+
+/* Scrolled into view, a step stops clear of that bar while it is there. Every
+   step once kept this room and 44px for a Latest button that has its own
+   footer now: more than a short panel is tall, so the step just picked on the
+   model was brought to the wrong edge and stood half under the footer. */
+.history-timeline:has(.history-batch) .feature-row {
+  scroll-margin-top: calc(2em + 16px);
 }
 
 .history-batch {

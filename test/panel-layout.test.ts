@@ -1595,6 +1595,44 @@ describe('docked panels hugging their content', () => {
     ).toBe(true);
   });
 
+  it('keeps a clear Diagnostics to its line and gives the lists the rest', () => {
+    const column = normalizePanelLayout({
+      right: [['parameters', 'history', 'diagnostics']]
+    });
+    const naturals = { parameters: 900, history: 900, diagnostics: 62 };
+    const plain = computePanelGeometry(column, STAGE);
+    const clear = computePanelGeometry(column, { ...STAGE, naturals });
+    // Its one line stood in a third of the column.
+    expect(clear.panels.diagnostics!.h).toBe(PANEL_MIN_HEIGHT);
+    const freed = plain.panels.diagnostics!.h - PANEL_MIN_HEIGHT;
+    for (const id of ['parameters', 'history'] as const)
+      expect(clear.panels[id]!.h).toBeCloseTo(
+        plain.panels[id]!.h + freed / 2,
+        6
+      );
+    expect(clear.columns[0]!.contentHeight).toBe(clear.columns[0]!.h);
+    // With warnings to list it takes its share, as before.
+    const full = computePanelGeometry(column, {
+      ...STAGE,
+      naturals: { ...naturals, diagnostics: 900 }
+    });
+    expect(full.panels.diagnostics!.h).toBeCloseTo(
+      plain.panels.diagnostics!.h,
+      6
+    );
+    // A height someone gave it is theirs, and alone it fills its column.
+    const sized = computePanelGeometry(
+      { ...column, weights: { ...column.weights, diagnostics: 2 } },
+      { ...STAGE, naturals }
+    );
+    expect(sized.panels.diagnostics!.h).toBeGreaterThan(PANEL_MIN_HEIGHT);
+    const alone = computePanelGeometry(
+      normalizePanelLayout({ right: [['diagnostics']] }),
+      { ...STAGE, naturals }
+    );
+    expect(alone.panels.diagnostics!.h).toBe(alone.columns[0]!.h);
+  });
+
   it('gives a light panel the room a heavy neighbour’s cap frees', () => {
     // Weighted 1:100, History's share is under 90px; Parameters hugs 100px
     // of content, so History takes the rest of the column, not 90px.

@@ -1144,9 +1144,22 @@
   }
 }
 
+/* Whole rows at rest (33px each with the gap, 7px of padding less the last
+   gap): the cap fell a third of the way up a row, and cut its text on the
+   line over the keys. The shades say there is more, as in the Tools drawer. */
 .command-bar-float .palette-list {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
+  max-height: calc(round(down, min(322px, 55vh - 38px), 33px) + 7px);
+  background:
+    linear-gradient(var(--color-surface) 30%, transparent) top / 100% 14px
+      no-repeat local,
+    linear-gradient(transparent, var(--color-surface) 70%) bottom / 100% 14px
+      no-repeat local,
+    linear-gradient(var(--color-scroll-shade), transparent) top / 100% 10px
+      no-repeat scroll,
+    linear-gradient(transparent, var(--color-scroll-shade)) bottom / 100% 10px
+      no-repeat scroll;
 }
 
 .command-bar-keys {
@@ -2575,51 +2588,11 @@ button.command-rail svg {
   height: 16px;
 }
 
-/* Short windows and larger touch targets use the rail's width to keep its
-   complete inventory, including Tools, on screen. The catalog still anchors
-   to the outer float, outside the scrolling surface. */
-@media (max-height: 540px), (pointer: coarse) and (max-height: 900px) {
-  .workspace.column-layout:has(.command-rail) {
-    --column-w: calc(var(--rail-w) * var(--tool-rail-columns, 2));
-  }
-
-  .viewer-area .workspace-column-float div.command-rail {
-    display: grid;
-    grid-template-columns: repeat(var(--tool-rail-columns, 2), minmax(0, 1fr));
-    justify-items: center;
-  }
-
-  div.command-rail .command-rail-group {
-    display: contents;
-  }
-
-  div.command-rail .command-rail-pins {
-    display: grid;
-    grid-column: 1 / -1;
-    grid-template-columns: subgrid;
-    justify-items: center;
-    width: 100%;
-  }
-
-  div.command-rail .command-rail-divider,
-  div.command-rail .command-more {
-    grid-column: 1 / -1;
-  }
-
-  /* An odd suggestion stands over Tools, on the rail's middle: at the row's
-     start the place beside it read as a missing icon. */
-  .command-rail-suggested > button.command-rail:last-child:nth-child(odd) {
-    grid-column: var(--tool-rail-last, 1 / -1);
-  }
-}
-
-@media (pointer: coarse) and (max-height: 540px) {
-  .workspace.column-layout:has(.command-rail) {
-    --tool-rail-columns: 3;
-    /* Three fill a row of three. */
-    --tool-rail-last: auto;
-  }
-}
+/* One column in every window. Two and three of them made the rail a block of
+   unlabelled icons, with the pins' order running across it and an odd one
+   left over. What a short window has no room for leaves the rail for Tools
+   at its foot, which lists it and counts it (useRailOverflow in
+   CommandCard). */
 
 button.command-rail:hover:not(:disabled, [aria-disabled='true']):not(.active) {
   color: var(--color-text);
@@ -3226,9 +3199,10 @@ button.command-rail.is-suggested {
 }
 
 /* A row is the tool's button and its pin. The pin shows on hover and
-   focus, at the row's own end, and stays, filled, while the tool is pinned.
-   A hint has the whole width until then, and ends before the pin while it
-   shows. */
+   focus, at the end of the name's line, and stays, filled, while the tool is
+   pinned. The hint under it has the whole width throughout: a row that gave
+   the pin a column cut "Translate or rotate a body" to "Translate or rotate
+   a b…", and one that made room on hover wrapped under the pointer. */
 .command-tile-row {
   position: relative;
   display: flex;
@@ -3240,14 +3214,15 @@ button.command-rail.is-suggested {
   opacity: 0;
 }
 
-.command-tile-row:not(.is-pinned) .command-tile-pin {
+.command-tile-row .command-tile-pin {
   position: absolute;
+  top: 2px;
   right: 2px;
 }
 
 @media (hover: hover) {
-  .command-tile-row:not(.is-pinned):is(:hover, :focus-within) .command-tile {
-    padding-right: 30px;
+  .command-tile-row:is(.is-pinned, :hover, :focus-within) .command-tile-name {
+    padding-right: 22px;
   }
 }
 
@@ -3307,8 +3282,23 @@ button.command-rail.is-suggested {
   line-height: 1.3;
 }
 
-.command-tile > kbd {
+/* The name's line: the tool's key at its end, and the pin after that. */
+.command-tile-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.command-tile-name > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.command-tile-name > kbd {
   flex: 0 0 auto;
+  /* The keycap is taller than the line: a row with one stood 5px taller than
+     its neighbours, its hint further from its name. */
+  margin-block: -4px;
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
@@ -3841,6 +3831,12 @@ button.command-rail.is-suggested {
   top: var(--stage-top);
   bottom: calc(var(--stage-corner-h) + var(--island-gap));
   right: calc(var(--lane-end) - var(--right-peek-w, 0px));
+  /* PanelDock places it by its corner and gives it its content's height,
+     up to the whole dock's: a long Parameters stood over the view cube. It
+     ends above the corner, and its body scrolls. */
+  max-height: calc(
+    100% - var(--stage-top) - var(--stage-corner-h) - var(--island-gap)
+  );
   display: flex;
   pointer-events: none;
 }
@@ -4463,10 +4459,45 @@ button.model-panel-grip[aria-expanded='true'] {
   border-radius: 0;
 }
 
-/* Pinned reads in the icon alone: a filled pin in every docked header was a
-   row of small boxes inside the panels' boxes. */
+/* Pinned reads in the icon alone, filled: a box round it in every docked
+   header was a row of small boxes inside the panels' boxes, and the accent
+   marked every panel of the dock as chosen when pinned is where they rest. */
 .model-panel-pin.is-pinned {
-  color: var(--color-accent-hi);
+  color: var(--color-text-muted);
+}
+
+/* With a mouse the header rests as its icon, its title, Pin and Close: the
+   grip takes the icon's place and Pop out appears while the header is in
+   use, as a History row's do. The whole header drags either way, and a
+   finger, which has no hover to show them by, keeps both in view. */
+@media (hover: hover) and (pointer: fine) {
+  .model-panel-header.is-draggable {
+    --grip-shown: 0;
+    --icon-shown: 1;
+  }
+
+  .model-panel-header.is-draggable:is(
+      :hover,
+      :has(> :focus-visible),
+      :has(> [aria-expanded='true'])
+    ) {
+    --grip-shown: 1;
+    --icon-shown: 0;
+  }
+
+  /* Drawn over the grip, on its middle, and out of the pointer's way. */
+  .model-panel-header.is-draggable > .model-panel-icon {
+    margin: 0 9px 0 -21px;
+    opacity: var(--icon-shown);
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .model-panel-header.is-draggable > .model-panel-grip > svg,
+  .model-panel-header.is-draggable > .model-panel-pop-out {
+    opacity: var(--grip-shown);
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
 }
 
 .model-panel-body {
@@ -4479,6 +4510,17 @@ button.model-panel-grip[aria-expanded='true'] {
      instead of reaching under the gap or the next panel. */
   scroll-padding-block: 12px;
   scrollbar-width: thin;
+  /* More rows past an edge shade it, as in the Tools drawer: with the bar
+     hidden until it is used, a row cut there read as the last one. */
+  background:
+    linear-gradient(var(--color-surface) 30%, transparent) top / 100% 14px
+      no-repeat local,
+    linear-gradient(transparent, var(--color-surface) 70%) bottom / 100% 14px
+      no-repeat local,
+    linear-gradient(var(--color-scroll-shade), transparent) top / 100% 10px
+      no-repeat scroll,
+    linear-gradient(transparent, var(--color-scroll-shade)) bottom / 100% 10px
+      no-repeat scroll;
 }
 
 /* The body's content at its own height, which a docked panel hugs
