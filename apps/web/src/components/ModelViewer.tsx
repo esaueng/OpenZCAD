@@ -105,6 +105,7 @@ import {
   screenSlide,
   sketchClearMove,
   sketchReturnUp,
+  sizeForStage,
   slideIntoStage,
   withRelationsLane
 } from './viewer/sketchCamera';
@@ -394,6 +395,7 @@ import {
   chipLeader,
   type ChipBounds,
   COMMAND_CHIP_GRIP_CLEARANCE_PX,
+  commandChipKeepOuts,
   separateChips
 } from '../lib/commandChipLayout';
 import {
@@ -7206,6 +7208,7 @@ export function ModelViewer({
       const offsetRect = offsetChip.hidden
         ? null
         : offsetChip.getBoundingClientRect();
+      const keepOuts = commandChipKeepOuts(renderer.domElement).map(inCanvas);
       const chipStage = {
         left: stageRect.left,
         right: stageRect.right,
@@ -7234,11 +7237,9 @@ export function ModelViewer({
           openCommandOptionsRects(renderer.domElement)
         );
       const topbarBottom =
-        otherPanels.length > 0
-          ? (renderer.domElement.ownerDocument
-              .querySelector('.app-shell > .topbar')
-              ?.getBoundingClientRect().bottom ?? null)
-          : null;
+        renderer.domElement.ownerDocument
+          .querySelector('.app-shell > .topbar')
+          ?.getBoundingClientRect().bottom ?? null;
       // A chip first shown this frame is still hidden, and a hidden chip
       // measures 0×0: placed and separated at that size, a hole's chips
       // opened on top of each other and stayed there until the next frame
@@ -7505,7 +7506,8 @@ export function ModelViewer({
         ],
         {
           left: COMMAND_CHIP_MARGIN_PX,
-          top: 0,
+          // One that moves goes under the top bar, not between its islands.
+          top: Math.max(0, (topbarBottom ?? 0) - stageRect.top),
           right:
             laneLeft === null
               ? canvasCssWidth - COMMAND_CHIP_MARGIN_PX
@@ -7534,7 +7536,8 @@ export function ModelViewer({
           ...offsetArrowBoxes(),
           ...axisLabelsRef.current.flatMap(({ element, box }) =>
             box && !element.hidden ? [box] : []
-          )
+          ),
+          ...keepOuts
         ]
       );
       for (const { valueId, entry, x, y } of shown) {
@@ -7544,15 +7547,19 @@ export function ModelViewer({
         hud.showAt(entry.chip, chipX, chipY);
         const width = chipWidths.get(valueId) ?? 0;
         const height = chipHeights.get(valueId) ?? 0;
-        const leader =
-          Math.hypot(dx, dy) > 1
-            ? chipLeader(
-                { x: chipX, y: chipY - height * commandChipLift(entry.chip) },
-                { x, y },
-                width,
-                height
-              )
-            : null;
+        const leaderTo = (target: { x: number; y: number }) =>
+          chipLeader(
+            { x: chipX, y: chipY - height * commandChipLift(entry.chip) },
+            target,
+            width,
+            height
+          );
+        let leader = Math.hypot(dx, dy) > 1 ? leaderTo({ x, y }) : null;
+        // To the arrow's own head where it has one. The chip's point stands
+        // off from that, which a chip moved off the view cube left over the
+        // cube.
+        if (leader && entry.rig?.kind === LINEAR_RIG_KIND)
+          leader = leaderTo(canvasPoint(entry.rig.group.position));
         if (leader) {
           entry.chip.dataset.leader = '';
           entry.chip.style.setProperty('--leader-x', `${leader.x}px`);
@@ -20753,9 +20760,7 @@ export function ModelViewer({
       );
     };
     const place = (fitOwed = false) => {
-      const stage = compact
-        ? measureClearStageRequestFrame(canvas)
-        : measureFitFrame(canvas);
+      const stage = measureClearStageRequestFrame(canvas);
       if (!stage || context.cameraGestureHeld()) return;
       if (compact && context.projection === 'perspective') {
         lookPast(stage, fitOwed);
@@ -20763,7 +20768,14 @@ export function ModelViewer({
       }
       const camera = context.activeCamera;
       camera.updateMatrixWorld();
-      const corners = rig.corners().map((corner) => corner.project(camera));
+      const drawnAt = (size: number) =>
+        rig.corners(size).map((corner) => corner.project(camera));
+      const size = cornersOffCanvas(drawnAt(1))
+        ? 1
+        : sizeForStage(drawnAt(1), stage);
+      rig.setSize(size);
+      context.requestRender();
+      const corners = drawnAt(size);
       const slide = cornersOffCanvas(corners)
         ? null
         : slideIntoStage(corners, stage);

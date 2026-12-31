@@ -9,6 +9,7 @@ import {
   sameSketchObjects,
   screenSlide,
   sketchClearMove,
+  sizeForStage,
   sketchReturnUp,
   slideIntoStage,
   withRelationsLane
@@ -166,6 +167,19 @@ describe('centredSketchPose', () => {
 
   it('keeps the view where nothing covers the canvas', () => {
     expect(centredSketchPose(camera, pose, origin, undefined)).toBe(pose);
+  });
+});
+
+describe('the size of the planes for the stage', () => {
+  const stage = { minX: -1, maxX: 1, minY: -0.6, maxY: 0.2 };
+
+  it('draws them smaller where they are taller than it, to a finger’s size', () => {
+    expect(sizeForStage([{ y: -0.2 }, { y: 0.5 }], stage)).toBe(1);
+    expect(sizeForStage([{ y: -0.5 }, { y: 0.5 }], stage)).toBeCloseTo(
+      0.784,
+      9
+    );
+    expect(sizeForStage([{ y: -1 }, { y: 1 }], stage)).toBe(0.6);
   });
 });
 

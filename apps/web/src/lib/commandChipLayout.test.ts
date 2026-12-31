@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   chipLeader,
   COMMAND_CHIP_GAP_PX,
+  commandChipKeepOuts,
   separateChips,
   type ChipBox
 } from './commandChipLayout';
@@ -151,6 +152,68 @@ describe('separateChips', () => {
     expect(offsets.get('b')!.dy).toBeGreaterThan(0);
   });
 
+  it('brings a chip out from under the top bar, off its arrow', () => {
+    // A cylinder at 360 × 640: its Height stood under the mode switch.
+    const modes = { left: 10, top: 54, right: 350, bottom: 106 };
+    const chips: ChipBox[] = [
+      { id: 'height', x: 180, y: 92, width: 90, height: 28 }
+    ];
+    const arrow = { x: 180, y: 148 };
+    const [height] = boxes(
+      chips,
+      separateChips(
+        chips,
+        { left: 12, top: 106, right: 284, bottom: 468 },
+        [arrow],
+        [modes]
+      )
+    );
+    expect(height!.left).toBe(135);
+    expect(height!.top).toBeGreaterThanOrEqual(modes.bottom);
+    expect(height!.top < arrow.y + 14 && height!.bottom > arrow.y - 14).toBe(
+      false
+    );
+  });
+
+  it('goes over and down where no one step clears a hemmed-in stage', () => {
+    // The guide opened at 360 × 640: the cube beside the chip, the guide
+    // under both, and only the corner above and to the right is clear.
+    const stage = { left: 12, top: 106, right: 298, bottom: 468 };
+    const cube = { left: 72, top: 128, right: 160, bottom: 216 };
+    const guide = { left: 72, top: 226, right: 288, bottom: 450 };
+    const modes = { left: 10, top: 54, right: 350, bottom: 106 };
+    const chips: ChipBox[] = [
+      { id: 'radius', x: 150, y: 232, width: 90, height: 28 }
+    ];
+    const [radius] = boxes(
+      chips,
+      separateChips(chips, stage, [], [modes, cube, guide])
+    );
+    expect(radius!.left).toBeGreaterThanOrEqual(cube.right);
+    expect(radius!.right).toBeLessThanOrEqual(stage.right);
+    expect(radius!.bottom).toBeLessThanOrEqual(guide.top);
+  });
+
+  it('stands over a handle only where nothing else is clear', () => {
+    const stage = { left: 0, top: 0, right: 100, bottom: 90 };
+    const cover = { left: 0, top: 50, right: 100, bottom: 90 };
+    const chips: ChipBox[] = [
+      { id: 'width', x: 50, y: 60, width: 90, height: 28 }
+    ];
+    const grip = { x: 50, y: 20 };
+    const [over] = boxes(chips, separateChips(chips, stage, [grip], [cover]));
+    expect(over!.bottom).toBeLessThanOrEqual(cover.top);
+    // With room beside the handle it takes that, though it is further.
+    const [beside] = boxes(
+      chips,
+      separateChips(chips, { ...stage, right: 300 }, [grip], [cover])
+    );
+    expect(beside!.bottom <= cover.top || beside!.left >= cover.right).toBe(
+      true
+    );
+    expect(beside!.left).toBeGreaterThanOrEqual(grip.x + 14);
+  });
+
   it('leaves a chip in place when nothing inside the stage clears it', () => {
     const tight = { left: 0, top: 0, right: 80, bottom: 20 };
     const chips: ChipBox[] = [
@@ -158,6 +221,43 @@ describe('separateChips', () => {
       { id: 'b', x: 40, y: 10, width: 80, height: 20 }
     ];
     expect(separateChips(chips, tight).get('b')).toEqual({ dx: 0, dy: 0 });
+  });
+});
+
+describe('commandChipKeepOuts', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  it('reads what stands over the stage and is drawn', () => {
+    document.body.innerHTML = `
+      <div class="app-shell">
+        <header class="topbar">
+          <nav class="mode-switch topbar-island" data-at="54"></nav>
+          <div class="topbar-island" data-at="0"></div>
+        </header>
+        <div class="viewer-area">
+          <canvas></canvas>
+          <div class="workspace-column-float" data-at="7">
+            <div data-at="100"></div>
+          </div>
+          <svg class="orientation-cube" data-at="379"></svg>
+          <aside class="workspace-tour" style="visibility: hidden" data-at="225"></aside>
+        </div>
+      </div>
+      <div class="workspace-tour" data-at="9"></div>`;
+    // One with no box is not drawn (`display: none`), nor a hidden one.
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: Element) {
+        const at = Number(this.getAttribute('data-at'));
+        return new DOMRect(0, at, at && 40, at && 40);
+      }
+    );
+    expect(
+      commandChipKeepOuts(document.querySelector('canvas')!).map(({ y }) => y)
+    ).toEqual([54, 100, 379]);
+    expect(commandChipKeepOuts(document.createElement('canvas'))).toEqual([]);
   });
 });
 

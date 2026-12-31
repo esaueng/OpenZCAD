@@ -2,6 +2,7 @@ import type { Locator, Page } from '@playwright/test';
 import {
   addAssemblyComponents,
   addAssemblyJoint,
+  addDatumPlane,
   addPrimitiveFeature,
   createProjectDocument,
   setAssemblyStudy
@@ -17,6 +18,7 @@ import {
   createProject,
   expect,
   expectBodyCount,
+  ghostPlanePoint,
   MODEL_ONLY,
   seedDismissedWorkspaceTour,
   stubApi,
@@ -26,15 +28,23 @@ import {
 } from './openzcad-fixtures';
 
 /**
- * What stands over what on a phone's stage: the plane chooser and the tool
- * rail, a running command's bar and the view cube, and the cube as it is
- * painted against the cube as it is tapped.
+ * What stands over what on a phone's stage: the plane chooser, the tool rail
+ * and the view cube, a running command's bar and the cube, a new shape's
+ * values and all of those, and the cube as it is painted against the cube as
+ * it is tapped.
  */
 const PHONES = [
   { width: 360, height: 640 },
   { width: 390, height: 844 },
   { width: 430, height: 932 },
   { width: 844, height: 390 }
+];
+
+const SIDEWAYS = [
+  { width: 568, height: 320 },
+  { width: 667, height: 375 },
+  { width: 740, height: 360 },
+  { width: 932, height: 430 }
 ];
 
 const cube = (page: Page) => page.locator('.orientation-cube');
@@ -97,6 +107,58 @@ const facetsTaken = (page: Page) =>
 const values = (page: Page) =>
   page.locator('.viewer-host .handle-value-chip:visible');
 
+const CHIPS = '.viewer-host .handle-value-chip:not([hidden])';
+
+/** Sketch's plane chooser, open and at rest. */
+async function choosePlane(page: Page) {
+  await page.getByRole('button', { name: /^Sketch \(S\)/ }).tap();
+  const chooser = page.locator('.sketch-plane-prompt');
+  await expect(chooser).toBeVisible();
+  await waitForSurfacesToSettle(page, ['.sketch-plane-prompt']);
+  await waitForStillViewport(page);
+  return chooser;
+}
+
+/** Arms `tool` from the search bar, and waits for its first preview's view. */
+async function arm(page: Page, tool: string) {
+  const bar = page.getByRole('group', { name: `${tool} command` });
+  await expect(async () => {
+    await page.keyboard.press('ControlOrMeta+k');
+    await page
+      .getByRole('combobox', { name: 'Search commands' })
+      .fill(tool, { timeout: 2_000 });
+    await page
+      .getByRole('option', { name: new RegExp(`^${tool}\\b`) })
+      .first()
+      .click({ timeout: 2_000 });
+    await expect(bar).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 30_000 });
+  await waitForSurfacesToSettle(page, [
+    '.in-place-command',
+    '.viewer-rail-stack'
+  ]);
+  await waitForStillViewport(page);
+}
+
+/** Has New project open `document`. */
+const createsProject = (page: Page, document: ProjectDocument) =>
+  page.route('**/api/projects', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 201,
+          json: {
+            project: {
+              projectId: document.projectId,
+              name: document.name,
+              revisionCount: 1,
+              updatedAt: new Date().toISOString()
+            },
+            document
+          }
+        })
+      : route.fulfill({ json: { projects: [] } })
+  );
+
 /** How far the painted cube stands from its click targets, in CSS px. */
 const paintedOff = (page: Page) =>
   canvas(page).evaluate((element) => {
@@ -130,12 +192,11 @@ for (const { width, height } of PHONES) {
       async ({ page }) => {
         const rail = page.locator('.workspace-column-float');
         const before = await boxOf(rail);
-        await page.getByRole('button', { name: /^Sketch \(S\)/ }).tap();
-        const chooser = page.locator('.sketch-plane-prompt');
-        await expect(chooser).toBeVisible();
-        await waitForSurfacesToSettle(page, ['.sketch-plane-prompt']);
+        const chooser = await choosePlane(page);
         await expectApart(chooser, rail);
         await expectApart(chooser, page.locator('.instrument-rail'));
+        await expectApart(chooser, cube(page));
+        expect(await facetsTaken(page)).toEqual([]);
         // The rail stays where it was, whole.
         expect(await boxOf(rail)).toEqual(before);
         expect(await taken(page, '.command-rail button')).toEqual([]);
@@ -206,6 +267,146 @@ for (const { width, height } of PHONES) {
   });
 }
 
+// Held sideways, the chooser is one row: a card covered the cube and the
+// planes it asks to be tapped.
+for (const { width, height } of SIDEWAYS) {
+  test.describe(`a phone on its side at ${width} × ${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
+
+    test(
+      'the planes and the view cube stand clear of the plane chooser',
+      width === 667 ? { tag: '@ci-smoke' } : {},
+      async ({ page }) => {
+        test.setTimeout(120_000);
+        await stubApi(page, {
+          commandFoldClosed: true,
+          panelLayout: MODEL_ONLY
+        });
+        await seedDismissedWorkspaceTour(page);
+        // The least of them has no Box on its rail to wait for.
+        await page.setViewportSize({ width: 844, height: 600 });
+        await createProject(page, 'Phone on its side');
+        await page.setViewportSize({ width, height });
+        await waitForStillViewport(page);
+        const chooser = await choosePlane(page);
+        for (const other of [
+          cube(page),
+          page.locator('.workspace-column-float'),
+          page.locator('.instrument-rail'),
+          page.locator('.command-bar'),
+          page.locator('.topbar')
+        ])
+          await expectApart(chooser, other);
+        expect(await facetsTaken(page)).toEqual([]);
+        expect(await taken(page, '.sketch-plane-prompt button')).toEqual([]);
+        for (const button of await chooser.getByRole('button').all())
+          expect((await boxOf(button)).height).toBeGreaterThanOrEqual(44);
+        expect(
+          await chooser
+            .locator('.sketch-plane-name')
+            .evaluateAll((names) =>
+              names.filter((name) => name.scrollWidth > name.clientWidth)
+            )
+        ).toEqual([]);
+        // Each plane shows somewhere it can be tapped, over the bar.
+        for (const plane of ['XY', 'XZ', 'YZ'] as const)
+          await ghostPlanePoint(page, plane);
+        await chooser.getByRole('button', { name: 'Right (YZ)' }).tap();
+        await expect(page.locator('.sketch-rail')).toBeVisible();
+      }
+    );
+  });
+}
+
+test.describe('a phone on its side, in a project with datum planes', () => {
+  test.use({
+    viewport: { width: 740, height: 360 },
+    hasTouch: true,
+    isMobile: true
+  });
+
+  test('the datums keep to one line, clear of the view cube', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    let document = createProjectDocument('Datums', toUserId('user_e2e'));
+    for (const [index, name] of [
+      'Parting plane',
+      'Upper bearing seat',
+      'Lower bearing seat',
+      'Mounting face',
+      'Lid underside'
+    ].entries())
+      document = addDatumPlane(document, {
+        name,
+        definition: {
+          kind: 'offset',
+          source: { type: 'canonical', plane: 'XY', offset: 0 },
+          offset: (index + 1) * 10
+        }
+      }).document;
+    await stubApi(page, { commandFoldClosed: true, panelLayout: MODEL_ONLY });
+    await seedDismissedWorkspaceTour(page);
+    await createsProject(page, document);
+    await createProject(page, document.name);
+    const chooser = await choosePlane(page);
+    await expectApart(chooser, cube(page));
+    expect(await facetsTaken(page)).toEqual([]);
+    // The last of them is a swipe away.
+    const last = chooser.getByRole('button', {
+      name: 'Sketch on Lid underside'
+    });
+    await expect(last).toBeEnabled();
+    await last.scrollIntoViewIfNeeded();
+    await last.tap();
+    await expect(page.locator('.sketch-rail')).toBeVisible();
+  });
+});
+
+// A tall shape is framed the stage's height, so its Height stood under the
+// mode switch, and its radius over the cube.
+for (const { width, height } of [
+  { width: 360, height: 640 },
+  { width: 375, height: 667 }
+]) {
+  test.describe(`a tall shape at ${width} × ${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
+
+    for (const guide of [false, true])
+      for (const tool of ['Cylinder', 'Cone'])
+        test(
+          `${tool} keeps its values in reach${guide ? ' over the modeling guide' : ''}`,
+          tool === 'Cylinder' && width === 360 ? { tag: '@ci-smoke' } : {},
+          async ({ page }) => {
+            test.setTimeout(120_000);
+            await stubApi(page, {
+              commandFoldClosed: true,
+              panelLayout: MODEL_ONLY,
+              workspaceTour: guide
+            });
+            if (!guide) await seedDismissedWorkspaceTour(page);
+            await createProject(page, 'Tall shape');
+            if (guide) await createPrimitiveInPlace(page, 'box');
+            await arm(page, tool);
+            await expect(values(page)).toHaveCount(tool === 'Cone' ? 3 : 2);
+            expect(await taken(page, CHIPS)).toEqual([]);
+            for (const value of await values(page).all())
+              for (const other of [
+                cube(page),
+                page.locator('.mode-switch'),
+                page.locator('.workspace-column-float'),
+                page.locator('.instrument-rail')
+              ])
+                await expectApart(value, other);
+            // A value out of its own place is still the one it was.
+            const top = values(page).filter({ hasText: 'Height' });
+            await top.tap();
+            await expect(page.locator('.numeric-keypad')).toBeVisible();
+          }
+        );
+  });
+}
+
 test.describe('with the modeling guide up', () => {
   test.use({
     viewport: { width: 360, height: 640 },
@@ -247,11 +448,11 @@ test.describe('with the modeling guide up', () => {
     // Raised over the cube instead, the guide shrank the stage the model is
     // framed in, and stood over the width and pushed the height off it.
     await expect(values(page)).toHaveCount(3);
-    expect(
-      await taken(page, '.viewer-host .handle-value-chip:not([hidden])')
-    ).toEqual([]);
+    expect(await taken(page, CHIPS)).toEqual([]);
     await page.getByRole('button', { name: 'Expand modeling guide' }).tap();
     await clear();
+    // Opened, it leaves 120px of stage, and they still all show.
+    expect(await taken(page, CHIPS)).toEqual([]);
   });
 });
 
@@ -339,22 +540,7 @@ test.describe('leaving Assemble', () => {
         const document = animated();
         await stubApi(page, { commandFoldClosed: true });
         await seedDismissedWorkspaceTour(page);
-        await page.route('**/api/projects', (route) =>
-          route.request().method() === 'POST'
-            ? route.fulfill({
-                status: 201,
-                json: {
-                  project: {
-                    projectId: document.projectId,
-                    name: document.name,
-                    revisionCount: 1,
-                    updatedAt: new Date().toISOString()
-                  },
-                  document
-                }
-              })
-            : route.fulfill({ json: { projects: [] } })
-        );
+        await createsProject(page, document);
         // Held until the view has come to rest without it.
         let arrive = () => {};
         const held = new Promise<void>((resolve) => (arrive = resolve));
