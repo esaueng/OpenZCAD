@@ -790,6 +790,43 @@ describe('OrientationWidget painted by the viewer', () => {
     }
   });
 
+  it('asks for a frame when the page moves the cube, whatever moved it', () => {
+    let report: (() => void) | undefined;
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          report = () =>
+            callback(
+              [{ intersectionRatio: 0 } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver
+            );
+        }
+        observe() {}
+        disconnect = disconnect;
+      }
+    );
+    let top = 640;
+    const placed = vi
+      .spyOn(Element.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(230, top, 88, 88));
+    try {
+      const { onChange, release } = attached();
+      expect(onChange).not.toHaveBeenCalled();
+      // A `:has()` lifts it: no ancestor changes, nor its size.
+      top = 574;
+      report?.();
+      expect(onChange).toHaveBeenCalledTimes(1);
+      disconnect.mockClear();
+      release();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      placed.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('tells the viewer which facet the pointer is over', () => {
     const { link, onChange, face, container } = attached();
     link.update(ISOMETRIC);
