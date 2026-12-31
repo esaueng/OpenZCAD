@@ -15,7 +15,8 @@ import {
   revealModelPanel,
   stubApi,
   type SeedPanelLayout,
-  test
+  test,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 async function openPart(
@@ -539,9 +540,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
           expect(
             (await drawing.locator('.drawing-canvas').boundingBox())!.height
           ).toBeGreaterThan(200);
-          await tools
-            .getByRole('button', { name: 'Note', exact: true })
-            .click();
+          await pressDrawingTool(page, 'Note');
           await expect(
             page.locator('.workspace-toast:not(.hidden)')
           ).toContainText('Note placement started.');
@@ -570,9 +569,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
               testInfo,
               `drawing-properties-after-placement-${width}`
             );
-            await tools
-              .getByRole('button', { name: 'Note', exact: true })
-              .click();
+            await pressDrawingTool(page, 'Note');
             await expect(
               drawing.getByRole('complementary', { name: 'Drawing properties' })
             ).toBeHidden();
@@ -631,10 +628,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
             });
           }
         }
-        await drawing
-          .getByRole('toolbar', { name: 'Annotation tools' })
-          .getByRole('button', { name: 'Note', exact: true })
-          .click();
+        await pressDrawingTool(page, 'Note');
         const paper = (await drawing.locator('.drawing-paper').boundingBox())!;
         await page.mouse.click(paper.x + 18, paper.y + paper.height - 25);
         const text = drawing

@@ -3,7 +3,8 @@ import {
   createPrimitiveInPlace,
   test,
   expect,
-  stubApi
+  stubApi,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -67,13 +68,10 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 20_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // A centreline midway between the front view's top and bottom edges,
     // each picked away from its ends: made on the second pick.
-    await tools
-      .getByRole('button', { name: 'Centerline', exact: true })
-      .click();
+    await pressDrawingTool(page, 'Centerline');
     let front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.top);
     await page.mouse.click(front.centreX, front.bottom);
@@ -82,7 +80,7 @@ test(
     ).toBeVisible();
 
     // Where the top and right edges' lines cross.
-    await tools.getByRole('button', { name: 'Intersection mark' }).click();
+    await pressDrawingTool(page, 'Intersection mark');
     front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.top);
     await page.mouse.click(front.right, front.centreY);
@@ -90,7 +88,7 @@ test(
     await expect(mark).toBeVisible();
 
     // A horizontal dimension from the mark to the left edge's end.
-    await tools.getByRole('button', { name: 'Horizontal' }).click();
+    await pressDrawingTool(page, 'Horizontal');
     const markBox = (await mark.boundingBox())!;
     await page.mouse.click(
       markBox.x + markBox.width / 2,

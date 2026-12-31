@@ -3,7 +3,8 @@ import {
   createPrimitiveInPlace,
   test,
   expect,
-  stubApi
+  stubApi,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -50,8 +51,7 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 20_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
-    await tools.getByRole('button', { name: 'Detail view' }).click();
+    await pressDrawingTool(page, 'Detail view');
 
     // From the front view's top right corner, out 5 mm.
     const hit = canvas.locator('[data-view="front"] .drawing-view-hit');

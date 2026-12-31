@@ -4,7 +4,7 @@ import {
   createProjectDocument
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
-import { test, expect, stubApi } from './openzcad-fixtures';
+import { test, expect, stubApi, pressDrawingTool } from './openzcad-fixtures';
 
 /**
  * D03 stepped sections (schema v93): a section drawn square across the
@@ -83,10 +83,9 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 30_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // A square line across the front view's middle, placed above it.
-    await tools.getByRole('button', { name: 'Section view' }).click();
+    await pressDrawingTool(page, 'Section view');
     const front = await viewBox(canvas, 'front');
     await page.mouse.move(front.centreX - 15 * front.pxPerMm, front.centreY);
     await page.mouse.down();
