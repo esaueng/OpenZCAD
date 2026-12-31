@@ -64,6 +64,17 @@ const sideSheet = mediaBlocks(
 ).find((block) => /--compact-side-sheet-w:/.test(block));
 
 describe('compact panel sheet density', () => {
+  it('starts a sheet’s group titles on its own title’s left edge', () => {
+    // They stood 4px left of it in one sheet and 4px right in another.
+    for (const [source, selector] of [
+      [css, '.compact-tool-group-title'],
+      [surfaces, '.compact-sheet-group-title']
+    ] as const)
+      expect(rules(source, selector).join(), selector).toMatch(
+        /padding:\s*0 var\(--compact-text-inset\)/
+      );
+  });
+
   it('sizes the disclosure chevron as a glyph, not a 44px target (N8)', () => {
     // The chevron is an icon inside the toggle; the toggle is the target.
     for (const selector of selectorsWith(

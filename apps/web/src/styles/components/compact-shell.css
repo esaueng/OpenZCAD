@@ -2852,9 +2852,10 @@
   gap: var(--sp-2);
 }
 
+/* On the sheet's own title's left edge. */
 .compact-tool-group-title {
   margin: 0;
-  padding: 0 var(--sp-1);
+  padding: 0 var(--compact-text-inset);
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
@@ -3390,11 +3391,6 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.is-styles > .compact-choice {
-  min-height: 72px;
-  padding-inline: var(--sp-1);
-}
-
 .compact-choice {
   box-sizing: border-box;
   min-height: 48px;
@@ -3410,6 +3406,15 @@
   color: var(--color-text);
   font-size: var(--fs-sm);
   cursor: pointer;
+}
+
+/* A size smaller than the rows under them: wrapped, "Shaded + edges" stood
+   its icon against the tile's top, out of line with the other two. */
+.is-styles > .compact-choice {
+  min-height: 72px;
+  padding-inline: var(--sp-1);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
 }
 
 .compact-choice.is-wide {
