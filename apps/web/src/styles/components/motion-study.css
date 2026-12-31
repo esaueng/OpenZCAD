@@ -980,9 +980,22 @@
     scrollbar-width: none;
   }
 
+  /* All that stands in it, by name: a bare `*` under a `:has()` restyles the
+     whole viewer on every edit (test/has-invalidation-scope.test.ts). */
   .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
     .motion-transport-strip
-    > * {
+    > :where(
+      .motion-icon-button,
+      .motion-play,
+      .motion-time,
+      .motion-time-of,
+      .motion-number,
+      .motion-playback,
+      .motion-speed,
+      .motion-key-editor,
+      .motion-timeline-hint,
+      .motion-timeline-recording
+    ) {
     flex: none;
     order: 0;
   }
