@@ -255,12 +255,13 @@ for (const width of [1440, 390]) {
         await expect(
           page.getByRole('button', { name: 'Assemble', exact: true })
         ).toHaveAttribute('aria-pressed', 'true');
-        await expect(angle).toBeInViewport();
+        // Whole in the sidebar, and in a phone's half-height sheet.
+        await expect(angle).toBeInViewport({ ratio: 1 });
         const pause = panel(page).getByRole('button', {
           name: 'Pause',
           exact: true
         });
-        await expect(pause).toBeInViewport();
+        await expect(pause).toBeInViewport({ ratio: 1 });
         await expect(
           panel(page).getByRole('combobox', { name: 'Playback' })
         ).toHaveValue('ping-pong');
@@ -839,15 +840,17 @@ test(
 // #2374: with both ends of a joint fixed, the header's "1 can’t move"
 // warning pushed the Joint button about 28 px past the 304px sidebar's right
 // edge, its label cut and part of it unclickable. The header is one row at
-// every width that draws the sidebar: the title, the warning, Joint whole.
+// every width that draws the panel: the title, the warning, Joint whole, and
+// on a phone, where the panel is a sheet, the sheet's close after it.
 for (const [width, height] of [
   [1440, 900],
   [1280, 800],
   [820, 1180],
-  [390, 844]
+  [390, 844],
+  [360, 640]
 ] as const) {
   test(
-    `keeps the Joint button whole inside the sidebar while a joint can’t move at ${width}px (#2374)`,
+    `keeps the Joint button whole inside the panel while a joint can’t move at ${width}px (#2374)`,
     { tag: '@ci-smoke' },
     async ({ page }) => {
       await page.setViewportSize({ width, height });
@@ -892,6 +895,21 @@ for (const [width, height] of [
         [box.x + box.width - 2, box.y + box.height / 2]
       );
       expect(hit?.trim()).toBe('Joint');
+
+      const close = header.getByRole('button', {
+        name: 'Close Assembly panel'
+      });
+      if (width > 520) {
+        await expect(close).toHaveCount(0);
+        return;
+      }
+      const end = (await close.boundingBox())!;
+      expect(end.width).toBeGreaterThanOrEqual(44);
+      expect(end.height).toBeGreaterThanOrEqual(44);
+      expect(end.x).toBeGreaterThanOrEqual(box.x + box.width);
+      expect(end.x + end.width).toBeLessThanOrEqual(outer.x + outer.width);
+      await close.click();
+      await expect(sidebar).toBeHidden();
     }
   );
 }

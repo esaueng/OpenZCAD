@@ -3424,6 +3424,35 @@ function holdStageView(context: HeldContext, stage: StageCameraRef) {
     keepStageView(context, stage);
 }
 
+/** Glides to where the model and all of `reach` stand in the clear stage. */
+function frameReach(
+  context: SceneContext,
+  stage: StageCameraRef,
+  reach: THREE.Box3
+) {
+  const canvas = context.renderer.domElement;
+  const way = new THREE.Points(
+    new THREE.BufferGeometry().setFromPoints(boxCorners(reach))
+  );
+  const fill = fitFill(canvas);
+  const pose = computeFitPose(
+    context.camera,
+    [...context.bodyGroup.children.filter((child) => child.visible), way],
+    context.viewDirection(),
+    fill.margin,
+    measureClearStageRequestFrame(canvas),
+    fill
+  );
+  noteFit(stage, canvas);
+  context.startCameraTween(
+    pose,
+    () => {
+      if (context.projection === 'orthographic') context.syncOrthographic(true);
+    },
+    { ease: viewJumpEase }
+  );
+}
+
 export function startRequestedView(
   context: Pick<
     SceneContext,
@@ -5895,7 +5924,23 @@ export function ModelViewer({
       requestRender,
       refreshShadowMap,
       clearHover: () => selection.applyHover(null),
-      hud
+      cancelCameraTween: () => cameraRig.cancelTween(),
+      hud,
+      follow: {
+        mayMove: (since) =>
+          autoCameraMove(
+            {
+              inputHeld: context.cameraGestureHeld(),
+              tweenActive: context.cameraTweenActive(),
+              cameraRequestedAt: context.cameraRequestedAt,
+              cameraInputAt: context.cameraInputAt()
+            },
+            since
+          ),
+        viewStands: () =>
+          fitStands(stageCameraRef.current.fit, cameraUse(context)),
+        frame: (reach) => frameReach(context, stageCameraRef, reach)
+      }
     });
     assemblyViewportRef.current = assemblyViewport;
     const reportOffsetProxyShown = drawnOffsetReporter((offset) =>

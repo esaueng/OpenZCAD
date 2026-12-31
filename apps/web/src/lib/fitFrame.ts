@@ -42,6 +42,13 @@ const WORKSPACE_STAGE_OBSTACLES = '.assistant-panel:not(.assistant-off-screen)';
 const FOOT_GUIDE = '.workspace-tour';
 
 /**
+ * A phone's Assembly sheet, by the whole place it has over the stage's foot
+ * (phone-stage.css), however little stands in it: the model framed over a
+ * short first run stood behind the lists that took its place.
+ */
+const ASSEMBLY_SHEET = '.assembly-panel-float.is-sheet';
+
+/**
  * The compact workspace's sheet (U12) across the stage's foot, below full
  * height (at full the stage under it is inert, and nothing is framed). It
  * stands outside the viewer area, in the shell's own chrome. Measure's page
@@ -347,6 +354,8 @@ export function measureClearStage(
       bottom = top + above;
     }
   }
+  for (const sheet of panelsOver(canvas, ASSEMBLY_SHEET, throughCover))
+    bottom = Math.min(bottom, sheet.top - STAGE_FRAME_GAP_PX);
   // The guide across the middle takes its band off the foot, however little
   // it leaves above a minimum: there is no side to frame beside it.
   for (const guide of ignoreGuide
@@ -623,6 +632,7 @@ export function cornersClearOfStage(
       : []),
     ...panelsOver(canvas, FOOT_GUIDE),
     ...panelsOver(canvas, CLEAR_STAGE_OBSTACLES),
+    ...panelsOver(canvas, ASSEMBLY_SHEET),
     ...panelsOver(canvas, WORKSPACE_STAGE_OBSTACLES, false, '.workspace'),
     ...panelsOver(canvas, COMPACT_SHEET, false, '.app-shell'),
     // The lane is a transparent full-width column; what it holds (the

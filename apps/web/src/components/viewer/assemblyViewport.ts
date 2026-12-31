@@ -51,6 +51,7 @@ import {
   type ExplodeDragReading,
   type ExplodeDragSession
 } from '../../lib/assembly/explodeDrag';
+import { AssemblyFollow, type AssemblyFollowDeps } from './assemblyFollow';
 import { AssemblyGlyphLayer, ASSEMBLY_GLYPH_COLORS } from './assemblyGlyphs';
 
 /**
@@ -85,7 +86,11 @@ export interface AssemblyViewportDeps {
   refreshShadowMap(): void;
   /** Drops the Build hover highlight when Assemble takes the pointer. */
   clearHover(): void;
+  /** Stops a running camera glide where it is. */
+  cancelCameraTween(): void;
   hud: HudLayer;
+  /** Keeps the part being moved in view above a phone's sheet. */
+  follow?: Pick<AssemblyFollowDeps, 'mayMove' | 'viewStands' | 'frame'>;
 }
 
 interface Press {
@@ -190,6 +195,7 @@ export class AssemblyViewport {
   private cancelHover: PointerEvent | null = null;
   private hoverEvent: PointerEvent | null = null;
   private hoverFrame: number | null = null;
+  private readonly follow: AssemblyFollow | null;
 
   constructor(deps: AssemblyViewportDeps) {
     this.deps = deps;
@@ -198,7 +204,15 @@ export class AssemblyViewport {
     deps.scene.add(this.glyphs.group);
     this.chip = deps.hud.create(CHIP_CLASS, { ariaHidden: true });
     this.chip.dataset.testid = 'assembly-drag-value';
-    const { host } = deps;
+    const { host, follow } = deps;
+    this.follow = follow
+      ? new AssemblyFollow({
+          ...deps,
+          ...follow,
+          // Under a finger the part stays where the finger has it.
+          mayMove: (since) => (this.press ? 'wait' : follow.mayMove(since))
+        })
+      : null;
     host.addEventListener('pointerdown', this.onPointerDown, true);
     host.addEventListener('pointermove', this.onPointerMove, true);
     host.addEventListener('pointerup', this.onPointerUp, true);
@@ -248,6 +262,7 @@ export class AssemblyViewport {
     if (!view || changed) this.cancelHover = null;
     if (view && changed && rehover && !this.press) this.hover(rehover);
     if (changed) this.deps.refreshShadowMap();
+    this.follow?.setView(view);
     this.deps.requestRender();
   }
 
@@ -299,6 +314,7 @@ export class AssemblyViewport {
     this.deps.canvas.removeEventListener('pointerleave', this.onPointerLeave);
     window.removeEventListener('keydown', this.onKeyDown, true);
     if (this.hoverFrame !== null) cancelAnimationFrame(this.hoverFrame);
+    this.follow?.dispose();
     this.view = null;
     this.pose = null;
     this.applyPoses();
@@ -416,6 +432,9 @@ export class AssemblyViewport {
     if (event.button !== 0 || event.shiftKey) return;
     event.stopPropagation();
     event.preventDefault();
+    // The canvas's own press does this (ModelViewer), and never hears of
+    // this one: a glide went on under the finger, and the part with it.
+    this.deps.cancelCameraTween();
     this.hideChip();
     this.cancelHover = null;
     const tool = getAssemblyRuntime().jointTool;
