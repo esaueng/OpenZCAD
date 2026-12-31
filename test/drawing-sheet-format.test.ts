@@ -353,12 +353,30 @@ describe('D02 drawing properties (schema v70)', () => {
     expect(typedSvg).not.toContain('>2026-11-16</text>');
     expect(
       titleBlockAutoDate([
-        { createdAt: '2026-03-01T10:00:00.000Z' },
-        { createdAt: '2026-11-15T23:59:00.000Z' },
+        { createdAt: '2026-03-01T12:00:00.000Z' },
+        { createdAt: new Date(2026, 10, 15, 12).toISOString() },
         { createdAt: 'not a date' }
       ])
     ).toBe('2026-11-15');
     expect(titleBlockAutoDate([])).toBeUndefined();
+  });
+
+  it('dates a sheet on the calendar of the computer drawing it (J12)', () => {
+    const zone = process.env.TZ;
+    try {
+      // 20:17 on the 9th in New York: UTC, which it printed, is on the 10th.
+      process.env.TZ = 'America/New_York';
+      expect(
+        titleBlockAutoDate([{ createdAt: '2026-12-10T01:17:00.000Z' }])
+      ).toBe('2026-12-09');
+      process.env.TZ = 'Asia/Tokyo';
+      expect(
+        titleBlockAutoDate([{ createdAt: '2026-12-09T20:17:00.000Z' }])
+      ).toBe('2026-12-10');
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it('sets and clears the properties in one undoable command, gated below v70', async () => {

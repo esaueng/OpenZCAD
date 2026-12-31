@@ -39,36 +39,26 @@ interface PartsProps {
   } | null;
 }
 
-type PartsListMode = 'view' | 'tweak';
+/** How the parts list's own header closes it; without one it shows no Close. */
+const PartsListCloseContext = createContext<(() => void) | undefined>(
+  undefined
+);
 
 /**
- * Which mode's rail the parts list opens from. View and Tweak share the list
- * but not its promise: View locks everything, while Tweak still changes
- * parameter values, so "geometry is locked" was wrong there.
+ * Gives a parts list below it a Close in its header, for beside a rail. In a
+ * tray's page, the page closes it.
  */
-const PartsListModeContext = createContext<{
-  mode: PartsListMode;
-  onClose?: () => void;
-}>({ mode: 'view' });
-
-/**
- * Tells a parts list below it which mode it serves (View by default), and
- * how its header closes it: beside a rail. In a tray's page, the page does.
- */
-export function PartsListModeProvider({
-  mode,
+export function PartsListCloseProvider({
   onClose,
   children
 }: {
-  mode: PartsListMode;
-  onClose?: () => void;
+  onClose: () => void;
   children: ReactNode;
 }) {
-  const value = useMemo(() => ({ mode, onClose }), [mode, onClose]);
   return (
-    <PartsListModeContext.Provider value={value}>
+    <PartsListCloseContext.Provider value={onClose}>
       {children}
-    </PartsListModeContext.Provider>
+    </PartsListCloseContext.Provider>
   );
 }
 
@@ -95,16 +85,10 @@ export function PartsListIdProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const PARTS_LIST_FOOTNOTE: Record<PartsListMode, string> = {
-  view: 'Visibility only — geometry is locked in View mode.',
-  // The lane already says the design stays locked in Tweak; saying it here
-  // and in the Parameters panel as well put it on screen three times.
-  tweak: 'Show or hide parts here. Change dimensions in Parameters.'
-};
-
 /**
- * The rail's Parts button: opens the parts list beside the rail and wears
- * the part count. With parts hidden, a second button brings them all back
+ * The rail's Parts button: opens the parts list beside the rail. Closed, it
+ * wears the count of a model with more than one part; open, the list's own
+ * heading says it. With parts hidden, a second button brings them all back
  * without opening the list.
  */
 export function PartsRailButtons({
@@ -141,9 +125,11 @@ export function PartsRailButtons({
           onClick={() => onOpenChange(!open)}
         >
           <Layers3 size={16} aria-hidden="true" />
-          <span className="rail-count" aria-hidden="true">
-            {bodies.length}
-          </span>
+          {!open && bodies.length > 1 && (
+            <span className="rail-count" aria-hidden="true">
+              {bodies.length}
+            </span>
+          )}
         </button>
       </Tooltip>
       {hiddenCount > 0 && (
@@ -183,7 +169,7 @@ export function PartsList({
   onShowAll,
   configuration = null
 }: Omit<PartsProps, 'open' | 'onOpenChange'>) {
-  const { mode, onClose } = useContext(PartsListModeContext);
+  const onClose = useContext(PartsListCloseContext);
   const pair = useContext(PartsListIdContext);
   const hiddenCount = bodies.filter((body) =>
     hiddenBodyIds.has(body.bodyId)
@@ -313,15 +299,13 @@ export function PartsList({
           );
         })}
       </div>
-      <footer className="view-mode-rail-foot">
-        {hiddenCount > 0 ? (
+      {hiddenCount > 0 && (
+        <footer className="view-mode-rail-foot">
           <button type="button" onClick={onShowAll}>
             Show all ({hiddenCount} hidden)
           </button>
-        ) : (
-          <span>{PARTS_LIST_FOOTNOTE[mode]}</span>
-        )}
-      </footer>
+        </footer>
+      )}
     </aside>
   );
 }
@@ -368,12 +352,9 @@ export function ViewModeRail({
         )}
         <div className="view-flyouts" data-rail-flyouts="">
           {open && (
-            <PartsListModeProvider
-              mode="view"
-              onClose={() => onOpenChange(false)}
-            >
+            <PartsListCloseProvider onClose={() => onOpenChange(false)}>
               <PartsList {...props} />
-            </PartsListModeProvider>
+            </PartsListCloseProvider>
           )}
         </div>
       </div>

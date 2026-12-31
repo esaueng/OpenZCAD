@@ -170,6 +170,7 @@
 }
 
 .motion-timeline-transport {
+  container: motion-transport / inline-size;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -329,6 +330,52 @@
   font-size: var(--fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Too narrow for the sentence beside the controls: it takes a line of its
+   own under them, whole, and Key and Close stay at the first line's end.
+   They wrapped alone to a second line, with the sentence cut beside them.
+   The compact shell lays its own transport out (compact-shell.css). */
+@container motion-transport (max-width: 640px) {
+  .app-shell:not([data-shell='compact'])
+    :is(
+      .motion-timeline-recording,
+      .motion-timeline-hint,
+      .motion-timeline-note
+    ) {
+    order: 3;
+    flex: 1 1 100%;
+  }
+
+  .app-shell:not([data-shell='compact'])
+    :is(.motion-recording-text, .motion-timeline-hint, .motion-timeline-note) {
+    white-space: normal;
+  }
+}
+
+/* At a finger's size the controls themselves take two lines here, and Close
+   wrapped alone. The clock keeps the first line with Key and Close; how it
+   plays takes the second. */
+@media (pointer: coarse) {
+  @container motion-transport (max-width: 520px) {
+    .app-shell:not([data-shell='compact']) .motion-timeline-transport::after {
+      content: '';
+      order: 1;
+      flex: 0 0 100%;
+      margin-top: -4px;
+    }
+
+    .app-shell:not([data-shell='compact'])
+      :is(.motion-playback, .motion-speed, .motion-speed ~ *):not(
+        .motion-timeline-recording,
+        .motion-timeline-hint,
+        .motion-timeline-note,
+        .motion-timeline-end,
+        .motion-timeline-end ~ *
+      ) {
+      order: 2;
+    }
+  }
 }
 
 .motion-number {
@@ -739,9 +786,36 @@
   color: var(--color-text);
 }
 
+/* No toggle in the player rests on: Loop is quiet (below). The rule states
+   what one would wear, with on-state.css. */
 .assembly-player-toggle[aria-pressed='true'] {
   color: var(--color-on-accent);
   background: var(--color-accent);
+}
+
+/* On is where Loop starts, and as a solid accent it stood beside Play as a
+   second one. Off is another glyph as well as a quieter colour. */
+.assembly-player-loop {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-subtle);
+  cursor: pointer;
+}
+
+.assembly-player-loop[aria-pressed='true'] {
+  color: var(--color-text);
+}
+
+.assembly-player-loop:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
 }
 
 /* Its controls take a finger's size, and the notices above it the room. */

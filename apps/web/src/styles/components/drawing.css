@@ -252,16 +252,28 @@
 }
 
 @media (max-width: 1100px) {
-  .drawing-workspace {
-    flex-direction: column;
-  }
-
   .drawing-properties-toggle {
     display: inline-flex;
   }
 
   .drawing-panel {
     display: none;
+  }
+
+  .drawing-workspace.is-properties-open .drawing-panel {
+    display: flex;
+  }
+}
+
+/* Under the sheet where the window is upright or narrow. A window lying down
+   has no height for both: at 1024 x 768 the sheet shrank to a thumbnail and
+   the tools covered the panel's heading, so there it opens at the side. */
+@media (max-width: 760px), (max-width: 1100px) and (orientation: portrait) {
+  .drawing-workspace {
+    flex-direction: column;
+  }
+
+  .drawing-panel {
     flex: 0 1 auto;
     max-height: 40%;
     margin-bottom: calc(var(--command-bar-h) + var(--island-gap) * 2 + 40px);
@@ -269,10 +281,6 @@
 
   .drawing-workspace.is-properties-open .drawing-stage {
     padding-bottom: 0;
-  }
-
-  .drawing-workspace.is-properties-open .drawing-panel {
-    display: flex;
   }
 }
 
@@ -308,6 +316,12 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* The rows' own padding hangs past the panel's edge, so their names line up
+   with the headings and fields over them. */
+.drawing-panel .drawing-view-list {
+  margin-inline: -8px;
 }
 
 .drawing-sheet-item {
@@ -359,6 +373,22 @@
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+/* A row of buttons alone shares the fields' two edges. */
+.drawing-panel .drawing-field-row:not(:has(> .drawing-field)) > .secondary {
+  flex: 1 1 0;
+}
+
+/* A choice and the button that acts on it are one height. */
+.drawing-panel .drawing-field:has(+ .secondary) > select {
+  min-height: 32px;
+}
+
+@media (pointer: coarse) {
+  .drawing-panel .drawing-field:has(+ .secondary) > select {
+    min-height: 44px;
+  }
 }
 
 /* D02 drawing properties: the per-class print weights, folded away. */
@@ -442,6 +472,80 @@
 
 .drawing-empty button {
   margin-top: 8px;
+}
+
+/* Before the first sheet, the stage shows where it goes: an A3 outline with
+   its border and title block, under the row the sheet's bar will take. */
+.drawing-workspace:has(> .drawing-empty.is-paper) {
+  --draw-bar-h: 36px;
+  justify-content: center;
+  align-items: center;
+  padding-top: calc(var(--stage-top) + var(--draw-bar-h) + 8px);
+  padding-bottom: calc(var(--command-bar-h) + var(--island-gap) * 4);
+}
+
+@media (pointer: coarse) {
+  .drawing-workspace:has(> .drawing-empty.is-paper) {
+    --draw-bar-h: 52px;
+  }
+}
+
+.drawing-empty.is-paper {
+  position: relative;
+  box-sizing: border-box;
+  justify-content: center;
+  width: min(
+    100%,
+    (
+        100dvh - var(--stage-top) - var(--draw-bar-h) - var(--command-bar-h) -
+          var(--island-gap) * 4 - 8px
+      ) *
+      420 / 297
+  );
+  max-width: none;
+  aspect-ratio: 420 / 297;
+  margin: 0;
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: var(--radius-sm);
+}
+
+.drawing-empty.is-paper::before,
+.drawing-empty.is-paper::after {
+  content: '';
+  position: absolute;
+  box-sizing: border-box;
+  border: var(--border-thin);
+  pointer-events: none;
+}
+
+.drawing-empty.is-paper::before {
+  inset: 2.4%;
+}
+
+/* The title block's two rows of cells under its name. */
+.drawing-empty.is-paper::after {
+  right: 2.4%;
+  bottom: 2.4%;
+  width: 40%;
+  height: 11%;
+  background:
+    linear-gradient(var(--color-border) 0 0) 0 40% / 100% 1px no-repeat,
+    linear-gradient(var(--color-border) 0 0) 0 70% / 100% 1px no-repeat;
+}
+
+/* A phone on its side has the height for the invitation alone. */
+@media (max-height: 520px) {
+  .drawing-empty.is-paper {
+    aspect-ratio: auto;
+    background: none;
+    border: 0;
+  }
+
+  .drawing-empty.is-paper::before,
+  .drawing-empty.is-paper::after {
+    display: none;
+  }
 }
 
 .drawing-empty h2 {
@@ -930,7 +1034,7 @@
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px dashed var(--color-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   background: none;
   color: var(--color-text-muted);
@@ -939,7 +1043,7 @@
 
 .drawing-sheet-new:hover:not(:disabled) {
   color: var(--color-text);
-  border-style: solid;
+  background: var(--color-surface-hover);
 }
 
 .drawing-sheet-new:disabled {
@@ -1025,6 +1129,14 @@
 .drawing-export {
   display: flex;
   gap: 4px;
+}
+
+/* Out of date, Export PDF gives the accent to Update but still leads its row:
+   the others rest bare beside it, as beside a primary (buttons.css). */
+:where(.drawing-export:not(:has(> .primary))) > .secondary:not(:first-child) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .drawing-banner.is-blocked {
@@ -1191,6 +1303,12 @@
     max-height: 180px;
     margin-bottom: calc(var(--command-bar-h) + var(--island-gap) * 2 + 40px);
   }
+
+  /* The actions are one row read sideways, and Export stood past its end.
+     Up to date asks nothing of anyone, so it makes room. */
+  .drawing-sync.is-current {
+    display: none;
+  }
 }
 
 /* Wrapped on a phone, the actions and the tools took up to seven rows
@@ -1293,6 +1411,13 @@
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
+}
+
+/* No keys to press on a touch-only device (touch-targets.css). */
+@media (hover: none) and (pointer: coarse) {
+  .drawing-tool-hint-cancel kbd {
+    display: none;
+  }
 }
 
 /* ── Contextual panel: the selection's heading and the way back ── */

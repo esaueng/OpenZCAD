@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, Repeat, Square } from 'lucide-react';
+import { Pause, Play, Repeat, RepeatOff, Square } from 'lucide-react';
 import {
   type AssemblyCouplingEnd,
   type AssemblyMotionStudy,
@@ -292,13 +292,17 @@ export function AssemblyPlayer({ assembly }: AssemblyPlayerProps) {
       </span>
       <button
         type="button"
-        className="assembly-player-toggle"
+        className="assembly-player-loop"
         aria-label="Loop"
         aria-pressed={looping}
         title={looping ? 'Loop is on' : 'Loop is off: play once'}
         onClick={toggleLoop}
       >
-        <Repeat size={13} aria-hidden="true" />
+        {looping ? (
+          <Repeat size={13} aria-hidden="true" />
+        ) : (
+          <RepeatOff size={13} aria-hidden="true" />
+        )}
       </button>
       {showing && (
         <button

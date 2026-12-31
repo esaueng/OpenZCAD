@@ -630,16 +630,26 @@ export function substitutionNote(
   }));
 }
 
-/** The ISO date (YYYY-MM-DD) of the project's latest revision, if any. */
+/**
+ * The date (YYYY-MM-DD) of the project's latest revision, if any, on this
+ * computer's calendar. A revision's time is stored in UTC, and its date there
+ * printed tomorrow's on a sheet drawn in the evening (review J12).
+ */
 export function titleBlockAutoDate(
   revisions: readonly { createdAt: string }[]
 ): string | undefined {
-  let latest: string | undefined;
+  let latest = -Infinity;
   for (const { createdAt } of revisions) {
-    const day = /^\d{4}-\d{2}-\d{2}/.exec(createdAt)?.[0];
-    if (day && (!latest || day > latest)) latest = day;
+    const time = Date.parse(createdAt);
+    if (time > latest) latest = time;
   }
-  return latest;
+  if (latest === -Infinity) return undefined;
+  const date = new Date(latest);
+  return [
+    `${date.getFullYear()}`.padStart(4, '0'),
+    `${date.getMonth() + 1}`.padStart(2, '0'),
+    `${date.getDate()}`.padStart(2, '0')
+  ].join('-');
 }
 
 /** The SIZE cell: the paper, short ("A3", "ANSI B"). */

@@ -3406,7 +3406,10 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       // Nor is that drawing of a build still waiting on a font called up to
       // date: it is drawn again once the font lands.
       expect(screen.queryByText('Drawing up to date')).toBeNull();
-      expect(screen.getByText('Drawing the views…')).toBeTruthy();
+      // A phone hides the chip that says nothing is wrong, not this one.
+      expect(screen.getByText('Drawing the views…')).not.toHaveClass(
+        'is-current'
+      );
       second.unmount();
       await act(async () => {});
       // Its next build has a feature that failed: not built.
