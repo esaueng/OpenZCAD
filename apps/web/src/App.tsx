@@ -1232,6 +1232,7 @@ import {
 } from './lib/platformShortcut';
 import { askedCommand, askedTransaction } from './lib/userRequest';
 import {
+  isCommandEnd,
   nextStatusEntry,
   retireStatus,
   statusMuted,
@@ -3699,7 +3700,6 @@ const NO_MEASURE_HIGHLIGHTS: TopologySelection[] = [];
 // held to its size budget, and each repeat ships in it again.
 const ACCOUNT_COPY_REPAIR_STATUS =
   'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.';
-const EXTRUDE_BACK_IN_SKETCH = 'Extrude canceled · back in the sketch.';
 const OFFLINE_MODE_SETTINGS_MESSAGE =
   'Offline mode active · cloud functions are disabled on this device.';
 const CLOUD_UNAVAILABLE_SETTINGS_MESSAGE =
@@ -15341,7 +15341,7 @@ export function App() {
     // Ended by another command (a Revolve from its Options), the sketch is
     // only that command's ground: its bar speaks, not the Extrude it left.
     if (tool === null && !inPlaceRef.current.active)
-      setStatus(EXTRUDE_BACK_IN_SKETCH);
+      setStatus('Extrude canceled · back in the sketch.');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
 
@@ -15466,7 +15466,7 @@ export function App() {
       return;
     }
     // Where the last command ended is stale over the next one's card.
-    if (status === EXTRUDE_BACK_IN_SKETCH) setStatus('');
+    if (isCommandEnd(statusEntry)) setStatus('');
     // S06: the Sketch tool follows the pick. Read here, before a running
     // command is cancelled or an armed face handle dropped, and refused
     // here, so a pick that is not ready yet leaves everything as it was.

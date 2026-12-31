@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isCommandEnd,
   nextStatusEntry,
   statusMuted,
   statusEntryTone,
@@ -180,5 +181,40 @@ describe('withdrawStatus', () => {
     expect(
       statusEntryTone({ text: 'Start the line on a view.', refusal: true })
     ).toBe('warning');
+  });
+});
+
+describe('isCommandEnd', () => {
+  const entry = (text: string, extra = {}) => ({
+    text,
+    sticky: false,
+    ...extra
+  });
+
+  it('knows a command put away with nothing done, which the next one takes off', () => {
+    for (const text of [
+      'Sketch canceled · no plane was chosen.',
+      'Extrude canceled · back in the sketch.',
+      'Box canceled; nothing was added.',
+      'Edit canceled; Shell is unchanged.',
+      'Linear pattern canceled; nothing was added.'
+    ]) {
+      expect(isCommandEnd(entry(text))).toBe(true);
+    }
+  });
+
+  it('leaves everything else on the line', () => {
+    expect(isCommandEnd(entry('Added box.'))).toBe(false);
+    expect(isCommandEnd(entry(''))).toBe(false);
+    // Another part of the sentence is not the command's end.
+    expect(
+      isCommandEnd(entry('Undone · the export was canceled earlier.'))
+    ).toBe(false);
+    expect(isCommandEnd(entry('Box canceled; x', { refusal: true }))).toBe(
+      false
+    );
+    expect(isCommandEnd(entry('Box canceled; x', { sticky: true }))).toBe(
+      false
+    );
   });
 });

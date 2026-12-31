@@ -117,6 +117,20 @@ export function statusExpiresAt(entry: {
 }
 
 /**
+ * Whether a message only says that a command was put away with nothing done
+ * ("Box canceled; nothing was added."). It is about the command that has
+ * gone, so the next one to open takes it off rather than standing under it
+ * for the rest of its lifetime. A refusal is never one.
+ */
+export function isCommandEnd(
+  entry: Pick<StatusEntry, 'text' | 'refusal' | 'sticky'>
+): boolean {
+  return (
+    !entry.refusal && !entry.sticky && /^[^;·]+ canceled\b/.test(entry.text)
+  );
+}
+
+/**
  * Takes a message off the bar at once, but only while the bar still shows
  * it: one that has turned false (the bodies a notice named as missing are
  * built again) must not stand, while a newer message set since stays. A
