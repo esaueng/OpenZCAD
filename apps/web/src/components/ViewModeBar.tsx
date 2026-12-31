@@ -158,7 +158,13 @@ export function ViewModeBar({
       }
       // A shortcut goes on to arm its tool; the flyout steps aside rather
       // than stand over it (I54). A saved view's name field keeps its keys.
-      if (isWorkspaceShortcutKey(event)) setViewsOpen(false);
+      // The keyboard goes from a tile that leaves with it to the button; from
+      // anywhere else it stays.
+      if (isWorkspaceShortcutKey(event)) {
+        if (anchorRef.current?.contains(document.activeElement))
+          triggerRef.current?.focus();
+        setViewsOpen(false);
+      }
     }
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown, true);

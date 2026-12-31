@@ -113,6 +113,27 @@ describe('the View mode bar’s order (I52)', () => {
   });
 });
 
+describe('Standard views on the View mode bar', () => {
+  it('hands the keyboard to its button when a shortcut closes it', () => {
+    renderBar('free');
+    const trigger = screen.getByRole('button', { name: 'Standard views' });
+    fireEvent.click(trigger);
+    const top = screen.getByRole('button', { name: 'Top view (2)' });
+    top.focus();
+    fireEvent.keyDown(top, { key: 'g' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).toHaveFocus();
+
+    // Elsewhere it stays.
+    fireEvent.click(trigger);
+    const fit = screen.getByRole('button', { name: /^Fit view/ });
+    fit.focus();
+    fireEvent.keyDown(fit, { key: 'g' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(fit).toHaveFocus();
+  });
+});
+
 describe('Undo and Redo on the View mode bar', () => {
   // The desktop had them in Build alone, so an edit made in Tweak or
   // Assemble could be taken back only by those who knew the key.
