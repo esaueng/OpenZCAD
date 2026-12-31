@@ -174,18 +174,44 @@ describe('defaultPatternSpacing', () => {
       expect(at(Math.fround)).toBe(10);
     });
 
+    it('never spreads the copies as the count grows, nor lets them touch', () => {
+      for (const [units, shown, scale] of [
+        ['mm', 'mm', 1],
+        ['mm', 'inch', 1],
+        ['inch', 'inch', 1 / 25.4],
+        ['m', 'm', 1e-3]
+      ] as const) {
+        for (const size of [0.0005, 0.3, 2, 6, 8, 8.002, 16, 20.0035, 31.7]) {
+          for (const from of [0, 9.2, 10, 38]) {
+            for (const width of [40, 41, 60, 133.3, 900]) {
+              const at = `${size} from ${from} on ${width} mm, ${units}/${shown}`;
+              let last = Infinity;
+              for (let count = 1; count <= 30; count += 1) {
+                const step = spacing(
+                  box(size * scale, scale, scale, {
+                    x: from * scale,
+                    y: 0,
+                    z: 0
+                  }),
+                  { units, shown, count, part: box(width * scale) }
+                )!;
+                if (step > last)
+                  expect.fail(`${at}: ${count} spread to ${step}`);
+                if (step <= size * scale) expect.fail(`${at}: ${count} touch`);
+                last = step;
+              }
+            }
+          }
+        }
+      }
+    });
+
     it('starts a feature of no known size 20 mm apart, in any unit', () => {
       const point = (at: number) => box(0, 0, 0, { x: at, y: at, z: at });
-      expect(
-        spacing(point(0.05), { part: box(0.3, 0.3, 0.1), units: 'm' })
-      ).toBe(0.02);
-      expect(
-        spacing(point(0.05), { part: box(0.08, 0.3, 0.1), units: 'm' })
-      ).toBe(0.015);
-      // At the very edge there is no room at all.
-      expect(
-        spacing(point(0.08), { part: box(0.08, 0.3, 0.1), units: 'm' })
-      ).toBe(0.02);
+      const part = box(0.04, 0.3, 0.1);
+      for (const count of [2, 3, 4, 10]) {
+        expect(spacing(point(0.038), { part, units: 'm', count })).toBe(0.02);
+      }
     });
 
     it('reads the room along an oblique direction', () => {

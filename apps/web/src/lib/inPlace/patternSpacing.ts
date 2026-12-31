@@ -30,8 +30,10 @@ const TIDY_STEPS: Readonly<Record<UnitSystem, readonly [number, number]>> = {
 };
 
 /**
- * The share of a step a size may miss it by and still be on it: display
- * meshes hold single-precision positions, so a 16 mm body is 16.0000002.
+ * The share of a coarse step a size may miss a tidy number by and still be on
+ * it: display meshes hold single-precision positions, so a 16 mm body is
+ * 16.0000002. One tolerance for every comparison, or a finer step would refuse
+ * what the coarse one took, and a pattern's spacing would grow with its count.
  */
 const STEP_SLACK = 1e-3;
 
@@ -138,12 +140,15 @@ export function defaultPatternSpacing({
   );
   const apart = extent * (1 + GAP);
   const [coarse, fine] = TIDY_STEPS[shown];
+  const slack = coarse * STEP_SLACK;
   const wanted = Math.ceil(
-    Math.max(apart, convertLength(SMALL_BODY_MM, 'mm', shown)) / coarse -
-      STEP_SLACK
+    (Math.max(apart, convertLength(SMALL_BODY_MM, 'mm', shown)) - slack) /
+      coarse
   );
 
-  const onPart = part && boxAround([part]);
+  // A feature with no size along the direction (one the mesh cannot measure)
+  // says nothing of how close its copies may come.
+  const onPart = part && extent > 0 && boxAround([part]);
   if (onPart) {
     // The last copy keeps the same gap to the part's edge.
     const most =
@@ -151,16 +156,14 @@ export function defaultPatternSpacing({
       Math.max(count - 1, 1);
     if (wanted * coarse > most) {
       for (const step of [coarse, fine]) {
-        const steps = Math.floor(most / step + STEP_SLACK);
-        // Mesh noise on the size is no reason to refuse the step it is on.
-        if (steps > 0 && steps * step >= apart - step * STEP_SLACK) {
+        const steps = Math.floor((most + slack) / step);
+        if (steps > 0 && steps * step >= apart - slack) {
           return stored(steps, step);
         }
       }
       // No spacing keeps the copies both apart and on the part: apart wins,
       // as close as that allows, so one more copy never spreads the others.
-      const closest = Math.ceil(apart / fine - STEP_SLACK);
-      if (closest > 0) return stored(closest, fine);
+      return stored(Math.max(1, Math.ceil((apart - slack) / fine)), fine);
     }
   }
   return stored(wanted, coarse);
