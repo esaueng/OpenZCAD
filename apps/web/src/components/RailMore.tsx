@@ -140,6 +140,7 @@ export function RailOverflowRows({
       key={row.tool}
       type="button"
       className="rail-more-row"
+      data-rail-row={row.tool}
       aria-label={row.name}
       aria-pressed={row.pressed ?? undefined}
       aria-disabled={row.disabled || undefined}

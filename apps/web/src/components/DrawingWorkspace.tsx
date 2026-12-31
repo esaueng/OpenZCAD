@@ -7678,6 +7678,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   shortcutRef.current = (event: KeyboardEvent) => {
     if (!sheet || !drawingShortcutTarget(event, workspaceRef.current)) return;
     if (event.key === 'Escape') {
+      // The rail's open "…" menu takes its own first: this listener is the
+      // earlier one, and one Escape put the menu away and the tool with it.
+      if (workspaceRef.current?.querySelector('.rail-more-menu')) return;
       if (tool || sectionTool || detailTool || auxiliaryTool) chooseTool(null);
       else if (shownAutoPlan) endAutoDimension();
       else if (selectedViewId || selectedAnnotationId) {

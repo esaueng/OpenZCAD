@@ -1413,6 +1413,51 @@ describe('the short rail’s More view tools', () => {
     expect(names(onRail(rail))).toEqual(shown);
   });
 
+  it('takes the keyboard back to the rail when everything fits again', () => {
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    try {
+      const rail = renderWithRoomFor(5);
+      const grow = (places_: number) =>
+        act(() => {
+          places = places_;
+          for (const callback of resized) callback();
+        });
+      const more = screen.getByRole('button', { name: 'More view tools' });
+      const [first] = [
+        ...rail.querySelectorAll<HTMLElement>('button[data-rail-overflow]')
+      ];
+      act(() => more.focus());
+      grow(40);
+      expect(first).toHaveFocus();
+
+      // And from a row of the open menu to that row's own button.
+      grow(5);
+      fireEvent.click(more);
+      const row = within(
+        screen.getByRole('group', { name: 'More view tools' })
+      ).getByRole('button', { name: /^Toggle grid/ });
+      act(() => row.focus());
+      grow(40);
+      expect(
+        screen.queryByRole('group', { name: 'More view tools' })
+      ).toBeNull();
+      expect(rail.querySelector('[data-rail-tool="grid"]')).toHaveFocus();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('presses the tool its row names, and closes', () => {
     const onFit = vi.fn();
     renderWithRoomFor(3, { onFit });

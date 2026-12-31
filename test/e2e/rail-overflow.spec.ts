@@ -430,4 +430,95 @@ test.describe('a tool behind the …', () => {
     await expect(more).toHaveAttribute('aria-expanded', 'false');
     await expect(more).toBeFocused();
   });
+
+  test('the point relations open inside the window from the foot of their rail', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await stubApi(page, { commandFoldClosed: true });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .click();
+    await expect(page.locator('.command-more-toggle')).toBeVisible({
+      timeout: 120_000
+    });
+    await page.keyboard.press('s');
+    await page
+      .locator('.sketch-plane-prompt .sketch-plane-tile')
+      .first()
+      .click();
+    const rail = page.locator('.sketch-relations');
+    await rail.getByRole('button', { name: 'More relations' }).click();
+    await page
+      .locator('.rail-more-menu')
+      .getByRole('button', { name: 'Point relations' })
+      .click();
+    const menu = page.getByRole('group', { name: 'Point relations' });
+    await expect(menu).toBeVisible();
+    const rows = menu.getByRole('button');
+    await expect(rows).toHaveCount(4);
+    for (const row of await rows.all()) {
+      await expect(row).toBeInViewport({ ratio: 1 });
+    }
+    const bar = (await page.locator('.app-shell > .topbar').boundingBox())!;
+    expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual(
+      bar.y + bar.height
+    );
+  });
+
+  test('the keyboard stays on the rail when the window grows past the menu', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await stubApi(page, { commandFoldClosed: true });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .click();
+    await expect(page.locator('.command-more-toggle')).toBeVisible({
+      timeout: 120_000
+    });
+    const rail = page.locator('.instrument-rail');
+    const more = rail.getByRole('button', { name: 'More view tools' });
+    await more.focus();
+    await page.setViewportSize({ width: 1400, height: 1200 });
+    await expect(more).toBeHidden();
+    await expect
+      .poll(() =>
+        rail.evaluate((element) => element.contains(document.activeElement))
+      )
+      .toBe(true);
+  });
+
+  test('Escape in Draw closes the menu before it puts the tool down', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await stubApi(page, { commandFoldClosed: true });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .click();
+    await expect(page.locator('.command-more-toggle')).toBeVisible({
+      timeout: 120_000
+    });
+    await page
+      .locator('.mode-switch')
+      .getByRole('button', { name: 'Draw', exact: true })
+      .click();
+    await page.getByRole('button', { name: 'New drawing sheet' }).click();
+    const rail = page.locator('.drawing-tool-rail');
+    const horizontal = rail.locator('[data-rail-tool="horizontal"]');
+    await horizontal.click();
+    await expect(horizontal).toHaveAttribute('aria-pressed', 'true');
+    const more = rail.getByRole('button', { name: 'More annotation tools' });
+    await more.click();
+    await expect(page.locator('.rail-more-menu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.rail-more-menu')).toHaveCount(0);
+    await expect(horizontal).toHaveAttribute('aria-pressed', 'true');
+    await page.keyboard.press('Escape');
+    await expect(horizontal).toHaveAttribute('aria-pressed', 'false');
+  });
 });

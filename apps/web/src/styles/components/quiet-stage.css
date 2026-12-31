@@ -5294,11 +5294,12 @@ button.model-panel-grip[aria-expanded='true'] {
 
 .sketch-point-relations {
   position: absolute;
-  /* An open menu stands over the rail's passive notes. The "Panels hidden ·
-     Show" pill is the rail's later child, so at the same level it painted
-     over this menu's last row (Disconnect) at a full desktop size. */
+  /* An open menu stands over the rail's passive notes, the "Panels hidden ·
+     Show" pill among them: the rail's later child, at the same level. */
   z-index: 1;
-  top: 0;
+  /* Up from its button, which is the last of the relations: down from it, the
+     menu's last rows ran past a short window's edge. */
+  bottom: 0;
   right: calc(100% + var(--island-gap));
   display: grid;
   gap: 2px;

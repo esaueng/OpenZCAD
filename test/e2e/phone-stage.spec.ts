@@ -368,7 +368,7 @@ test.describe('the workspace on an upright phone', () => {
           'History panel',
           'Parameters panel',
           'Revisions panel',
-          ...(fit ? ['Diagnostics panel'] : [])
+          'Diagnostics panel'
         ]);
 
         // The rest, by name, on screen, at touch size.
