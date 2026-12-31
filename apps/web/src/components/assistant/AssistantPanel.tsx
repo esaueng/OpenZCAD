@@ -105,7 +105,7 @@ import {
   type AssistantPromptFilesDetail,
   type AssistantPromptKeyDetail
 } from '../../lib/assistant/promptKeys';
-import { pressesTabletCube } from '../../lib/assistant/tabletStage';
+import { pressesSteppedCube } from '../../lib/assistant/barWidthStage';
 import {
   ASSISTANT_NOT_ON_SERVER,
   unconfiguredAssistantMessage
@@ -1170,7 +1170,7 @@ export function AssistantPanel({
         !(target instanceof Element) ||
         panelRef.current?.contains(target) ||
         target.closest(ASSISTANT_PROMPT_SELECTOR) ||
-        pressesTabletCube(target) ||
+        pressesSteppedCube(target) ||
         // The consent question and the shared confirm (Clear conversation)
         // are the panel's own, portaled out of it.
         target.closest('[data-assistant-consent]') ||
@@ -2275,7 +2275,7 @@ export function AssistantPanel({
               <span className="assistant-card-label">Thinking</span>
               <span className="assistant-working-copy">
                 {describeProgress(progress, selectionSummary)}
-                {progress.text && (
+                {progress.text && !progress.withTable && (
                   <em className="assistant-working-text">{progress.text}</em>
                 )}
               </span>
@@ -2291,6 +2291,12 @@ export function AssistantPanel({
               >
                 Stop
               </button>
+              {progress.withTable && (
+                <RichText
+                  text={progress.withTable}
+                  className="assistant-working-reply"
+                />
+              )}
             </div>
           </div>
         )}

@@ -11,6 +11,8 @@
  * half-written JSON, not a parser, and it never throws.
  */
 
+import { parseRichText, withoutTableStart } from './richText';
+
 export type AssistantProgressStage =
   'reading' | 'measuring' | 'drafting' | 'asking' | 'answering';
 
@@ -18,6 +20,9 @@ export interface AssistantProgress {
   stage: AssistantProgressStage;
   /** The partial sentence the model is writing, or '' before one exists. */
   text: string;
+  /** The same with its line breaks, once it holds a table: on one line a
+      table is a run of pipes. */
+  withTable?: string;
 }
 
 const ESCAPES: Record<string, string> = {
@@ -99,10 +104,14 @@ export function readAssistantProgress(raw: string): AssistantProgress {
   const stage = stageOf(raw);
   // `summary` belongs to a patch and `message` to the other two branches, so
   // whichever is present is the sentence being written this turn.
-  const text = (fieldValue(raw, 'summary') ?? fieldValue(raw, 'message') ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return { stage, text };
+  const written = withoutTableStart(
+    fieldValue(raw, 'summary') ?? fieldValue(raw, 'message') ?? ''
+  );
+  const text = written.replace(/\s+/g, ' ').trim();
+  return written.includes('|') &&
+    parseRichText(written).some((block) => block.kind === 'table')
+    ? { stage, text, withTable: written }
+    : { stage, text };
 }
 
 const STAGE_LABEL: Record<AssistantProgressStage, string> = {

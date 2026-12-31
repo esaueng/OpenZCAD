@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ASSISTANT_TABLET_QUERY, pressesTabletCube } from './tabletStage';
+import { ASSISTANT_BAR_WIDTH_QUERY, pressesSteppedCube } from './barWidthStage';
 
 /** A stage with its cube, in the shell the window took. */
 function stage(shell: 'compact' | 'regular') {
@@ -14,26 +14,26 @@ function stage(shell: 'compact' | 'regular') {
   };
 }
 
-function onTablet(tablet: boolean) {
+function inRange(matches: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: tablet && query === ASSISTANT_TABLET_QUERY
+    matches: matches && query === ASSISTANT_BAR_WIDTH_QUERY
   }));
 }
 
-describe('pressesTabletCube', () => {
+describe('pressesSteppedCube', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('is a press on the cube of a tablet’s stage', () => {
-    onTablet(true);
+  it('is a press on the cube where it steps clear of the stream', () => {
+    inRange(true);
     const { face, canvas } = stage('regular');
-    expect(pressesTabletCube(face)).toBe(true);
-    expect(pressesTabletCube(canvas)).toBe(false);
+    expect(pressesSteppedCube(face)).toBe(true);
+    expect(pressesSteppedCube(canvas)).toBe(false);
   });
 
-  it('is not one with a mouse, on a phone, or in the compact workspace', () => {
-    onTablet(false);
-    expect(pressesTabletCube(stage('regular').face)).toBe(false);
-    onTablet(true);
-    expect(pressesTabletCube(stage('compact').face)).toBe(false);
+  it('is not one in a smaller window, on a phone, or in the compact workspace', () => {
+    inRange(false);
+    expect(pressesSteppedCube(stage('regular').face)).toBe(false);
+    inRange(true);
+    expect(pressesSteppedCube(stage('compact').face)).toBe(false);
   });
 });

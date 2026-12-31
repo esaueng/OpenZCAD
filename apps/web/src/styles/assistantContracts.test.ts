@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ASSISTANT_TABLET_QUERY } from '../lib/assistant/tabletStage';
+import { ASSISTANT_BAR_WIDTH_QUERY } from '../lib/assistant/barWidthStage';
 
 /**
  * Layout rules of the assistant stream the happy-dom suite cannot see by
@@ -35,11 +35,13 @@ describe('assistant stream width', () => {
   });
 });
 
-describe('the assistant on a tablet', () => {
+describe('the assistant on a tablet and in a desktop window', () => {
   it('holds the stream’s width and the cube’s step to the range the press reads', () => {
     // AssistantPanel leaves the stream open for a press on the cube in the
     // same windows the sheet moves the cube in.
-    const at = css.indexOf(`@media ${ASSISTANT_TABLET_QUERY} {`);
+    const at = css.indexOf(
+      `@media ${ASSISTANT_BAR_WIDTH_QUERY.replace('), (', '),\n  (')} {`
+    );
     expect(at).toBeGreaterThan(-1);
     const range = css.slice(at, css.indexOf('\n@media', at + 1));
     expect(range).toMatch(/max-width:\s*var\(--stream-w\)/);
@@ -64,9 +66,12 @@ describe('the assistant on a tablet', () => {
   });
 });
 
-describe('a block of code in a reply', () => {
+describe('a block of code or a table in a reply', () => {
   it('has no fill of its own for a scroll to leave behind', () => {
-    expect(rule('.assistant-prose pre')).not.toMatch(/background/);
+    for (const selector of ['.assistant-prose pre', '.assistant-table']) {
+      expect(rule(selector), selector).toMatch(/overflow-x:\s*auto/);
+      expect(rule(selector), selector).not.toMatch(/background/);
+    }
   });
 });
 
