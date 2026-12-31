@@ -180,14 +180,19 @@
     .is-active,
     .is-on,
     .is-confirm,
+    .panel-open,
     [aria-pressed='true'],
     [aria-selected='true'],
     [aria-checked='true'],
     :is(.selected, .is-selected, .in-batch, .active) *
   ),
 /* On, or under the keyboard's cursor, these are a glyph's colour or a tint
-   on the panel, not a fill to darken. */
-:is(.param-expose, .model-panel-pin, .palette-row):active:not(:disabled) {
+   on the panel, not a fill to darken. Apart from the list above, which
+   outweighs the forced-colors highlight (on-state.css) and would put an app
+   colour behind its text. */
+:is(.param-expose, .model-panel-pin, .palette-row, .panel-open):active:not(
+    :disabled
+  ) {
   background-color: var(
     --pressed-fill,
     var(--color-surface-pressed)

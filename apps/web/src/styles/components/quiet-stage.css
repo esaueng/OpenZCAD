@@ -1893,15 +1893,9 @@
   height: 16px;
 }
 
-.view-rail > button:hover:not(:disabled):not(.active) {
+.view-rail > button:hover:not(:disabled):not(.panel-open) {
   color: var(--color-text);
   background: var(--color-surface-hover);
-}
-
-.view-rail > button.active {
-  color: var(--color-on-accent);
-  background: var(--color-accent);
-  border-color: var(--color-accent);
 }
 
 /* A count in the button's corner: parts, or parts hidden. The mini size,
@@ -1920,13 +1914,6 @@
   line-height: 13px;
   text-align: center;
   font-variant-numeric: tabular-nums;
-}
-
-/* Inverted on an on button: the badge's own surface would carry the
-   on-accent digits at 1:1. */
-.view-rail > button.active .rail-count {
-  color: var(--color-accent);
-  background: var(--color-on-accent);
 }
 
 /* View's and Tweak's panels hang from the top of the stage, where Build docks
@@ -1977,11 +1964,6 @@
 
 .view-flyouts > .view-mode-rail {
   max-height: 100%;
-}
-
-/* View's notice is one line at this width, as Show all is. */
-.view-flyouts .view-mode-rail-foot {
-  min-height: calc(var(--lh-tight) * var(--fs-xs) + 13px);
 }
 
 /* In Tweak the list stands above the parameter table, which alone gives up
@@ -3379,15 +3361,9 @@ button.command-rail.is-suggested {
   height: 16px;
 }
 
-.tweak-rail button:hover:not(:disabled):not(.active) {
+.tweak-rail button:hover:not(:disabled):not(.panel-open) {
   color: var(--color-text);
   background: var(--color-surface-hover);
-}
-
-.tweak-rail button.active {
-  color: var(--color-on-accent);
-  background: var(--color-accent);
-  border-color: var(--color-accent);
 }
 
 .tweak-rail button:disabled {
@@ -3403,8 +3379,7 @@ button.command-rail.is-suggested {
   scrollbar-width: none;
 }
 
-.tweak-panel-heading,
-.tweak-panel-intro {
+.tweak-panel-heading {
   flex: none;
 }
 
@@ -3506,10 +3481,6 @@ button.command-rail.is-suggested {
   .tweak-flyouts > .view-mode-rail {
     overflow: clip;
     background: transparent;
-  }
-
-  .tweak-panel-intro {
-    flex: none;
   }
 
   .tweak-panel-params {

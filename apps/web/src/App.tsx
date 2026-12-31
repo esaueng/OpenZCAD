@@ -47381,7 +47381,7 @@ export function App() {
                       >
                         <button
                           type="button"
-                          className={`rail-button${showing ? ' active' : ''}${parked ? ' parked' : ''}`}
+                          className={`rail-button${showing ? ' panel-open' : ''}${parked ? ' parked' : ''}`}
                           aria-label={`${label} panel`}
                           data-model-panel-rail={id}
                           aria-pressed={showing}

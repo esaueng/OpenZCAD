@@ -118,7 +118,7 @@ export function PartsRailButtons({
         <button
           ref={list?.button}
           type="button"
-          className={open ? 'active' : undefined}
+          className={open ? 'panel-open' : undefined}
           aria-label={open ? 'Hide the parts list' : 'Show the parts list'}
           aria-expanded={open}
           aria-controls={open ? list?.id : undefined}

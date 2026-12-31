@@ -13,6 +13,7 @@ import {
   downloadBackupFile
 } from './projectBackupTransfer';
 import { diagnosticReport } from './analytics';
+import { localIsoDate } from './localDate';
 import type { DataExportSummary, SkippedDataProject } from './dataExportTypes';
 export type { DataExportSummary } from './dataExportTypes';
 
@@ -555,7 +556,7 @@ export async function downloadAllData(
   if (!options.isCurrent())
     throw new Error('Your account changed. Start the download again.');
   const saved = await downloadBackupFile(
-    `openzcad-data-${new Date().toISOString().slice(0, 10)}.zip`,
+    `openzcad-data-${localIsoDate(new Date())}.zip`,
     archive
   );
   return saved === 'cancelled' ? null : summary;

@@ -14,8 +14,9 @@ projects and encryption keys that belong to the `zcad.app` origin.
 Instead the app introduces itself:
 
 - **Welcome card.** On a first visit the Start screen shows a short card:
-  what OpenZCAD is, four highlights, **Get started** (focus moves to the new
-  project's name) and **See plans**. It says where its content goes ("You can
+  what OpenZCAD is, end-to-end encryption on a card of its own, the other
+  highlights, **Get started** (focus moves to the new project's name) and
+  **See plans**. It says where its content goes ("You can
   find this again in About"), and the About entry is highlighted for a few
   seconds after it closes. Seen is a per-device flag in localStorage
   (`openzcad-welcome-seen:v1`); unreadable storage counts as seen.
@@ -26,8 +27,10 @@ Instead the app introduces itself:
   `window.__ozWelcome = true`.
 - **About OpenZCAD.** Opened from the Start screen column's foot and from
   Settings › Advanced › About this build, so it is reachable inside a project
-  too. Tabs: **Overview** (the welcome's content) and **Plans** (Free beside
-  Premium). The footer carries the build, source code and privacy links, and
+  too. Tabs: **Overview** (the welcome's content, with more on encryption:
+  what it hides, who holds the keys, and its limits) and **Plans** (Free
+  beside Premium). The encryption copy makes only claims the privacy policy
+  makes, and says encryption is off until the account turns it on. The footer carries the build, source code and privacy links, and
   on the Start screen **Show welcome again**.
 
 ## Plans table
