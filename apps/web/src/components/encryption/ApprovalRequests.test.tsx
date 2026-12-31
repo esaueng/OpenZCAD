@@ -5,7 +5,7 @@ import {
   screen,
   waitFor
 } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { E2eeApprovalRecord } from '@openzcad/shared';
 import type * as KeysModule from '../../lib/e2ee/accountKeys';
 import type { AccountView, E2eeContext } from '../../lib/e2ee/accountKeys';
@@ -33,17 +33,24 @@ const { lockAccount, rememberUnlockedAccount } =
   await import('../../lib/e2ee/unlockedKeys');
 
 const CODE = '0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK';
-const approval = {
-  id: 'apr_phone',
-  label: 'Safari on iPhone',
-  createdAt: Date.now(),
-  state: 'requested',
-  commitment: 'c',
-  signingKey: 's',
-  unlockKey: 'u'
-} as unknown as E2eeApprovalRecord;
+let requests = 0;
+/** A request as the server lists it: its id is never used again. */
+const requestFrom = (label: string) =>
+  ({
+    id: `apr_${++requests}`,
+    label,
+    createdAt: Date.now(),
+    state: 'requested',
+    commitment: 'c',
+    signingKey: 's',
+    unlockKey: 'u'
+  }) as unknown as E2eeApprovalRecord;
+let approval = requestFrom('Safari on iPhone');
 const account = { userId: 'user_alice' } as AccountView;
 
+beforeEach(() => {
+  approval = requestFrom('Safari on iPhone');
+});
 afterEach(() => {
   clearPendingDeviceApproval();
   vi.clearAllMocks();
@@ -86,7 +93,7 @@ describe('requests to join, opened again', () => {
 
   it('draws the devices still asking at once, without the placeholder', async () => {
     unlock();
-    const late = { ...approval, id: 'apr_old', label: 'Late laptop' };
+    const late = requestFrom('Late laptop');
     const first = show(
       Promise.resolve([
         approval,
@@ -122,7 +129,7 @@ describe('requests to join, opened again', () => {
 });
 
 describe('a request answered here', () => {
-  const second = { ...approval, id: 'apr_laptop', label: 'Edge on Windows' };
+  const second = requestFrom('Edge on Windows');
   const unlock = () =>
     rememberUnlockedAccount('user_alice', {
       generation: 1,
@@ -130,34 +137,45 @@ describe('a request answered here', () => {
       accountKey: new Uint8Array(32).fill(7),
       encryptionPrivateKey: {} as CryptoKey
     });
-  const labels = () =>
-    lastShown<E2eeApprovalRecord[]>('user_alice', 'requests')?.map(
-      ({ label }) => label
+  /** Denies the first request, whose cancellation answers later. */
+  async function denyFirst({ api }: E2eeContext) {
+    let finish!: () => void;
+    vi.mocked(api.cancelApproval).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ ok: true });
+      })
     );
-  const denyFirst = () =>
     fireEvent.click(screen.getAllByRole('button', { name: 'Deny' })[0]!);
+    await waitFor(() => expect(api.cancelApproval).toHaveBeenCalledOnce());
+    return () => act(async () => finish());
+  }
+  /** A list that still has both requests, to arrive later. */
+  function earlierList() {
+    let arrive!: () => void;
+    const listed = new Promise((resolve) => {
+      arrive = () => resolve([approval, second]);
+    });
+    return { listed, arrive: () => act(async () => arrive()) };
+  }
+  const expectOnlySecond = () => {
+    expect(screen.queryByText('Safari on iPhone')).toBeNull();
+    expect(screen.getByText('Edge on Windows')).toBeVisible();
+  };
   afterEach(() => {
     vi.useRealTimers();
     lockAccount('user_alice');
   });
 
-  it('is not kept under keys unlocked while it was being answered', async () => {
+  it('keeps no list under keys unlocked while it was being answered', async () => {
     unlock();
-    let denied!: () => void;
     const { ctx } = show(Promise.resolve([approval, second]));
-    vi.mocked(ctx.api.cancelApproval).mockReturnValueOnce(
-      new Promise((resolve) => {
-        denied = () => resolve({ ok: true });
-      })
-    );
     await screen.findByText('Edge on Windows');
-    denyFirst();
-    await waitFor(() => expect(ctx.api.cancelApproval).toHaveBeenCalledOnce());
+    const denied = await denyFirst(ctx);
     lockAccount('user_alice');
     unlock();
-    await act(async () => denied());
-    expect(screen.queryByText('Safari on iPhone')).toBeNull();
-    expect(labels()).toBeUndefined();
+    await denied();
+    expectOnlySecond();
+    expect(lastShown('user_alice', 'requests')).toBeUndefined();
   });
 
   it('is not brought back by a list read before the answer', async () => {
@@ -165,21 +183,46 @@ describe('a request answered here', () => {
     unlock();
     const { ctx } = show(Promise.resolve([approval, second]));
     await screen.findByText('Edge on Windows');
-    let arrive!: () => void;
-    vi.mocked(ctx.api.listApprovals).mockReturnValueOnce(
-      new Promise((resolve) => {
-        arrive = () => resolve({ approvals: [approval, second] });
-      })
-    );
+    const earlier = earlierList();
+    vi.mocked(ctx.api.listApprovals).mockImplementationOnce(async () => ({
+      approvals: (await earlier.listed) as E2eeApprovalRecord[]
+    }));
     await act(() => vi.advanceTimersByTimeAsync(4000));
     expect(ctx.api.listApprovals).toHaveBeenCalledTimes(2);
-    denyFirst();
-    await waitFor(() =>
-      expect(screen.queryByText('Safari on iPhone')).toBeNull()
-    );
-    await act(async () => arrive());
+    await (
+      await denyFirst(ctx)
+    )();
+    expectOnlySecond();
+    await earlier.arrive();
+    expectOnlySecond();
+  });
+
+  it.each([
+    ['', () => {}],
+    [
+      ' after a lock and unlock',
+      () => {
+        lockAccount('user_alice');
+        unlock();
+      }
+    ]
+  ])('stays gone when the section is opened again%s', async (_, between) => {
+    unlock();
+    const first = show(Promise.resolve([approval, second]));
+    await screen.findByText('Edge on Windows');
+    const denied = await denyFirst(first.ctx);
+    first.unmount();
+    between();
+    const earlier = earlierList();
+    const again = show(earlier.listed);
+    await denied();
     expect(screen.queryByText('Safari on iPhone')).toBeNull();
-    expect(labels()).toEqual(['Edge on Windows']);
+    await earlier.arrive();
+    expectOnlySecond();
+    // Nor from what this opening showed last.
+    again.unmount();
+    show(new Promise(() => {}));
+    expectOnlySecond();
   });
 });
 
