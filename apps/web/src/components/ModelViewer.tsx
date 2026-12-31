@@ -20770,9 +20770,11 @@ export function ModelViewer({
       camera.updateMatrixWorld();
       const drawnAt = (size: number) =>
         rig.corners(size).map((corner) => corner.project(camera));
-      const size = cornersOffCanvas(drawnAt(1))
-        ? 1
-        : sizeForStage(drawnAt(1), stage);
+      // A sheet's stage keeps their size here (`lookPast` has its own).
+      const size =
+        compact || cornersOffCanvas(drawnAt(1))
+          ? 1
+          : sizeForStage(drawnAt(1), stage);
       rig.setSize(size);
       context.requestRender();
       const corners = drawnAt(size);

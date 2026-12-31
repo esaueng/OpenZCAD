@@ -357,6 +357,7 @@ test.describe('a phone on its side, in a project with datum planes', () => {
       name: 'Sketch on Lid underside'
     });
     await expect(last).toBeEnabled();
+    expect((await boxOf(last)).height).toBeGreaterThanOrEqual(44);
     await last.scrollIntoViewIfNeeded();
     await last.tap();
     await expect(page.locator('.sketch-rail')).toBeVisible();

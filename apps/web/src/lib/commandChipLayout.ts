@@ -37,13 +37,13 @@ export interface ChipOffset {
 export const COMMAND_CHIP_GAP_PX = 4;
 
 /**
- * What a chip on the stage goes under: the top bar's islands, the rails, the
- * view cube and the modeling guide. On a phone they leave the model little
- * more than its own size, and a tall shape's Height stood under the mode
- * switch, its Radius over the cube.
+ * What a chip on the stage goes under, or covers: the top bar's islands, the
+ * rails, the view cube, the modeling guide and a notice. On a phone they
+ * leave the model little more than its own size, and a tall shape's Height
+ * stood under the mode switch, its Radius over the cube.
  */
 const COMMAND_CHIP_KEEP_OUTS =
-  '.topbar > .topbar-island, .workspace-column-float > *, .instrument-rail, .orientation-cube, .workspace-tour';
+  '.topbar > .topbar-island, .workspace-column-float > *, .instrument-rail, .orientation-cube, .workspace-tour, .workspace-toast:not(.hidden) .workspace-toast-body, .toast:not(.closing)';
 
 /** Those as drawn now, in viewport pixels. */
 export function commandChipKeepOuts(canvas: Element): DOMRect[] {
@@ -153,10 +153,11 @@ export function separateChips(
       if (!overGrips && held.some((grip) => overlaps(rect, grip, 0))) return;
       best = { x, y, distance };
     };
-    const beside = [...placed, ...held].map((other) => ({
-      xs: [other.left - gap - width / 2, other.right + gap + width / 2],
-      ys: [other.top - gap - height / 2, other.bottom + gap + height / 2]
-    }));
+    const steps = (other: Rect, away: number) => ({
+      xs: [other.left - away - width / 2, other.right + away + width / 2],
+      ys: [other.top - away - height / 2, other.bottom + away + height / 2]
+    });
+    const beside = [...placed, ...held].map((other) => steps(other, gap));
     for (const { xs, ys } of beside) {
       for (const y of ys) consider(chip.x, y);
       for (const x of xs) consider(x, chip.y);
@@ -164,10 +165,12 @@ export function separateChips(
     // No straight step clears them where a phone's stage is hemmed in on
     // every side: over beside one, up or down past another. Then over a
     // handle, whose value can be typed here instead of dragged there.
+    // (Right up to a grip's clearance, which is all a chip owes it.)
+    const all = [...beside, ...held.map((grip) => steps(grip, 0))];
     for (const overGrips of [false, true]) {
       if (best) break;
-      const xs = [chip.x, ...beside.flatMap((other) => other.xs)];
-      const ys = [chip.y, ...beside.flatMap((other) => other.ys)];
+      const xs = [chip.x, ...all.flatMap((other) => other.xs)];
+      const ys = [chip.y, ...all.flatMap((other) => other.ys)];
       for (const x of xs) for (const y of ys) consider(x, y, overGrips);
     }
     if (!best) {

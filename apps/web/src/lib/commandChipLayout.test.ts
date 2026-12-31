@@ -203,6 +203,12 @@ describe('separateChips', () => {
     const grip = { x: 50, y: 20 };
     const [over] = boxes(chips, separateChips(chips, stage, [grip], [cover]));
     expect(over!.bottom).toBeLessThanOrEqual(cover.top);
+    // Just enough beside it is enough: the handle's clearance, no gap more.
+    const [snug] = boxes(
+      chips,
+      separateChips(chips, { ...stage, right: 156 }, [grip], [cover])
+    );
+    expect(snug!.left).toBe(grip.x + 14);
     // With room beside the handle it takes that, though it is further.
     const [beside] = boxes(
       chips,
@@ -244,6 +250,8 @@ describe('commandChipKeepOuts', () => {
           </div>
           <svg class="orientation-cube" data-at="379"></svg>
           <aside class="workspace-tour" style="visibility: hidden" data-at="225"></aside>
+          <div class="workspace-toast hidden"><span class="workspace-toast-body" data-at="420"></span></div>
+          <div class="workspace-toast"><span class="workspace-toast-body" data-at="430"></span></div>
         </div>
       </div>
       <div class="workspace-tour" data-at="9"></div>`;
@@ -256,7 +264,7 @@ describe('commandChipKeepOuts', () => {
     );
     expect(
       commandChipKeepOuts(document.querySelector('canvas')!).map(({ y }) => y)
-    ).toEqual([54, 100, 379]);
+    ).toEqual([54, 100, 379, 430]);
     expect(commandChipKeepOuts(document.createElement('canvas'))).toEqual([]);
   });
 });
