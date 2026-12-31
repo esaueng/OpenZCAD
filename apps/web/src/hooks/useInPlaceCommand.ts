@@ -2936,17 +2936,26 @@ export function useInPlaceCommand(
       // refused end. Only a drag clamps.
       if (current && valueSpec && typed && !valueInRange(valueSpec, value)) {
         const whole = valueSpec.integer ? 'whole numbers ' : '';
+        const units = optionsRef.current.units;
+        // The limit with its unit, as the keypad over the value says it.
+        const limit = (bound: number) =>
+          valueSpec.unit === 'angle'
+            ? `${bound}°`
+            : valueSpec.unit === 'length' && units
+              ? `${bound} ${units === 'inch' ? 'in' : units}`
+              : `${bound}`;
+        const min = limit(valueSpec.min ?? 0);
         const range = valueSpec.exclusive
-          ? `more than ${valueSpec.min ?? 0}${
+          ? `more than ${min}${
               valueSpec.max === undefined
                 ? ''
                 : valueSpec.exclusive === 'min'
-                  ? ` and at most ${valueSpec.max}`
-                  : ` and less than ${valueSpec.max}`
+                  ? ` and at most ${limit(valueSpec.max)}`
+                  : ` and less than ${limit(valueSpec.max)}`
             }`
           : valueSpec.max === undefined
-            ? `${whole ? `${whole}of ` : ''}at least ${valueSpec.min ?? 0}`
-            : `${whole}${valueSpec.min ?? 0} to ${valueSpec.max}`;
+            ? `${whole ? `${whole}of ` : ''}at least ${min}`
+            : `${whole}${min} to ${limit(valueSpec.max)}`;
         refuseEntry({
           valueId,
           message: `${raw === undefined ? value : `${raw} is ${value}`}; ${toolValueName(IN_PLACE_TOOL_SPECS[current.tool].title, valueSpec.label)} takes ${range}.`
