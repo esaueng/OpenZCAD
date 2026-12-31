@@ -25,6 +25,7 @@ import {
 } from './HistoryStepButtons';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
 import { sectionLabel as sectionCutLabel } from '../lib/sectionPlaneLabels';
+import { RailMore, VIEW_TOOL_ORDER } from './RailMore';
 import { Tooltip } from './Tooltip';
 import { labelWithKey, useKeymap } from '../lib/keymap';
 import { platformShortcutLabel } from '../lib/platformShortcut';
@@ -193,6 +194,7 @@ export function ViewModeBar({
             type="button"
             className={`view-mode-button wide${measuring ? ' active' : ''}`}
             aria-pressed={measuring}
+            data-rail-tool="measure"
             aria-label="Measure"
             onClick={() => onMeasure(!measuring)}
           >
@@ -210,6 +212,7 @@ export function ViewModeBar({
             type="button"
             className="view-mode-button"
             onClick={onFit}
+            data-rail-tool="fit"
             aria-label={labelWithKey('Fit view', keymap.label('view-fit'))}
           >
             <Maximize2 size={16} aria-hidden="true" />
@@ -220,6 +223,7 @@ export function ViewModeBar({
             type="button"
             className={`view-mode-button${settings.showGrid ? ' active' : ''}`}
             onClick={onToggleGrid}
+            data-rail-tool="grid"
             aria-label={labelWithKey('Toggle grid', keymap.label('view-grid'))}
             aria-pressed={settings.showGrid}
           >
@@ -235,6 +239,7 @@ export function ViewModeBar({
             type="button"
             className={`view-mode-button${projection === 'orthographic' ? ' active' : ''}`}
             onClick={onToggleProjection}
+            data-rail-tool="projection"
             aria-label={`${labelWithKey('Orthographic projection', keymap.label('view-projection'))} — now: ${projectionLabel}`}
             aria-pressed={projection === 'orthographic'}
           >
@@ -251,6 +256,7 @@ export function ViewModeBar({
               type="button"
               className={`view-mode-button view-orbit-mode${orbitMode === 'turntable' ? ' active' : ''}`}
               onClick={onToggleOrbitMode}
+              data-rail-tool="orbit"
               aria-label={`${labelWithKey('Turntable orbit', orbitKey)} — now: ${ORBIT_MODE_LABELS[orbitMode]}`}
               aria-pressed={orbitMode === 'turntable'}
             >
@@ -280,6 +286,7 @@ export function ViewModeBar({
                 if (!sectionOn && nothingToSection) return;
                 onToggleSection();
               }}
+              data-rail-tool="section"
               aria-label={`Section view — now: ${sectionLabel}`}
               aria-pressed={sectionOn}
               aria-disabled={!sectionOn && nothingToSection ? true : undefined}
@@ -304,6 +311,7 @@ export function ViewModeBar({
               ref={triggerRef}
               className={`view-mode-button${viewsOpen ? ' open' : ''}`}
               onClick={() => setViewsOpen((open) => !open)}
+              data-rail-tool="views"
               aria-label="Standard views"
               aria-expanded={viewsOpen}
               aria-controls={viewsOpen ? panelId : undefined}
@@ -363,6 +371,12 @@ export function ViewModeBar({
           )}
         </div>
       </div>
+      <RailMore
+        rail=".view-mode-bar"
+        order={VIEW_TOOL_ORDER}
+        label="More view tools"
+        className="view-mode-button"
+      />
     </div>
   );
 }

@@ -669,12 +669,13 @@ describe('SketchToolRail', () => {
   it('ends its flyouts above the model panel a phone’s lane shows', async () => {
     // The panel stands over their foot: a reference's Delete at the end of
     // the palette could not be scrolled out from under it.
-    let resized = () => {};
+    const watching: (() => void)[] = [];
+    const resized = () => watching.forEach((callback) => callback());
     vi.stubGlobal(
       'ResizeObserver',
       class {
         constructor(callback: () => void) {
-          resized = callback;
+          watching.push(callback);
         }
         observe() {}
         disconnect() {}
@@ -1206,8 +1207,8 @@ describe('SketchRelationsRail', () => {
   it('keeps every relation in spec order, icon-only while nothing is picked', () => {
     const { container } = renderRelations();
     const rail = screen.getByRole('toolbar', { name: 'Relations' });
-    const names = Array.from(rail.querySelectorAll('button')).map((button) =>
-      button.getAttribute('aria-label')
+    const names = Array.from(rail.querySelectorAll('button:not([hidden])')).map(
+      (button) => button.getAttribute('aria-label')
     );
     // The point relations fold into one slot, last in the column.
     const points = ['Symmetric', 'Point on curve', 'Lock', 'Disconnect'];

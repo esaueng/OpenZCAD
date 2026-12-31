@@ -8,7 +8,8 @@ import {
   pickObjectsBody,
   stubApi,
   test,
-  pressTool
+  pressTool,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -100,11 +101,10 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 20_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // Across the bore: a drag sideways through the front view, a little off
     // its middle height so the line snaps onto it (z = 15).
-    await tools.getByRole('button', { name: 'Section view' }).click();
+    await pressDrawingTool(page, 'Section view');
     // Tool guidance takes its own row on short workspaces. Measure the
     // rendered view after entering the tool, as the user sees it now.
     const front = await viewBox(canvas, 'front');
@@ -150,7 +150,7 @@ test(
 
     // A dimension on the section's own edge: the bore, cut square to its
     // axis, is a Ø12 circle at the section's middle.
-    await tools.getByRole('button', { name: 'Diameter' }).click();
+    await pressDrawingTool(page, 'Diameter');
     const dimensionView = await viewBox(canvas, 'section-A');
     await page.mouse.click(
       dimensionView.centreX + 6 * dimensionView.pxPerMm,
@@ -217,10 +217,7 @@ test('pans a zoomed sheet from a drag off every view while Section is armed, and
   await zoomIn.click();
   await zoomIn.click();
   await expect(canvas).toHaveClass(/is-zoomed/);
-  await drawings
-    .getByRole('toolbar', { name: 'Annotation tools' })
-    .getByRole('button', { name: 'Section view' })
-    .click();
+  await pressDrawingTool(page, 'Section view');
 
   // A press on bare paper, clear of every view: the tool refuses it, and
   // the drag pans the zoomed sheet as it does with no tool armed (review

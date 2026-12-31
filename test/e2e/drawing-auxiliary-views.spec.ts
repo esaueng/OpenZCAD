@@ -5,7 +5,7 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
-import { test, expect, stubApi } from './openzcad-fixtures';
+import { test, expect, stubApi, pressDrawingTool } from './openzcad-fixtures';
 
 /**
  * D03 auxiliary views (schema v81): on a box turned 30° about Y, picking its
@@ -78,8 +78,7 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 30_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
-    await tools.getByRole('button', { name: 'Auxiliary view' }).click();
+    await pressDrawingTool(page, 'Auxiliary view');
 
     // The front view's top edge slopes 30°: from its high corner along the
     // footprint's top, down a quarter of the way.

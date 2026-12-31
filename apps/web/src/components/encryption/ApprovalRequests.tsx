@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode
@@ -23,6 +24,9 @@ import {
   pendingDeviceApproval,
   subscribePendingDeviceApproval
 } from '../../lib/e2ee/deviceApprovalLink';
+import { keepShown, lastShown } from '../../lib/e2ee/shownEncryption';
+import { unlockedAccount } from '../../lib/e2ee/unlockedKeys';
+import { useHoldReveal } from '../RevealTogether';
 import { Group, Notice, SettingRow, Status } from '../settingsControls';
 import type { AuthorizeRequest } from './AuthorizeDialog';
 import { messageFor, type Shared } from './flow';
@@ -30,6 +34,25 @@ import { QrScanner } from './qr';
 
 /** How long a scanned link waits for its request to be listed. */
 const LINK_SEARCH_MS = 90_000;
+
+/**
+ * The requests approved or denied on this page. A list read before the
+ * answer still has them, and may arrive after it or be shown by a later
+ * opening of the section, so every list leaves them out as it is drawn. An
+ * id is random and never used again: none has to be forgotten.
+ */
+let answeredRequests: ReadonlySet<string> = new Set();
+const answerListeners = new Set<() => void>();
+
+function answerRequest(id: string): void {
+  answeredRequests = new Set([...answeredRequests, id]);
+  for (const listener of answerListeners) listener();
+}
+
+function subscribeAnswers(listener: () => void): () => void {
+  answerListeners.add(listener);
+  return () => answerListeners.delete(listener);
+}
 
 function usePendingLink(): string | null {
   return useSyncExternalStore(
@@ -63,7 +86,18 @@ export function ApprovalRequests({
   whenEmpty?: ReactNode;
 }) {
   const { ctx, busy, run } = shared;
-  const [approvals, setApprovals] = useState<E2eeApprovalRecord[] | null>(null);
+  // At first, those not yet expired of the last opening's.
+  const [listed, setListed] = useState<E2eeApprovalRecord[] | null>(
+    () =>
+      lastShown<E2eeApprovalRecord[]>(ctx.userId, 'requests')?.filter(
+        ({ expiresAt }) => !(Date.parse(expiresAt) <= Date.now())
+      ) ?? null
+  );
+  const done = useSyncExternalStore(subscribeAnswers, () => answeredRequests);
+  const approvals = useMemo(
+    () => listed?.filter(({ id }) => !done.has(id)) ?? null,
+    [listed, done]
+  );
   const [open, setOpen] = useState<{
     id: string;
     mode: 'scan' | 'compare';
@@ -75,15 +109,27 @@ export function ApprovalRequests({
   // Said inside this group, beside the request it concerns (review I4).
   const [error, setError] = useState<string | null>(null);
 
+  // This card stands above most of the page, so the page waits for its first
+  // answer, unless it is drawn as it last was.
+  const [answered, setAnswered] = useState(approvals !== null);
+  useHoldReveal(!answered);
+
   useEffect(() => {
     let stopped = false;
-    const refresh = () =>
+    const refresh = () => {
+      const account = unlockedAccount(ctx.userId);
       void ctx.api
         .listApprovals()
         .then(({ approvals: next }) => {
-          if (!stopped) setApprovals(next);
+          if (stopped) return;
+          setListed(next);
+          keepShown(account, 'requests', next);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          if (!stopped) setAnswered(true);
+        });
+    };
     refresh();
     // Faster while a scanned link waits for its request to appear.
     const timer = window.setInterval(refresh, link ? 2000 : 4000);
@@ -137,6 +183,7 @@ export function ApprovalRequests({
         }
         const finish = () => {
           setOpen(null);
+          answerRequest(record.id);
           if (proof.kind === 'scan' && proof.code === link)
             clearPendingDeviceApproval();
         };
@@ -178,9 +225,7 @@ export function ApprovalRequests({
       async () => {
         setError(null);
         await denyApproval(ctx, record.id);
-        setApprovals(
-          (list) => list?.filter((item) => item.id !== record.id) ?? list
-        );
+        answerRequest(record.id);
         if (record.id === linked) clearPendingDeviceApproval();
       },
       { onError: setError }

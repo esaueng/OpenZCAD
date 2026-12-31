@@ -3,7 +3,8 @@ import {
   createPrimitiveInPlace,
   test,
   expect,
-  stubApi
+  stubApi,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -64,10 +65,9 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 20_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // Datum A on the front view's bottom edge, its symbol placed below.
-    await tools.getByRole('button', { name: 'Datum feature' }).click();
+    await pressDrawingTool(page, 'Datum feature');
     let front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.bottom);
     await page.mouse.click(
@@ -79,7 +79,7 @@ test(
     ).toBeVisible();
 
     // The width across the top edge, dimensioned above it.
-    await tools.getByRole('button', { name: 'Horizontal' }).click();
+    await pressDrawingTool(page, 'Horizontal');
     front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.top);
     await page.mouse.click(front.centreX, front.top - 14 * front.pxPerMm);
@@ -89,7 +89,7 @@ test(
     await expect(width).toBeVisible();
 
     // A frame attached under the dimension: click it, then place.
-    await tools.getByRole('button', { name: 'Feature control frame' }).click();
+    await pressDrawingTool(page, 'Feature control frame');
     const widthBox = (await width.boundingBox())!;
     await page.mouse.click(
       widthBox.x + widthBox.width / 2,

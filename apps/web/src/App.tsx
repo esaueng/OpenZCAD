@@ -2164,7 +2164,7 @@ const MEASUREMENT_SHEET_MEDIA = '(max-width: 620px)';
 const PHONE_PARTS_LIST_MEDIA = `(max-width: ${PANEL_LANE_REST_MAX_WIDTH}px)`;
 // phone-stage.css's one-column rails, where the Tools drawer opens over the
 // stage beside the instrument rail.
-const ONE_COLUMN_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 621px)`;
+const ONE_COLUMN_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 541px)`;
 const ROOM_SETTLE_TIMEOUT_MS = 5000;
 
 const LazyProjectConflictDialog = lazyWithStaleChunkNotice(() =>
@@ -2927,6 +2927,7 @@ import {
   presentPanel,
   restPhoneLane,
   savePanelLayout,
+  SIDEBAR_OVER_MODEL_MEDIA,
   setOption,
   togglePanel,
   unpinPanel,
@@ -2966,10 +2967,19 @@ const LazyAssemblyPanel = preloadableLazy(() =>
     default: module.AssemblyPanel
   }))
 );
-function AssemblyPanel(props: ComponentProps<typeof LazyAssemblyPanel>) {
+/** Says that the lazy panel beside it is on screen. */
+function PanelShown({ onShown }: { onShown: () => void }) {
+  useEffect(() => onShown(), [onShown]);
+  return null;
+}
+function AssemblyPanel({
+  onShown,
+  ...props
+}: ComponentProps<typeof LazyAssemblyPanel> & { onShown?: () => void }) {
   return (
     <Suspense fallback={<AssemblyPanelPending />}>
       <LazyAssemblyPanel {...props} />
+      {onShown && <PanelShown onShown={onShown} />}
     </Suspense>
   );
 }
@@ -23537,6 +23547,7 @@ export function App() {
   // the window has now, not the one the project opened at: a wider stage
   // never moves the camera.
   const phoneStage = useMediaQuery(PHONE_PARTS_LIST_MEDIA);
+  const sidebarOverModel = useMediaQuery(SIDEBAR_OVER_MODEL_MEDIA);
   // There the "Panels hidden" pill leaves the rail, whose foot the drawer
   // covers, for the stage's foot (phone-stage.css).
   const oneColumnPhoneStage = useMediaQuery(ONE_COLUMN_PHONE_STAGE_MEDIA);
@@ -47370,6 +47381,7 @@ export function App() {
                           className={`rail-button${showing ? ' panel-open' : ''}${parked ? ' parked' : ''}`}
                           aria-label={`${label} panel`}
                           data-model-panel-rail={id}
+                          data-rail-tool={id}
                           aria-pressed={showing}
                           onPointerDown={(event) =>
                             panelDockRef.current?.pressRail(id, event)
@@ -48653,6 +48665,8 @@ export function App() {
                 tool and the first run all live here (AS01). */}
             <div className="assembly-panel-float">
               <AssemblyPanel
+                // Over the model, which moves clear once, as for Tweak's.
+                {...(sidebarOverModel ? { onShown: requestClearStage } : {})}
                 document={doc}
                 displayDocument={configurationDisplayDocument}
                 execute={assembleApp.execute}

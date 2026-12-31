@@ -244,13 +244,19 @@ interface WorkspaceReadoutProps {
 /**
  * The bar's own name ("Search commands · ? shortcuts") with the words a short
  * bar can spare marked for it: "Search · ?" beside the key badge, rather than
- * the line cut off mid-word and no badge (quiet-stage.css).
+ * the line cut off mid-word and no badge (quiet-stage.css). A device with no
+ * keys spares the key instead: "Search commands" (touch-targets.css).
  */
 function restingWords(line: string): ReactNode {
   if (!line.startsWith('Search commands')) return line;
-  return line.split(/( commands| shortcuts)/).map((part, index) =>
+  return line.split(/( commands| · \?| shortcuts)/).map((part, index) =>
     index % 2 === 1 ? (
-      <span key={part} className="workspace-hint-spare">
+      <span
+        key={part}
+        className={
+          part === ' · ?' ? 'workspace-hint-key' : 'workspace-hint-spare'
+        }
+      >
         {part}
       </span>
     ) : (

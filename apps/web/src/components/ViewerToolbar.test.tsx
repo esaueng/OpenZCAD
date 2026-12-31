@@ -4,9 +4,11 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within
 } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import type { ComponentProps } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MULTI_SELECT_DESCRIPTION, ViewerToolbar } from './ViewerToolbar';
 import { TOOLTIP_OPEN_DELAY_MS } from './Tooltip';
 import { UNDO_FLOOR_TRIMMED_REASON } from '../lib/toasts';
@@ -1284,22 +1286,35 @@ describe('touch modifier toggles', () => {
   });
 });
 
-describe('the phone rail’s More view tools', () => {
-  // The same query phone-stage.css folds the rail under.
-  const PHONE =
-    '(pointer: coarse) and (max-width: 520px) and (min-height: 541px)';
-
-  function renderOnPhone(phone: boolean) {
-    vi.stubGlobal(
-      'matchMedia',
-      (query: string) =>
-        ({
-          matches: phone && (query === PHONE || query === '(pointer: coarse)'),
-          media: query,
-          addEventListener() {},
-          removeEventListener() {}
-        }) as unknown as MediaQueryList
+describe('the short rail’s More view tools', () => {
+  // A rail of 44px buttons in a stage with room for `places` of them; the
+  // stylesheet hides what `data-rail-overflow` marks.
+  let places = 0;
+  const onRail = (rail: Element) =>
+    [...rail.querySelectorAll('button')].filter(
+      (button) =>
+        !button.hidden &&
+        !button.closest('[data-rail-overflow], [data-rail-flyout]')
     );
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        return new DOMRect(0, 0, 44, onRail(this).length * 44);
+      }
+    );
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+      function (this: HTMLElement) {
+        return this.className === 'rail-room' ? places * 44 : 36;
+      }
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function renderWithRoomFor(
+    count: number,
+    props: Partial<ComponentProps<typeof ViewerToolbar>> = {}
+  ) {
+    places = count;
     const noop = () => undefined;
     // Inside the instrument rail, as ViewerShell draws it, with a panel's
     // button beside the bar.
@@ -1307,7 +1322,7 @@ describe('the phone rail’s More view tools', () => {
       <div>
         <div className="instrument-rail">
           <ViewerToolbar
-            settings={{ showGrid: true, displayMode: 'shaded-edges' }}
+            settings={{ showGrid: false, displayMode: 'shaded-edges' }}
             projection="perspective"
             canUndo={false}
             canRedo={false}
@@ -1327,90 +1342,259 @@ describe('the phone rail’s More view tools', () => {
             onExportSectionDxf={noop}
             sectionOutline={{ kind: 'clipping' }}
             units="mm"
-            touchModifiers={{ multiSelect: false, freeValues: false }}
-            onTouchModifiersChange={noop}
+            roving={false}
+            {...props}
           />
-          <button type="button" data-model-panel-rail="history">
+          <button type="button" data-rail-tool="history" aria-label="History">
             History panel
           </button>
         </div>
         <button type="button">Elsewhere</button>
       </div>
     );
+    return document.querySelector('.instrument-rail')!;
   }
+  const names = (buttons: Element[]) =>
+    buttons.map((button) => button.getAttribute('aria-label'));
 
   it('is not on a rail that shows every tool', () => {
+    const rail = renderWithRoomFor(40);
+    expect(rail.querySelector('[data-rail-overflow]')).toBeNull();
+    expect(names(onRail(rail))).not.toContain('More view tools');
+  });
+
+  it('names what the rail has no room for, and keeps Undo and Redo', () => {
+    const rail = renderWithRoomFor(5);
+    expect(onRail(rail)).toHaveLength(5);
+    expect(names(onRail(rail)).slice(0, 2)).toEqual([
+      expect.stringMatching(/^Undo/),
+      expect.stringMatching(/^Redo/)
+    ]);
+    const away = names([
+      ...rail.querySelectorAll(
+        'button[data-rail-overflow], [data-rail-overflow] button'
+      )
+    ]);
+    expect(away.length).toBeGreaterThan(3);
+    fireEvent.click(screen.getByRole('button', { name: 'More view tools' }));
+    const menu = screen.getByRole('group', { name: 'More view tools' });
+    expect(names([...menu.querySelectorAll('button')])).toEqual(away);
+  });
+
+  it('keeps a tool that is on, and lets one that is off go', () => {
+    const rail = renderWithRoomFor(4, {
+      measuring: true,
+      onMeasure: () => undefined
+    });
+    expect(names(onRail(rail))).toContain('Measure');
+    expect(names(onRail(rail))).not.toContainEqual(
+      expect.stringMatching(/^Fit view/)
+    );
+  });
+
+  it('gives no place to the grid for being on, which it is by default', () => {
+    const onToggleGrid = vi.fn();
+    const rail = renderWithRoomFor(5, {
+      settings: { showGrid: true, displayMode: 'shaded-edges' },
+      onToggleGrid
+    });
+    const more = screen.getByRole('button', { name: 'More view tools' });
+    const shown = names(onRail(rail));
+    expect(shown).toContainEqual(expect.stringMatching(/^Fit view/));
+    expect(shown).not.toContainEqual(expect.stringMatching(/^Toggle grid/));
+    // Nor is it a tool in use, which marks the "…".
+    expect(more).not.toHaveAttribute('data-has-on');
+    fireEvent.click(more);
+    const row = within(
+      screen.getByRole('group', { name: 'More view tools' })
+    ).getByRole('button', { name: /^Toggle grid/ });
+    expect(row).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(row);
+    expect(onToggleGrid).toHaveBeenCalledTimes(1);
+    expect(names(onRail(rail))).toEqual(shown);
+  });
+
+  it('takes the keyboard back to the rail when everything fits again', () => {
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
     try {
-      renderOnPhone(false);
+      const rail = renderWithRoomFor(5);
+      const grow = (places_: number) =>
+        act(() => {
+          places = places_;
+          for (const callback of resized) callback();
+        });
+      const more = screen.getByRole('button', { name: 'More view tools' });
+      const [first] = [
+        ...rail.querySelectorAll<HTMLElement>('button[data-rail-overflow]')
+      ];
+      act(() => more.focus());
+      grow(40);
+      expect(first).toHaveFocus();
+
+      // And from a row of the open menu to that row's own button.
+      grow(5);
+      fireEvent.click(more);
+      const row = within(
+        screen.getByRole('group', { name: 'More view tools' })
+      ).getByRole('button', { name: /^Toggle grid/ });
+      act(() => row.focus());
+      grow(40);
       expect(
-        screen.queryByRole('button', { name: 'More view tools' })
+        screen.queryByRole('group', { name: 'More view tools' })
       ).toBeNull();
+      expect(rail.querySelector('[data-rail-tool="grid"]')).toHaveFocus();
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('opens the rest of the rail and puts it away again', () => {
+  it('hands the keyboard past a tool that is off, which cannot take it', () => {
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
     try {
-      renderOnPhone(true);
+      const rail = renderWithRoomFor(5);
+      const grow = (places_: number) =>
+        act(() => {
+          places = places_;
+          for (const callback of resized) callback();
+        });
       const more = screen.getByRole('button', { name: 'More view tools' });
-      // Last in the bar, after the view controls it brings out.
-      const bar = screen.getByRole('toolbar', { name: 'Viewer bar' });
-      expect(bar.lastElementChild).toBe(more);
-      expect(more).toHaveAttribute('aria-expanded', 'false');
+      const [first, second] = [
+        ...rail.querySelectorAll<HTMLButtonElement>(
+          'button[data-rail-overflow]'
+        )
+      ];
+      first!.disabled = true;
+      act(() => more.focus());
+      grow(40);
+      expect(second).toHaveFocus();
+
+      // A row's own button that is off leaves it to the next that is not.
+      grow(5);
       fireEvent.click(more);
-      expect(more).toHaveAttribute('aria-expanded', 'true');
-      // A press on the rail's own tools leaves it open.
-      fireEvent.pointerDown(screen.getByRole('button', { name: /^Fit view/ }));
-      expect(more).toHaveAttribute('aria-expanded', 'true');
-      fireEvent.click(more);
-      expect(more).toHaveAttribute('aria-expanded', 'false');
+      const row = within(
+        screen.getByRole('group', { name: 'More view tools' })
+      ).getByRole('button', { name: first!.getAttribute('aria-label')! });
+      act(() => row.focus());
+      grow(40);
+      expect(second).toHaveFocus();
+
+      // With nothing to take it, the rail itself, until the keyboard goes on.
+      grow(5);
+      act(() => more.focus());
+      for (const button of rail.querySelectorAll('button'))
+        if (button !== more) button.disabled = true;
+      grow(40);
+      expect(rail).toHaveFocus();
+      act(() => (rail as HTMLElement).blur());
+      expect(rail).not.toHaveAttribute('tabindex');
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('folds on a press off the rail, on a panel button’s click and on Escape', () => {
+  it('gives the keyboard to the open flyout’s button where that has the place of "…"', async () => {
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
     try {
-      renderOnPhone(true);
+      const rail = renderWithRoomFor(6);
+      const resize = (places_: number) =>
+        act(() => {
+          places = places_;
+          for (const callback of resized) callback();
+        });
+      const views = rail.querySelector<HTMLElement>(
+        '[data-rail-tool="views"]'
+      )!;
       const more = screen.getByRole('button', { name: 'More view tools' });
-      fireEvent.click(more);
-      fireEvent.pointerDown(screen.getByRole('button', { name: 'Elsewhere' }));
-      expect(more).toHaveAttribute('aria-expanded', 'false');
-
-      // The panel's button folds it on the click, not the press: folding
-      // under a finger still down moved another button there.
-      fireEvent.click(more);
-      const panel = screen.getByRole('button', { name: 'History panel' });
-      fireEvent.pointerDown(panel);
-      expect(more).toHaveAttribute('aria-expanded', 'true');
-      fireEvent.click(panel);
-      expect(more).toHaveAttribute('aria-expanded', 'false');
-
-      fireEvent.click(more);
-      more.focus();
-      fireEvent.keyDown(more, { key: 'Escape' });
-      expect(more).toHaveAttribute('aria-expanded', 'false');
-      expect(document.activeElement).toBe(more);
+      resize(40);
+      fireEvent.click(views);
+      expect(views).toHaveAttribute('aria-expanded', 'true');
+      // On to another tool, whose place then goes with that of "…".
+      const fit = rail.querySelector<HTMLElement>('[data-rail-tool="fit"]')!;
+      act(() => fit.focus());
+      resize(3);
+      expect(onRail(rail)).toContain(views);
+      expect(onRail(rail)).not.toContain(more);
+      expect(views).toHaveFocus();
+      // The flyout closes, and "…" has its place and the keyboard again.
+      fireEvent.click(views);
+      await waitFor(() => expect(onRail(rail)).toContain(more));
+      expect(more).toHaveFocus();
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('leaves Escape to the views flyout while that is open', () => {
-    try {
-      renderOnPhone(true);
-      const more = screen.getByRole('button', { name: 'More view tools' });
-      fireEvent.click(more);
-      fireEvent.click(screen.getByRole('button', { name: 'Standard views' }));
-      fireEvent.keyDown(window, { key: 'Escape' });
-      expect(more).toHaveAttribute('aria-expanded', 'true');
-      expect(
-        screen.getByRole('button', { name: 'Standard views' })
-      ).toHaveAttribute('aria-expanded', 'false');
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  it('keeps the keyboard when a shortcut closes the menu it was in', () => {
+    renderWithRoomFor(5);
+    const more = screen.getByRole('button', { name: 'More view tools' });
+    fireEvent.click(more);
+    const row = within(
+      screen.getByRole('group', { name: 'More view tools' })
+    ).getByRole('button', { name: /^Toggle grid/ });
+    act(() => row.focus());
+    fireEvent.keyDown(row, { key: 'g' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
+  });
+
+  it('presses the tool its row names, and closes', () => {
+    const onFit = vi.fn();
+    renderWithRoomFor(3, { onFit });
+    fireEvent.click(screen.getByRole('button', { name: 'More view tools' }));
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'More view tools' })).getByRole(
+        'button',
+        { name: /^Fit view/ }
+      )
+    );
+    expect(onFit).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('group', { name: 'More view tools' })).toBeNull();
+  });
+
+  it('closes on a press elsewhere, and on Escape with the keyboard back on it', () => {
+    renderWithRoomFor(5);
+    const more = screen.getByRole('button', { name: 'More view tools' });
+    fireEvent.click(more);
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Elsewhere' }));
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(more);
+    expect(more).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(more).toHaveAttribute('aria-expanded', 'false');
+    expect(more).toHaveFocus();
   });
 });
 

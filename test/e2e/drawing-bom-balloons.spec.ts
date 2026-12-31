@@ -2,7 +2,7 @@ import type { Download, Page } from '@playwright/test';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import { createProjectDocument } from '@openzcad/document-core';
 import { toUserId, type BodyId } from '@openzcad/shared';
-import { test, expect, stubApi } from './openzcad-fixtures';
+import { test, expect, stubApi, pressDrawingTool } from './openzcad-fixtures';
 
 /**
  * D02 parts lists and balloons (schema v80): on an assembly's drawing, the
@@ -86,10 +86,9 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 30_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // The parts list, placed by one click near the paper's top left.
-    await tools.getByRole('button', { name: 'Parts list' }).click();
+    await pressDrawingTool(page, 'Parts list');
     // Above the front view's top-left corner, on the paper.
     const front = canvas.locator('[data-view="front"] .drawing-view-hit');
     const frontBox = (await front.boundingBox())!;
@@ -102,7 +101,7 @@ test(
     await expect(texts).toContainText('Plate Body');
 
     // A balloon on the front view's top edge, placed above it.
-    await tools.getByRole('button', { name: 'Balloon' }).click();
+    await pressDrawingTool(page, 'Balloon');
     const hit = canvas.locator('[data-view="front"] .drawing-view-hit');
     const box = (await hit.boundingBox())!;
     const pxPerMm = box.width / Number(await hit.getAttribute('width'));

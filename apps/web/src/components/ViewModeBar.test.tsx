@@ -77,7 +77,8 @@ describe('the View mode bar’s order (I52)', () => {
     renderBar('free', vi.fn(), { onToggleSection });
     const names = screen
       .getByRole('toolbar', { name: 'View tools' })
-      .querySelectorAll('button');
+      // Its "…" is drawn only where the window is too short for these.
+      .querySelectorAll('button:not([hidden])');
     expect(
       [...names].map((button) => button.getAttribute('aria-label'))
     ).toEqual([

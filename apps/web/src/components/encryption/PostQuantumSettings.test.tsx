@@ -24,7 +24,13 @@ import {
   resetPendingSwitches,
   SWITCHED_ACCOUNT_TEXT
 } from './PostQuantumSettings';
+import type { LoadedPqActions } from './PostQuantumSettings';
+import { RevealTogether } from '../RevealTogether';
 import { testRun } from '../../test/encryptionRun';
+import {
+  lockAccount,
+  rememberUnlockedAccount
+} from '../../lib/e2ee/unlockedKeys';
 import { announceKeySessionChange } from '../../lib/e2ee/keySession';
 
 const account = {
@@ -181,6 +187,41 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     );
     await waitFor(() => expect(load).toHaveBeenCalledOnce());
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('is drawn at once when the section is opened again', async () => {
+    rememberUnlockedAccount(account.userId, {
+      generation: 1,
+      commitment: '00',
+      accountKey: new Uint8Array(32).fill(7),
+      encryptionPrivateKey: {} as CryptoKey
+    });
+    const bind = (): LoadedPqActions => ({
+      actions: stubActions(),
+      canSwitch: true,
+      rebind: bind
+    });
+    const open = (load: () => Promise<LoadedPqActions | null>) =>
+      render(
+        <RevealTogether placeholder={<p>Placeholder</p>}>
+          <PostQuantumSettings
+            ctx={{} as E2eeContext}
+            busy={false}
+            run={testRun()}
+            account={account}
+            certified
+            canUsePasskey
+            load={load}
+          />
+        </RevealTogether>
+      );
+    const first = open(async () => bind());
+    await screen.findByRole('button', { name: 'Switch…' });
+    first.unmount();
+    open(() => new Promise(() => {}));
+    expect(screen.getByRole('button', { name: 'Switch…' })).toBeVisible();
+    expect(screen.queryByText('Placeholder')).toBeNull();
+    lockAccount(account.userId);
   });
 
   it('offers the switch only to an unlocked, certified device', async () => {

@@ -355,34 +355,44 @@ test.describe('the workspace on an upright phone', () => {
         expect(opened.railWidths.tools).toBeLessThanOrEqual(56);
         expect(opened.railWidths.instruments).toBeLessThanOrEqual(56);
         expect(opened.toolsReachable).toBe(true);
-        // The short set, with the rest behind one button.
+        // As many as fit, the least used first behind one button. The grid
+        // is on, and goes in its turn: Fit view keeps its place to the last.
         expect(opened.instruments).toEqual([
           'Undo',
           'Redo',
-          'Multi-select',
-          ...(fit ? ['Fit view'] : []),
+          ...(fit
+            ? ['Multi-select', 'Measure', 'Fit view', 'Section view']
+            : ['Fit view']),
           'More view tools',
           'Objects panel',
           'History panel',
           'Parameters panel',
           'Revisions panel',
-          'Diagnostics panel'
+          ...(fit ? ['Diagnostics panel'] : [])
         ]);
 
-        // The rest of the rail: every instrument, on screen, at touch size.
+        // The rest, by name, on screen, at touch size.
         const more = page.getByRole('button', { name: 'More view tools' });
         await more.tap();
         await expect(more).toHaveAttribute('aria-expanded', 'true');
         for (const name of [
-          'Free values',
-          'Measure',
-          /^Fit view/,
+          /^Free values/,
           /^Toggle grid/,
-          /^Section view/,
-          'Standard views'
+          ...(fit
+            ? []
+            : [
+                /^Multi-select/,
+                /^Measure/,
+                /^Section view/,
+                'Diagnostics panel'
+              ]),
+          /^Standard views/,
+          'Panel layout'
         ]) {
           await expect(
-            page.locator('.instrument-rail').getByRole('button', { name })
+            page
+              .getByRole('group', { name: 'More view tools' })
+              .getByRole('button', { name })
           ).toBeInViewport({ ratio: 1 });
         }
         const expanded = await stageReport(page);

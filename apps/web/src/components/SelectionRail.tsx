@@ -330,6 +330,7 @@ export function SelectionRail({
               }`}
               // Named for what it acts on, so it never shares a name with the
               // More tools tile or tool-card action of the same verb.
+              data-rail-tool={verb.id}
               aria-label={`Selection: ${verb.label}`}
               aria-pressed={lit}
               aria-disabled={!enabled}

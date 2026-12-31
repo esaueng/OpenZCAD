@@ -13,6 +13,11 @@ export interface RunOptions {
   /** A reload that announces a state change only when it found one. */
   readOnly?: boolean;
   /**
+   * The reload behind a page drawn from its last opening: the page's buttons
+   * stay live, and any other work cancels it.
+   */
+  behind?: boolean;
+  /**
    * Where a failure is said. Without it the page's alert says it; a dialog
    * passes its own, so the message appears next to what was tried.
    */

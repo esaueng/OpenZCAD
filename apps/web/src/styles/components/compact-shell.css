@@ -2656,10 +2656,12 @@
   pointer-events: none;
 }
 
-/* The plane chooser: its heading the sheet's, its Cancel a finger's width
-   as well as height. */
+/* The plane chooser, composed as a sheet and not as the card it is on a
+   desktop: its heading is the sheet's, and Cancel a quiet word at the end
+   of it. */
 .app-shell[data-shell='compact'] .compact-sheet .sketch-plane-prompt {
-  padding: 0 var(--sp-2);
+  gap: var(--sp-3);
+  padding: 0 var(--sp-2) var(--sp-2);
 }
 
 .app-shell[data-shell='compact'] .compact-sheet .sketch-plane-head strong {
@@ -2667,17 +2669,40 @@
   font-weight: var(--fw-semibold);
 }
 
+/* A finger's room around the word, and no box: outlined, the way out was
+   the heaviest thing on the sheet. Its word ends where the tiles do. */
 .app-shell[data-shell='compact'] .compact-sheet .sketch-plane-dismiss {
   min-width: var(--compact-target);
   justify-content: center;
+  margin-right: calc(-1 * var(--sp-3));
+  color: var(--color-text-muted);
+  border-color: transparent;
+}
+
+/* One line with the heading, so it stands closer to that than to the
+   planes. */
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-hint {
+  margin-top: calc(-1 * var(--sp-3));
+  font-size: var(--fs-sm);
+}
+
+/* The planes, the datums and the offset are composed with the card's own
+   rules (direct-manipulation.css); here a field is a finger tall. */
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-offset {
+  color: var(--color-text);
+}
+
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-offset input {
+  min-height: var(--compact-target);
 }
 
 /* On an iPad it is one row, and the model stays where it is: a full-height
    panel opened for three planes and an offset (the iPad review). */
-.compact-sheet.is-row .sketch-plane-prompt {
+.app-shell[data-shell='compact'] .compact-sheet.is-row .sketch-plane-prompt {
   flex-direction: row;
   align-items: center;
   gap: var(--sp-3);
+  padding: 0 var(--sp-2);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -2707,9 +2732,10 @@
 }
 
 /* Last in the row, where a running tool's Cancel stands. */
-.compact-sheet.is-row .sketch-plane-dismiss {
+.app-shell[data-shell='compact'] .compact-sheet.is-row .sketch-plane-dismiss {
   order: 1;
   flex: none;
+  margin-right: 0;
 }
 
 /* ── All tools ── */
@@ -2754,9 +2780,10 @@
   gap: var(--sp-2);
 }
 
+/* On the sheet's own title's left edge. */
 .compact-tool-group-title {
   margin: 0;
-  padding: 0 var(--sp-1);
+  padding: 0 var(--compact-text-inset);
   color: var(--color-text-muted);
   font-size: var(--fs-sm);
   font-weight: var(--fw-semibold);
@@ -3292,11 +3319,6 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-.is-styles > .compact-choice {
-  min-height: 72px;
-  padding-inline: var(--sp-1);
-}
-
 .compact-choice {
   box-sizing: border-box;
   min-height: 48px;
@@ -3312,6 +3334,15 @@
   color: var(--color-text);
   font-size: var(--fs-sm);
   cursor: pointer;
+}
+
+/* A size smaller than the rows under them: wrapped, "Shaded + edges" stood
+   its icon against the tile's top, out of line with the other two. */
+.is-styles > .compact-choice {
+  min-height: 72px;
+  padding-inline: var(--sp-1);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
 }
 
 .compact-choice.is-wide {

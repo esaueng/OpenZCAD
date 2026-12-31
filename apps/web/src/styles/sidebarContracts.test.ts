@@ -192,19 +192,19 @@ describe('model panels', () => {
     );
   });
 
-  it('fits the taller rail in one column down to 541px by compacting it', () => {
-    // Revisions and Diagnostics made one column 522px tall. Side by side
-    // from 600px instead, the islands squeezed a 320 × 568 phone's sketch
-    // flyouts to 68px. Keep 24px targets instead: 26px still overflowed
-    // below the two-row phone header, as the rendered regression verifies.
-    const block = stage.slice(
-      stage.indexOf('@media (min-height: 541px) and (max-height: 600px)')
+  it('keeps the rail’s buttons their size in a short window', () => {
+    // They were 24px from 541 to 600px tall, and two islands abreast under
+    // that. What does not fit is behind the rail's "…" now.
+    const heights = [
+      ...stage.matchAll(/\.instrument-rail \.rail-button \{([^}]*)\}/g)
+    ].flatMap(([, body]) =>
+      [...body!.matchAll(/(?:^|\s)height:\s*(\d+)px/g)].map((match) =>
+        Number(match[1])
+      )
     );
-    expect(
-      rule(block, '.workspace.column-layout .instrument-rail .rail-button')
-    ).toMatch(/height:\s*24px/);
-    expect(stage).toContain(
-      '@media (max-height: 540px) {\n  .workspace.column-layout .instrument-rail {'
+    expect(heights.filter((height) => height < 30)).toEqual([]);
+    expect(stage).not.toMatch(
+      /@media \(max-height: 540px\) \{\s*\.workspace\.column-layout \.instrument-rail \{/
     );
   });
 
