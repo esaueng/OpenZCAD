@@ -2328,6 +2328,142 @@
   }
 }
 
+/* The plane chooser on a phone held sideways. As a card it stood over the
+   view cube and the planes it asks to be tapped. It is one row under the top
+   bar here, between the two rails, as it is in an iPad's tray
+   (compact-shell.css). The command bar says what to do, so its own words are
+   for a screen reader where there is no room for them. */
+@media (min-width: 521px) and (max-width: 960px) and (max-height: 520px) {
+  .workspace.has-column
+    .viewer-area
+    .stage-right:has(> .command-float > .sketch-plane-prompt) {
+    left: calc(var(--column-w) + var(--island-gap) * 2);
+    width: auto;
+  }
+
+  .stage-right .sketch-plane-prompt {
+    --sketch-plane-gap: var(--sp-1);
+
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+  }
+
+  .stage-right .sketch-plane-head {
+    display: contents;
+  }
+
+  .stage-right .sketch-plane-head strong {
+    padding-left: var(--sp-1);
+  }
+
+  .stage-right .sketch-plane-hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .stage-right .sketch-plane-buttons {
+    flex: 1 1 240px;
+  }
+
+  .stage-right .sketch-plane-prompt .sketch-plane-buttons .sketch-plane-tile {
+    row-gap: 0;
+    align-content: center;
+    min-height: 44px;
+    padding: 0 6px;
+    line-height: 1.25;
+  }
+
+  .stage-right .sketch-plane-swatch {
+    grid-row: 1 / span 2;
+    grid-column: 1;
+    align-self: center;
+  }
+
+  .stage-right .sketch-plane-id {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .stage-right .sketch-plane-offset {
+    display: flex;
+    flex: none;
+    gap: var(--sp-2);
+  }
+
+  .stage-right .sketch-plane-offset-field {
+    width: 96px;
+  }
+
+  .stage-right .sketch-plane-prompt .sketch-plane-dismiss {
+    order: 1;
+    margin: 0;
+  }
+
+  /* One line of their own, which swipes along: a project can have many, and
+     a second line would reach the cube. */
+  .stage-right .sketch-plane-datums {
+    display: flex;
+    order: 2;
+    flex: 1 0 100%;
+    min-width: 0;
+    margin-top: calc(-1 * var(--sp-1));
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+
+  .stage-right .sketch-plane-prompt .sketch-plane-datums .sketch-plane-datum {
+    flex: none;
+    max-width: 180px;
+    min-height: 44px;
+  }
+}
+
+/* The least of these phones: the words alone, still a finger wide. */
+@media (min-width: 521px) and (max-width: 639px) and (max-height: 520px) {
+  .stage-right .sketch-plane-swatch {
+    display: none;
+  }
+
+  .stage-right .sketch-plane-prompt .sketch-plane-buttons .sketch-plane-tile {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    padding: 0 2px;
+  }
+
+  .stage-right .sketch-plane-id {
+    grid-column: 1;
+    justify-self: center;
+  }
+
+  .stage-right .sketch-plane-buttons {
+    flex-basis: 140px;
+  }
+
+  .stage-right .sketch-plane-offset-field {
+    width: 72px;
+  }
+}
+
+@media (min-width: 521px) and (max-width: 811px) and (max-height: 520px) {
+  .stage-right .sketch-plane-head strong {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 /* Below 664px that lane (W − 270px) is no wider than the widest phone lane,
    394px, so the bar takes the phone's treatment there too: no ⌘K glyph. */
 @media (min-width: 521px) and (max-width: 663px) {

@@ -13,6 +13,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useCompactNoticeHost } from './compact/compactSlots';
 import { useDelayedUnmount } from '../hooks/useDelayedUnmount';
+import { useNoticePlaced } from '../hooks/useNoticePlaced';
 import {
   TOAST_EXIT_MS,
   TOAST_LIFETIME_MS,
@@ -76,6 +77,7 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
     cardRef.current = element;
     setCard(element);
   }, []);
+  useNoticePlaced(card);
   // Where focus was before it entered the card, for when the card leaves.
   const returnFocusRef = useRef<HTMLElement | null>(null);
   // The toast whose action has run: the card stays mounted for its exit

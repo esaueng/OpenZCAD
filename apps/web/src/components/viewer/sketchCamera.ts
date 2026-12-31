@@ -223,6 +223,21 @@ export function slideIntoStage(
 const PLANES_MIN_SIZE = 0.6;
 
 /**
+ * The most of its own size something drawn at `corners` (in normalized
+ * device coordinates) can keep and still stand in `stage`'s height. On a
+ * phone held sideways the planes are taller than what the chooser and the
+ * command bar leave, and one of them stood behind the bar.
+ */
+export function sizeForStage(
+  corners: readonly { y: number }[],
+  stage: NdcFrame
+): number {
+  const ys = corners.map(({ y }) => y);
+  const room = (stage.maxY - stage.minY) / (Math.max(...ys) - Math.min(...ys));
+  return room >= 1 ? 1 : Math.max(PLANES_MIN_SIZE, room * 0.98);
+}
+
+/**
  * Where to look from the same place for something drawn at `corners` to
  * stand in `stage`: past it, to the side the sheet is on. A phone's sheet
  * takes half the screen, and slid that far over (`slideIntoStage`) the

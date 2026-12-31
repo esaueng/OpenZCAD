@@ -35,6 +35,38 @@ export interface ChipOffset {
 
 /** The clear space kept between two chips. */
 export const COMMAND_CHIP_GAP_PX = 4;
+
+/**
+ * What a chip on the stage goes under, or covers: the top bar's islands, the
+ * rails, the view cube, the modeling guide and a notice. On a phone they
+ * leave the model little more than its own size, and a tall shape's Height
+ * stood under the mode switch, its Radius over the cube.
+ */
+const COMMAND_CHIP_KEEP_OUTS =
+  '.topbar > .topbar-island, .workspace-column-float > *, .instrument-rail, .orientation-cube, .workspace-tour, .workspace-toast:not(.hidden) .workspace-toast-pill, .toast:not(.closing)';
+
+/** Those as drawn now, in viewport pixels. */
+export function commandChipKeepOuts(canvas: Element): DOMRect[] {
+  return [
+    ...(canvas
+      .closest('.app-shell')
+      ?.querySelectorAll<HTMLElement>(COMMAND_CHIP_KEEP_OUTS) ?? [])
+  ]
+    .filter((element) => {
+      if (getComputedStyle(element).visibility === 'hidden') return false;
+      // A status steps aside unseen while a toast or progress has its row.
+      // One fading in counts from the start, or a chip would move twice.
+      const notice = element.closest('.workspace-toast, .toast');
+      return (
+        !notice ||
+        getComputedStyle(notice).opacity !== '0' ||
+        Boolean(notice.getAnimations?.().length)
+      );
+    })
+    .map((element) => element.getBoundingClientRect())
+    .filter((rect) => rect.width > 0 && rect.height > 0);
+}
+
 /**
  * Clearance a chip keeps from a handle's grip, in CSS pixels: past the
  * ball's drawn size, so the chip never takes the press meant for it.
@@ -122,23 +154,34 @@ export function separateChips(
     // Beside each earlier chip: above, below, left and right of it. The
     // nearest that clears them all wins; chips are wide and short, so that
     // is usually a step up or down.
-    let best: { x: number; y: number; distance: number } | null = null;
-    for (const other of [...placed, ...held]) {
-      const candidates = [
-        { x: chip.x, y: other.top - gap - height / 2 },
-        { x: chip.x, y: other.bottom + gap + height / 2 },
-        { x: other.left - gap - width / 2, y: chip.y },
-        { x: other.right + gap + width / 2, y: chip.y }
-      ];
-      for (const candidate of candidates) {
-        const rect = rectOf(candidate.x, candidate.y, width, height);
-        if (!inside(rect, bounds) || blocked(rect)) continue;
-        if (held.some((grip) => overlaps(rect, grip, 0))) continue;
-        const distance = Math.hypot(candidate.x - chip.x, candidate.y - chip.y);
-        if (!best || distance < best.distance - EPSILON) {
-          best = { ...candidate, distance };
-        }
-      }
+    let best = null as { x: number; y: number; distance: number } | null;
+    const consider = (x: number, y: number, overGrips = false) => {
+      const distance = Math.hypot(x - chip.x, y - chip.y);
+      if (best && distance >= best.distance - EPSILON) return;
+      const rect = rectOf(x, y, width, height);
+      if (!inside(rect, bounds) || blocked(rect)) return;
+      if (!overGrips && held.some((grip) => overlaps(rect, grip, 0))) return;
+      best = { x, y, distance };
+    };
+    const steps = (other: Rect, away: number) => ({
+      xs: [other.left - away - width / 2, other.right + away + width / 2],
+      ys: [other.top - away - height / 2, other.bottom + away + height / 2]
+    });
+    const beside = [...placed, ...held].map((other) => steps(other, gap));
+    for (const { xs, ys } of beside) {
+      for (const y of ys) consider(chip.x, y);
+      for (const x of xs) consider(x, chip.y);
+    }
+    // No straight step clears them where a phone's stage is hemmed in on
+    // every side: over beside one, up or down past another. Then over a
+    // handle, whose value can be typed here instead of dragged there.
+    // (Right up to a grip's clearance, which is all a chip owes it.)
+    const all = [...beside, ...held.map((grip) => steps(grip, 0))];
+    for (const overGrips of [false, true]) {
+      if (best) break;
+      const xs = [chip.x, ...all.flatMap((other) => other.xs)];
+      const ys = [chip.y, ...all.flatMap((other) => other.ys)];
+      for (const x of xs) for (const y of ys) consider(x, y, overGrips);
     }
     if (!best) {
       offsets.set(chip.id, { dx: 0, dy: 0 });
