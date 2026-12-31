@@ -378,7 +378,7 @@ button.command-rail.is-suggested {
 }
 
 /* Too tall for the stage in one column of names (a phone on its side). */
-.rail-more-menu[data-wide] {
+:is(.rail-more-menu, .sketch-modify-flyout)[data-wide] {
   grid-template-columns: repeat(2, minmax(0, auto));
 }
 
@@ -472,6 +472,7 @@ button.command-rail.is-suggested {
 }
 
 .rail-more-divider {
+  grid-column: 1 / -1;
   height: 1px;
   margin: 3px 0;
   background: var(--color-border);

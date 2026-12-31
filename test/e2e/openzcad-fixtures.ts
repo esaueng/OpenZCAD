@@ -1311,6 +1311,28 @@ export function modelPanel(page: Page, title: PanelTitle) {
 }
 
 /**
+ * Presses one of the instrument rail's tools where it stands: on the rail,
+ * or, with no height for it there, by name behind the rail's "…".
+ */
+export async function pressInstrument(page: Page, name: string | RegExp) {
+  const tool = page
+    .locator('.instrument-rail')
+    .getByRole('button', { name })
+    .first();
+  const more = page.getByRole('button', { name: 'More view tools' });
+  await expect(tool.or(more).first()).toBeVisible();
+  if (await tool.isVisible()) {
+    await tool.click();
+    return;
+  }
+  await more.click();
+  await page
+    .getByRole('group', { name: 'More view tools' })
+    .getByRole('button', { name })
+    .click();
+}
+
+/**
  * Requests a panel through its rail button if it is closed, parked or hidden.
  * Tool sessions preserve panel visibility, so an already shown panel is a no-op.
  */

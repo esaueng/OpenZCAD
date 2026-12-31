@@ -1271,6 +1271,12 @@
    independently scrollable: one row, and what has no width for it behind
    the same "…". Wrapped, it took a second line of the sheet's height. */
 @media (max-width: 1100px), (max-height: 860px) {
+  /* The row ends over the notice line, which stands on the search bar: a
+     notice lay over the tools' lower edge and took their clicks. */
+  .drawing-stage {
+    padding-bottom: calc(var(--command-bar-h) + var(--island-gap) * 4);
+  }
+
   .drawing-canvas-area > * {
     --draw-rail-w: 0px;
   }

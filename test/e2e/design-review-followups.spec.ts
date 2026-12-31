@@ -11,6 +11,7 @@ import {
   createPrimitiveInPlace,
   featureCardFromHistory,
   expect,
+  pressInstrument,
   revealModelPanel,
   stubApi,
   type SeedPanelLayout,
@@ -83,26 +84,26 @@ async function capture(page: Page, testInfo: TestInfo, name: string) {
   await testInfo.attach(name, { path, contentType: 'image/png' });
 }
 
-/**
- * Orbit mode's rail button leaves the viewer bar in the window heights where
- * it would push the bar past the window's foot (quiet-stage.css); Shift+O
- * still switches it there. True when `control` is that button and `height`
- * is one of those bands, so the caller checks it is hidden instead.
- */
-async function railOmits(
-  control: Locator,
-  height: number,
-  coarse: boolean
-): Promise<boolean> {
-  const orbitMode = await control.evaluate((element) =>
-    element.classList.contains('rail-orbit-mode')
+/** With no height for it, a tool is named behind the rail's "…" instead. */
+async function putAway(control: Locator): Promise<boolean> {
+  return control.evaluate(
+    (element) => element.closest('[data-rail-overflow]') !== null
   );
-  return (
-    orbitMode &&
-    (height <= 540 ||
-      (coarse && height <= 611) ||
-      (!coarse && height >= 601 && height <= 638))
-  );
+}
+
+/** After a resize the rail fits itself again, a frame or more later. */
+async function railFitted(page: Page) {
+  const away = () =>
+    page
+      .locator('.instrument-rail [data-rail-overflow]')
+      .evaluateAll((parts) =>
+        parts.map((part) => part.getAttribute('aria-label')).join()
+      );
+  await expect(async () => {
+    const before = await away();
+    await page.waitForTimeout(300);
+    expect(await away()).toBe(before);
+  }).toPass();
 }
 
 async function reachable(control: Locator) {
@@ -812,20 +813,22 @@ for (const colorScheme of ['light', 'dark'] as const) {
           { width: 1440, height: 900 }
         ]) {
           await page.setViewportSize(size);
+          await railFitted(page);
           // Before clicking, so automatic scroll-into-view cannot conceal a
           // rail that initially extends beyond the viewport.
           for (const control of await page
-            .locator('.instrument-rail .rail-button')
+            .locator('.instrument-rail .rail-button[data-rail-tool]')
             .all()) {
-            if (await railOmits(control, size.height, false)) {
+            if (await putAway(control)) {
               await expect(control).toBeHidden();
+              await reachable(
+                page.getByRole('button', { name: 'More view tools' })
+              );
               continue;
             }
             await reachable(control);
           }
-          await page
-            .getByRole('button', { name: /^Section view — now: Off$/ })
-            .click();
+          await pressInstrument(page, /^Section view — now: Off$/);
           const section = page.getByRole('group', {
             name: 'Section view',
             exact: true
@@ -932,7 +935,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         const toggle = page.getByRole('button', {
           name: /^Section view — now:/
         });
-        await toggle.click();
+        await pressInstrument(page, /^Section view — now:/);
         const section = page.getByRole('group', {
           name: 'Section view',
           exact: true
@@ -1191,9 +1194,13 @@ for (const colorScheme of ['light', 'dark'] as const) {
             );
           });
         await expect.poll(follows).toBe(true);
-        await reachable(
-          flyout.getByRole('button', { name: 'Circular pattern', exact: true })
-        );
+        // With what the rail put away over it, the list scrolls on a phone.
+        const lastRow = flyout.getByRole('button', {
+          name: 'Circular pattern',
+          exact: true
+        });
+        await lastRow.scrollIntoViewIfNeeded();
+        await reachable(lastRow);
         await capture(page, testInfo, '320px-sketch-modify');
         const search = page.getByRole('combobox', { name: 'Search commands' });
         const status = page.locator(
@@ -1230,12 +1237,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
         ]) {
           await page.setViewportSize(size);
           await expect.poll(follows).toBe(true);
-          await reachable(
-            flyout.getByRole('button', {
-              name: 'Circular pattern',
-              exact: true
-            })
-          );
+          await lastRow.scrollIntoViewIfNeeded();
+          await reachable(lastRow);
         }
         await capture(page, testInfo, 'desktop-sketch-modify');
         await checkDialogStack();
@@ -1455,6 +1458,7 @@ test.describe('touch review followups', () => {
         { width: 844, height: 390 }
       ]) {
         await page.setViewportSize(size);
+        await railFitted(page);
         await capture(
           page,
           testInfo,
@@ -1471,49 +1475,30 @@ test.describe('touch review followups', () => {
         const railButtons = page.locator(
           'button.command-rail, .instrument-rail .rail-button'
         );
-        const waiting: string[] = [];
         const touchSized = async (controls: Locator[]) => {
           for (const control of controls) {
-            if (await railOmits(control, size.height, true)) {
-              await expect(control).toBeHidden();
-              continue;
-            }
-            // Upright, the one column has room for two suggestions beside a
-            // command's card; the third waits in Tools (phone-stage.css).
-            if (
-              size.width <= 520 &&
-              (await control.evaluate((element) =>
-                element.matches(
-                  '.command-rail-suggested > button:nth-of-type(3)'
-                )
-              ))
-            ) {
-              await expect(control).toBeHidden();
-              waiting.push(
-                (await control.getAttribute('aria-label'))!.split(' — ')[0]!
-              );
-              continue;
-            }
             await reachable(control);
             const box = await control.boundingBox();
             expect(box!.width).toBeGreaterThanOrEqual(40);
             expect(box!.height).toBeGreaterThanOrEqual(40);
           }
         };
-        // Upright, a phone's instrument rail shows a short set with the rest
-        // behind "More view tools" (phone-stage.spec.ts): what it shows is
-        // in reach as it stands, and every button once the rest is out.
+        // Each rail shows what it has the height for; the rest of the
+        // instruments are behind "More view tools", all of them by name, and
+        // the rest of the tools in the drawer below.
+        const shown = await railButtons.filter({ visible: true }).all();
+        expect(shown.length).toBeGreaterThan(0);
+        await touchSized(shown);
+        const away = await page
+          .locator('.instrument-rail .rail-button[data-rail-tool]')
+          .filter({ visible: false })
+          .count();
         const moreView = page.getByRole('button', { name: 'More view tools' });
-        const folded = (await moreView.count()) > 0;
-        if (folded) {
-          const shown = await railButtons.filter({ visible: true }).all();
-          expect(shown.length).toBeGreaterThan(0);
-          await touchSized(shown);
+        if (away > 0) {
           await moreView.tap();
-          await expect(moreView).toHaveAttribute('aria-expanded', 'true');
-        }
-        await touchSized(await railButtons.all());
-        if (folded) {
+          const rows = page.locator('.rail-more-menu .rail-more-row');
+          expect(await rows.count()).toBeGreaterThanOrEqual(away);
+          await touchSized(await rows.all());
           await moreView.tap();
           await expect(moreView).toHaveAttribute('aria-expanded', 'false');
         }
@@ -1524,14 +1509,6 @@ test.describe('touch review followups', () => {
           page.getByRole('button', { name: 'Close tools drawer', exact: true })
         );
         await expect(page.locator('.command-tile')).toHaveCount(TOOL_TILES);
-        expect(waiting).toHaveLength(size.width <= 520 ? 1 : 0);
-        for (const name of waiting) {
-          const tile = page
-            .locator('.command-tile')
-            .filter({ has: page.getByText(name, { exact: true }) });
-          await tile.scrollIntoViewIfNeeded();
-          await reachable(tile);
-        }
         const last = page.locator('.command-tile').last();
         await last.scrollIntoViewIfNeeded();
         await reachable(last);
