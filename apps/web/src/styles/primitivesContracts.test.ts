@@ -2219,6 +2219,23 @@ describe('selected list rows', () => {
         ).not.toMatch(/forced-color-adjust:\s*none/);
       });
 
+      it('keeps the highlight under a held open-panel button', () => {
+        // View's Parts and Tweak's Parameters carry aria-expanded, not
+        // aria-pressed, so the press fill's list still matched them: heavier
+        // than the forced paint, it put an app colour behind HighlightText.
+        const fill = rules(
+          readFileSync(join(components, 'pressed.css'), 'utf8')
+        ).find(({ body }) => body.includes('--color-surface-pressed'))!;
+        const limit = specificity(list);
+        const [generic = '', quiet = ''] = parts(tidy(fill.selector));
+        expect(generic).toMatch(
+          /:active:not\([^)]*'\], \.active, .*\.panel-open,/
+        );
+        expect(quiet).toContain('.panel-open');
+        expect(fill.body).toMatch(/!important/);
+        expect(compare(specificity(quiet), limit)).toBeLessThan(0);
+      });
+
       it('outweighs every app rule that paints an on state', () => {
         // .rail-button.active.open (three classes) kept the app's blue fill
         // over a two-class forced paint.
