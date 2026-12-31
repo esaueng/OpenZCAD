@@ -58,8 +58,10 @@ import {
 import { toolCommandId, useKeymap } from '../lib/keymap';
 import { selectionRailHeld } from '../lib/selectionRailHold';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useRailMore } from '../hooks/useRailMore';
 import { useRovingToolbar } from '../hooks/useRovingToolbar';
 import { SelectionRail, useHeldPick } from './SelectionRail';
+import { pressRailRow, RailOverflowRows } from './RailMore';
 import { Tooltip } from './Tooltip';
 
 const TOOL_COUNT = Object.keys(TOOL_META).length;
@@ -284,6 +286,14 @@ export function CommandCard({
     activeTool,
     drag !== null
   );
+  // A pick's verbs too, which head the drawer while they wait there.
+  const moreToggleRef = useRef<HTMLButtonElement>(null);
+  const roomRef = useRef<HTMLSpanElement>(null);
+  const offRailVerbs = useRailMore(moreToggleRef, roomRef, {
+    rail: 'div.command-rail',
+    order: pick ? pick.verbs.map((verb) => verb.id).reverse() : NO_TOOLS,
+    alwaysShown: true
+  });
   const shownPins = pins.filter((tool) => !offRail.has(tool));
   const suggested = pick ? [] : settled.filter((tool) => !offRail.has(tool));
   const onRail = new Set<ToolId>([...shownPins, ...suggested]);
@@ -320,15 +330,23 @@ export function CommandCard({
     activeTool
   );
   // The simple list is what the rail does not already show: the advanced
-  // sheet lists everything, so pins can be managed from it.
+  // sheet lists everything, so pins can be managed from it. A pin the rail
+  // has no room for is listed whether it fits or not, as the rail draws it.
+  const pinsAway = pins.filter((tool) => offRail.has(tool));
+  const fitting = new Set(listed.flatMap((group) => group.tools));
   const groups = advanced
     ? listed
-    : listed
+    : (pinsAway.length > 0
+        ? drawerGroups(context, availability, 'all', '', activeTool)
+        : listed
+      )
         .map((group) => ({
           ...group,
           tools: group.tools.filter(
             (tool) =>
-              tool === activeTool || (!onRail.has(tool) && !pickTools.has(tool))
+              tool === activeTool ||
+              pinsAway.includes(tool) ||
+              (fitting.has(tool) && !onRail.has(tool) && !pickTools.has(tool))
           )
         }))
         .filter((group) => group.tools.length > 0);
@@ -349,7 +367,6 @@ export function CommandCard({
     searching ? undefined : onDrawerSectionChange
   );
   const canPin = onPinnedToolsChange !== undefined;
-  const moreToggleRef = useRef<HTMLButtonElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
   useRovingToolbar(toolbarRef, {
     items: RAIL_STOPS,
@@ -731,6 +748,7 @@ export function CommandCard({
         focusedTool.current = undefined;
       }}
     >
+      <span className="rail-room" ref={roomRef} aria-hidden="true" />
       {pick ? (
         <SelectionRail
           content={pick}
@@ -917,6 +935,20 @@ export function CommandCard({
               className="command-flyout-list"
               data-tooltip-rail="vertical"
             >
+              {pick && !searching && offRailVerbs.length > 0 && (
+                <>
+                  <span className="command-flyout-heading">
+                    {PICK_KINDS[context.kind] ?? 'Pick'}
+                  </span>
+                  <RailOverflowRows
+                    rows={offRailVerbs}
+                    onChoose={(row) => {
+                      onToggleMore();
+                      pressRailRow(row, moreToggleRef.current);
+                    }}
+                  />
+                </>
+              )}
               {groups.map((group) => (
                 <Fragment key={group.label}>
                   <span

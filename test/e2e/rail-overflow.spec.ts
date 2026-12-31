@@ -107,6 +107,14 @@ function readRail(
       const away = buttons.filter((button) =>
         button.closest('[data-rail-overflow]')
       );
+      // The tool rail counts and lists what it draws, so a stylesheet may
+      // not hide a tool it counts: a phone's suggestions were on no list.
+      if (railSelector === 'div.command-rail') {
+        for (const button of buttons) {
+          if (!drawn.includes(button) && !away.includes(button))
+            faults.push(`${name(button)} counts as on the rail, unseen`);
+        }
+      }
       for (const button of away) {
         if (/^(Undo|Redo)/.test(name(button)))
           faults.push(`no ${name(button)}`);
@@ -160,6 +168,42 @@ async function expectRails(
   }
 }
 
+/** The tools a new project's rail pins, by id and name (RAIL_GROUPS). */
+const PINS = {
+  sketch: 'Sketch',
+  extrude: 'Extrude',
+  box: 'Box',
+  cylinder: 'Cylinder',
+  fillet: 'Fillet',
+  hole: 'Hole',
+  transform: 'Move',
+  union: 'Union'
+};
+
+/** A pin the tool rail has no room for is in the drawer behind Tools. */
+async function expectEveryPin(page: Page) {
+  const rail = page.locator('div.command-rail');
+  const drawn = await rail
+    .locator('.command-rail-pins button.command-rail')
+    .evaluateAll((buttons) =>
+      buttons.map((button) => (button as HTMLElement).dataset.railTool!)
+    );
+  await rail.locator('.command-more-toggle').click();
+  const drawer = page.locator('.command-flyout');
+  await expect(drawer).toBeVisible();
+  for (const [tool, label] of Object.entries(PINS)) {
+    if (drawn.includes(tool)) continue;
+    await expect(
+      drawer.locator(
+        `.command-tile[aria-label^="${label}"]:not([aria-label^="On rail"])`
+      ),
+      `${tool}, which the rail has no room for`
+    ).toHaveCount(1);
+  }
+  await rail.locator('.command-more-toggle').click();
+  await expect(drawer).toHaveCount(0);
+}
+
 for (const { width, height, touch, tag } of WINDOWS) {
   test.describe(`a ${width} × ${height} ${touch ? 'touch' : 'mouse'} window`, () => {
     test.use({
@@ -189,6 +233,7 @@ for (const { width, height, touch, tag } of WINDOWS) {
             .click();
 
         await expectRails(page, 'Build', least, BUILD);
+        await expectEveryPin(page);
 
         await expect
           .poll(() => pickPlanarFace(page, { x: 0, y: 0, z: 1 }), {

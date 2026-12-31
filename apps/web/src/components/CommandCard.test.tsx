@@ -1190,6 +1190,23 @@ describe('CommandCard', () => {
       ).not.toBeNull();
     });
 
+    it('lists a pin it has no room for in the simple drawer, fitting or not', () => {
+      places = 3;
+      const { container } = renderCard(NOTHING, { initialView: 'simple' });
+      const shown = railTools(container);
+      const away = DEFAULT_PINNED_TOOLS.filter((tool) => !shown.includes(tool));
+      expect(away.length).toBeGreaterThan(3);
+      openDrawer();
+      for (const tool of away) {
+        expect(
+          container.querySelector(
+            `.command-tile[aria-label^="${TOOL_META[tool].label}"]:not([aria-label^="On rail"])`
+          ),
+          tool
+        ).not.toBeNull();
+      }
+    });
+
     it('hands the keyboard to Tools when the pin it is on leaves the rail', () => {
       places = 5;
       renderCard();

@@ -250,7 +250,8 @@ function railState(rail: Element, order: readonly string[]): string {
  * useRovingToolbar does, rather than asking each to know about the rest. A
  * button put away is still mounted: its row presses it, so a control has one
  * implementation wherever it is drawn. Build's tool rail draws one list of
- * its own and leaves out what does not fit (useRailOverflow in CommandCard).
+ * its own and leaves out what does not fit (useRailOverflow in CommandCard);
+ * a pick's verbs there are put away here.
  *
  * `roomRef` is an element as tall as the rail may be (`--rail-room`, set in
  * the stylesheet beside the rail's place), so the room is known in one read
@@ -273,6 +274,7 @@ export function useRailMore(
     rail.setAttribute(FITTED, '');
     let state = '';
     let height = -1;
+    let limit = -1;
     let held: string | null = null;
     // A tool that turns on or opens something beside itself is back on the
     // rail before it does, so what it opens has a button to stand by.
@@ -289,7 +291,7 @@ export function useRailMore(
     let first = true;
     const fit = () => {
       const focused = document.activeElement;
-      const limit = room.offsetHeight;
+      limit = room.offsetHeight;
       const next = fitRail(rail, more, {
         order: orderRef.current,
         alwaysShown,
@@ -344,13 +346,10 @@ export function useRailMore(
     const sizes =
       typeof ResizeObserver === 'undefined'
         ? null
-        : new ResizeObserver((entries) => {
-            if (
-              entries.some((entry) => entry.target === room) ||
-              rail.offsetHeight !== height
-            ) {
+        : new ResizeObserver(() => {
+            // Not on what the fit itself changed.
+            if (room.offsetHeight !== limit || rail.offsetHeight !== height)
               fit();
-            }
           });
     sizes?.observe(room);
     sizes?.observe(rail);

@@ -1,0 +1,112 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { fitRail, railNameParts } from './useRailMore';
+
+describe('railNameParts', () => {
+  it('takes the key and the state out of a rail button’s name', () => {
+    expect(railNameParts('Toggle grid (G)')).toEqual({
+      label: 'Toggle grid',
+      shortcut: 'G',
+      now: null
+    });
+    expect(
+      railNameParts('Orthographic projection (P) — now: Perspective')
+    ).toEqual({
+      label: 'Orthographic projection',
+      shortcut: 'P',
+      now: 'Perspective'
+    });
+    expect(railNameParts('Revisions')).toEqual({
+      label: 'Revisions',
+      shortcut: null,
+      now: null
+    });
+  });
+});
+
+describe('fitRail', () => {
+  afterEach(() => document.body.replaceChildren());
+
+  /** Undo, then a to e in two groups, then "…". One button is 10 tall. */
+  function rail(on: string[] = []) {
+    const tool = (id: string) =>
+      `<button data-rail-tool="${id}" aria-label="${id}" aria-pressed="${on.includes(id)}"></button>`;
+    document.body.innerHTML = `<div id="rail">
+      <button aria-label="Undo"></button>
+      <span class="rail-divider"></span>
+      ${['a', 'b', 'c'].map(tool).join('')}
+      <span class="rail-divider"></span>
+      ${['d', 'e'].map(tool).join('')}
+      <button id="more" hidden></button>
+      <div data-rail-flyout>${tool('inside')}</div>
+    </div>`;
+    const element = document.querySelector('#rail')!;
+    for (const button of element.querySelectorAll('button')) {
+      Object.defineProperty(button, 'offsetHeight', { value: 10 });
+    }
+    const more = document.querySelector<HTMLButtonElement>('#more')!;
+    const drawn = () =>
+      [
+        ...element.querySelectorAll<HTMLElement>(
+          ':scope > button:not([data-rail-overflow])'
+        )
+      ].filter((button) => !button.hidden);
+    const fit = (places: number, held: string | null = null) =>
+      fitRail(element, more, {
+        order: ['e', 'd', 'c', 'b', 'a'],
+        held,
+        overBy: () => (drawn().length - places) * 10
+      }).map((row) => row.tool);
+    return {
+      element,
+      more,
+      fit,
+      drawn: () =>
+        drawn().map((button) => button.getAttribute('aria-label') ?? '…')
+    };
+  }
+
+  it('leaves a rail that fits alone, with no "…" on it', () => {
+    const { fit, drawn, more } = rail();
+    expect(fit(6)).toEqual([]);
+    expect(more.hidden).toBe(true);
+    expect(drawn()).toEqual(['Undo', 'a', 'b', 'c', 'd', 'e']);
+  });
+
+  it('puts the least used away first and names them in the rail’s order', () => {
+    const { fit, drawn, more } = rail();
+    expect(fit(4)).toEqual(['c', 'd', 'e']);
+    expect(more.hidden).toBe(false);
+    expect(drawn()).toEqual(['Undo', 'a', 'b', '…']);
+  });
+
+  it('keeps what is on over what is off, and the tool just used longest', () => {
+    const { fit, drawn } = rail(['e']);
+    fit(4);
+    expect(drawn()).toEqual(['Undo', 'a', 'e', '…']);
+    fit(3, 'd');
+    expect(drawn()).toEqual(['Undo', 'd', '…']);
+  });
+
+  it('never puts away a button it was not given: Undo stays', () => {
+    const { fit, drawn } = rail(['a']);
+    fit(0);
+    expect(drawn()).toEqual(['Undo', '…']);
+  });
+
+  it('draws no line with nothing beyond it', () => {
+    const { fit, element } = rail();
+    const lines = () =>
+      [...element.querySelectorAll('.rail-divider')].map((line) =>
+        line.hasAttribute('data-rail-overflow')
+      );
+    // happy-dom draws no stylesheet: what is marked is hidden here.
+    for (const button of element.querySelectorAll('button')) {
+      button.checkVisibility = () =>
+        !button.hidden && !button.hasAttribute('data-rail-overflow');
+    }
+    fit(2);
+    expect(lines()).toEqual([false, true]);
+    fit(6);
+    expect(lines()).toEqual([false, false]);
+  });
+});

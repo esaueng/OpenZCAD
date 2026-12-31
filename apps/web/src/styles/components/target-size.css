@@ -182,6 +182,7 @@
 
 /* The rails in the left column: the float's own height (quiet-stage.css),
    less its border. */
+div.command-rail,
 .sketch-rail,
 .tweak-rail {
   --rail-room: calc(
