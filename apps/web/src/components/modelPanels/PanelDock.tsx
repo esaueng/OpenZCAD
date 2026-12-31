@@ -244,8 +244,9 @@ function titlesOf(entries: readonly PanelEntry[]): string {
  * one panel in the phone lane instead.
  *
  * The docks' widths (`--left-dock-w`, `--right-dock-w`) and the unpinned
- * panel's (`--right-peek-w`) are published on `.workspace`, where the rails,
- * the lanes and the stage's other islands read them, and so is the right
+ * panel's (`--right-slot-w`, and `--right-peek-w` where the right lane steps
+ * past it) are published on `.workspace`, where the rails, the lanes and the
+ * stage's other islands read them, and so is the right
  * rail band measured from the instrument rail's islands (`--rail-band`,
  * lib/railBand.ts), which the right lane stands past as the unpinned panel
  * does.
@@ -454,6 +455,9 @@ export function PanelDock({
       ? slotWidth
       : 0;
 
+  /** The unpinned panel as drawn, whether or not the lane steps past it. */
+  const slotDrawnWidth = slotWidth > 0 && resting ? resting.columnWidth : 0;
+
   const railBand = measured?.insets?.railBand;
   useLayoutEffect(() => {
     const workspace = layerRef.current?.closest<HTMLElement>('.workspace');
@@ -462,10 +466,19 @@ export function PanelDock({
     workspace?.style.setProperty('--left-rail-slide', `${leftSlide}px`);
     workspace?.style.setProperty('--right-rail-slide', `${rightSlide}px`);
     workspace?.style.setProperty('--right-peek-w', `${peekWidth}px`);
+    workspace?.style.setProperty('--right-slot-w', `${slotDrawnWidth}px`);
     // Unmeasured, the stylesheet's own band (--lane-end) stands in.
     if (railBand === undefined) workspace?.style.removeProperty('--rail-band');
     else workspace?.style.setProperty('--rail-band', `${railBand}px`);
-  }, [leftWidth, rightWidth, leftSlide, rightSlide, peekWidth, railBand]);
+  }, [
+    leftWidth,
+    rightWidth,
+    leftSlide,
+    rightSlide,
+    peekWidth,
+    slotDrawnWidth,
+    railBand
+  ]);
 
   useLayoutEffect(() => {
     const workspace = layerRef.current?.closest<HTMLElement>('.workspace');
@@ -475,6 +488,7 @@ export function PanelDock({
       workspace?.style.removeProperty('--left-rail-slide');
       workspace?.style.removeProperty('--right-rail-slide');
       workspace?.style.removeProperty('--right-peek-w');
+      workspace?.style.removeProperty('--right-slot-w');
       workspace?.style.removeProperty('--rail-band');
     };
   }, []);
