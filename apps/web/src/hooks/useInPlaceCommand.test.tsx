@@ -2406,6 +2406,81 @@ describe("a new pattern's spacing", () => {
     expect(built[0]).toMatchObject({ spacing: 40, spacing2: 20 });
   });
 
+  it('starts from 20 mm in any unit before anything is picked', () => {
+    for (const [units, spacing] of [
+      ['mm', 20],
+      ['cm', 2],
+      ['inch', 1],
+      ['m', 0.02]
+    ] as const) {
+      const { hook } = setup({ units });
+      act(() => hook.result.current.start('linear-pattern'));
+      expect(hook.result.current.values).toMatchObject({
+        spacing,
+        total: 2 * spacing
+      });
+      act(() => hook.result.current.start('grid-pattern'));
+      expect(hook.result.current.values).toMatchObject({
+        spacing,
+        spacing2: spacing
+      });
+      act(() => hook.result.current.start('path-pattern'));
+      expect(hook.result.current.values).toMatchObject({ spacing });
+      hook.unmount();
+    }
+  });
+
+  it('shares a path out once it is picked, and is built there only', async () => {
+    const PATH = 'sketch_path' as SketchId;
+    const { hook, built } = setup({
+      units: 'mm',
+      sketchPath: () => ({
+        basis: {
+          origin: { x: 0, y: 0, z: 0 },
+          u: { x: 1, y: 0, z: 0 },
+          v: { x: 0, y: 1, z: 0 },
+          normal: { x: 0, y: 0, z: 1 }
+        },
+        curves: [
+          {
+            kind: 'line',
+            id: 'l_a',
+            start: { x: 0, y: -5 },
+            end: { x: 120, y: -5 }
+          }
+        ]
+      })
+    });
+    act(() => hook.result.current.start('path-pattern', [], [], [BLOCK]));
+    expect(hook.result.current.values.spacing).toBe(20);
+    act(() => {
+      hook.result.current.pickCurve({ sketchId: PATH, entityId: 'l_a' });
+    });
+    expect(hook.result.current.values.spacing).toBe(60);
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(
+      built.map((request) => 'spacing' in request && request.spacing)
+    ).toEqual([60]);
+    // One more copy closes them up; a spacing the user sets stays.
+    act(() => {
+      hook.result.current.setValue('count', 4);
+    });
+    expect(hook.result.current.values.spacing).toBe(40);
+    act(() => {
+      hook.result.current.setValue('spacing', 25);
+    });
+    act(() => {
+      hook.result.current.setValue('count', 3);
+    });
+    expect(hook.result.current.values.spacing).toBe(25);
+    // Let go again (its entry canceled), it is the start as it stands now.
+    act(() =>
+      hook.result.current.restoreValue('spacing', 40, undefined, false)
+    );
+    expect(hook.result.current.values.spacing).toBe(60);
+    expect(hook.result.current.request).toMatchObject({ spacing: 60 });
+  });
+
   it('follows the direction until it is set, then stays', () => {
     const { hook } = row();
     act(() => hook.result.current.start('linear-pattern', [], [], [BLOCK]));

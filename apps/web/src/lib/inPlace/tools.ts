@@ -102,7 +102,7 @@ import {
   type ThreadRequest
 } from './thread';
 import { referenceImage, type ImageSlot } from './image';
-import { defaultPatternSpacing } from './patternSpacing';
+import { defaultPatternSpacing, type PatternRun } from './patternSpacing';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
 import { chamferSetbackLabels, chamferSetbackSummary } from './chamferSetbacks';
@@ -6994,21 +6994,20 @@ function patternSeed(
 }
 
 /**
- * The spacing a new pattern starts from along `direction`, or null while
- * nothing measured is picked. Read again as the picks and the direction
- * change, until the user sets the value; never for an edit, which keeps what
- * its pattern stores.
+ * The spacing a new pattern starts from along a direction or a path. Read
+ * again as the picks and the way it runs change, until the user sets the
+ * value; null for an edit, which keeps what its pattern stores.
  */
 function newPatternSpacing(
   slots: InPlaceSlots,
   options: Readonly<Record<string, string>>,
   ctx: InPlaceContext,
-  direction: Vector3,
+  along: Vector3 | PatternRun | null,
   count: number
 ): number | null {
   if (ctx.saved) return null;
   const units = ctx.units ?? 'mm';
-  const measure = { direction, units, shown: ctx.displayUnits ?? units, count };
+  const measure = { along, units, shown: ctx.displayUnits ?? units, count };
   if (!repeatsFeatures(options)) {
     return defaultPatternSpacing({ ...measure, boxes: slots.bodies });
   }
@@ -7029,11 +7028,10 @@ function newPatternSpacing(
     });
     return [{ min: corner(-reach), max: corner(reach) }];
   });
-  if (boxes.length === 0) return null;
   return defaultPatternSpacing({
     ...measure,
     boxes,
-    part: ctx.bodyBounds?.(faces[0]!.bodyId) ?? null
+    part: (faces[0] && ctx.bodyBounds?.(faces[0].bodyId)) ?? null
   });
 }
 
@@ -7146,33 +7144,44 @@ function offset(point: Vector3, by: Vector3, times: number): Vector3 {
   };
 }
 
-/** `point` turned `angleDeg` about the line, right-handed (Rodrigues). */
+/** A turn of `angleDeg` about the line, right-handed (Rodrigues). */
+function turnAbout(
+  origin: Vector3,
+  direction: Vector3,
+  angleDeg: number
+): (point: Vector3) => Vector3 {
+  const k = unit(direction);
+  const angle = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  return (point) => {
+    const v = {
+      x: point.x - origin.x,
+      y: point.y - origin.y,
+      z: point.z - origin.z
+    };
+    const along = dot(k, v) * (1 - cos);
+    const cross = {
+      x: k.y * v.z - k.z * v.y,
+      y: k.z * v.x - k.x * v.z,
+      z: k.x * v.y - k.y * v.x
+    };
+    return {
+      x: origin.x + v.x * cos + cross.x * sin + k.x * along,
+      y: origin.y + v.y * cos + cross.y * sin + k.y * along,
+      z: origin.z + v.z * cos + cross.z * sin + k.z * along
+    };
+  };
+}
+
+/** `point` turned `angleDeg` about the line. */
 function turnedAbout(
   point: Vector3,
   origin: Vector3,
   direction: Vector3,
   angleDeg: number
 ): Vector3 {
-  const k = unit(direction);
-  const v = {
-    x: point.x - origin.x,
-    y: point.y - origin.y,
-    z: point.z - origin.z
-  };
-  const angle = (angleDeg * Math.PI) / 180;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const along = dot(k, v) * (1 - cos);
-  const cross = {
-    x: k.y * v.z - k.z * v.y,
-    y: k.z * v.x - k.x * v.z,
-    z: k.x * v.y - k.y * v.x
-  };
-  return {
-    x: origin.x + v.x * cos + cross.x * sin + k.x * along,
-    y: origin.y + v.y * cos + cross.y * sin + k.y * along,
-    z: origin.z + v.z * cos + cross.z * sin + k.z * along
-  };
+  return turnAbout(origin, direction, angleDeg)(point);
 }
 
 interface PatternCopySpot {
@@ -7902,6 +7911,12 @@ interface PathPatternPlan {
   /** Why the copies do not fit the path, else null. */
   problem: string | null;
   copies: PatternCopySpot[];
+  /**
+   * Where the copy `distance` along the path puts a point of the original:
+   * moved as its start is, and first turned about it as the path has turned
+   * where the copies follow it, as the exact build places them.
+   */
+  placeAt(distance: number): (point: Vector3) => Vector3;
   /** The path's first direction, in the world. */
   heading: Vector3;
 }
@@ -8014,22 +8029,18 @@ function pathPatternPlan(
     y: basis.u.z * basis.v.x - basis.u.x * basis.v.z,
     z: basis.u.x * basis.v.y - basis.u.y * basis.v.x
   });
-  const copyAt = (station: PathStation): Vector3 => {
+  const placeAt = (distance: number) => {
+    const station: PathStation = pathStationAt(chain, distance) ?? start;
     const to = world(station.point);
+    const by = { x: to.x - from.x, y: to.y - from.y, z: to.z - from.z };
     const turned = turning
-      ? turnedAbout(middle, from, normal, pathTurnDeg(start, station))
-      : middle;
-    return offset(
-      turned,
-      { x: to.x - from.x, y: to.y - from.y, z: to.z - from.z },
-      1
-    );
+      ? turnAbout(from, normal, pathTurnDeg(start, station))
+      : (point: Vector3) => point;
+    return (point: Vector3) => offset(turned(point), by, 1);
   };
   const copies = problem
     ? []
-    : rowCopies(count, (index) =>
-        copyAt(pathStationAt(chain, spacing * index) ?? start)
-      );
+    : rowCopies(count, (index) => placeAt(spacing * index)(middle));
   const heading = unit({
     x:
       basis.u.x * Math.cos(start.tangent) + basis.v.x * Math.sin(start.tangent),
@@ -8049,6 +8060,7 @@ function pathPatternPlan(
     basis,
     problem,
     copies,
+    placeAt,
     heading
   };
 }
@@ -8077,6 +8089,29 @@ const pathPattern: InPlaceToolSpec = {
     }
   ],
   options: [REPEAT_OPTION, PATH_ORIENT_OPTION, PATH_START_OPTION],
+  // The copies share the path out, however many there are and however long it
+  // is: at one fixed step they would run into each other or off its end. Not
+  // worked out while a spacing the user set stands.
+  defaults(slots, ctx, numbers, options = {}): Record<string, number> {
+    if (ctx.saved || ctx.touched?.includes('spacing')) return {};
+    const plan = pathPatternPlan(slots, numbers, options, ctx);
+    const spacing = newPatternSpacing(
+      slots,
+      options,
+      ctx,
+      plan && typeof plan !== 'string'
+        ? {
+            length: plan.chain.length,
+            closed: plan.chain.closed,
+            // The last copy stands at the end, not a rounding past it.
+            at: (distance) =>
+              plan.placeAt(Math.min(distance, plan.chain.length))
+          }
+        : null,
+      wholeCount(numbers.count, PATTERN_COUNT)
+    );
+    return spacing === null ? {} : { spacing };
+  },
   editOptions(slots, options, ctx) {
     // The end the stored start stands at, as Start names it.
     const stored = ctx.saved?.featureKind === 'pattern' && ctx.saved.path;

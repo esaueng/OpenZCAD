@@ -2082,6 +2082,7 @@ describe('patterns', () => {
     };
     const linear = IN_PLACE_TOOL_SPECS['linear-pattern'];
     const grid = IN_PLACE_TOOL_SPECS['grid-pattern'];
+    const path = IN_PLACE_TOOL_SPECS['path-pattern'];
     const slots = { ...EMPTY, bodies: [BLOCK] };
     const mm = { ...CTX, units: 'mm' as const };
     const start = (spec: InPlaceToolSpec) => ({
@@ -2158,11 +2159,246 @@ describe('patterns', () => {
       });
     });
 
-    it('stands as it was with nothing picked', () => {
-      expect(of(linear, {}, {}, mm, EMPTY)).toEqual({});
-      expect(of(grid, {}, {}, mm, EMPTY)).toEqual({});
-      expect(of(linear, { repeat: 'features' }, {}, mm, EMPTY)).toEqual({});
-      expect(start(linear).numbers).toMatchObject({ spacing: 20, total: 40 });
+    it('is 20 mm with nothing picked, in any unit', () => {
+      const nothing = (
+        spec: InPlaceToolSpec,
+        ctx: Partial<InPlaceContext> = {},
+        options: Record<string, string> = {}
+      ) => of(spec, options, {}, { ...mm, ...ctx }, EMPTY);
+      expect(nothing(linear)).toEqual({ spacing: 20, total: 40 });
+      expect(nothing(grid)).toEqual({ spacing: 20, spacing2: 20 });
+      expect(nothing(path)).toEqual({ spacing: 20 });
+      // Never the bare number: 20 in is half a metre, 20 m a building.
+      expect(nothing(linear, { units: 'inch' })).toEqual({
+        spacing: 1,
+        total: 2
+      });
+      expect(nothing(linear, { units: 'm' })).toEqual({
+        spacing: 0.02,
+        total: 0.04
+      });
+      expect(nothing(linear, { displayUnits: 'inch' })).toEqual({
+        spacing: 25.4,
+        total: 50.8
+      });
+      expect(nothing(path, { units: 'inch' })).toEqual({ spacing: 1 });
+      expect(nothing(grid, { units: 'inch' }, { axis3: 'z' })).toEqual({
+        spacing: 1,
+        spacing2: 1,
+        spacing3: 1,
+        total3: 1
+      });
+      expect(
+        nothing(linear, { units: 'inch' }, { repeat: 'features' })
+      ).toEqual({ spacing: 1, total: 2 });
+    });
+
+    describe('along a path', () => {
+      const SKETCH = 'sketch_path' as SketchId;
+      // Beside the block, on the ground: 90 along +x, then 50 along +y.
+      const lines: Record<string, [number, number, number, number]> = {
+        a: [0, -5, 90, -5],
+        b: [90, -5, 90, 45],
+        // Closes a and b into a triangle.
+        c: [90, 45, 0, -5]
+      };
+      const ctx: InPlaceContext = {
+        ...mm,
+        sketchPath: (_sketchId, entityIds) => ({
+          basis: {
+            origin: { x: 0, y: 0, z: 0 },
+            u: { x: 1, y: 0, z: 0 },
+            v: { x: 0, y: 1, z: 0 },
+            normal: { x: 0, y: 0, z: 1 }
+          },
+          curves: entityIds.map((id) => {
+            const [x1, y1, x2, y2] = lines[id]!;
+            return {
+              kind: 'line' as const,
+              id,
+              start: { x: x1, y: y1 },
+              end: { x: x2, y: y2 }
+            };
+          })
+        })
+      };
+      const picked = (...ids: string[]): InPlaceSlots => ({
+        ...slots,
+        path: ids.map((entityId) => ({ sketchId: SKETCH, entityId }))
+      });
+      const on = (
+        ids: string[],
+        numbers: Record<string, number> = {},
+        more: Partial<InPlaceContext> = {}
+      ) => of(path, {}, numbers, { ...ctx, ...more }, picked(...ids));
+
+      it('shares its length out, as lines are added and the count changes', () => {
+        expect(on(['a'])).toEqual({ spacing: 45 });
+        expect(on(['a', 'b'])).toEqual({ spacing: 70 });
+        expect(on(['a', 'b'], { count: 5 })).toEqual({ spacing: 35 });
+        // Closed, 242.96 round: a third of it each.
+        expect(on(['a', 'b', 'c'])).toEqual({ spacing: 80 });
+      });
+
+      it('starts where the tool can build it, at any count', () => {
+        for (const ids of [['a'], ['a', 'b'], ['a', 'b', 'c']]) {
+          for (const count of [2, 3, 7, 40, 100]) {
+            const numbers = { count, ...on(ids, { count }) };
+            expect(
+              path.standingRefusal!(
+                numbers,
+                start(path).options,
+                picked(...ids),
+                ctx
+              ),
+              `${count} on ${ids.join()}`
+            ).toBeNull();
+          }
+        }
+      });
+
+      /** The start on a path of straight lines, for a body of its own. */
+      const onLines = (
+        points: [number, number][],
+        body: Pick<BodyPick, 'min' | 'max'>,
+        options: Record<string, string> = {},
+        more: Partial<InPlaceContext> = {},
+        numbers: Record<string, number> = {}
+      ) => {
+        let read = 0;
+        const curves = points.slice(1).map(([x, y], index) => ({
+          kind: 'line' as const,
+          id: `line_${index}`,
+          get start() {
+            read += 1;
+            return { x: points[index]![0], y: points[index]![1] };
+          },
+          end: { x, y }
+        }));
+        const basis = {
+          origin: { x: 0, y: 0, z: 0 },
+          u: { x: 1, y: 0, z: 0 },
+          v: { x: 0, y: 1, z: 0 },
+          normal: { x: 0, y: 0, z: 1 }
+        };
+        const start = of(
+          path,
+          options,
+          numbers,
+          { ...mm, sketchPath: () => ({ basis, curves }), ...more },
+          {
+            ...EMPTY,
+            bodies: [{ bodyId: 'body_a' as BodyId, ...body }],
+            path: curves.map(({ id }) => ({ sketchId: SKETCH, entityId: id }))
+          }
+        );
+        return { start, read };
+      };
+
+      it('measures a copy that follows the path as it is turned', () => {
+        // A 10 mm cube 50 mm off the start: at 50 mm each, the last copy's
+        // quarter turn about the start would bring it back onto the first.
+        const corner: [number, number][] = [
+          [0, 0],
+          [50, 0],
+          [50, 50]
+        ];
+        const cube = {
+          min: { x: -5, y: 45, z: 0 },
+          max: { x: 5, y: 55, z: 10 }
+        };
+        expect(onLines(corner, cube).start).toEqual({ spacing: 50 });
+        expect(onLines(corner, cube, { orient: 'tangent' }).start).toEqual({
+          spacing: 43
+        });
+      });
+
+      it('keeps copies apart between tidy numbers, and thin ones too', () => {
+        const at = (x: number, y: number, z: number, from = 0) => ({
+          min: { x: from, y: from, z: 0 },
+          max: { x: from + x, y: from + y, z }
+        });
+        expect(
+          onLines(
+            [
+              [0, 0],
+              [21.9, 0]
+            ],
+            at(10.5, 10.5, 10.5)
+          ).start
+        ).toEqual({ spacing: 10.9 });
+        expect(
+          onLines(
+            [
+              [0, 0],
+              [50, 0],
+              [50, 2],
+              [0, 2]
+            ],
+            at(10, 10, 0.003, -5)
+          ).start
+        ).toEqual({ spacing: 44 });
+      });
+
+      it('finds the few spacings that do on a path that runs back', () => {
+        const back: [number, number][] = [
+          [0, 0],
+          [50.2, 0],
+          [50.2, 2],
+          [0.4, 2]
+        ];
+        const cube = {
+          min: { x: -12.525, y: -12.525, z: 0 },
+          max: { x: 12.525, y: 12.525, z: 25.05 }
+        };
+        // At 51 mm each, the last would stand 0.4 mm from the original.
+        expect(onLines(back, cube).start).toEqual({ spacing: 25.1 });
+      });
+
+      it('is not worked out while a spacing the user set stands', () => {
+        const long: [number, number][] = [
+          [0, 0],
+          [990_000, 0]
+        ];
+        const body = {
+          min: { x: 0, y: 0, z: 0 },
+          max: { x: 20_000, y: 1, z: 1 }
+        };
+        // No room for a hundred of them: every try is made, and all fail.
+        const free = onLines(long, body, {}, {}, { count: 100 });
+        expect(free.start).toEqual({ spacing: 10_000 });
+        expect(free.read).toBeLessThan(5000);
+        const set = { touched: ['spacing'] };
+        expect(onLines(long, body, {}, set, { count: 100 })).toEqual({
+          start: {},
+          read: 0
+        });
+      });
+
+      it('is 20 mm until the path can be read', () => {
+        expect(on([])).toEqual({ spacing: 20 });
+        expect(on(['a'], {}, { sketchPath: () => null })).toEqual({
+          spacing: 20
+        });
+        expect(
+          on(['a'], {}, { sketchPath: () => 'That sketch is gone.' })
+        ).toEqual({ spacing: 20 });
+      });
+
+      it('never touches an edited pattern', () => {
+        const saved = {
+          featureKind: 'pattern' as const,
+          targetBodyId: 'body_a' as BodyId,
+          patternKind: 'path' as const,
+          count: 3,
+          axis: 'x' as const,
+          spacing: 20,
+          angleDeg: 360,
+          path: { sketchId: SKETCH, entityIds: ['a'] }
+        };
+        expect(on(['a'], {}, { saved })).toEqual({});
+        expect(on(['a', 'b'], {}, { saved })).toEqual({});
+      });
     });
 
     it('never touches an edited pattern', () => {

@@ -3,6 +3,7 @@ import type { Vector3 } from '@openzcad/shared';
 import {
   defaultPatternSpacing,
   type PatternBox,
+  type PatternRun,
   type PatternSpacingInput
 } from './patternSpacing';
 
@@ -19,7 +20,7 @@ function spacing(
 ) {
   return defaultPatternSpacing({
     boxes: Array.isArray(boxes) ? boxes : [boxes],
-    direction: X,
+    along: X,
     units: 'mm',
     ...input
   });
@@ -43,14 +44,14 @@ describe('defaultPatternSpacing', () => {
   it('measures along the direction, either way', () => {
     const bar = box(100, 10, 10);
     expect(spacing(bar)).toBe(125);
-    expect(spacing(bar, { direction: Y })).toBe(20);
-    expect(spacing(bar, { direction: { x: -4, y: 0, z: 0 } })).toBe(125);
+    expect(spacing(bar, { along: Y })).toBe(20);
+    expect(spacing(bar, { along: { x: -4, y: 0, z: 0 } })).toBe(125);
   });
 
   it('measures the box across an oblique direction', () => {
     // (100 + 20) / √2 = 84.85, and a quarter: 106.07.
     const plate = box(100, 20, 5);
-    expect(spacing(plate, { direction: { x: 1, y: 1, z: 0 } })).toBe(110);
+    expect(spacing(plate, { along: { x: 1, y: 1, z: 0 } })).toBe(110);
   });
 
   it('keeps the copies of any box apart, whichever way they run', () => {
@@ -68,7 +69,7 @@ describe('defaultPatternSpacing', () => {
         [-3, 0.5, 2]
       ] as const) {
         const step =
-          spacing(box(x, y, z), { direction: { x: dx, y: dy, z: dz } })! /
+          spacing(box(x, y, z), { along: { x: dx, y: dy, z: dz } }) /
           Math.hypot(dx, dy, dz);
         // Two boxes are apart when some axis alone separates them.
         const clear = [
@@ -102,24 +103,36 @@ describe('defaultPatternSpacing', () => {
     expect(spacing(box(5), { shown: 'inch' })).toBe(25.4);
     // Stored in inches, shown in millimetres: 40 mm.
     expect(
-      spacing(box(30 / 25.4), { units: 'inch', shown: 'mm' })! * 25.4
+      spacing(box(30 / 25.4), { units: 'inch', shown: 'mm' }) * 25.4
     ).toBeCloseTo(40, 9);
     expect(spacing(box(3), { units: 'cm' })).toBe(4);
     expect(spacing(box(0.036), { units: 'm' })).toBe(0.045);
   });
 
-  it('says nothing where nothing is measured', () => {
-    expect(spacing([])).toBeNull();
-    expect(
-      spacing({
+  it('starts as a small body does where nothing is measured, in any unit', () => {
+    expect(spacing([])).toBe(20);
+    expect(spacing([], { along: null })).toBe(20);
+    expect(spacing(box(30), { along: null })).toBe(20);
+    expect(spacing([], { units: 'cm' })).toBe(2);
+    expect(spacing([], { units: 'm' })).toBe(0.02);
+    // 20 mm is 0.79 in.
+    expect(spacing([], { units: 'inch' })).toBe(1);
+    // Stored in millimetres, shown in inches, and the other way about.
+    expect(spacing([], { shown: 'inch' })).toBe(25.4);
+    expect(spacing([], { units: 'inch', shown: 'mm' }) * 25.4).toBeCloseTo(
+      20,
+      9
+    );
+    for (const unmeasured of [
+      {
         min: { x: Infinity, y: Infinity, z: Infinity },
         max: { x: -Infinity, y: -Infinity, z: -Infinity }
-      })
-    ).toBeNull();
-    expect(
-      spacing({ min: { x: NaN, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } })
-    ).toBeNull();
-    expect(spacing(box(30), { direction: { x: 0, y: 0, z: 0 } })).toBeNull();
+      },
+      { min: { x: NaN, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } }
+    ]) {
+      expect(spacing(unmeasured)).toBe(20);
+    }
+    expect(spacing(box(30), { along: { x: 0, y: 0, z: 0 } })).toBe(20);
   });
 
   describe('a feature on a part', () => {
@@ -139,7 +152,7 @@ describe('defaultPatternSpacing', () => {
       expect(
         spacing(hole(6, 50), {
           part: box(60, 60, 10),
-          direction: { x: -1, y: 0, z: 0 }
+          along: { x: -1, y: 0, z: 0 }
         })
       ).toBe(20);
       // A 2 mm rib in the middle of a 20 mm deep bracket: whole millimetres.
@@ -197,7 +210,7 @@ describe('defaultPatternSpacing', () => {
                     z: 0
                   }),
                   { units, shown, count, part: box(width * scale) }
-                )!;
+                );
                 if (step > last)
                   expect.fail(`${at}: ${count} spread to ${step}`);
                 if (step <= size * scale) expect.fail(`${at}: ${count} touch`);
@@ -225,7 +238,7 @@ describe('defaultPatternSpacing', () => {
         spacing(
           { min: { x: from, y: 0, z: 0 }, max: { x: 20.03125, y: 9, z: 9 } },
           { count, part: box(80, 40, 10) }
-        )!;
+        );
       expect(on(4)).toBeLessThanOrEqual(on(3));
     });
 
@@ -241,9 +254,212 @@ describe('defaultPatternSpacing', () => {
       // 24 mm of y left, at 45°: 33.9 along it, less the gap, over two.
       const part = box(200, 40, 10);
       const corner = box(6, 6, 10, { x: 10, y: 10, z: 0 });
-      expect(spacing(corner, { part, direction: { x: 1, y: 1, z: 0 } })).toBe(
-        15
-      );
+      expect(spacing(corner, { part, along: { x: 1, y: 1, z: 0 } })).toBe(15);
+    });
+  });
+
+  describe('along a path', () => {
+    const moved = (by: Vector3) => (point: Vector3) => ({
+      x: point.x + by.x,
+      y: point.y + by.y,
+      z: point.z + by.z
+    });
+    const straight = (length: number): PatternRun => ({
+      length,
+      closed: false,
+      at: (distance) => moved({ x: distance, y: 0, z: 0 })
+    });
+    /** Counter-clockwise from +x, `degrees` round. */
+    const round = (radius: number, degrees: number): PatternRun => ({
+      length: (radius * degrees * Math.PI) / 180,
+      closed: degrees === 360,
+      at: (distance) =>
+        moved({
+          x: radius * (Math.cos(distance / radius) - 1),
+          y: radius * Math.sin(distance / radius),
+          z: 0
+        })
+    });
+    const along = (
+      run: PatternRun,
+      size = 10,
+      input: Partial<PatternSpacingInput> = {}
+    ) => spacing(box(size), { along: run, ...input });
+
+    it('shares an open path out, from its start to its end', () => {
+      expect(along(straight(120))).toBe(60);
+      expect(along(straight(45))).toBe(22);
+      expect(along(straight(500), 6)).toBe(250);
+      const by = (count: number) => along(straight(120), 10, { count });
+      expect([1, 2, 3, 4, 5].map(by)).toEqual([120, 120, 60, 40, 30]);
+    });
+
+    it('leaves the last gap of a closed one for the way back', () => {
+      // 100π round.
+      const by = (count: number) => along(round(50, 360), 10, { count });
+      expect([2, 3, 4, 6].map(by)).toEqual([157, 104, 78, 52]);
+    });
+
+    it('keeps the last copy off the original where the ends nearly meet', () => {
+      // A C, 296.7 long with 17.6 between its ends: 148 apart, the third
+      // copy of a 20 mm body would stand in the first.
+      const step = along(round(50, 340), 20);
+      expect(step).toBeLessThan(148);
+      const last = round(50, 340).at(step * 2)({ x: 0, y: 0, z: 0 });
+      expect(Math.max(Math.abs(last.x), Math.abs(last.y))).toBeGreaterThan(20);
+    });
+
+    it('takes a finer step on a short path', () => {
+      expect(along(straight(9.9), 1)).toBe(4.9);
+      expect(along(straight(1), 0.1)).toBe(0.5);
+      expect(along(straight(60), 0.1, { count: 100 })).toBe(0.6);
+      expect(along(straight(0.002), 1e-4)).toBe(0.001);
+    });
+
+    it('stays on a path too short to keep the copies apart', () => {
+      expect(along(straight(40), 30)).toBe(20);
+      expect(along(straight(120), 30, { count: 10 })).toBe(13);
+    });
+
+    it('gives up the gap, then a tidy number, before it lets copies meet', () => {
+      // 10.95 mm each: no room for the gap, and 10 mm is inside the body.
+      expect(along(straight(21.9), 10.5)).toBe(10.9);
+      expect(along(straight(20.02), 10)).toBe(10.01);
+      expect(along(straight(301), 150.2)).toBe(150.5);
+      // A gap that fits between whole millimetres is kept.
+      expect(along(straight(25.2), 10)).toBe(12.6);
+    });
+
+    it('is not clear along a side thinner than the mesh noise allowed for', () => {
+      // Up one side of a slot 2 mm wide and back down the other.
+      const slot: PatternRun = {
+        length: 102,
+        closed: false,
+        at: (distance) =>
+          moved({
+            x: distance < 50 ? distance : Math.min(50, 102 - distance),
+            y: Math.min(Math.max(distance - 50, 0), 2),
+            z: 0
+          })
+      };
+      expect(spacing(box(10, 10, 0.003), { along: slot })).toBe(44);
+      expect(spacing(box(10, 10, 10), { along: slot })).toBe(44);
+    });
+
+    /** Out along +x, across a slot and back, moved and never turned. */
+    const slot = (out: number, across: number, back: number): PatternRun => ({
+      length: out + across + back,
+      closed: false,
+      at: (distance) =>
+        moved({
+          x: Math.min(distance, out) - Math.max(distance - out - across, 0),
+          y: Math.min(Math.max(distance - out, 0), across),
+          z: 0
+        })
+    });
+
+    it('finds the few spacings that do where nearly none does', () => {
+      // Only from 25.05 to 25.15 mm does the last of three stand on the way
+      // out, clear of the second: further on, it is back on the first.
+      const narrow = slot(50.2, 2, 49.8);
+      expect(along(narrow, 25.05)).toBe(25.1);
+      expect(spacing(box(25.05, 25.05, 0.5), { along: narrow })).toBe(25.1);
+      expect(
+        along(slot(50.2 / 25.4, 0.1, 1.96), 25.05 / 25.4, { units: 'inch' })
+      ).toBe(0.9875);
+      expect(along(narrow, 25.05, { shown: 'inch' })).toBe(25.0825);
+      // On longer paths, and for more copies, they are narrower still.
+      expect(along(slot(5002, 2, 4998), 2500.5)).toBe(2501);
+      expect(along(slot(300.1, 2, 299), 100, { count: 4 })).toBe(100.01);
+    });
+
+    it('places a bounded number of copies, however long the path is', () => {
+      let placed = 0;
+      const counted = (run: PatternRun): PatternRun => ({
+        ...run,
+        at: (distance) => {
+          placed += 1;
+          return run.at(distance);
+        }
+      });
+      const cost = (
+        run: PatternRun,
+        boxes: PatternBox,
+        part: PatternBox | null = null
+      ) => {
+        placed = 0;
+        const step = spacing(boxes, { along: counted(run), part, count: 100 });
+        return { step, placed };
+      };
+      // A 1 mm feature on a 100 mm part, along 990 m.
+      const far = cost(straight(990_000), box(1), box(100));
+      expect(far.step).toBe(1.3);
+      expect(far.placed).toBeLessThan(1000);
+      // Round and round one circle, where every copy comes to meet another.
+      for (const turns of [3, 40, 1000]) {
+        for (const size of [0.5, 5, 60]) {
+          const { step, placed } = cost(round(50, 360 * turns + 1), box(size));
+          expect(step).toBeGreaterThan(0);
+          expect(placed, `${size} round ${turns} times`).toBeLessThan(5100);
+        }
+      }
+    });
+
+    it('is tidy in the unit the project is shown in', () => {
+      // 4.72 in of path: 2.36 each, down to an eighth.
+      expect(along(straight(120), 10, { shown: 'inch' })).toBe(57.15);
+      expect(along(straight(5), 0.5, { units: 'inch' })).toBe(2.5);
+      expect(along(straight(0.12), 0.01, { units: 'm' })).toBe(0.06);
+      expect(along(straight(0.3), 0.05, { units: 'inch' })).toBe(0.15);
+    });
+
+    it('shares the path out for a body that is not measured', () => {
+      expect(spacing([], { along: straight(120) })).toBe(60);
+    });
+
+    it('keeps a repeated feature on its part where the part has the room', () => {
+      // The path runs on past a plate 40 mm from the hole.
+      const at = { x: 57, y: 27, z: 0 };
+      const hole = box(6, 6, 10, at);
+      const part = box(100, 60, 10);
+      const by = (count: number, plate = part) =>
+        spacing(hole, { along: straight(200), part: plate, count });
+      expect([2, 3, 4].map((count) => by(count))).toEqual([37, 18, 12]);
+      // No room for six clear of each other: as close as they stay so.
+      expect([6, 7].map((count) => by(count))).toEqual([8, 8]);
+    });
+
+    it('always fits on the path, and never spreads as the count grows', () => {
+      for (const [units, shown, scale] of [
+        ['mm', 'mm', 1],
+        ['mm', 'inch', 1],
+        ['cm', 'cm', 0.1],
+        ['inch', 'inch', 1 / 25.4],
+        ['m', 'm', 1e-3]
+      ] as const) {
+        for (const length of [0.7, 9.999, 45, 120, 333.3]) {
+          for (const size of [0.2, 6]) {
+            for (const part of [null, box(60 * scale)]) {
+              const run = straight(length * scale);
+              let last = Infinity;
+              for (const count of [2, 3, 4, 5, 9, 12, 25, 26, 40]) {
+                const at = `${size} on ${length} mm, ${count}, ${units}/${shown}`;
+                const step = along(run, size * scale, {
+                  units,
+                  shown,
+                  count,
+                  part
+                });
+                if (!(step > 0)) expect.fail(`${at}: ${step}`);
+                if (step * (count - 1) > run.length * (1 + 1e-9))
+                  expect.fail(`${at}: ${step} runs off`);
+                if (step > last) expect.fail(`${at}: spread to ${step}`);
+                last = step;
+              }
+            }
+          }
+        }
+      }
     });
   });
 });

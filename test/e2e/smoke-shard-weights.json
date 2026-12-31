@@ -190,6 +190,7 @@
   "pattern-default-spacing.spec.ts": 10,
   "pattern-orientation-third-axis.spec.ts": 29,
   "pattern-ribs.spec.ts": 12,
+  "pattern-start-spacing.spec.ts": 12,
   "pattern-total-length.spec.ts": 10,
   "pattern-wraps.spec.ts": 16,
   "phone-overlaps.spec.ts": 25,
