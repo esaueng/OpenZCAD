@@ -128,9 +128,14 @@ test('the photos follow the room: four over four cards, none in a short window',
     [1024, 768],
     [1440, 900],
     [1180, 820],
-    // One column: a phone, a single column of examples, and a window too low.
+    // One column: a phone, a single column of examples, a window narrower than
+    // a tablet, where a name took a second line under the account line, and one
+    // too low.
     [390, 844],
     [700, 1100],
+    [721, 1100],
+    [724, 1100],
+    [743, 1133],
     [768, 954]
   ] as const) {
     await page.setViewportSize({ width, height });
