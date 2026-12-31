@@ -24,7 +24,7 @@
 
 @media (min-width: 481px) {
   .about-panel {
-    height: min(600px, calc(100dvh - var(--modal-top) - var(--modal-bottom)));
+    height: min(700px, calc(100dvh - var(--modal-top) - var(--modal-bottom)));
   }
 }
 
@@ -71,6 +71,81 @@
   margin: 0;
   color: var(--color-text);
   font-size: var(--fs-md);
+  line-height: 1.45;
+}
+
+/* End-to-end encryption, the one point with a card of its own: an accent
+   ground and edge set it ahead of the plain list below. */
+.about-encryption {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  background: var(--color-accent-dim);
+  border: 1px solid color-mix(in srgb, var(--color-accent) 45%, transparent);
+  border-radius: var(--radius-lg);
+}
+
+.about-encryption-head {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: start;
+}
+
+.about-encryption-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-radius: var(--radius-md);
+}
+
+.about-encryption h3 {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+
+.about-encryption p {
+  margin: 2px 0 0;
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+
+/* Three across in About, one under the other on a phone. */
+.about-encryption-points {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.about-encryption-points li {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+}
+
+.about-encryption-points strong {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.about-encryption-points svg {
+  flex: none;
+  color: var(--color-accent);
+}
+
+.about-encryption-points span {
+  color: var(--color-text-muted);
+  font-size: var(--fs-sm);
   line-height: 1.45;
 }
 
@@ -185,6 +260,7 @@
 .about-panel .about-overview {
   display: flex;
   flex-direction: column;
+  gap: var(--sp-4);
   min-height: 100%;
 }
 
@@ -554,6 +630,10 @@
 
 :root[data-shell='compact'] .about-overview {
   gap: var(--sp-4);
+}
+
+:root[data-shell='compact'] .about-encryption {
+  padding: var(--sp-3);
 }
 
 :root[data-shell='compact'] .about-highlights {

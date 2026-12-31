@@ -40,6 +40,49 @@ describe('About OpenZCAD', () => {
     expect(screen.queryByText(/keep no data/)).toBeNull();
   });
 
+  it('leads with end-to-end encryption, how to turn it on and its limits', () => {
+    render(<AboutDialog onClose={vi.fn()} />);
+    const about = screen.getByRole('dialog', { name: 'About OpenZCAD' });
+    const encryption = within(about).getByRole('region', {
+      name: 'End-to-end encrypted cloud projects'
+    });
+    // Ahead of every other point.
+    expect(
+      encryption.compareDocumentPosition(
+        within(about).getByText('Exact parametric modeling')
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    // It is off until the account turns it on, and never said to be on.
+    expect(encryption).toHaveTextContent(
+      'Sign in, then turn it on in Settings → Encryption.'
+    );
+    expect(within(encryption).getAllByRole('listitem')).toHaveLength(3);
+    fireEvent.click(
+      within(encryption).getByText('What encryption doesn’t cover')
+    );
+    expect(
+      within(encryption).getByText(/The server still sees sizes, times/)
+    ).toHaveTextContent('if you lose every device and your recovery key');
+  });
+
+  it('names encryption on the welcome and leaves its detail to About', () => {
+    render(
+      <WelcomeDialog
+        onGetStarted={vi.fn()}
+        onShowPlans={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+    const encryption = screen.getByRole('region', {
+      name: 'End-to-end encrypted cloud projects'
+    });
+    expect(encryption).toHaveTextContent('Settings → Encryption');
+    expect(within(encryption).queryByRole('list')).toBeNull();
+    expect(
+      within(encryption).queryByText('What encryption doesn’t cover')
+    ).toBeNull();
+  });
+
   // 4 Dec 2026 review: the iPhone app's About said OpenZCAD "runs in your
   // browser" and "saves in this browser".
   it('says where this copy runs and keeps projects', () => {
