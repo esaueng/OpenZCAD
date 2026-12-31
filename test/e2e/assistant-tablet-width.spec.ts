@@ -517,6 +517,40 @@ for (const { viewport, hasTouch } of [
   });
 }
 
+test.describe('the cube put away at 800 × 600, touch', () => {
+  test.use({ viewport: SHORT, hasTouch: true });
+
+  test('it is back once the assistant or Measure closes', async ({ page }) => {
+    test.setTimeout(90_000);
+    const cube = page.locator('.orientation-widget');
+    const measure = page.locator('.command-float > .measurement-dock');
+    const toggleMeasure = async () => {
+      await promptField(page).fill('/measure');
+      await page.keyboard.press('Enter');
+    };
+    await openBracket(page, true);
+    await openAssistant(page);
+    await expect(cube).toBeVisible();
+    await toggleMeasure();
+    await expect(measure).toBeVisible();
+    await openAssistant(page);
+    await expect(cube).toBeHidden();
+
+    await page.keyboard.press('Control+j');
+    await expect(page.locator('.assistant-panel')).toBeHidden();
+    await expect(measure).toBeVisible();
+    await expect(cube).toBeVisible();
+
+    await openAssistant(page);
+    await expect(cube).toBeHidden();
+    await toggleMeasure();
+    await expect(measure).toHaveCount(0);
+    await openAssistant(page);
+    await expect(cube).toBeVisible();
+    await expectClear(page, 'with Measure closed again');
+  });
+});
+
 // Panels can be set to 256, 296 or 360px (View options, Column width). At the
 // widest, History ran over the panel's left edge from a guess of 300px.
 test.describe('the widest panel at 1280 × 800, touch', () => {

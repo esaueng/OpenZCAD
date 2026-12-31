@@ -262,8 +262,22 @@ describe('a reply that is still being written', () => {
     }
   });
 
+  it('holds back only the rule under a header with no opening pipe', () => {
+    for (const rule of ['-', '---', '--- ', '--- |', '---\n', ':--']) {
+      expect(
+        withoutTableStart(`Sizes:\nPart | Width\n${rule}`),
+        JSON.stringify(rule)
+      ).toBe('Sizes:\nPart | Width');
+    }
+    expect(withoutTableStart('Sizes:\n| Part | Width |\n---')).toBe('Sizes:');
+  });
+
   it('lets go of it once it is a table, or is plainly text', () => {
     for (const source of [
+      'Sizes:\nPart | Width\n--- | ---',
+      'Sizes:\nPart | Width\n--- | ---\nPlate | 8',
+      'Use A | B\n- and so on',
+      '```\na | b\n---',
       'Sizes:\n| Part | Width |\n|---|---|',
       'Sizes:\n| Part | Width |\n|---|---|\n| Pl',
       'Sizes:\n| Part | Width |\n\n',

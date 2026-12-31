@@ -27,4 +27,16 @@ describe('a reply as it arrives', () => {
     }
     expect(readAssistantProgress(written(whole)).withTable).toBe(whole);
   });
+
+  it('never shows the rule under a header with no opening pipe', () => {
+    const whole = 'The sizes:\nPart | Width\n--- | ---:\nPlate | 80';
+    for (let length = 1; length <= whole.length; length += 1) {
+      const { text, withTable } = readAssistantProgress(
+        written(whole.slice(0, length))
+      );
+      if (withTable === undefined) expect(text).not.toContain('-');
+      else expect(withTable).toContain('Part | Width\n--- | -');
+    }
+    expect(readAssistantProgress(written(whole)).withTable).toBe(whole);
+  });
 });

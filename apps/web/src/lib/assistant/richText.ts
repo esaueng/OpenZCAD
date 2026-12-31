@@ -278,6 +278,9 @@ export function parseRichText(source: string): RichTextBlock[] {
 /**
  * A reply still being written, without the pipes at its end that may yet be
  * a table: until the rule under it arrives, a header is a line of text.
+ *
+ * A header with no opening pipe stays, as it may be a sentence that has one;
+ * only the rule being written under it is held.
  */
 export function withoutTableStart(source: string): string {
   const lines = source.split('\n');
@@ -286,10 +289,14 @@ export function withoutTableStart(source: string): string {
   if (last > 0 && !lines[last]!.trim()) last -= 1;
   const opensWithPipe = (at: number) =>
     at >= 0 && lines[at]!.trimStart().startsWith('|');
-  if (!opensWithPipe(last)) return source;
-  const blocks = parseRichText(source);
-  const block = blocks.at(-1)?.kind;
+  const rule =
+    last > 0 &&
+    /^[\s|:-]+$/.test(lines[last]!) &&
+    tableCells(lines[last - 1]!) !== null;
+  if (!rule && !opensWithPipe(last)) return source;
+  const block = parseRichText(source).at(-1)?.kind;
   if (block === 'table' || block === 'code') return source;
-  const rule = /^[\s|:-]+$/.test(lines[last]!) && opensWithPipe(last - 1);
-  return lines.slice(0, rule ? last - 1 : last).join('\n');
+  return lines
+    .slice(0, rule && opensWithPipe(last - 1) ? last - 1 : last)
+    .join('\n');
 }
