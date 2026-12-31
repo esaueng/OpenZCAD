@@ -240,7 +240,10 @@ export default function ModelSlider({
           <div className="slider-handle" />
         </div>
       </div>
-      <div className="slider-scale" aria-hidden>
+      <div
+        className={notched ? 'slider-scale' : 'slider-scale is-ends'}
+        aria-hidden
+      >
         {marks.map((mark) => (
           <span
             key={mark}

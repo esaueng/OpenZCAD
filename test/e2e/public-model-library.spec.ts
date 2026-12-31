@@ -886,3 +886,61 @@ test('leaving a model stops its pending editor copy', async ({ page }) => {
   await page.getByRole('link', { name: /Spacer/ }).click();
   await expect(page.getByRole('heading', { name: 'Spacer' })).toBeVisible();
 });
+
+test('the categories make whole rows at every width', async ({ page }) => {
+  await stubAnonymousApi(page);
+  await page.goto('/models');
+  const tabs = page.locator('.model-filters button');
+  await expect(tabs).toHaveCount(9);
+  const rows = () =>
+    tabs.evaluateAll((nodes) => {
+      const tops = nodes.map((node) =>
+        Math.round(node.getBoundingClientRect().top)
+      );
+      return [...new Set(tops)].map(
+        (top) => tops.filter((other) => other === top).length
+      );
+    });
+  for (const [width, expected] of [
+    [360, [3, 3, 3]],
+    [390, [3, 3, 3]],
+    [768, [9]],
+    [1440, [9]]
+  ] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect.poll(rows, `${width}px`).toEqual(expected);
+  }
+});
+
+test('a model’s values share a column and its end marks meet the rail', async ({
+  page
+}) => {
+  await stubAnonymousApi(page);
+  // Units of no, two and one character.
+  await page.goto('/models/spur-gear-drive');
+  const values = page.locator('.model-value');
+  await expect(values.first()).toBeVisible();
+  const boxes = (selector: string) =>
+    page.locator(selector).evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const { left, right } = node.getBoundingClientRect();
+        return { left: Math.round(left), right: Math.round(right) };
+      })
+    );
+  const columns = await boxes('.model-value');
+  expect(columns.length).toBeGreaterThan(2);
+  expect(new Set(columns.map(({ left }) => left)).size).toBe(1);
+  const [track] = await boxes('.slider-track');
+  const marks = await boxes('.slider-scale.is-ends .slider-mark');
+  expect(marks[0]!.left).toBe(track!.left);
+  expect(marks[1]!.right).toBe(track!.right);
+
+  // Held upright, a tablet has the model over its settings, two to a row.
+  await page.setViewportSize({ width: 768, height: 1024 });
+  const stage = (await page.locator('.live-stage').boundingBox())!;
+  const settings = (await page.locator('.model-settings').boundingBox())!;
+  expect(stage.y + stage.height).toBeLessThanOrEqual(settings.y);
+  expect(
+    new Set((await boxes('.model-field')).map(({ left }) => left)).size
+  ).toBe(2);
+});

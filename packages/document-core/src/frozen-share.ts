@@ -3,6 +3,8 @@ import {
   BODY_COLOR_METADATA_KEY,
   BODY_OPACITY_METADATA_KEY,
   toArtifactId,
+  type BodyMaterials,
+  type MassDensitySelection,
   type ProjectDocument
 } from '@openzcad/shared';
 import { createProjectDocument, importStepBody } from './index';
@@ -48,6 +50,8 @@ export interface FrozenShareBody {
   /** A colour someone chose for it; null when it is drawn in the default. */
   color: string | null;
   opacity: number | null;
+  /** F02: what it is made of; absent for nothing chosen. */
+  material?: MassDensitySelection;
   /** The owner had it hidden: it is shared, but starts hidden. */
   hidden?: boolean;
 }
@@ -70,6 +74,7 @@ export function frozenShareDocument(
   if (root?.kind !== 'project') throw new Error('The project node is missing.');
   root.projectId = source.projectId;
   root.metadata = { [SHARED_WITHOUT_HISTORY_METADATA_KEY]: true };
+  const materials: BodyMaterials = {};
   bodies.forEach((body, index) => {
     const imported = importStepBody(document, {
       name: body.name,
@@ -91,7 +96,10 @@ export function frozenShareDocument(
       metadata[BODY_OPACITY_METADATA_KEY] = body.opacity;
     if (body.hidden) metadata[BODY_INITIALLY_HIDDEN_METADATA_KEY] = true;
     node.metadata = metadata;
+    if (body.material && body.material.kind !== 'unit')
+      materials[imported.bodyId] = body.material;
   });
+  if (Object.keys(materials).length > 0) document.bodyMaterials = materials;
   return sharedProjectSnapshotDocument(document);
 }
 
@@ -160,7 +168,8 @@ const DOCUMENT_KEYS = new Set([
   'assets',
   'shaprImports',
   'shaprImportOrder',
-  'derived'
+  'derived',
+  'bodyMaterials'
 ]);
 const BASE_NODE_KEYS = ['id', 'kind', 'name', 'parentId', 'revisionId'];
 const NODE_KEYS: Record<string, ReadonlySet<string>> = {
@@ -253,6 +262,9 @@ export function frozenShareDocumentProblem(
     !emptyRecord(document.shaprImports)
   )
     return 'It carries sketches, parameters or history.';
+  const bodyIds = new Set<string>(document.bodyOrder);
+  if (Object.keys(document.bodyMaterials ?? {}).some((id) => !bodyIds.has(id)))
+    return 'It names the material of a body it does not hold.';
   let features = 0;
   for (const node of Object.values(document.nodes)) {
     const allowed = NODE_KEYS[node.kind];

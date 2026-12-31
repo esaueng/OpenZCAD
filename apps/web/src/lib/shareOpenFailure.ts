@@ -45,7 +45,7 @@ export function describeShareOpenFailure(
       return {
         message: plain.message,
         guidance:
-          'Check your connection and try again. If it keeps failing, OpenZCAD may be down for a moment.',
+          'Check your connection. If it is working, OpenZCAD may be down for a short while.',
         ...detail
       };
     case 'server':

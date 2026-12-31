@@ -14,7 +14,6 @@ import {
   summarizeOperations
 } from '../../lib/assistant/describe';
 import { RichText } from './RichText';
-import { StableLabel } from '../StableLabel';
 
 interface ProposalCardProps {
   entry: AssistantProposalEntry;
@@ -262,9 +261,7 @@ export function ProposalCard({
             ) : (
               <Check size={13} aria-hidden="true" />
             )}
-            <StableLabel reserve={['Applying…', 'Apply']}>
-              {applying ? 'Applying…' : 'Apply'}
-            </StableLabel>
+            {applying ? 'Applying…' : 'Apply'}
           </button>
           <button
             type="button"
@@ -272,17 +269,20 @@ export function ProposalCard({
             disabled={busy}
             onClick={onPreview}
           >
-            {keyed && <kbd aria-hidden="true">p</kbd>}
+            {keyed && <kbd aria-hidden="true">P</kbd>}
             {previewing ? (
               <EyeOff size={13} aria-hidden="true" />
             ) : (
               <Eye size={13} aria-hidden="true" />
             )}
-            <StableLabel reserve={['Hide preview', 'Preview']}>
-              {previewing ? 'Hide preview' : 'Preview'}
-            </StableLabel>
+            {previewing ? 'Hide preview' : 'Preview'}
           </button>
-          <button type="button" disabled={busy} onClick={onReject}>
+          <button
+            type="button"
+            className="assistant-reject"
+            disabled={busy}
+            onClick={onReject}
+          >
             Reject
           </button>
         </div>

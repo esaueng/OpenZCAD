@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  CommandManager,
+  commandFactories,
+  type AnyCommand
+} from '@openzcad/command-system';
 import {
   createProjectDocument,
   frozenShareDocumentProblem,
@@ -62,6 +66,8 @@ function geometry(
     hidden?: BodyId;
     /** #2206: the colour each body's file is written in. */
     fileColors?: Record<BodyId, string | null>;
+    /** F02: the row each body's file is written from, when not the active. */
+    fileRows?: Record<BodyId, { rowId: string; bodyId: BodyId }>;
   } = {}
 ) {
   const bodies = listNodesByKind(document, 'body')
@@ -88,6 +94,9 @@ function geometry(
       warnings: [],
       ...(options.fileColors
         ? { bodyColors: bodyIds.map((id) => options.fileColors![id] ?? null) }
+        : {}),
+      ...(options.fileRows
+        ? { bodyRows: bodyIds.map((id) => options.fileRows![id] ?? null) }
         : {})
     })
   );
@@ -152,6 +161,36 @@ describe('freezeModelForSharing', () => {
         (node) => node.metadata?.[BODY_COLOR_METADATA_KEY]
       )
     ).toEqual(['#ff0000', '#75a8c9']);
+  });
+
+  it('gives each body the material of the row its file is written from (F02)', async () => {
+    const source = ownerProject();
+    const [plate, pin] = listNodesByKind(source, 'body');
+    const manager = new CommandManager(source);
+    const steel = { kind: 'preset', presetId: 'steel' } as const;
+    const custom = { kind: 'custom', densityKgPerM3: 1200 } as const;
+    for (const command of [
+      commandFactories.createConfigurations({ rowId: 'a', name: 'A' }),
+      commandFactories.addConfigurationColumn({
+        column: { kind: 'material' },
+        material: steel
+      }),
+      commandFactories.addConfigurationRow({ rowId: 'b', name: 'B' }),
+      commandFactories.setConfigurationCell({
+        rowId: 'b',
+        column: { kind: 'material' },
+        value: custom
+      })
+    ] as AnyCommand[])
+      manager.execute(command);
+    const frozen = await freezeModelForSharing(
+      manager.document,
+      geometry(manager.document, {
+        fileRows: { [plate!.bodyId]: { rowId: 'b', bodyId: plate!.bodyId } }
+      }).api
+    );
+    expect(pin).toBeDefined();
+    expect(Object.values(frozen.bodyMaterials ?? {})).toEqual([custom, steel]);
   });
 
   it('leaves out a body the model hides and a mesh reference', async () => {

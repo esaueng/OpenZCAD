@@ -24,6 +24,13 @@ const PLANE_NAMES: Record<PlaneId, string> = {
   YZ: 'Right'
 };
 
+/** The face of a cube each plane is, as the view cube shows it. */
+const PLANE_FACES: Record<PlaneId, string> = {
+  XY: 'M12 3.5 19.5 7.75 12 12 4.5 7.75Z',
+  XZ: 'M4.5 7.75 12 12v8.5L4.5 16.25Z',
+  YZ: 'M12 12l7.5-4.25v8.5L12 20.5Z'
+};
+
 export interface SketchPlanePromptProps {
   document: ProjectDocument;
   offsetText: string;
@@ -147,7 +154,14 @@ export function SketchPlanePrompt({
               onPickPlane(plane);
             }}
           >
-            <span className="sketch-plane-swatch" aria-hidden="true" />
+            <svg
+              className="sketch-plane-swatch"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path d="M12 3.5 19.5 7.75v8.5L12 20.5l-7.5-4.25v-8.5ZM4.5 7.75 12 12l7.5-4.25M12 12v8.5" />
+              <path className="sketch-plane-face" d={PLANE_FACES[plane]} />
+            </svg>
             <span className="sketch-plane-name">{PLANE_NAMES[plane]}</span>
             <span className="sketch-plane-id">{plane}</span>
           </button>
@@ -184,18 +198,20 @@ export function SketchPlanePrompt({
       ) : null}
       <label className="sketch-plane-offset">
         <span>Offset</span>
-        <NumberInput
-          {...refusal.inputProps}
-          value={offsetText}
-          aria-label="Sketch plane offset"
-          onText={(text) => {
-            refusal.refuse(null);
-            onOffsetTextChange(text);
-          }}
-          onBlur={offsetRefused}
-        />
-        <span className="sketch-plane-offset-units">
-          {displayLengthName(documentDisplayUnits(document))}
+        <span className="sketch-plane-offset-field">
+          <NumberInput
+            {...refusal.inputProps}
+            value={offsetText}
+            aria-label="Sketch plane offset"
+            onText={(text) => {
+              refusal.refuse(null);
+              onOffsetTextChange(text);
+            }}
+            onBlur={offsetRefused}
+          />
+          <span className="sketch-plane-offset-units">
+            {displayLengthName(documentDisplayUnits(document))}
+          </span>
         </span>
       </label>
       {refusal.note}

@@ -14,7 +14,7 @@ import { watchStageTheme } from '../lib/stagePalette';
 const RULE_ACROSS_PX = 18;
 const DIVISIONS = 10;
 /**
- * Room kept for the value at the rule's foot ("1000 mm" in the 13px mono
+ * Room kept for the value at the rule's foot ("1000 mm" in the 13px
  * label is about 55px) and the gap between the two.
  */
 const LABEL_RESERVE_PX = 64;
@@ -57,14 +57,18 @@ export interface ScaleRulePlacement {
  * workbench), caps its length. Where the search bar runs into the corner (a
  * phone with a panel open) its foot lifts onto the bar and its status row.
  * Only where the rail reaches the corner itself, leaving no room at all (a
- * window 540px tall or less), does it stand beside the rail.
+ * window 540px tall or less), does it stand beside the rail. The stylesheet
+ * puts the corner past Assemble's sidebar; one that ends high enough for the
+ * whole rule leaves the stage's own corner free, and the rule stands there
+ * rather than alone beside the model.
  */
 export function scaleRulePlacement(
   corner: { left: number; bottom: number },
   stageTop: number,
   rail: Box | null,
   bar: Box | null,
-  sheet: Box | null = null
+  sheet: Box | null = null,
+  sidebar: Box | null = null
 ): ScaleRulePlacement {
   const place = (left: number): ScaleRulePlacement => {
     const footRight = left + RULE_ACROSS_PX + LABEL_RESERVE_PX;
@@ -77,7 +81,7 @@ export function scaleRulePlacement(
       ? Math.min(corner.bottom, bar.top - CLEARANCE_PX - STATUS_ROW_PX)
       : corner.bottom;
     let ceiling = stageTop;
-    for (const above of [rail, sheet]) {
+    for (const above of [rail, sheet, sidebar]) {
       if (
         above !== null &&
         above.left < left + RULE_ACROSS_PX &&
@@ -89,6 +93,12 @@ export function scaleRulePlacement(
     }
     return { left, bottom, maxLengthPx: bottom - ceiling };
   };
+  if (sidebar !== null && sidebar.left < corner.left) {
+    const under = place(sidebar.left);
+    if (under.maxLengthPx >= DEFAULT_SCALE_BAR_MAX_WIDTH_PX) {
+      return { ...under, maxLengthPx: DEFAULT_SCALE_BAR_MAX_WIDTH_PX };
+    }
+  }
   let placement = place(corner.left);
   if (rail !== null && placement.maxLengthPx < MIN_RULE_ROOM_PX) {
     const beside = place(rail.right + RAIL_GAP_PX);
@@ -250,14 +260,13 @@ export function ViewportScaleIndicator({
           .getPropertyValue('--viewport-scale-pinned')
           .trim() === '1';
       // Pinned from the top while a phone's sheet takes the foot: the rule
-      // hangs toward that sheet, and keeps to the first third of the stage
-      // it leaves. Down to a clearance above the sheet, it and its value
-      // were drawn across the model framed there.
+      // hangs toward that sheet, so it ends a clearance above it rather
+      // than at a fixed 200px that a tall sheet or a short stage reaches.
       const sheet =
         box('.stage-right > .panel-lane-float') ??
         box('.tweak-flyouts.is-open');
       const pinnedRoom = sheet
-        ? Math.max(MIN_RULE_ROOM_PX, (sheet.top - rect.top - CLEARANCE_PX) / 3)
+        ? Math.max(MIN_RULE_ROOM_PX, sheet.top - rect.top - CLEARANCE_PX)
         : DEFAULT_SCALE_BAR_MAX_WIDTH_PX;
       const placement = pinned
         ? {
@@ -267,11 +276,10 @@ export function ViewportScaleIndicator({
         : scaleRulePlacement(
             corner,
             box('.instrument-rail')?.top ?? stage.top,
-            // Assemble's sidebar stands where the tool rail does elsewhere,
-            // and often ends well above the corner.
-            box('.workspace-column-float') ?? box('.assembly-panel-float > *'),
+            box('.workspace-column-float'),
             box('.command-bar-row'),
-            box('.measurement-dock')
+            box('.measurement-dock'),
+            box('.assembly-panel-float > .assembly-panel')
           );
       const dx = Math.round(placement.left - corner.left);
       const dy = Math.round(placement.bottom - corner.bottom);
@@ -300,7 +308,8 @@ export function ViewportScaleIndicator({
       // only replaces its options; a remounted shell is new.
       const shell = area?.querySelector('.viewer-shell');
       if (shell) mounts?.observe(shell, { childList: true });
-      // The sidebar's panel is loaded into its float, and grows in it.
+      // Assemble's sidebar takes the place of its loading panel in the same
+      // wrapper, and is the one that grows as its rows open.
       const sidebar = area?.querySelector('.assembly-panel-float');
       if (sidebar) mounts?.observe(sidebar, { childList: true });
       // Observing an element twice is a no-op; a remounted rail is new.
@@ -309,8 +318,8 @@ export function ViewportScaleIndicator({
         area?.querySelector('.command-bar-lane'),
         area?.querySelector('.command-bar-row'),
         area?.querySelector('.workspace-column-float'),
-        area?.querySelector('.assembly-panel-float > *'),
         area?.querySelector('.measurement-dock'),
+        area?.querySelector('.assembly-panel-float > .assembly-panel'),
         // A sheet opening in the right lane resizes it.
         area?.querySelector('.stage-right')
       ]) {

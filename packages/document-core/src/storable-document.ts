@@ -17,6 +17,7 @@ import {
   printClearanceError,
   displayUnitsError,
   configurationSetError,
+  bodyMaterialsError,
   modelPmiSetError,
   assemblySetError,
   referenceImageSetError,
@@ -304,6 +305,12 @@ export function assertStorableDocument(value: unknown): ProjectDocument {
       record.configurations === undefined
         ? null
         : configurationSetError(record.configurations)
+    ],
+    [
+      'bodyMaterials',
+      record.bodyMaterials === undefined
+        ? null
+        : bodyMaterialsError(record.bodyMaterials)
     ],
     ['pmi', record.pmi === undefined ? null : modelPmiSetError(record.pmi)]
   ] as const) {

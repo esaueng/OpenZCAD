@@ -1,3 +1,4 @@
+import { Download } from 'lucide-react';
 import { useRef, type ReactNode } from 'react';
 import { ErrorBoundary } from './ErrorBoundary';
 import { useModalFocus } from '../lib/useModalFocus';
@@ -21,7 +22,10 @@ function ExportUnavailable({ onClose }: { onClose(): void }) {
           }
         }}
       >
-        <h2 id="export-unavailable-title">Export unavailable</h2>
+        <h2 id="export-unavailable-title">
+          <Download size={16} aria-hidden="true" />
+          Export unavailable
+        </h2>
         <p role="alert">
           The export panel could not load. Save your work before reloading to
           try again.

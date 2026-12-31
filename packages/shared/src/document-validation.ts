@@ -876,6 +876,7 @@ const FIELD_POSITIONS: Readonly<
     editHistory: { shape: 'history' },
     derived: { shape: 'derived' },
     objectFolders: { shape: 'objectFolders' },
+    bodyMaterials: ID_MAP,
     assembly: { shape: 'assembly' }
   },
   // DerivedState

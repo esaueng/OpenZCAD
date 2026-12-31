@@ -615,6 +615,11 @@ for (const size of SIZES) {
         '.settings-nav nav button > svg'
       ])
     ).toEqual([12, 12, 12, 12]);
+    // And its right edge stays on the screen.
+    const search = (await settings.locator('.settings-search').boundingBox())!;
+    expect(search.x + search.width).toBeLessThanOrEqual(
+      page.viewportSize()!.width - 12
+    );
     // A section's switches, segmented choices and toggle buttons take a
     // finger. Opening one puts focus on its heading, and Back on its row.
     for (const section of ['Appearance', 'Controls', 'Sketching']) {

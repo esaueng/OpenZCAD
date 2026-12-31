@@ -14,6 +14,7 @@ import {
   frozenShareDocument,
   listNodesByKind,
   passThroughChosenBodyColor,
+  writtenBodyMaterial,
   type FrozenShareBody
 } from '@openzcad/document-core';
 
@@ -58,6 +59,7 @@ export async function freezeModelForSharing(
       throw new Error(`${name} could not be written for sharing.`);
     const node = nodes.get(bodyId);
     const opacity = node?.metadata?.[BODY_OPACITY_METADATA_KEY];
+    const material = writtenBodyMaterial(source, bodyId, written.bodyRows?.[0]);
     bodies.push({
       name,
       stepText: written.text,
@@ -72,6 +74,7 @@ export async function freezeModelForSharing(
             )
           : null,
       opacity: typeof opacity === 'number' ? opacity : null,
+      ...(material ? { material } : {}),
       ...(hiddenBodyIds.has(bodyId) ? { hidden: true } : {})
     });
   }

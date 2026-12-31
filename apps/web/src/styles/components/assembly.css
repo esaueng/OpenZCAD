@@ -81,11 +81,20 @@
   );
 }
 
-/* The scale rule keeps the stage's corner, under a short sidebar or beside a
-   long one (ViewportScaleIndicator measures it). The timeline takes that
-   corner while an animation is open, and the rule stands on it. A phone's
-   sidebar is the stage's width. */
+/* The scale bar keeps the corner beside the sidebar, as it does beside a
+   docked panel: a long sidebar ends where the bar's upper half began, and
+   covered it. The timeline takes that corner while an animation is open, and
+   the bar stands on it. A phone's sidebar is the stage's width. */
 @media (min-width: 621px) {
+  .workspace.column-layout
+    .viewer-area:has(> .assembly-panel-float)
+    .viewport-scale-indicator {
+    left: calc(
+      var(--island-gap) * 2 + var(--left-dock-w, 0px) +
+        var(--assembly-sidebar-w)
+    );
+  }
+
   .workspace.column-layout
     .viewer-area:has(> .assembly-panel-float):has(.motion-timeline-floating)
     .viewport-scale-indicator {

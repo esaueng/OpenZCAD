@@ -166,45 +166,56 @@ describe('ViewportScaleIndicator', () => {
     ).toEqual({ left: 10, bottom: 834, maxLengthPx: 200 });
   });
 
-  it('keeps the corner under a short Assemble sidebar, and stands beside a tall one', () => {
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-    const moved = (root: HTMLElement) =>
-      parseFloat(root.style.getPropertyValue('--viewport-scale-dx')) || 0;
-    const place = (sidebarBottom: number) => {
-      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
-        function (this: Element) {
-          if (this.matches('.viewer-area')) return new DOMRect(0, 0, 1000, 842);
-          if (this.matches('.assembly-panel-float > *'))
-            return new DOMRect(10, 60, 300, sidebarBottom - 60);
-          if (this.matches('.viewport-scale-indicator'))
-            return new DOMRect(10 + moved(this as HTMLElement), 812, 60, 20);
-          return new DOMRect();
+  it('stands in the stage corner under an assembly sidebar that ends above it', () => {
+    // The stylesheet puts the corner past the sidebar's 304px.
+    const corner = { left: 324, bottom: 890 };
+    const bar = { left: 540, top: 856, right: 900, bottom: 890 };
+    const sidebar = { left: 10, top: 60, right: 314, bottom: 283 };
+    expect(scaleRulePlacement(corner, 60, null, bar, null, sidebar)).toEqual({
+      left: 10,
+      bottom: 890,
+      maxLengthPx: 200
+    });
+    // One long enough to reach the whole rule keeps it beside.
+    expect(
+      scaleRulePlacement(corner, 60, null, bar, null, {
+        ...sidebar,
+        bottom: 700
+      })
+    ).toEqual({ left: 324, bottom: 890, maxLengthPx: 200 });
+  });
+
+  it('follows the assembly sidebar that takes its loading panel’s place', async () => {
+    const watched = new Set<Element>();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe(target: Element) {
+          watched.add(target);
         }
-      );
-      const sinkRef: MutableRefObject<ViewportScaleSink | null> = {
-        current: null
-      };
-      const { unmount } = render(
+        disconnect() {}
+      }
+    );
+    try {
+      const { container } = render(
         <div className="viewer-area">
+          <ViewportScaleIndicator scaleSinkRef={{ current: null }} units="mm" />
           <div className="assembly-panel-float">
-            <aside />
+            <aside className="assembly-panel" data-pending="" />
           </div>
-          <ViewportScaleIndicator scaleSinkRef={sinkRef} units="mm" />
         </div>
       );
-      act(() => sinkRef.current?.({ value: 10, widthPx: 120 }));
-      act(() => void window.dispatchEvent(new Event('resize')));
-      const root = document.querySelector<HTMLElement>(
-        '.viewport-scale-indicator'
-      )!;
-      const dx = moved(root);
-      unmount();
-      return dx;
-    };
-    // The first run's card is 280px tall: the rule stood 300px in, on the
-    // model, for a sidebar that never came near it.
-    expect(place(340)).toBe(0);
-    expect(place(830)).toBe(310);
+      const wrapper = container.querySelector('.assembly-panel-float')!;
+      expect(watched).toContain(wrapper.firstElementChild);
+      // The panel's code has loaded: a new element in the same wrapper, whose
+      // rows will open over the rule.
+      const loaded = document.createElement('aside');
+      loaded.className = 'assembly-panel';
+      wrapper.replaceChildren(loaded);
+      await vi.waitFor(() => expect(watched).toContain(loaded));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('strokes the rule in the stage ink, not the chrome text colours', () => {

@@ -1,5 +1,12 @@
 import type { MassPropertiesRead } from '@openzcad/kernel-adapter/exact';
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react';
 import {
   EXPRESSION_FIELD_PROPS,
   numberKeyboard,
@@ -8,12 +15,9 @@ import {
 import { unitLabel } from '../lib/measurements';
 import { useLengthReadout, type LengthReadout } from '../lib/displayUnits';
 import { importedMeshUnitsReadout } from '../lib/importUnits';
-import {
-  loadMassDensitySelection,
-  saveMassDensitySelection
-} from '../lib/massDensityPreference';
+import { unrecordedBodyMaterial } from '../lib/massDensityPreference';
 import { Trash2 } from 'lucide-react';
-import { coerceParamValue } from '@openzcad/document-core';
+import { bodyMaterialReader, coerceParamValue } from '@openzcad/document-core';
 import { findFontFace } from '@openzcad/geometry';
 import {
   ownEntry,
@@ -28,7 +32,6 @@ import {
   displayMassUnit,
   inertiaSiKgM2,
   massKg,
-  normalizeMassDensitySelection,
   configurationMaterial,
   parseCustomDensityKgPerM3,
   resolveDensityKgPerM3,
@@ -123,6 +126,8 @@ function isValidTextSketchObject(
 }
 
 export interface InspectorCallbacks {
+  /** F02: stores what a body is made of; `unit` clears it. */
+  onSetBodyMaterial?(bodyId: BodyId, material: MassDensitySelection): void;
   onLaunchTool(tool: ToolId): void;
   /** Escape and the forms' Cancel: back to nothing selected. */
   onCancel(): void;
@@ -236,6 +241,8 @@ export interface InspectorCallbacks {
 }
 
 interface InspectorProps extends InspectorCallbacks {
+  /** Why no body's material can be changed; null or absent when it can. */
+  materialDisabledReason?: string | null;
   tool: ToolId | null;
   selectedFeature: FeatureNode | null;
   documentVersion?: number;
@@ -435,7 +442,9 @@ export function BodyStats({
   units,
   document,
   worker,
-  lastApplied = false
+  lastApplied = false,
+  onSetMaterial,
+  materialDisabledReason = null
 }: {
   body: DerivedBodyRepresentation;
   units: UnitSystem;
@@ -443,6 +452,10 @@ export function BodyStats({
   worker?: InspectorProps['massPropertiesWorker'];
   /** A form's draft is not the geometry these properties measure. */
   lastApplied?: boolean;
+  /** F02: stores what the body is made of; absent where nothing is edited. */
+  onSetMaterial?: InspectorCallbacks['onSetBodyMaterial'];
+  /** Why the material cannot be changed here; null when it can. */
+  materialDisabledReason?: string | null;
 }) {
   const projectId = document?.projectId ?? null;
   const shown = useLengthReadout(units);
@@ -455,29 +468,38 @@ export function BodyStats({
     properties?: BodyMassProperties;
     message?: string;
   } | null>(null);
-  const [densitySelection, setDensitySelection] =
-    useState<MassDensitySelection>(() =>
-      projectId
-        ? loadMassDensitySelection(projectId)
-        : UNIT_MASS_DENSITY_SELECTION
-    );
   const [customDraft, setCustomDraft] = useState('');
   const [customError, setCustomError] = useState<string | null>(null);
-  // A different project brings its own remembered material; a panel without a
-  // document (committed properties in tests) stays session-local.
-  useEffect(() => {
-    setDensitySelection(
-      projectId
-        ? loadMassDensitySelection(projectId)
-        : UNIT_MASS_DENSITY_SELECTION
-    );
-    setCustomDraft('');
-    setCustomError(null);
-  }, [projectId]);
-  // F06: a configuration table with a material column decides the material;
-  // the remembered per-browser choice applies only without one.
+  // F02: the document says what the body is made of: the active
+  // configuration row's material when the table has that column, else the
+  // body's own. While it holds no body's material at all, the choice this
+  // browser remembers from before materials were stored in the project shows.
   const configuredMaterial = configurationMaterial(document?.configurations);
-  const shownSelection = configuredMaterial ?? densitySelection;
+  const recordedMaterial = useMemo(
+    () => (document ? bodyMaterialReader(document)(body.bodyId) : null),
+    [document, body.bodyId]
+  );
+  // Read again after a choice: choosing no material can drop the remembered
+  // one without changing the document.
+  const [, setChoices] = useState(0);
+  const shownSelection =
+    recordedMaterial ??
+    (document ? unrecordedBodyMaterial(document) : UNIT_MASS_DENSITY_SELECTION);
+  const shownCustomDensity =
+    shownSelection.kind === 'custom' ? shownSelection.densityKgPerM3 : null;
+  // The field follows the stored density: another body, an undo or someone
+  // else's edit replaces what is typed.
+  useEffect(() => {
+    setCustomDraft(
+      shownCustomDensity === null ? '' : String(shownCustomDensity)
+    );
+    setCustomError(null);
+  }, [projectId, body.bodyId, shownCustomDensity]);
+  const materialLocked = configuredMaterial
+    ? 'Set by the active configuration'
+    : onSetMaterial
+      ? materialDisabledReason
+      : 'The material can be changed in the project.';
   const workerRef = useRef(worker);
   workerRef.current = worker;
   // W01 S3: the live model may show this body before its exact analysis;
@@ -587,15 +609,9 @@ export function BodyStats({
     ];
   }
   function applyDensitySelection(next: MassDensitySelection): void {
-    const normalized = normalizeMassDensitySelection(next);
-    setDensitySelection(normalized);
-    if (projectId) {
-      saveMassDensitySelection(projectId, normalized);
-    }
-    if (normalized.kind === 'custom') {
-      setCustomDraft(String(normalized.densityKgPerM3));
-      setCustomError(null);
-    }
+    if (materialLocked !== null) return;
+    onSetMaterial?.(body.bodyId, next);
+    setChoices((count) => count + 1);
   }
   const densityControlValue =
     shownSelection.kind === 'unit'
@@ -609,11 +625,7 @@ export function BodyStats({
       return;
     }
     if (value === 'custom') {
-      const parsed = parseCustomDensityKgPerM3(Number(customDraft));
-      applyDensitySelection({
-        kind: 'custom',
-        densityKgPerM3: parsed ?? 1000
-      });
+      applyDensitySelection({ kind: 'custom', densityKgPerM3: 1000 });
       return;
     }
     if (value.startsWith('preset:')) {
@@ -623,23 +635,30 @@ export function BodyStats({
       });
     }
   }
+  /** The typed density, null while it is not one; empty is still editing. */
+  function parsedDraft(text: string): number | null {
+    return parseCustomDensityKgPerM3(Number(typedExpressionText(text)));
+  }
   function onCustomDraftChange(text: string): void {
     setCustomDraft(text);
-    if (text.trim() === '') {
-      // Clearing the field is editing, not a zero density: keep the last
-      // valid material until a new number parses.
+    setCustomError(
+      text.trim() === '' || parsedDraft(text) !== null
+        ? null
+        : `Enter a positive density in kg/m³ (at most ${MAX_CUSTOM_DENSITY_KG_PER_M3.toLocaleString('en-US')}).`
+    );
+  }
+  /** Enter or leaving the field stores the density: one step, not one a key. */
+  function commitCustomDraft(): void {
+    const parsed = customDraft.trim() === '' ? null : parsedDraft(customDraft);
+    if (parsed !== null && parsed !== shownCustomDensity)
+      applyDensitySelection({ kind: 'custom', densityKgPerM3: parsed });
+  }
+  /** Left with something that is no density: back to the stored one. */
+  function leaveCustomDraft(): void {
+    if (customDraft.trim() === '' || parsedDraft(customDraft) === null) {
+      setCustomDraft(String(shownCustomDensity ?? ''));
       setCustomError(null);
-      return;
-    }
-    const parsed = parseCustomDensityKgPerM3(Number(typedExpressionText(text)));
-    if (parsed === null) {
-      setCustomError(
-        `Enter a positive density in kg/m³ (at most ${MAX_CUSTOM_DENSITY_KG_PER_M3.toLocaleString('en-US')}).`
-      );
-      return;
-    }
-    setCustomError(null);
-    applyDensitySelection({ kind: 'custom', densityKgPerM3: parsed });
+    } else commitCustomDraft();
   }
   return (
     <>
@@ -706,12 +725,8 @@ export function BodyStats({
             <select
               aria-label="Material density"
               value={densityControlValue}
-              disabled={configuredMaterial !== null}
-              title={
-                configuredMaterial
-                  ? 'Set by the active configuration'
-                  : undefined
-              }
+              disabled={materialLocked !== null}
+              title={materialLocked ?? undefined}
               onChange={(event) => onDensityControlChange(event.target.value)}
             >
               <option value="unit">Unit density</option>
@@ -732,13 +747,35 @@ export function BodyStats({
                   inputMode={numberKeyboard({ min: 0 })}
                   {...EXPRESSION_FIELD_PROPS}
                   value={customDraft}
+                  readOnly={materialLocked !== null}
+                  title={materialLocked ?? undefined}
                   onChange={(event) => onCustomDraftChange(event.target.value)}
+                  onBlur={leaveCustomDraft}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter') return;
+                    event.preventDefault();
+                    commitCustomDraft();
+                  }}
                 />{' '}
                 kg/m³
               </span>
             </>
           )}
         </div>
+        {recordedMaterial === null &&
+          shownSelection.kind !== 'unit' &&
+          materialLocked === null && (
+            <p className="muted">
+              Remembered in this browser only.{' '}
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => applyDensitySelection(shownSelection)}
+              >
+                Save material to project
+              </button>
+            </p>
+          )}
         {customError && (
           <p className="form-error" role="alert">
             {customError}
@@ -2195,6 +2232,8 @@ export function Inspector(props: InspectorProps) {
               units={statsUnits}
               document={statsDocument}
               worker={props.massPropertiesWorker}
+              onSetMaterial={props.onSetBodyMaterial}
+              materialDisabledReason={props.materialDisabledReason}
               lastApplied={measureLastApplied}
             />
           </>
@@ -2209,6 +2248,8 @@ export function Inspector(props: InspectorProps) {
                 units={statsUnits}
                 document={statsDocument}
                 worker={props.massPropertiesWorker}
+                onSetMaterial={props.onSetBodyMaterial}
+                materialDisabledReason={props.materialDisabledReason}
                 lastApplied={measureLastApplied}
               />
             </Fragment>
@@ -2257,6 +2298,8 @@ export function Inspector(props: InspectorProps) {
             units={statsUnits}
             document={statsDocument}
             worker={props.massPropertiesWorker}
+            onSetMaterial={props.onSetBodyMaterial}
+            materialDisabledReason={props.materialDisabledReason}
             lastApplied={measureLastApplied}
           />
         )}
@@ -2332,6 +2375,8 @@ export function Inspector(props: InspectorProps) {
           units={geometryUnits}
           document={props.massPropertiesDocument}
           worker={props.massPropertiesWorker}
+          onSetMaterial={props.onSetBodyMaterial}
+          materialDisabledReason={props.materialDisabledReason}
         />
       </>
     );

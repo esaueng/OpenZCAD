@@ -139,6 +139,11 @@ const TOP_LEVEL: { [K in keyof Required<ProjectDocument>]: Decision } = {
     how: 'every row cell by its parameter quantity; material density is SI'
   },
   shareLinkSheetIds: { kind: 'unit-free', why: 'ids', numbers: [] },
+  bodyMaterials: {
+    kind: 'unit-free',
+    why: 'densities are SI, whatever unit the document stores',
+    numbers: ['*.densityKgPerM3']
+  },
   displayUnits: { kind: 'converted', how: 'kept or cleared (plan §5.4)' }
 };
 

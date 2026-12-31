@@ -533,6 +533,20 @@ describe('useInPlaceCommand: revolve', () => {
     expect(hook.result.current.values.width).toBe(30);
   });
 
+  it('says the limit in the document units, as the keypad does', () => {
+    for (const [units, limit] of [
+      ['mm', '0.001 mm'],
+      ['inch', '0.001 in']
+    ] as const) {
+      const { hook } = setup({ units });
+      act(() => hook.result.current.start('box'));
+      act(() => void hook.result.current.setValue('width', -5));
+      expect(hook.result.current.refusal).toBe(
+        `-5; Box width takes at least ${limit}.`
+      );
+    }
+  });
+
   it('keeps a sub-degree revolve', () => {
     const { hook } = setup();
     act(() => hook.result.current.start('revolve', [PICK]));
@@ -2015,7 +2029,7 @@ describe('a refused typed value names its tool once', () => {
 
   it.each([
     ['solid-offset', 'distance', -1, '-1; Solid offset takes more than 0.'],
-    ['draft', 'angle', 90, '90; Draft takes more than -90 and less than 90.']
+    ['draft', 'angle', 90, '90; Draft takes more than -90° and less than 90°.']
   ] as const)('%s', (tool, valueId, value, message) => {
     const { hook } = setup();
     act(() => hook.result.current.start(tool, [], [FACE]));
@@ -2164,7 +2178,7 @@ describe('useInPlaceCommand: hole step chips', () => {
     });
     expect(accepted).toBe(false);
     expect(hook.result.current.refusal).toMatch(
-      /more than 0 and less than 180/
+      /more than 0° and less than 180°/
     );
     // Any angle inside the open interval is the card's, decimals included.
     act(() => {
@@ -2182,7 +2196,7 @@ describe('useInPlaceCommand: hole step chips', () => {
     expect(accepted).toBe(false);
     expect(hook.result.current.values.countersinkAngleDeg).toBe(0.5);
     expect(hook.result.current.refusal).toBe(
-      '180; Hole countersink angle takes more than 0 and less than 180.'
+      '180; Hole countersink angle takes more than 0° and less than 180°.'
     );
     // Every value strictly inside the open range is taken as typed.
     act(() => {
@@ -4432,7 +4446,10 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     act(() => {
       hook.result.current.cancel();
     });
-    expect(onStatus).toHaveBeenCalledWith('Edit canceled; Cut 2 is unchanged.');
+    expect(onStatus).toHaveBeenCalledWith(
+      'Edit canceled; Cut 2 is unchanged.',
+      { commandEnd: true }
+    );
     expect(hook.result.current.editing).toBeNull();
   });
 

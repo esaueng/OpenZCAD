@@ -44,6 +44,7 @@ const DIFFERENCE_LABELS: Record<ProjectWorkDifference, string> = {
   objectFolders: 'the object folders',
   assembly: 'the assembly',
   pmi: 'the model’s tolerancing (PMI)',
+  bodyMaterials: 'the body materials',
   edits: 'the edit history',
   savePoints: 'the save points',
   undoHistory: 'the undo history',
@@ -321,17 +322,19 @@ export function ProjectConflictDialog({
             {keepMineDisabledReason}
           </p>
         )}
-        <button
-          ref={decideLaterRef}
-          type="button"
-          className="secondary"
-          aria-disabled={working || undefined}
-          onClick={() => {
-            if (!working) onClose();
-          }}
-        >
-          Decide later
-        </button>
+        <div className="oz-dialog-footer">
+          <button
+            ref={decideLaterRef}
+            type="button"
+            className="secondary"
+            aria-disabled={working || undefined}
+            onClick={() => {
+              if (!working) onClose();
+            }}
+          >
+            Decide later
+          </button>
+        </div>
       </div>
     </div>
   );

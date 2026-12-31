@@ -2528,6 +2528,72 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(readout).toHaveTextContent('volume7840 mm³');
   });
 
+  it('weighs a row’s bodies by their own material in the document (F02)', async () => {
+    const document: ProjectDocument = {
+      ...sized.document,
+      bodyMaterials: { [bodyId]: { kind: 'preset', presetId: 'steel' } }
+    };
+    render(
+      sizedWorkspace(document, fronts(null, NARROW), {
+        requestBodies: boreFailsInNarrow()
+      })
+    );
+    const canvas = await drawn();
+    await userEvent.click(
+      within(canvas).getByRole('button', { name: 'Front · Narrow view' })
+    );
+    const readout = await screen.findByRole('group', {
+      name: 'Mass properties · Narrow'
+    });
+    await within(readout).findByText('volume');
+    // 7840 mm³ at 7850 kg/m³.
+    expect(readout).toHaveTextContent('materialSteel · 7850 kg/m³');
+    expect(readout).toHaveTextContent('mass61.544 g');
+  });
+
+  it('weighs by a remembered material only while the document holds none (F02)', async () => {
+    window.localStorage.setItem(
+      'openzcad-mass-density:v1',
+      JSON.stringify({
+        version: 1,
+        selections: {
+          [sized.document.projectId]: { kind: 'preset', presetId: 'steel' }
+        }
+      })
+    );
+    const weighed = async (document: ProjectDocument) => {
+      const view = render(
+        sizedWorkspace(document, fronts(null, NARROW), {
+          requestBodies: boreFailsInNarrow()
+        })
+      );
+      const canvas = await drawn();
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front · Narrow view' })
+      );
+      const readout = await screen.findByRole('group', {
+        name: 'Mass properties · Narrow'
+      });
+      await within(readout).findByText('volume');
+      const text = readout.textContent;
+      view.unmount();
+      return text;
+    };
+    try {
+      expect(await weighed(sized.document)).toContain('materialSteel');
+      expect(
+        await weighed({
+          ...sized.document,
+          bodyMaterials: {
+            ['body_other' as BodyId]: { kind: 'preset', presetId: 'brass' }
+          }
+        })
+      ).toContain('materialUnit density');
+    } finally {
+      window.localStorage.removeItem('openzcad-mass-density:v1');
+    }
+  });
+
   it('settles a sheet the worker cannot build a row for, and builds it once the worker respawns, with no edit (#2463)', async () => {
     let down = true;
     const sheet: DrawingSheet = {

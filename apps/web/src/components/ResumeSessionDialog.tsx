@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { History } from 'lucide-react';
 import type { ProjectWorkspaceSession } from '@openzcad/shared';
 import { useModalFocus } from '../lib/useModalFocus';
 import { MoreText } from './MoreText';
@@ -30,7 +31,10 @@ export function ResumeSessionDialog({
           }
         }}
       >
-        <h2 id="resume-session-title">Resume where you left off?</h2>
+        <h2 id="resume-session-title">
+          <History size={16} aria-hidden="true" />
+          Resume where you left off?
+        </h2>
         <p>
           {session.deviceLabel} · {new Date(session.updatedAt).toLocaleString()}
         </p>

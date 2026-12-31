@@ -667,8 +667,9 @@
   background: rgba(30, 20, 4, 0.92);
   border: 1px solid rgba(245, 158, 11, 0.55);
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
+  font-family: var(--font-ui);
   font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
 }
@@ -1029,6 +1030,41 @@
   border-color: var(--color-accent);
 }
 
+/* In the palette the picks are rows of its list, on the edge its other text
+   stands on, and a row's words wrap: cut at one line, "corner 1 of Rect…"
+   and "side…" left out the part that tells two constraints apart. */
+.sketch-palette .sketch-constraint-targets {
+  gap: 2px;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+}
+
+/* What can move, then what holds: two lists under one heading. */
+.sketch-palette
+  .sketch-constraint-explanation:has(> .sketch-constraint-targets) {
+  padding-bottom: 4px;
+  border-bottom: var(--border-thin);
+}
+
+.sketch-palette .sketch-constraint-targets button {
+  margin-inline: -8px;
+}
+
+.sketch-palette .sketch-constraint-edit {
+  margin-inline-start: -4px;
+}
+
+.sketch-palette .sketch-constraint-list li > span,
+.sketch-entity-constraints
+  .sketch-constraint-list
+  :is(li > span, .sketch-constraint-edit) {
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
 .sketch-constraint-explanation,
 .sketch-solve-feedback {
   color: var(--color-text-muted);
@@ -1294,19 +1330,27 @@
   padding: 0 10px 10px;
 }
 
+/* Groups of the one surface, told apart by a rule and their heading: boxed,
+   they stood in the palette's own box, with a third inside one of them. */
 .sketch-palette fieldset {
   display: grid;
   gap: 7px;
   margin: 0;
-  padding: 9px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
+  padding: 0;
+  border: 0;
+}
+
+.sketch-palette fieldset + fieldset {
+  padding-top: 10px;
+  border-top: var(--border-thin);
 }
 
 /* The eyebrow type of .panel-eyebrow (inspector.css), like the sketch
    cards' .eyebrow labels below. */
 .sketch-palette legend {
-  padding: 0 5px;
+  /* Out of the border's line, where a legend is drawn, into the group. */
+  float: left;
+  padding: 0 0 2px;
   color: var(--color-text-subtle);
   font-family: var(--font-ui);
   font-size: var(--fs-mini);
@@ -1332,8 +1376,6 @@
 
 .sketch-palette-number {
   justify-content: space-between;
-  padding-top: 3px;
-  border-top: 1px solid var(--color-border);
 }
 
 .sketch-palette-number > span + span {
@@ -1402,6 +1444,13 @@
   margin-bottom: 10px;
 }
 
+/* A note in the card's own rows takes none of a paragraph's space over it:
+   it stood the shape's name lower than the entity's above, and the note
+   beside Apply under Apply's middle. */
+.sketch-entity-editor :is(header, footer) > .muted {
+  margin: 0;
+}
+
 /* "Rectangle   Side 3 of 4": two sizes of text on one line. */
 .sketch-entity-editor header:has(> .muted) {
   align-items: baseline;
@@ -1457,6 +1506,12 @@
    height and dropping out of line. */
 .sketch-entity-fields .field {
   align-content: start;
+}
+
+/* A size with no partner takes the row, so the pairs after it (Center X and
+   Center Y, a start and an end) stay side by side. */
+.sketch-entity-fields > .is-alone {
+  grid-column: 1 / -1;
 }
 
 .sketch-entity-editor .field input {
@@ -1564,6 +1619,12 @@
   line-height: 1;
 }
 
+/* Drawn at rest, so Bold and Italic read as switches beside a chosen one. */
+.text-style-toggles .toggle:not(.active):not(:hover):not(:focus-visible) {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong);
+}
+
 .text-style-toggles .toggle:not(.active):hover {
   color: var(--color-text);
   border-color: var(--color-border-strong, var(--color-border));
@@ -1666,115 +1727,219 @@
 }
 
 /* One tile per principal plane, keyed to the ghost plane's colour in the
-   viewport so the card and the view say the same thing. */
-.sketch-plane-buttons {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+   viewport so the card and the view say the same thing. The three are a set,
+   so each is drawn as a button at rest, unlike the bare options beside a
+   chosen one (buttons.css): with only the focused one drawn, Front and Right
+   read as captions to Top. The offset under them stands on the same three
+   columns. */
+.sketch-plane-prompt {
+  --sketch-plane-columns: repeat(3, minmax(0, 1fr));
+  --sketch-plane-gap: var(--sp-2);
 }
 
-.sketch-plane-tile {
-  --plane-hue: var(--color-handle-z);
+.sketch-plane-buttons {
   display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: auto auto;
-  column-gap: 7px;
-  row-gap: 1px;
-  align-items: center;
+  grid-template-columns: var(--sketch-plane-columns);
+  gap: var(--sketch-plane-gap);
+}
+
+.sketch-plane-prompt .sketch-plane-buttons .sketch-plane-tile {
+  --plane-hue: var(--color-handle-z);
+  /* The ring takes the border's place instead of standing round it. */
+  --focus-ring-inset: -1px;
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: 6px;
+  row-gap: 6px;
+  align-items: baseline;
+  justify-content: center;
   min-width: 0;
-  padding: 7px 8px;
+  padding: 10px var(--sp-1);
   color: var(--color-text);
-  text-align: left;
-  background: var(--color-surface-1);
+  background: var(--color-surface-hover);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
   cursor: pointer;
 }
 
-.sketch-plane-tile.is-xz {
+.sketch-plane-prompt .sketch-plane-buttons .sketch-plane-tile.is-xz {
   --plane-hue: var(--color-handle-y);
 }
 
-.sketch-plane-tile.is-yz {
+.sketch-plane-prompt .sketch-plane-buttons .sketch-plane-tile.is-yz {
   --plane-hue: var(--color-handle-x);
 }
 
-.sketch-plane-tile:hover,
-.sketch-plane-tile:focus-visible {
-  background: color-mix(in srgb, var(--plane-hue) 12%, var(--color-surface-1));
-  border-color: color-mix(in srgb, var(--plane-hue) 60%, transparent);
+.sketch-plane-prompt .sketch-plane-buttons .sketch-plane-tile:hover {
+  background: color-mix(
+    in srgb,
+    var(--plane-hue) 14%,
+    var(--color-surface-hover)
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--plane-hue) 60%,
+    var(--color-border-strong)
+  );
 }
 
-/* The ghost panel's shape in miniature: a tinted square, corners cut. */
+/* The view cube in miniature, with the face this plane is. */
 .sketch-plane-swatch {
-  grid-row: span 2;
-  width: 14px;
-  height: 14px;
-  background: color-mix(in srgb, var(--plane-hue) 28%, transparent);
-  border: 1.5px solid var(--plane-hue);
-  border-radius: var(--radius-md);
+  grid-column: 1 / -1;
+  justify-self: center;
+  width: 28px;
+  height: 28px;
+  overflow: visible;
+  color: var(--color-text-subtle);
+  fill: none;
+  stroke: currentcolor;
+  stroke-linejoin: round;
+  stroke-width: 1;
+}
+
+/* Drawn in `color`, which a forced palette replaces with its own. */
+.sketch-plane-face {
+  color: var(--plane-hue);
+  fill: currentcolor;
+  fill-opacity: 0.45;
+  stroke-width: 1.5;
 }
 
 .sketch-plane-name {
   overflow: hidden;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .sketch-plane-id {
   color: var(--color-text-subtle);
-  font-family: var(--font-mono);
-  font-size: var(--fs-mini);
-  letter-spacing: 0.04em;
-}
-
-.sketch-plane-datums {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.sketch-plane-datum {
-  padding: 5px 10px;
-  color: var(--color-text);
   font-size: var(--fs-xs);
-  background: var(--color-surface-1);
+}
+
+/* The datum planes the project has: the same buttons, on the same columns,
+   a line each since a name can be long. */
+.sketch-plane-datums {
+  display: grid;
+  grid-template-columns: var(--sketch-plane-columns);
+  gap: var(--sketch-plane-gap);
+}
+
+.sketch-plane-prompt .sketch-plane-datums .sketch-plane-datum {
+  --focus-ring-inset: -1px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 var(--sp-2);
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--color-surface-hover);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
   cursor: pointer;
 }
 
-.sketch-plane-datum:hover:not(:disabled) {
-  border-color: var(--color-accent-border);
-  background: var(--color-accent-dim);
+.sketch-plane-prompt
+  .sketch-plane-datums
+  .sketch-plane-datum:hover:not(:disabled) {
+  border-color: var(--color-accent);
 }
 
-.sketch-plane-datum:disabled {
+.sketch-plane-prompt .sketch-plane-datums .sketch-plane-datum:disabled {
   color: var(--color-text-subtle);
+  background: transparent;
   cursor: not-allowed;
 }
 
 /* Distance from the principal plane the next sketch starts on. Last, as a
-   qualifier of the pick rather than an action of its own. */
+   qualifier of the pick rather than an action of its own: its name starts
+   where the first tile does, its field where the second does. */
 .sketch-plane-offset {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: var(--sketch-plane-columns);
+  column-gap: var(--sketch-plane-gap);
   align-items: center;
   color: var(--color-text-muted);
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
+}
+
+.sketch-plane-offset-field {
+  position: relative;
+  grid-column: 2 / -1;
 }
 
 .sketch-plane-offset input {
-  padding: 0 6px;
-  width: 72px;
-  font-size: var(--fs-xs);
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0 44px 0 var(--sp-2);
+  font-size: var(--fs-sm);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
+/* In the field, after the number it belongs to; the press goes through to
+   the field. */
 .sketch-plane-offset-units {
+  position: absolute;
+  inset-block: 0;
+  right: var(--sp-3);
+  display: flex;
+  align-items: center;
   color: var(--color-text-subtle);
+  pointer-events: none;
+}
+
+/* On an iPad the chooser is one row in the tray's 712px pill, with Cancel at
+   its end: a tile's cube stands beside its name over its axes, and every gap
+   is the small one, so Cancel is whole. */
+.compact-sheet.is-row .sketch-plane-prompt {
+  --sketch-plane-gap: var(--sp-1);
+}
+
+.compact-sheet.is-row .sketch-plane-prompt .sketch-plane-tile {
+  row-gap: 0;
+  padding: 0 6px;
+  line-height: 1.25;
+}
+
+.compact-sheet.is-row .sketch-plane-name {
+  align-self: end;
+}
+
+.compact-sheet.is-row .sketch-plane-id {
+  align-self: start;
+}
+
+.compact-sheet.is-row .sketch-plane-swatch {
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  align-self: center;
+  width: 20px;
+  height: 20px;
+}
+
+.compact-sheet.is-row .sketch-plane-datums {
+  display: flex;
+}
+
+.compact-sheet.is-row .sketch-plane-offset {
+  display: flex;
+  column-gap: var(--sp-2);
+}
+
+.compact-sheet.is-row .sketch-plane-offset-field {
+  width: 80px;
+}
+
+.compact-sheet.is-row .sketch-plane-offset input {
+  padding-right: 36px;
+}
+
+.compact-sheet.is-row .sketch-plane-offset-units {
+  right: var(--sp-2);
 }
 
 /* One-click return to the source sketch after a region extrude. Below the

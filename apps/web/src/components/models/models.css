@@ -1,33 +1,52 @@
+/* The public library: the start screen's page, type and controls, around
+   larger pictures. */
 .model-library {
+  /* One size for a setting's name, its value and the buttons under it. */
+  --model-text: var(--fs-base);
+  --model-note: var(--fs-sm);
+  --model-head: var(--fs-md);
+  --model-control: 36px;
+  /* What the live view leaves free for the switch at its foot. */
+  --stage-foot: 50px;
   height: 100dvh;
   overflow: auto;
-  background: var(--color-surface);
+  background: var(--color-bg);
   color: var(--color-text);
-  font: 400 16px/1.45 var(--font-ui);
+  font: var(--fw-regular) var(--model-text) / 1.45 var(--font-ui);
   padding: env(safe-area-inset-top) env(safe-area-inset-right)
     env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+/* iOS zooms the page into any field under 16px, so there the whole row is. */
+@media (pointer: coarse) {
+  .model-library {
+    --model-text: 16px;
+    --model-note: var(--fs-base);
+    --model-head: var(--fs-lg);
+    --model-control: 44px;
+    --stage-foot: 62px;
+  }
 }
 .model-wrap {
   margin-inline: auto;
   width: min(1140px, 92%);
 }
 .model-library header {
-  border-bottom: 1px solid var(--color-border-strong);
+  border-bottom: var(--border-thin);
 }
 .model-library header .model-wrap,
 .model-intro,
-.model-library h2,
+.model-settings h2,
 .model-settings label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--sp-4);
 }
 .model-library header .model-wrap {
-  min-height: 62px;
+  min-height: 56px;
 }
 .model-library main {
-  padding-block: 36px 56px;
+  padding-block: var(--sp-5) 56px;
 }
 .model-library a {
   color: inherit;
@@ -42,8 +61,8 @@
   cursor: pointer;
 }
 .model-library :focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 3px;
+  outline: var(--focus-ring);
+  outline-offset: 2px;
 }
 .model-library :is(button, select):disabled {
   cursor: default;
@@ -56,142 +75,170 @@
     opacity: 1;
   }
 }
-.model-library .model-brand,
+/* The share page's, the other page a visitor may land on. */
+.model-library .model-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-medium);
+}
+.model-brand svg {
+  width: 30px;
+  height: 30px;
+}
 .model-library .model-link {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  font-weight: 600;
-}
-.model-library .model-brand {
-  font-size: 23px;
-  letter-spacing: -0.04em;
-}
-.model-brand svg {
-  width: 34px;
-  height: 34px;
-}
-.model-library .model-link {
+  gap: 6px;
+  min-height: var(--model-control);
   color: var(--color-accent);
-  font-size: 15px;
-  min-height: 36px;
-  font-weight: 400;
+  font-size: var(--model-note);
+  font-weight: var(--fw-medium);
 }
 .model-library .model-link:hover {
+  color: var(--color-accent-hi);
   text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .model-library h1 {
-  font-size: clamp(30px, 3.5vw, 42px);
-  margin: 0 0 6px;
-  line-height: 1.12;
-  letter-spacing: -0.045em;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-semibold);
+  margin: 0 0 var(--sp-1);
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
 }
 .model-library h2 {
-  font-size: 20px;
-  line-height: 1.22;
-  letter-spacing: -0.025em;
-  margin: 13px 0 5px;
+  font-size: var(--model-head);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight);
+  margin: 10px 0 2px;
 }
 .model-library p {
   color: var(--color-text-muted);
   margin: 0;
+  text-wrap: pretty;
 }
 .model-intro {
-  margin-bottom: 20px;
+  gap: var(--sp-5);
+  margin-bottom: var(--sp-3);
 }
 .model-heading {
   display: grid;
   align-items: center;
-  grid-template-columns: 1fr auto;
-  column-gap: 12px;
-  margin-bottom: 30px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  /* As tall as Copy link before it arrives, so the picture stays put. */
+  grid-template-rows: minmax(var(--model-control), auto);
+  gap: var(--sp-1) var(--sp-3);
+  margin-bottom: var(--sp-5);
+}
+.model-heading h1 {
+  margin: 0;
 }
 .model-heading p {
   grid-column: 1 / -1;
 }
 .model-library .model-search {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 10px;
-  padding: 0 13px;
-  min-width: 245px;
-  width: 30%;
-  border: 1px solid var(--color-border-strong);
+  gap: var(--sp-2);
+  width: 280px;
+  padding: 0 10px;
+  background: var(--color-surface);
+  border: var(--field-border);
   border-radius: var(--radius-md);
+}
+.model-search svg {
+  flex: none;
+  color: var(--color-text-subtle);
 }
 .model-library input {
   color: var(--color-text);
   font: inherit;
   min-width: 0;
   background: transparent;
-  padding: 9px 0;
 }
 .model-library .model-search input {
   flex: 1;
-  min-height: 40px;
+  min-height: calc(var(--model-control) - 2px);
+  padding: 0;
   border: none;
   outline: 0;
   box-shadow: none;
 }
+/* The field's own edge is its ring, as every field's is. */
 .model-search:focus-within {
-  outline: 2px solid var(--color-accent);
+  border-color: var(--color-accent);
+  box-shadow: var(--field-focus-ring);
 }
 .model-search input::placeholder {
-  color: var(--color-text-muted);
+  color: var(--color-text-subtle);
 }
+/* The shelf's filters: text tabs, the chosen one underlined. */
 .model-filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 clamp(14px, 3vw, 36px);
-  border-bottom: 1px solid var(--color-border-strong);
-  margin-bottom: 26px;
+  gap: 0 var(--sp-5);
+  border-bottom: var(--border-thin);
+  margin-bottom: var(--sp-5);
 }
-.model-filters button {
-  padding: 10px 4px 12px;
-  border-bottom: 3px solid transparent;
+.model-library .model-filters button {
+  min-height: calc(var(--model-control) + 4px);
   margin-bottom: -1px;
+  padding: 2px 1px 0;
+  color: var(--color-text-subtle);
+  font-size: var(--model-note);
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
 }
-.model-filters button[aria-pressed='true'] {
-  color: var(--color-accent);
-  border-color: currentColor;
+.model-library .model-filters button:hover {
+  color: var(--color-text);
+}
+.model-library .model-filters button[aria-pressed='true'] {
+  color: var(--color-text);
+  border-color: var(--color-accent);
 }
 .model-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 28px;
+  gap: 28px var(--sp-5);
 }
 .model-grid a {
   border-radius: var(--radius-lg);
 }
-.model-grid a:hover h2,
-.model-filters button:hover {
+.model-grid a:hover h2 {
   color: var(--color-accent);
 }
 .model-grid p,
 .model-settings p {
-  font-size: 14px;
+  font-size: var(--model-note);
 }
+/* The workspace's own stage, in small. */
 .model-stage {
   display: grid;
   place-items: center;
+  border: var(--border-thin);
   border-radius: var(--radius-lg);
   position: relative;
   overflow: hidden;
   aspect-ratio: 1.65;
-  background-color: color-mix(
-    in srgb,
-    var(--color-accent) 8%,
-    var(--color-surface)
+  background: linear-gradient(
+    var(--color-stage-top),
+    var(--color-viewport-bg) 50%,
+    var(--color-stage-bottom)
   );
-  background-image: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--color-accent) 34%, transparent) 0.85px,
-    transparent 1px
-  );
-  background-size: 17px 17px;
 }
+.model-grid .model-stage {
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out);
+}
+/* Drawn round the picture: an inset ring lay under every photo. */
 .model-grid a:hover .model-stage {
-  box-shadow: inset 0 0 0 2px var(--color-accent);
+  border-color: var(--color-accent-border);
+  box-shadow: var(--shadow-2);
 }
 .model-stage img {
   width: 100%;
@@ -203,7 +250,7 @@
 .model-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(315px, 31%);
-  gap: clamp(25px, 4vw, 60px);
+  gap: clamp(25px, 4vw, 56px);
 }
 .model-library main:focus {
   outline: none;
@@ -227,7 +274,7 @@
   height: 100%;
 }
 .live-stage:is(.has-views, :has(.model-views)) :is(canvas, img) {
-  height: calc(100% - 50px);
+  height: calc(100% - var(--stage-foot));
 }
 .live-stage canvas {
   cursor: grab;
@@ -262,11 +309,11 @@
 .stage-note,
 .stage-size {
   position: absolute;
-  padding: 4px 10px;
+  padding: var(--sp-1) 10px;
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: var(--model-note);
 }
 .stage-note {
   top: 12px;
@@ -292,19 +339,19 @@
   top: 12px;
   right: 12px;
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .model-library .stage-tools button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-width: 38px;
-  height: 38px;
+  gap: 6px;
+  min-width: var(--model-control);
+  height: var(--model-control);
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  border: var(--border-thin);
   border-radius: var(--radius-md);
-  font-size: 14px;
+  font-size: var(--model-note);
 }
 .model-library .stage-tools button:has(span) {
   padding-inline: 10px 12px;
@@ -313,8 +360,9 @@
   background: var(--color-surface-hover);
 }
 .model-library .stage-tools button[aria-pressed='true'] {
-  color: var(--color-accent);
-  border-color: currentColor;
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-accent);
 }
 .stage-tools,
 .stage-size {
@@ -332,13 +380,16 @@
   display: block;
   padding: 0;
 }
+/* One width whatever the unit, so the values stand in a column: sized to
+   their text they were 98, 82 and 72px wide, one under the other. */
 .model-value {
   display: flex;
   align-items: baseline;
-  gap: 4px;
-  padding-inline: 8px;
-  background: var(--color-surface-2);
-  border: 1px solid transparent;
+  gap: var(--sp-1);
+  width: 7em;
+  padding-inline: var(--sp-2);
+  background: var(--field-bg);
+  border: var(--field-border);
   border-radius: var(--radius-md);
 }
 @media (hover: hover) {
@@ -348,16 +399,21 @@
 }
 .model-value:focus-within {
   border-color: var(--color-accent);
+  box-shadow: var(--field-focus-ring);
 }
 .model-value:has([aria-invalid='true']) {
   border-color: var(--color-error);
 }
+/* As wide as "mm", so 18 ° ends where 9 mm does. */
 .model-value span {
+  flex: none;
+  min-width: 1.7em;
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--model-note);
 }
 .model-settings .model-value input {
-  width: 54px;
+  flex: 1;
+  width: 0;
   min-height: 30px;
   padding: 3px 0;
   border: 0;
@@ -444,7 +500,7 @@
   margin: calc(var(--handle) / -2);
   background: var(--color-accent);
   /* A gap of the page around it keeps it apart from the fill. */
-  box-shadow: 0 0 0 3px var(--color-surface);
+  box-shadow: 0 0 0 3px var(--color-bg);
   border-radius: 50%;
   transition:
     transform 140ms var(--ease-out),
@@ -466,7 +522,7 @@
 }
 .model-slider.by-keyboard input:focus-visible ~ .slider-rail .slider-handle {
   box-shadow:
-    0 0 0 3px var(--color-surface),
+    0 0 0 3px var(--color-bg),
     0 0 0 5px var(--color-accent);
 }
 .slider-notch {
@@ -491,10 +547,20 @@
   top: 9px;
   left: calc(var(--at) * 100%);
   transform: translateX(-50%);
-  font-size: 12px;
+  font-size: var(--fs-mini);
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--color-text-subtle);
+}
+/* With no notch to stand under, the two ends stand on the rail's: centred on
+   the handle's reach, 72 began 4px in and 160 ran 1px past. */
+.slider-scale.is-ends .slider-mark {
+  left: calc(var(--handle) / -2);
+  transform: none;
+}
+.slider-scale.is-ends .slider-mark:last-child {
+  left: auto;
+  right: calc(var(--handle) / -2);
 }
 .slider-mark.is-current {
   color: var(--color-text);
@@ -530,6 +596,13 @@
 .model-choice .oz-segmented {
   flex: none;
 }
+/* On the page itself, where the usual track is the page's own colour in
+   light: only the chosen one had a shape. As the shelf's strip has it. */
+.model-choice .oz-segmented,
+.print-sizes {
+  --oz-segmented-track: var(--color-surface);
+  border: var(--border-thin);
+}
 .model-settings .model-choice label {
   position: relative;
   padding: 0;
@@ -544,23 +617,27 @@
   cursor: pointer;
 }
 .model-choice .oz-segment {
-  min-height: 32px;
-  padding-inline: 12px;
-  font-size: 14px;
+  min-height: calc(var(--model-control) - 4px);
+  padding-inline: var(--sp-3);
+  font-size: var(--model-note);
 }
 .model-settings h2 {
-  margin-top: 0;
+  margin: 0;
+}
+/* Under a paragraph or a set of buttons, the next section. */
+.model-settings > :is(p, a, .print-sizes) + h2 {
+  margin-top: var(--sp-4);
 }
 .model-settings label {
   padding-block: 10px;
-  gap: 8px;
+  gap: var(--sp-2);
 }
 .model-field + p {
   margin-top: 10px;
 }
 .model-settings small {
   display: block;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--color-text-muted);
 }
 .model-settings input {
@@ -569,18 +646,18 @@
 .model-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin: 18px 0 12px;
+  gap: var(--sp-2);
+  margin: var(--sp-4) 0 var(--sp-3);
 }
 .model-actions button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  border: 1px solid var(--color-border-strong);
+  gap: var(--sp-2);
+  border: var(--border-strong);
   border-radius: var(--radius-md);
-  min-height: 46px;
-  font-weight: 600;
+  min-height: max(40px, var(--model-control));
+  font-weight: var(--fw-medium);
 }
 .model-actions button:hover:enabled {
   background: var(--color-surface-hover);
@@ -597,73 +674,110 @@
 @media (max-width: 960px) {
   .model-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 22px;
   }
 }
-@media (max-width: 760px) {
-  .model-library main {
-    padding-block: 22px 36px;
+/* Nine to three rows of three. Wrapped as text they broke four, four and one,
+   with the chosen one's underline hanging in the middle of the block. */
+@media (max-width: 880px) {
+  .model-filters {
+    column-gap: var(--sp-2);
+    justify-content: space-between;
   }
-  .model-library .model-brand {
-    font-size: 18px;
-    gap: 3px;
+}
+@media (max-width: 767px) {
+  .model-filters {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: var(--sp-4);
+    border: 0;
   }
-  .model-brand svg {
-    width: 27px;
+  .model-library .model-filters button {
+    min-height: max(40px, var(--model-control));
+    margin: 0;
+    padding: 0;
+    color: var(--color-text-muted);
+    font-size: min(var(--model-note), 3.7vw);
+    background: var(--color-surface);
+    border: var(--border-thin);
+    border-radius: var(--radius-md);
   }
-  .model-library .model-link {
-    font-size: 14px;
-    gap: 4px;
+  .model-library .model-filters button[aria-pressed='true'] {
+    color: var(--color-on-accent);
+    background: var(--color-accent);
   }
   .model-intro {
     flex-wrap: wrap;
-    gap: 10px;
-    margin-bottom: 12px;
+    gap: var(--sp-3);
   }
   .model-library .model-search {
     width: 100%;
-    min-width: 0;
   }
-  .model-filters {
-    gap: 0 16px;
-    font-size: clamp(12px, 3.55vw, 16px);
-    margin-bottom: 20px;
-  }
-  .model-filters button {
-    padding-inline: 0;
-  }
-  .model-detail {
-    grid-template-columns: 1fr;
-    gap: 16px;
-  }
-  .model-detail .live-stage {
-    height: clamp(200px, 38dvh, 420px);
+}
+/* A phone, and a tablet held upright: the model above its settings. Beside
+   them on an 768px tablet it stood 290px wide in a 600px tall stage. */
+@media (max-width: 760px), (max-width: 960px) and (orientation: portrait) {
+  .model-library main {
+    padding-block: var(--sp-4) var(--sp-6);
   }
   .model-heading {
-    margin-bottom: 14px;
+    margin-bottom: var(--sp-4);
   }
-  .model-settings label {
-    padding-block: 5px;
+  .model-detail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-4);
   }
-  /* The model stays in sight above the sliders that change it. */
+  .model-detail .live-stage {
+    height: clamp(200px, 38dvh, 460px);
+  }
+  /* The model stays in sight above the sliders that change it, from edge to
+     edge; they fade out as they pass under it rather than being sliced. */
   .model-detail > .live-stage {
     top: 0;
     z-index: 1;
     margin-inline: -4.35%;
+    border-inline: 0;
     border-radius: 0;
+    box-shadow: 0 10px 10px var(--color-bg);
   }
+}
+/* The upright tablet has the width for two settings side by side, and its
+   three buttons on one line. */
+@media (min-width: 561px) and (max-width: 960px) and (orientation: portrait) {
+  .model-detail:not(.print-detail) .model-settings {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+    column-gap: 40px;
+  }
+  .model-detail:not(.print-detail)
+    .model-settings
+    > :not(.model-field, .model-choice, label) {
+    grid-column: 1 / -1;
+  }
+  .model-detail:not(.print-detail) .model-actions {
+    grid-template-columns: 1fr 1fr 2fr;
+  }
+  .model-detail:not(.print-detail) .model-actions button:last-child {
+    grid-column: auto;
+  }
+}
+/* The 44px field above and the numbers below already hold neighbours apart. */
+@media (pointer: coarse) {
   .model-slider {
     --handle: 26px;
-    padding-top: 15px;
+  }
+  .model-field {
+    padding-block: var(--sp-1) 0;
   }
   .slider-scale {
-    height: 31px;
+    height: 28px;
   }
   .slider-mark {
-    top: 13px;
+    top: 11px;
   }
-  .model-choice .oz-segment {
-    min-height: 40px;
+  .model-settings .model-value input {
+    min-height: 42px;
   }
 }
 @media (max-width: 480px) {
@@ -676,56 +790,40 @@
 }
 @media (max-width: 540px) {
   .model-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
-.model-stage small,
-.model-views {
-  position: absolute;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
+/* The shelf's own tag for a project that is more than one part's. */
 .model-stage small {
-  left: 10px;
-  top: 10px;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 3px 8px;
+  position: absolute;
+  left: var(--sp-2);
+  top: var(--sp-2);
+  padding: 1px var(--sp-2);
+  color: var(--color-text-muted);
+  font-size: var(--fs-mini);
+  background: var(--color-surface);
+  border: var(--border-thin);
+  border-radius: 999px;
 }
 .model-views {
-  display: flex;
-  bottom: 12px;
-  padding: 3px;
+  --oz-segmented-track: var(--color-surface);
+  position: absolute;
+  bottom: var(--sp-3);
+  box-shadow: var(--shadow-1);
 }
-.model-views button {
-  min-height: 34px;
-  padding: 0 14px;
-  font-size: 14px;
-  border-radius: var(--radius-sm);
-}
-.model-views button:hover:enabled {
-  background: var(--color-surface-hover);
-}
-.model-views button[aria-pressed='true'] {
-  color: var(--color-accent);
-  background: var(--color-surface-hover);
-  font-weight: 600;
-}
-.model-stage:has(.model-views) {
-  padding-bottom: 54px;
+.model-library .model-views button {
+  min-height: calc(var(--model-control) - 4px);
+  padding-inline: var(--sp-3);
+  font-size: var(--model-note);
 }
 .model-settings select {
-  min-height: 40px;
+  min-height: var(--model-control);
   min-width: 0;
   max-width: 69%;
   font: inherit;
   color: inherit;
-  background-color: var(--color-surface);
-  border: 1px solid var(--color-border-strong);
+  border: var(--field-border);
   border-radius: var(--radius-md);
-  /* Room at the end for the arrow, which the browser draws over the text. */
-  padding: 6px 24px 6px 10px;
 }
 /* A window this short has no room to hold the model above the settings. */
 @media (max-height: 520px) {
@@ -767,20 +865,14 @@
     opacity 160ms ease-out,
     visibility 0s 160ms;
 }
-.print-detail .model-views button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
 .print-credit {
   display: flex;
-  gap: 8px;
+  gap: var(--sp-2);
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   margin-top: 6px;
-  font-size: 14px;
+  font-size: var(--model-note);
   color: var(--color-text-muted);
 }
 .print-credit a:hover {
@@ -789,33 +881,21 @@
 .print-sizes {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin: 12px 0 22px;
+  margin-top: var(--sp-2);
 }
-.print-sizes button {
-  min-height: 44px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-}
-.print-sizes button:hover:enabled {
-  background: var(--color-surface-hover);
-}
-.print-sizes button[aria-pressed='true'] {
-  color: var(--color-accent);
-  box-shadow: inset 0 0 0 1px currentColor;
-  border-color: currentColor;
-  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-surface));
-  font-weight: 600;
+.model-library .print-sizes button {
+  min-height: var(--model-control);
 }
 .print-notes {
-  margin-top: 18px;
-  padding-top: 18px;
-  border-top: 1px solid var(--color-border);
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: var(--border-thin);
 }
 .print-notes strong {
   display: block;
-  font-size: 15px;
-  margin: 8px 0 4px;
+  font-size: var(--model-note);
+  font-weight: var(--fw-medium);
+  margin: var(--sp-1) 0 2px;
 }
 .model-library .print-order {
   display: flex;
@@ -823,10 +903,10 @@
   gap: 12px;
   min-height: 48px;
   margin-top: 16px;
-  border: 1px solid var(--color-border-strong);
+  border: var(--border-strong);
   border-radius: var(--radius-md);
-  padding: 12px 14px;
-  font-weight: 600;
+  padding: var(--sp-3) var(--sp-4);
+  font-weight: var(--fw-medium);
 }
 .model-library button.print-order {
   width: 100%;
@@ -840,6 +920,7 @@
   margin-left: auto;
 }
 .print-order small {
+  text-wrap: balance;
   font-weight: 400;
 }
 .print-order:hover {
@@ -847,21 +928,22 @@
   border-color: var(--color-accent);
 }
 .print-more {
-  border-top: 1px solid var(--color-border);
-  margin-top: 26px;
-  padding-top: 8px;
+  border-top: var(--border-thin);
+  margin-top: var(--sp-5);
+  padding-top: var(--sp-2);
 }
 .print-more > div {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 18px;
-  margin-top: 16px;
+  gap: var(--sp-4);
+  margin-top: var(--sp-3);
 }
 .print-more a {
   display: flex;
   align-items: center;
-  gap: 14px;
-  font-weight: 600;
+  gap: var(--sp-3);
+  font-weight: var(--fw-medium);
+  border-radius: var(--radius-md);
 }
 .print-more a:hover {
   color: var(--color-accent);
@@ -872,9 +954,6 @@
   aspect-ratio: 3 / 2;
   object-fit: cover;
   border-radius: var(--radius-md);
-}
-.print-more svg {
-  flex-shrink: 0;
 }
 @media (max-width: 820px) {
   .model-detail.print-detail,
@@ -892,7 +971,6 @@
   }
 }
 
-.model-library .generator-link,
 .print-order + .print-order-note {
   margin-top: 10px;
 }
@@ -902,19 +980,31 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
+/* On the foot of what it is another way to choose. */
 .model-library .generator-link {
-  margin-block: 8px 14px;
+  margin-top: var(--sp-1);
 }
 .library-consent {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   column-gap: 12px;
-  border-top: 1px solid var(--color-border);
+  border-top: var(--border-thin);
   margin-top: 28px;
-  padding-top: 4px;
+  padding-top: var(--sp-1);
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--fs-sm);
+}
+.library-consent input {
+  margin: 0;
+}
+.model-missing {
+  display: grid;
+  justify-items: start;
+  gap: var(--sp-1);
+}
+.model-library .model-missing a {
+  margin-top: var(--sp-2);
 }
 .library-consent label {
   display: inline-flex;
