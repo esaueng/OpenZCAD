@@ -97,6 +97,7 @@ import { generateCutePartName } from '../lib/cutePartName';
 import { projectNameProblem, sameNamedProject } from '../lib/projectNameHints';
 import {
   readLibraryEmpty,
+  readProjectsShelfEmpty,
   readLibraryLayout,
   saveLibraryEmpty,
   saveLibraryLayout,
@@ -1111,6 +1112,7 @@ export function StartScreen({
   );
   // The same, whoever was signed in: only New project's weight reads it.
   const [wasEmpty] = useState(() => expectEmpty || readLibraryEmpty() === true);
+  const [shelfWasEmpty] = useState(() => readProjectsShelfEmpty() === true);
   // One column (start-screen.css): the launch form and the empty shelf stand
   // in the same view, and the examples under every shelf.
   const narrow = useMediaQuery('(max-width: 900px)');
@@ -3887,7 +3889,7 @@ export function StartScreen({
   );
   useEffect(() => {
     if (loading) return;
-    saveLibraryEmpty(libraryEmpty);
+    saveLibraryEmpty(libraryEmpty, activeCount === 0);
     saveLibraryLayout({
       all,
       pinned,
@@ -3896,8 +3898,7 @@ export function StartScreen({
       local,
       footers: footerPositions ? footerPositions.split(',').map(Number) : [],
       groups: JSON.parse(groupLayout) as LibraryLayout['groups'],
-      tiles: restingTileCount,
-      active: activeCount
+      tiles: restingTileCount
     });
   }, [
     loading,
@@ -4042,7 +4043,7 @@ export function StartScreen({
   const newProjectLeads = shelfPending
     ? wasEmpty
       ? shelf !== 'active' || sharedSegment || (narrow && !compact)
-      : previousLayout?.active === 0
+      : shelfWasEmpty
     : activeCount === 0 && !promptCreates;
   // The examples are a way to start: beside a wide shelf they stay put, but
   // under another shelf in one column they read as part of it.

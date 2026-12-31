@@ -325,8 +325,9 @@
   color: var(--color-error-text);
 }
 
-/* Held while a resolution runs: aria-disabled keeps focus on the choice. */
-.conflict-dialog button[aria-disabled='true'] {
+/* Held while a resolution runs: aria-disabled keeps focus on the choice. (A
+   confirm waiting out a double-tap keeps its look.) */
+.conflict-dialog button[aria-disabled='true']:not([data-waiting]) {
   cursor: not-allowed;
   opacity: var(--opacity-disabled);
 }

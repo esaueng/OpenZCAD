@@ -1,8 +1,9 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectDocument } from '@openzcad/shared';
 import { ChevronRight, Cloud, Copy, Monitor, Pause } from 'lucide-react';
 import type {
   ConflictResolution,
+  ConflictSource,
   ProjectConflict
 } from '../lib/conflictRecovery';
 import { useModalFocus } from '../lib/useModalFocus';
@@ -126,9 +127,19 @@ function ModifiedAt({ value, now }: { value: string; now: number }) {
 /** The two choices that replace a version, and so ask once more. */
 type Replacing = Exclude<ConflictResolution, 'save-local-copy'>;
 
-/** Whether the newest save point is this document exactly, with no edit since. */
-function isSavePoint(document: ProjectDocument): boolean {
-  return document.checkpoints.at(-1)?.documentVersion === document.version;
+/**
+ * How long the confirm waits before it takes a press. It can stand where the
+ * version was, and a touch screen may report a double-tap as two separate
+ * clicks, so the count alone does not tell the second tap from an answer.
+ */
+const CONFIRM_WAIT_MS = 500;
+
+/** The versions a question is about: a newer one is a new question. */
+function versionsOf(conflict: ProjectConflict): string {
+  const { projectId, source, localDocument, expectedRemoteVersion } = conflict;
+  return [projectId, source, localDocument.version, expectedRemoteVersion].join(
+    ':'
+  );
 }
 
 /**
@@ -136,12 +147,14 @@ function isSavePoint(document: ProjectDocument): boolean {
  *
  * Taking the other version overwrites only this browser's current copy. Its
  * save points are stored apart (`saveLocalProject`), and Revisions lists them
- * whatever the adopted version names. Keeping this one overwrites the other
- * version, whose own save points leave the project's list with it.
+ * whatever the adopted version names; the store keeps the newest of them
+ * (`MAX_LOCAL_CHECKPOINT_DOCUMENTS`), so only recent ones are promised.
+ * Keeping this one overwrites the other version, whose own save points leave
+ * the project's list with it.
  */
 function replacing(
   choice: Replacing,
-  { source, localDocument }: ProjectConflict
+  source: ConflictSource
 ): { question: string; consequence: string; confirm: string } {
   if (choice === 'keep-mine') {
     return {
@@ -157,9 +170,8 @@ function replacing(
   const other = source === 'account' ? 'Cloud' : 'Live session';
   return {
     question: `Use the ${other} version?`,
-    consequence: isSavePoint(localDocument)
-      ? 'It replaces the version in this browser, which stays in Revisions as a save point.'
-      : 'It replaces the version in this browser. Edits made here since the last save point are lost; save points made here stay in Revisions.',
+    consequence:
+      'It replaces the version in this browser. Edits made here since the last save point are lost; recent save points made here stay in Revisions.',
     confirm: `Use ${other} version`
   };
 }
@@ -180,11 +192,29 @@ export function ProjectConflictDialog({
   const localRowRef = useRef<HTMLButtonElement>(null);
   const remoteRowRef = useRef<HTMLButtonElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
-  // The choice being confirmed: replacing a version takes a second step.
-  const [asking, setAsking] = useState<Replacing | null>(null);
   const [resolving, setResolving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const working = busy || resolving;
+  // The choice being confirmed: replacing a version takes a second step. It
+  // is about the versions that were compared. Should another one arrive (a
+  // live session's), the question goes back to the choices rather than
+  // answer for a version nobody has seen.
+  const versions = versionsOf(conflict);
+  const [asked, setAsked] = useState<{
+    choice: Replacing;
+    versions: string;
+  } | null>(null);
+  const outdated = asked !== null && asked.versions !== versions && !working;
+  const asking = outdated ? null : (asked?.choice ?? null);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!asking) return;
+    const timer = window.setTimeout(() => setArmed(true), CONFIRM_WAIT_MS);
+    return () => {
+      window.clearTimeout(timer);
+      setArmed(false);
+    };
+  }, [asking]);
   useModalFocus(dialogRef, {
     autoFocus: true,
     initialFocusRef: decideLaterRef
@@ -229,7 +259,7 @@ export function ProjectConflictDialog({
   function ask(choice: Replacing | null) {
     if (working) return;
     setError(null);
-    setAsking(choice);
+    setAsked(choice && { choice, versions });
   }
 
   async function resolve(resolution: ConflictResolution) {
@@ -263,7 +293,10 @@ export function ProjectConflictDialog({
   );
 
   function confirmation(choice: Replacing) {
-    const { question, consequence, confirm } = replacing(choice, conflict);
+    const { question, consequence, confirm } = replacing(
+      choice,
+      conflict.source
+    );
     const blocked = choice === 'keep-mine' ? keepMineDisabledReason : null;
     return (
       <>
@@ -294,14 +327,16 @@ export function ProjectConflictDialog({
           <button
             type="button"
             className="primary"
-            aria-disabled={working || blocked !== null || undefined}
+            aria-disabled={working || blocked !== null || !armed || undefined}
+            // Only a moment: it does not dim for it.
+            data-waiting={(!armed && !working && blocked === null) || undefined}
             aria-describedby={
               blocked !== null ? 'project-conflict-keep-mine-note' : undefined
             }
             onClick={(event) => {
-              // It can stand where the version was: the second click of a
-              // double-click there is not an answer.
-              if (event.detail > 1 || blocked !== null) return;
+              // The second click of a slow double-click is not an answer
+              // either, however long it took.
+              if (event.detail > 1 || !armed || blocked !== null) return;
               void resolve(choice);
             }}
           >
@@ -423,6 +458,11 @@ export function ProjectConflictDialog({
           </button>
         </div>
         {outcome}
+        {outdated && error === null && (
+          <p className="conflict-dialog-note" role="status">
+            A newer version arrived. Compare them again.
+          </p>
+        )}
         {keepMineDisabledReason !== null && (
           <p
             id="project-conflict-keep-mine-note"

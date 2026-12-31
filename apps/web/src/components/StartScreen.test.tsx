@@ -1204,14 +1204,17 @@ describe('StartScreen library discovery', () => {
     });
 
     it.each([
-      ['projects', [on('active')], false],
-      ['projects, in one column', [on('active')], true],
-      ['nothing', [], false],
-      ['nothing, in one column', [], true],
-      ['only archived projects', [on('archived')], false]
+      ['a reload', 'projects', [on('active')], false],
+      ['a reload', 'projects, in one column', [on('active')], true],
+      ['a reload', 'nothing', [], false],
+      ['a reload', 'nothing, in one column', [], true],
+      ['a reload', 'only archived projects', [on('archived')], false],
+      ['a new tab', 'projects', [on('active')], false],
+      ['a new tab', 'nothing', [], false],
+      ['a new tab', 'only archived projects', [on('archived')], false]
     ] as const)(
-      'does not change as a reload lists %s',
-      (_, projects, narrow) => {
+      'does not change as %s lists %s',
+      (visit, _, projects, narrow) => {
         if (narrow) oneColumn();
         onTestFinished(() =>
           localStorage.removeItem(LIBRARY_EMPTY_STORAGE_KEY)
@@ -1222,6 +1225,8 @@ describe('StartScreen library discovery', () => {
         });
         const settled = weight();
         unmount();
+        // What the tab remembers goes with it.
+        if (visit === 'a new tab') sessionStorage.clear();
         renderStartScreen({
           projects: [],
           signedIn: false,

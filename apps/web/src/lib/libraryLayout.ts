@@ -13,9 +13,6 @@ export interface LibraryLayout {
   /** Tiles the shelf holds before a filter or a search, which size its cards;
    * absent in a layout saved before Dec 2026. */
   tiles?: number;
-  /** Projects on the Projects shelf, whichever shelf or folder was shown;
-   * absent in a layout saved before 2027. */
-  active?: number;
 }
 
 const STORAGE_KEY = 'openzcad.library.layout.v1';
@@ -50,17 +47,8 @@ export function readLibraryLayout(): LibraryLayout | null {
       sessionStorage.getItem(STORAGE_KEY) ?? 'null'
     );
     if (!value || typeof value !== 'object') return null;
-    const {
-      all,
-      pinned,
-      attention,
-      local,
-      shared,
-      footers,
-      groups,
-      tiles,
-      active
-    } = value as Record<string, unknown>;
+    const { all, pinned, attention, local, shared, footers, groups, tiles } =
+      value as Record<string, unknown>;
     const validGroups =
       Array.isArray(groups) && groups.length <= 2 && groups.every(isGroup);
     const tileCount = validGroups
@@ -88,7 +76,6 @@ export function readLibraryLayout(): LibraryLayout | null {
       ...(isCount(shared) && shared <= all ? { shared } : {}),
       footers: footers as number[],
       ...(isCount(tiles) ? { tiles } : {}),
-      ...(isCount(active) ? { active } : {}),
       ...(validGroups
         ? {
             groups: groups.map((group) => ({
@@ -111,9 +98,16 @@ export function saveLibraryLayout(layout: LibraryLayout) {
   }
 }
 
-export function saveLibraryEmpty(empty: boolean) {
+/**
+ * Whether the library held nothing, or else whether its Projects shelf did
+ * ('2': all of it archived or in Trash).
+ */
+export function saveLibraryEmpty(empty: boolean, shelfEmpty: boolean) {
   try {
-    localStorage.setItem(LIBRARY_EMPTY_STORAGE_KEY, empty ? '1' : '0');
+    localStorage.setItem(
+      LIBRARY_EMPTY_STORAGE_KEY,
+      empty ? '1' : shelfEmpty ? '2' : '0'
+    );
   } catch {
     // As above.
   }
@@ -121,9 +115,20 @@ export function saveLibraryEmpty(empty: boolean) {
 
 /** What the last read found; null when nothing has been read here yet. */
 export function readLibraryEmpty(): boolean | null {
+  const value = readEmptyHint();
+  return value === null ? null : value === '1';
+}
+
+/** The same of the Projects shelf, whatever Archive and Trash hold. */
+export function readProjectsShelfEmpty(): boolean | null {
+  const value = readEmptyHint();
+  return value === null ? null : value !== '0';
+}
+
+function readEmptyHint(): '0' | '1' | '2' | null {
   try {
     const value = localStorage.getItem(LIBRARY_EMPTY_STORAGE_KEY);
-    return value === '1' ? true : value === '0' ? false : null;
+    return value === '0' || value === '1' || value === '2' ? value : null;
   } catch {
     return null;
   }
