@@ -3818,6 +3818,12 @@ button.command-rail.is-suggested {
   top: var(--stage-top);
   bottom: calc(var(--stage-corner-h) + var(--island-gap));
   right: calc(var(--lane-end) - var(--right-peek-w, 0px));
+  /* PanelDock places it by its corner and gives it its content's height,
+     up to the whole dock's: a long Parameters stood over the view cube. It
+     ends above the corner, and its body scrolls. */
+  max-height: calc(
+    100% - var(--stage-top) - var(--stage-corner-h) - var(--island-gap)
+  );
   display: flex;
   pointer-events: none;
 }
@@ -4440,10 +4446,45 @@ button.model-panel-grip[aria-expanded='true'] {
   border-radius: 0;
 }
 
-/* Pinned reads in the icon alone: a filled pin in every docked header was a
-   row of small boxes inside the panels' boxes. */
+/* Pinned reads in the icon alone, filled: a box round it in every docked
+   header was a row of small boxes inside the panels' boxes, and the accent
+   marked every panel of the dock as chosen when pinned is where they rest. */
 .model-panel-pin.is-pinned {
-  color: var(--color-accent-hi);
+  color: var(--color-text-muted);
+}
+
+/* With a mouse the header rests as its icon, its title, Pin and Close: the
+   grip takes the icon's place and Pop out appears while the header is in
+   use, as a History row's do. The whole header drags either way, and a
+   finger, which has no hover to show them by, keeps both in view. */
+@media (hover: hover) and (pointer: fine) {
+  .model-panel-header.is-draggable {
+    --grip-shown: 0;
+    --icon-shown: 1;
+  }
+
+  .model-panel-header.is-draggable:is(
+      :hover,
+      :has(> :focus-visible),
+      :has(> [aria-expanded='true'])
+    ) {
+    --grip-shown: 1;
+    --icon-shown: 0;
+  }
+
+  /* Drawn over the grip, on its middle, and out of the pointer's way. */
+  .model-panel-header.is-draggable > .model-panel-icon {
+    margin: 0 9px 0 -21px;
+    opacity: var(--icon-shown);
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
+
+  .model-panel-header.is-draggable > .model-panel-grip > svg,
+  .model-panel-header.is-draggable > .model-panel-pop-out {
+    opacity: var(--grip-shown);
+    transition: opacity var(--dur-fast) var(--ease-out);
+  }
 }
 
 .model-panel-body {
@@ -4456,6 +4497,17 @@ button.model-panel-grip[aria-expanded='true'] {
      instead of reaching under the gap or the next panel. */
   scroll-padding-block: 12px;
   scrollbar-width: thin;
+  /* More rows past an edge shade it, as in the Tools drawer: with the bar
+     hidden until it is used, a row cut there read as the last one. */
+  background:
+    linear-gradient(var(--color-surface) 30%, transparent) top / 100% 14px
+      no-repeat local,
+    linear-gradient(transparent, var(--color-surface) 70%) bottom / 100% 14px
+      no-repeat local,
+    linear-gradient(var(--color-scroll-shade), transparent) top / 100% 10px
+      no-repeat scroll,
+    linear-gradient(transparent, var(--color-scroll-shade)) bottom / 100% 10px
+      no-repeat scroll;
 }
 
 /* The body's content at its own height, which a docked panel hugs

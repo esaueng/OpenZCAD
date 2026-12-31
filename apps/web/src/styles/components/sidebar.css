@@ -1212,10 +1212,6 @@
   --history-actions-w: 74px;
   position: relative;
   min-height: 26px;
-  /* Scrolled into view clear of the sticky batch bar above and the
-     Latest button below. */
-  scroll-margin-top: calc(2em + 16px);
-  scroll-margin-bottom: 44px;
   padding: 0 6px 0 20px;
   white-space: nowrap;
   /* Paused rows dim one after another away from the handle; the delay is
@@ -1231,6 +1227,14 @@
 .history-timeline .feature-row.in-batch {
   color: var(--color-on-accent);
   background: var(--color-accent);
+}
+
+/* Scrolled into view, a step stops clear of that bar while it is there. Every
+   step once kept this room and 44px for a Latest button that has its own
+   footer now: more than a short panel is tall, so the step just picked on the
+   model was brought to the wrong edge and stood half under the footer. */
+.history-timeline:has(.history-batch) .feature-row {
+  scroll-margin-top: calc(2em + 16px);
 }
 
 .history-batch {
