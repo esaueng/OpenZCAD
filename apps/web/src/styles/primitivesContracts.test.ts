@@ -24,6 +24,13 @@ function rules(css: string): { selector: string; body: string }[] {
   }));
 }
 
+/** Rail buttons whose panel is open (owner decision 10). */
+const PANEL_OPEN = [
+  '.rail-button.panel-open',
+  '.view-rail > button.panel-open',
+  '.tweak-rail button.panel-open'
+];
+
 const sheets = readdirSync(components)
   .filter((name) => name.endsWith('.css'))
   .map((name) => ({
@@ -452,9 +459,7 @@ describe('rail buttons that are on', () => {
   // icon, as a chosen segment is; the tint stood 1.2:1 from the island.
   const RAIL_ON = [
     ['drawing.css', '.drawing-rail-button.active'],
-    ['quiet-stage.css', '.view-rail > button.active'],
     ['quiet-stage.css', 'button.command-rail.active'],
-    ['quiet-stage.css', '.tweak-rail button.active'],
     ['quiet-stage.css', '.workspace-column .sketch-rail button.active'],
     [
       'selection-rail.css',
@@ -532,10 +537,10 @@ describe('rail buttons that are on', () => {
     );
     expect(paint.body).toMatch(/background:\s*var\(--color-accent\)/);
     expect(paint.body).toMatch(/color:\s*var\(--color-on-accent\)/);
-    // What an on button holds takes its colour, but for the two parts that
-    // keep their own ground.
+    // What an on button holds takes its colour, but for the name that hangs
+    // outside its button.
     const held = rules(css).find(({ selector }) =>
-      selector.includes(':not(.rail-count, .sketch-relation-name')
+      selector.includes(':not(.sketch-relation-name')
     );
     expect(held?.body).toMatch(/color:\s*inherit/);
     // Every on host's contents, and the key caps of those that show one.
@@ -613,14 +618,45 @@ describe('rail buttons that are on', () => {
     expect(body).toMatch(/color:\s*var\(--color-accent\)/);
   });
 
-  it('inverts the view rail count badge on an on button', () => {
-    // Its own surface carried the on-accent digits at 1:1.
-    const body =
-      rules(readFileSync(join(components, 'quiet-stage.css'), 'utf8')).find(
-        ({ selector }) => selector === '.view-rail > button.active .rail-count'
-      )?.body ?? '';
-    expect(body).toMatch(/color:\s*var\(--color-accent\)/);
-    expect(body).toMatch(/background:\s*var\(--color-on-accent\)/);
+  it('keeps a button whose panel is open quieter than a tool that is on', () => {
+    // Owner decision 10: five solid buttons in a row, which only said which
+    // panels were open, outweighed everything else on the stage.
+    const css = readFileSync(join(components, 'on-state.css'), 'utf8');
+    const open = rules(css).find(
+      ({ selector }) => parts(selector).join() === PANEL_OPEN.join()
+    );
+    expect(open?.body).toMatch(/(^|;)\s*color:\s*var\(--color-accent\)/);
+    expect(open?.body).toMatch(/background:\s*var\(--color-surface-hover\)/);
+    // Pointing at one must not take its accent icon: every rule that
+    // recolours a hovered rail button leaves it out.
+    const hosts = PANEL_OPEN.map((on) => on.replace('.panel-open', ''));
+    const repainting = sheets.flatMap(({ name, css: sheet }) =>
+      rules(sheet).flatMap(({ selector, body }) =>
+        /(^|;)\s*color\s*:/.test(body)
+          ? parts(selector)
+              .filter(
+                (part) =>
+                  /:hover/.test(part) &&
+                  hosts.some((host) => startsWithBase(part, host)) &&
+                  !part.includes('.panel-open')
+              )
+              .map((part) => `${name}: ${part}`)
+          : []
+      )
+    );
+    expect(repainting).toEqual([]);
+    // And it is never both: the solid accent is for a tool that is on.
+    for (const file of [
+      'App.tsx',
+      'components/ViewModeRail.tsx',
+      'components/TweakPanel.tsx'
+    ]) {
+      const source = readFileSync(join(src, file), 'utf8');
+      expect(source, file).toMatch(/panel-open/);
+      expect(source, file).not.toMatch(
+        /(open|showing|showParameters) \? '? ?active'/
+      );
+    }
   });
 
   it("lights Draw's Select only when it is pressed", () => {
@@ -1923,6 +1959,7 @@ describe('selected list rows', () => {
       ];
       const ALL = [
         ...RAILS,
+        ...PANEL_OPEN,
         ...SEGMENTS,
         '.mode-switch-option.active',
         ...SELECTED,
@@ -2284,7 +2321,7 @@ describe('selected list rows', () => {
         );
         expect(bareTarget).toBeGreaterThan(-1);
         expect(phoneRing).toBeGreaterThan(forced.indexOf(inverted!));
-        // The view rail's count and a recommended kind's badge: inverted.
+        // A rail's count and a recommended kind's badge: inverted.
         const badge = forced.find(({ selector }) =>
           /:is\(\.rail-count, \.assembly-kind-suggested\)$/.test(selector)
         );

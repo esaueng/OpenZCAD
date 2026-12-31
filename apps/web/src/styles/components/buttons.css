@@ -136,11 +136,12 @@ button.model-panel-grip[aria-expanded='true'],
 /*
  * The rails' tool buttons follow the same rule: bare at rest, a whole
  * button under the pointer (or while a rail button's flyout is open). An
- * active tool keeps its own selected fill and is not edged here.
+ * active tool keeps its own selected fill and is not edged here; a button
+ * whose panel is open rests on a soft fill, so the edge is its hover.
  */
-.view-rail > button:hover:not(:disabled):not(.active),
+.view-rail > button:hover:not(:disabled),
 button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
-.tweak-rail button:hover:not(:disabled):not(.active),
+.tweak-rail button:hover:not(:disabled),
 .workspace-column .sketch-rail button:hover:not(:disabled):not(.active),
 .sketch-relation:hover:not(:disabled):not(.active),
 .rail-button:hover:not(:disabled, [aria-disabled='true']):not(.active),

@@ -187,7 +187,9 @@
   ),
 /* On, or under the keyboard's cursor, these are a glyph's colour or a tint
    on the panel, not a fill to darken. */
-:is(.param-expose, .model-panel-pin, .palette-row):active:not(:disabled) {
+:is(.param-expose, .model-panel-pin, .palette-row, .panel-open):active:not(
+    :disabled
+  ) {
   background-color: var(
     --pressed-fill,
     var(--color-surface-pressed)

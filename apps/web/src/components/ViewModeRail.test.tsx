@@ -54,7 +54,7 @@ describe('ViewModeRail', () => {
     const { onToggleVisibility } = renderRail(true);
     expect(
       screen.getByRole('button', { name: 'Hide the parts list' })
-    ).toHaveClass('active');
+    ).toHaveClass('panel-open');
     const list = screen.getByRole('complementary', { name: 'Parts' });
     // The button names the list it opened, so its help stays off the list
     // (#2630, Tooltip's ownFlyoutBoxes).

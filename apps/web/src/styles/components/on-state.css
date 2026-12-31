@@ -4,16 +4,14 @@
    and tiles that arm a tool, are the solid accent, and what they hold
    takes the on-accent colour with them. The phone's are too: a tray
    button, tool tile, selection verb, choice, relation chip or menu row
-   that is on, and the current mode in the mode menu. Two parts keep their own ground
-   and are painted where they live: the view rail's count badge
-   (inverted) and a sketch relation's name, which hangs outside its
-   button. styles/primitivesContracts.test.ts holds the list and its
+   that is on, and the current mode in the mode menu. A sketch relation's
+   name, which hangs outside its button, keeps its own ground and is painted
+   where it lives. A rail button that only says its panel is open is quieter
+   (below). styles/primitivesContracts.test.ts holds the list and its
    reach. */
 
 .drawing-rail-button.active,
-.view-rail > button.active,
 button.command-rail.active,
-.tweak-rail button.active,
 .workspace-column .sketch-rail button.active,
 button.command-rail.selection-rail-verb[aria-pressed='true'],
 .rail-button.active,
@@ -42,9 +40,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 
 :is(
     .drawing-rail-button.active,
-    .view-rail > button.active,
     button.command-rail.active,
-    .tweak-rail button.active,
     .workspace-column .sketch-rail button.active,
     button.command-rail.selection-rail-verb[aria-pressed='true'],
     .rail-button.active,
@@ -67,13 +63,23 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .inspect-palette-button[aria-pressed='true'],
     .command-tile.active
   )
-  :not(.rail-count, .sketch-relation-name, .sketch-relation-name *) {
+  :not(.sketch-relation-name, .sketch-relation-name *) {
   color: inherit;
+}
+
+/* A rail button whose panel is open (U13 owner decision 10): the soft fill
+   with the accent icon. It says where a panel is, and up to five are open at
+   once, so it stays quieter than a tool that is on. The accent keeps 4.5:1
+   on the fill in both themes (theme/contrast.test.ts). */
+.rail-button.panel-open,
+.view-rail > button.panel-open,
+.tweak-rail button.panel-open {
+  color: var(--color-accent);
+  background: var(--color-surface-hover);
 }
 
 /* A key cap's own surface would carry the on-accent letters at 1:1. */
 :is(
-    .view-rail > button.active,
     button.command-rail.active,
     .sketch-modify-item.active,
     .sketch-type-tile.active,
@@ -859,12 +865,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
 @media (forced-colors: active) {
   :is(
     .drawing-rail-button.active,
-    .view-rail > button.active,
+    .view-rail > button.panel-open,
     button.command-rail.active,
-    .tweak-rail button.active,
+    .tweak-rail button.panel-open,
     .workspace-column .sketch-rail button.active,
     button.command-rail.selection-rail-verb[aria-pressed='true'],
     .rail-button.active,
+    .rail-button.panel-open,
     .rail-section-flip[aria-pressed='true'],
     .view-mode-button.active,
     .sketch-relation.active,
@@ -950,12 +957,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
      A swatch keeps its own fill (below). */
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -1026,12 +1034,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     *:not(.view-mode-rail-swatch),
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -1102,12 +1111,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     :not(.object-color-swatch)::before,
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -1178,12 +1188,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     *::after,
   :is(
     .drawing-rail-button.active,
-    .view-rail > button.active,
+    .view-rail > button.panel-open,
     button.command-rail.active,
-    .tweak-rail button.active,
+    .tweak-rail button.panel-open,
     .workspace-column .sketch-rail button.active,
     button.command-rail.selection-rail-verb[aria-pressed='true'],
     .rail-button.active,
+    .rail-button.panel-open,
     .rail-section-flip[aria-pressed='true'],
     .view-mode-button.active,
     .sketch-relation.active,
@@ -1253,12 +1264,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
   )::before,
   :is(
     .drawing-rail-button.active,
-    .view-rail > button.active,
+    .view-rail > button.panel-open,
     button.command-rail.active,
-    .tweak-rail button.active,
+    .tweak-rail button.panel-open,
     .workspace-column .sketch-rail button.active,
     button.command-rail.selection-rail-verb[aria-pressed='true'],
     .rail-button.active,
+    .rail-button.panel-open,
     .rail-section-flip[aria-pressed='true'],
     .view-mode-button.active,
     .sketch-relation.active,
@@ -1345,12 +1357,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
      pair inside the highlight. */
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -1461,12 +1474,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     ),
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -1542,12 +1556,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
 
   :is(
     .drawing-rail-button.active,
-    .view-rail > button.active,
+    .view-rail > button.panel-open,
     button.command-rail.active,
-    .tweak-rail button.active,
+    .tweak-rail button.panel-open,
     .workspace-column .sketch-rail button.active,
     button.command-rail.selection-rail-verb[aria-pressed='true'],
     .rail-button.active,
+    .rail-button.panel-open,
     .rail-section-flip[aria-pressed='true'],
     .view-mode-button.active,
     .sketch-relation.active,
@@ -1623,12 +1638,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
 
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -1793,12 +1809,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
      out of the build) and a log level's status dot. */
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -1881,12 +1898,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
 
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
@@ -2021,12 +2039,13 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
   /* On the current tab, past the weight of the rule for what it holds. */
   :is(
       .drawing-rail-button.active,
-      .view-rail > button.active,
+      .view-rail > button.panel-open,
       button.command-rail.active,
-      .tweak-rail button.active,
+      .tweak-rail button.panel-open,
       .workspace-column .sketch-rail button.active,
       button.command-rail.selection-rail-verb[aria-pressed='true'],
       .rail-button.active,
+      .rail-button.panel-open,
       .rail-section-flip[aria-pressed='true'],
       .view-mode-button.active,
       .sketch-relation.active,
