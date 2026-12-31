@@ -1,11 +1,14 @@
 import {
+  describeMassDensitySelection,
   FEATURE_SUPPRESSED_METADATA_KEY,
+  UNIT_MASS_DENSITY_SELECTION,
   type DocumentNode,
   type ProjectDocument,
   type SerializedCommand,
   type UnitSystem
 } from '@openzcad/shared';
 import { UNITS_CONVERT_SCHEMA_VERSION } from './document-content-schema';
+import { bodyMaterialReader } from './body-materials';
 import { normalizeDocument } from './index';
 import {
   UNITS_CONVERT_COMMAND_KIND,
@@ -263,10 +266,33 @@ export function diffSaveStates(
     nodesOfKind(after, 'sketch', after.sketchOrder),
     (node, side) => sketchContent(side === 'before' ? before : after, node)
   );
+  // The bodies' own materials: a configuration row's is the table's.
+  const materialBefore = bodyMaterialReader({
+    ...before,
+    configurations: undefined
+  });
+  const materialAfter = bodyMaterialReader({
+    ...after,
+    configurations: undefined
+  });
   const bodies = group(
     nodesOfKind(before, 'body', before.bodyOrder),
     nodesOfKind(after, 'body', after.bodyOrder),
-    (node) => stable(modelContent(node))
+    (node) => stable(modelContent(node)),
+    // F02: a part's material is recorded on one of its bodies: named there,
+    // not again on every later step's body that takes it.
+    ({ bodyId }) => {
+      const recorded = (document: ProjectDocument) =>
+        stable(document.bodyMaterials?.[bodyId]);
+      if (recorded(before) === recorded(after)) return [];
+      const was = describeMassDensitySelection(
+        materialBefore(bodyId) ?? UNIT_MASS_DENSITY_SELECTION
+      );
+      const now = describeMassDensitySelection(
+        materialAfter(bodyId) ?? UNIT_MASS_DENSITY_SELECTION
+      );
+      return was === now ? [] : [`material changed from ${was} to ${now}`];
+    }
   );
 
   // By name: its expression, and every other canonical setting apart from

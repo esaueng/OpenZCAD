@@ -30,7 +30,10 @@ import {
 } from '@openzcad/command-system';
 import { edgeTopologyWitnessHash, toUserId } from '@openzcad/shared';
 import type { MassPropertiesRead } from '@openzcad/kernel-adapter/exact';
-import { MASS_DENSITY_STORAGE_KEY } from '../lib/massDensityPreference';
+import {
+  forgetMassDensitySelection,
+  MASS_DENSITY_STORAGE_KEY
+} from '../lib/massDensityPreference';
 import { BodyStats, Inspector } from './Inspector';
 import { DisplayUnitsProvider } from '../lib/displayUnits';
 import {
@@ -1293,13 +1296,73 @@ describe('mass properties tensor, axes and density', () => {
     expect(within(inspector).queryByText(/Exact/)).not.toBeInTheDocument();
   });
 
+  /** A project whose one body the panel shows, edited as the app does. */
+  function EditedInspector({
+    manager,
+    shown = {},
+    ...overrides
+  }: {
+    manager: CommandManager;
+    shown?: Partial<BodyRepresentation>;
+  } & Partial<ComponentProps<typeof Inspector>>) {
+    const [document, setDocument] = useState(manager.document);
+    return (
+      <Inspector
+        {...committedProps({
+          selectedBody: {
+            ...body,
+            ...shown,
+            bodyId: document.bodyOrder.at(-1)!
+          },
+          units: document.units,
+          massPropertiesDocument: document,
+          onSetBodyMaterial: (bodyId, material) => {
+            manager.execute(
+              commandFactories.setBodyMaterial({ bodyIds: [bodyId], material })
+            );
+            forgetMassDensitySelection(document.projectId);
+            setDocument(manager.document);
+          },
+          ...overrides
+        })}
+      />
+    );
+  }
+
+  function project(units: 'mm' | 'inch' = 'mm'): CommandManager {
+    const manager = new CommandManager(
+      createProjectDocument('Heavy', toUserId('mass-ui'), units)
+    );
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      })
+    );
+    return manager;
+  }
+
+  /** The choice a build before schema v176 left in this browser. */
+  function remember(projectId: string, presetId: string): void {
+    window.localStorage.setItem(
+      MASS_DENSITY_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        selections: { [projectId]: { kind: 'preset', presetId } }
+      })
+    );
+  }
+
+  const materialControl = () => screen.getByLabelText('Material density');
+  const choose = (value: string) =>
+    fireEvent.change(materialControl(), { target: { value } });
+
   it('scales mass and inertia through a steel preset in grams and g·mm²', () => {
     // 120 mm³ of steel: 7850 × 120e-9 m³ = 9.42e-4 kg = 0.942 g.
-    render(<Inspector {...committedProps()} />);
+    render(<EditedInspector manager={project()} />);
     openMassSection();
-    fireEvent.change(screen.getByLabelText('Material density'), {
-      target: { value: 'preset:steel' }
-    });
+    choose('preset:steel');
     const inspector = screen.getByRole('region', { name: 'Feature inspector' });
     expect(
       within(inspector).getByText('Mass properties (Steel · 7850 kg/m³)')
@@ -1314,60 +1377,146 @@ describe('mass properties tensor, axes and density', () => {
     expect(within(inspector).getByText('5, 6, 3 mm')).toBeVisible();
   });
 
-  it('remembers the material per project across mounts', () => {
-    const document = createProjectDocument('Heavy', toUserId('mass-ui'));
-    const first = render(
-      <Inspector {...committedProps({ massPropertiesDocument: document })} />
-    );
-    openMassSection();
-    fireEvent.change(screen.getByLabelText('Material density'), {
-      target: { value: 'preset:steel' }
+  it('stores the material in the document for the shown body, never in the browser', () => {
+    const manager = project();
+    const boxId = manager.document.bodyOrder[0]!;
+    render(<EditedInspector manager={manager} />);
+    choose('preset:steel');
+    expect(manager.document.bodyMaterials).toEqual({
+      [boxId]: { kind: 'preset', presetId: 'steel' }
     });
-    expect(screen.getByText('0.942 g')).toBeVisible();
-    first.unmount();
-    render(
-      <Inspector {...committedProps({ massPropertiesDocument: document })} />
-    );
-    expect(screen.getByLabelText('Material density')).toHaveValue(
-      'preset:steel'
-    );
-    // A project with no remembered choice still opens at unit density.
-    const other = createProjectDocument('Light', toUserId('mass-ui'));
-    const second = render(
-      <Inspector {...committedProps({ massPropertiesDocument: other })} />
-    );
-    expect(
-      (screen.getAllByLabelText('Material density').at(-1) as HTMLSelectElement)
-        .value
-    ).toBe('unit');
-    second.unmount();
+    expect(window.localStorage.getItem(MASS_DENSITY_STORAGE_KEY)).toBeNull();
+    expect(materialControl()).toHaveValue('preset:steel');
+    choose('unit');
+    expect(manager.document.bodyMaterials).toBeUndefined();
+    expect(materialControl()).toHaveValue('unit');
   });
 
-  it('takes a custom density and refuses text without losing the last valid one', () => {
-    render(<Inspector {...committedProps()} />);
+  it('shows a remembered choice without storing it, until a material is chosen', () => {
+    const manager = project();
+    const opened = manager.document;
+    remember(opened.projectId, 'steel');
+    render(<EditedInspector manager={manager} />);
+    expect(materialControl()).toHaveValue('preset:steel');
+    expect(manager.document).toBe(opened);
+    choose('preset:brass');
+    expect(Object.values(manager.document.bodyMaterials ?? {})).toEqual([
+      { kind: 'preset', presetId: 'brass' }
+    ]);
+    expect(window.localStorage.getItem(MASS_DENSITY_STORAGE_KEY)).not.toContain(
+      opened.projectId
+    );
+    expect(screen.queryByText(/Remembered in this browser/)).toBeNull();
+  });
+
+  it('saves a remembered choice to the project as it stands', () => {
+    const manager = project();
+    remember(manager.document.projectId, 'steel');
+    render(<EditedInspector manager={manager} />);
+    fireEvent.click(screen.getByText(/Mass properties \(Steel/));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Save material to project' })
+    );
+    expect(Object.values(manager.document.bodyMaterials ?? {})).toEqual([
+      { kind: 'preset', presetId: 'steel' }
+    ]);
+    expect(
+      screen.queryByRole('button', { name: 'Save material to project' })
+    ).toBeNull();
+  });
+
+  it('chooses no material over a remembered one', () => {
+    const manager = project();
+    remember(manager.document.projectId, 'steel');
+    render(<EditedInspector manager={manager} />);
+    choose('unit');
+    expect(manager.document.bodyMaterials).toBeUndefined();
+    expect(materialControl()).toHaveValue('unit');
+  });
+
+  it('is read-only for someone who cannot edit, and says why', () => {
+    const manager = project();
+    manager.execute(
+      commandFactories.setBodyMaterial({
+        bodyIds: [manager.document.bodyOrder[0]!],
+        material: { kind: 'custom', densityKgPerM3: 2700 }
+      })
+    );
+    const onSetBodyMaterial = vi.fn();
+    render(
+      <EditedInspector
+        manager={manager}
+        onSetBodyMaterial={onSetBodyMaterial}
+        materialDisabledReason="This project is view only"
+      />
+    );
+    expect(materialControl()).toBeDisabled();
+    expect(materialControl()).toHaveAttribute(
+      'title',
+      'This project is view only'
+    );
+    const input = screen.getByLabelText(
+      'Custom density in kilograms per cubic meter'
+    );
+    expect(input).toHaveAttribute('readonly');
+    fireEvent.change(input, { target: { value: '1' } });
+    fireEvent.blur(input);
+    expect(onSetBodyMaterial).not.toHaveBeenCalled();
+    // The stored material still weighs the body: 120 mm³ at 2700 kg/m³.
+    fireEvent.click(screen.getByText(/Mass properties \(Custom/));
+    expect(screen.getByText('0.324 g')).toBeVisible();
+  });
+
+  it('shows the active configuration’s material over the body’s own', () => {
+    const manager = project();
+    const bodyIds = [manager.document.bodyOrder[0]!];
+    const brass = { kind: 'preset', presetId: 'brass' } as const;
+    for (const command of [
+      commandFactories.setBodyMaterial({ bodyIds, material: brass }),
+      commandFactories.createConfigurations({ rowId: 'a', name: 'A' }),
+      commandFactories.addConfigurationColumn({
+        column: { kind: 'material' },
+        material: { kind: 'preset', presetId: 'steel' }
+      })
+    ] as AnyCommand[])
+      manager.execute(command);
+    render(<EditedInspector manager={manager} />);
+    expect(materialControl()).toHaveValue('preset:steel');
+    expect(materialControl()).toBeDisabled();
+    expect(manager.document.bodyMaterials).toEqual({ [bodyIds[0]!]: brass });
+  });
+
+  it('takes a custom density as one step and refuses text without losing the last valid one', () => {
+    const manager = project();
+    render(<EditedInspector manager={manager} />);
     openMassSection();
-    fireEvent.change(screen.getByLabelText('Material density'), {
-      target: { value: 'custom' }
-    });
+    choose('custom');
     const input = screen.getByLabelText(
       'Custom density in kilograms per cubic meter'
     );
     expect(input).toHaveValue('1000');
-    fireEvent.change(input, { target: { value: '2700' } });
+    const steps = manager.document.commandLog.length;
+    for (const typed of ['2', '27', '270', '2700'])
+      fireEvent.change(input, { target: { value: typed } });
+    expect(manager.document.commandLog).toHaveLength(steps);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+    expect(manager.document.commandLog).toHaveLength(steps + 1);
     // 120 mm³ at 2700 kg/m³ = 3.24e-4 kg = 0.324 g.
     expect(screen.getByText('0.324 g')).toBeVisible();
     fireEvent.change(input, { target: { value: 'not a number' } });
+    // Enter keeps what is wrong in view; leaving the field gives it up.
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input).toHaveValue('not a number');
     expect(screen.getByRole('alert')).toHaveTextContent(/positive density/);
     // The refused text publishes nothing: the last valid material stands.
+    fireEvent.blur(input);
     expect(screen.getByText('0.324 g')).toBeVisible();
+    expect(input).toHaveValue('2700');
+    expect(manager.document.commandLog).toHaveLength(steps + 1);
   });
 
   it('weighs an inch document in pounds and lb·in²', () => {
-    const document = createProjectDocument(
-      'Inch block',
-      toUserId('mass-ui'),
-      'inch'
-    );
     const inchBody = {
       ...body,
       volume: 6,
@@ -1393,15 +1542,7 @@ describe('mass properties tensor, axes and density', () => {
         ]
       }
     };
-    render(
-      <Inspector
-        {...committedProps({
-          selectedBody: inchBody,
-          units: 'inch',
-          massPropertiesDocument: document
-        })}
-      />
-    );
+    render(<EditedInspector manager={project('inch')} shown={inchBody} />);
     // Unit density first: closed in⁵, unchanged shape of display.
     openMassSection();
     expect(screen.getByText(/0 0 2.5 in⁵/)).toBeVisible();

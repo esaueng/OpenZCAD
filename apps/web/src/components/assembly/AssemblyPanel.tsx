@@ -1203,13 +1203,23 @@ function AssemblyLists({
                   >
                     <div
                       className="assembly-row-line"
-                      title={row.cells.instances}
+                      title={[
+                        row.cells.instances,
+                        row.cells.material,
+                        row.cells.total_mass_kg
+                          ? `${row.cells.total_mass_kg} kg in total`
+                          : ''
+                      ]
+                        .filter(Boolean)
+                        .join('\n')}
                     >
                       <button
                         type="button"
                         className="assembly-row-main"
                         aria-pressed={all}
                         aria-label={`Item ${row.cells.item}: ${row.cells.part}, quantity ${row.cells.quantity}${
+                          row.cells.material ? `, ${row.cells.material}` : ''
+                        }${
                           checking
                             ? ', checking'
                             : row.status === 'missing'

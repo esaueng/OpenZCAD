@@ -6,7 +6,7 @@
  * imports exactly like any other — one stored source, archived the same way,
  * checked by the same exact rebuild — and this module only decides how its
  * solids become bodies: one body per source body, under the source body's
- * name, in the colour and opacity someone chose for it, and filed together
+ * name, in the colour, opacity and material someone chose for it, and filed together
  * in an Objects folder named after the project. It is a copy: nothing links
  * back to the other project, and its history does not come along.
  */
@@ -158,6 +158,15 @@ export function projectInsertLayout(
             )
           );
         }
+      });
+      kept.forEach(({ body }, index) => {
+        if (body.material && body.material.kind !== 'unit')
+          commands.push(
+            commandFactories.setBodyMaterial({
+              bodyIds: [ids[index]!.bodyId],
+              material: body.material
+            })
+          );
       });
       if (fileInFolder) {
         commands.push(

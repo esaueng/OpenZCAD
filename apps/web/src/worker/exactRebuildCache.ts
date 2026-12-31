@@ -97,7 +97,7 @@ export function canonicalProjectContentKey(document: ProjectDocument): string {
 /**
  * The content a geometry rebuild reads: {@link canonicalProjectContentKey}
  * without D01 drawings, I05 reference images, U06 Objects folders, AS01
- * assemblies, D07 PMI or I03 display units.
+ * assemblies, D07 PMI, I03 display units or F02 body materials.
  * Moving a view, retitling a sheet, sliding an image or filing a body keeps
  * ready geometry and cached builds. Saved-content comparisons still use
  * the full key, where each presentation edit is a real difference.
@@ -110,6 +110,7 @@ export function geometryContentKey(document: ProjectDocument): string {
     assembly: _assembly,
     pmi: _pmi,
     displayUnits: _displayUnits,
+    bodyMaterials: _bodyMaterials,
     ...model
   } = document;
   return canonicalProjectContentKey(model);

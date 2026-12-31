@@ -2528,6 +2528,29 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(readout).toHaveTextContent('volume7840 mm³');
   });
 
+  it('weighs a row’s bodies by their own material in the document (F02)', async () => {
+    const document: ProjectDocument = {
+      ...sized.document,
+      bodyMaterials: { [bodyId]: { kind: 'preset', presetId: 'steel' } }
+    };
+    render(
+      sizedWorkspace(document, fronts(null, NARROW), {
+        requestBodies: boreFailsInNarrow()
+      })
+    );
+    const canvas = await drawn();
+    await userEvent.click(
+      within(canvas).getByRole('button', { name: 'Front · Narrow view' })
+    );
+    const readout = await screen.findByRole('group', {
+      name: 'Mass properties · Narrow'
+    });
+    await within(readout).findByText('volume');
+    // 7840 mm³ at 7850 kg/m³.
+    expect(readout).toHaveTextContent('materialSteel · 7850 kg/m³');
+    expect(readout).toHaveTextContent('mass61.544 g');
+  });
+
   it('settles a sheet the worker cannot build a row for, and builds it once the worker respawns, with no edit (#2463)', async () => {
     let down = true;
     const sheet: DrawingSheet = {

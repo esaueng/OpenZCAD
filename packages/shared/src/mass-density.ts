@@ -47,9 +47,8 @@ export function materialPresetById(id: string): MaterialDensityPreset | null {
 /**
  * Which density the mass display uses. `unit` is the historical default —
  * geometric moments with no material — so every existing display reads
- * exactly as it did until a preset is picked. Persisted per browser, keyed
- * by project (see `massDensityPreference` on the web side), never in the
- * document: storing it in-document is recorded follow-up work.
+ * exactly as it did until a preset is picked. A document holds one per body
+ * (`BodyMaterials`) and, with a material column, one per configuration row.
  */
 export type MassDensitySelection =
   | { kind: 'unit' }
@@ -104,6 +103,26 @@ export function normalizeMassDensitySelection(
       : { kind: 'custom', densityKgPerM3: density };
   }
   return UNIT_MASS_DENSITY_SELECTION;
+}
+
+/**
+ * Why a stored selection cannot be kept, or null. A preset this client does
+ * not know, or a bad density, would read back as unit density: refuse it
+ * rather than quietly change a mass. Worded to follow what holds it.
+ */
+export function massDensitySelectionError(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    return 'has no material.';
+  const record = value as Record<string, unknown>;
+  const normalized = normalizeMassDensitySelection(value) as unknown as Record<
+    string,
+    unknown
+  >;
+  const keys = Object.keys(normalized);
+  return Object.keys(record).length === keys.length &&
+    keys.every((key) => record[key] === normalized[key])
+    ? null
+    : 'has a material this version does not know.';
 }
 
 /**

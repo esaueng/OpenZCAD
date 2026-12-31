@@ -5,15 +5,11 @@ import {
 } from '@openzcad/shared';
 
 /**
- * The Inspector's density/material choice, remembered per browser and per
- * project.
- *
- * A material is a viewing preference, not model content — like panel collapse
- * (`panelState.ts`) rather than like a viewport pose (`workspaceSession.ts`)
- * — so it lives in its own storage key instead of `AppSettings`, and never
- * in the document. Persisting it in-document (shared across devices, seen
- * by collaborators) is recorded follow-up work; until then a second browser
- * simply opens at unit density.
+ * The one material a project was read with before schema v176, remembered in
+ * this browser. A body's material is document content now (F02,
+ * `bodyMaterials`), so nothing here is written any more: a body the document
+ * says nothing about still shows the remembered choice, and the first
+ * material chosen in the project drops it (`forgetMassDensitySelection`).
  */
 
 export const MASS_DENSITY_STORAGE_KEY = 'openzcad-mass-density:v1';
@@ -71,15 +67,11 @@ function readStored(storage: StorageLike | null): StoredMassDensity {
 function writeStored(
   stored: StoredMassDensity,
   storage: StorageLike | null
-): boolean {
-  if (!storage) {
-    return false;
-  }
+): void {
   try {
-    storage.setItem(MASS_DENSITY_STORAGE_KEY, JSON.stringify(stored));
-    return true;
+    storage?.setItem(MASS_DENSITY_STORAGE_KEY, JSON.stringify(stored));
   } catch {
-    return false;
+    // Storage refused: the entry stays, and the document's materials still win.
   }
 }
 
@@ -93,21 +85,13 @@ export function loadMassDensitySelection(
   );
 }
 
-/** Remembers a density choice for a project. Unit density clears the entry. */
-export function saveMassDensitySelection(
+/** Drops the remembered choice: the project's materials are its document's. */
+export function forgetMassDensitySelection(
   projectId: string,
-  selection: MassDensitySelection,
   storage: StorageLike | null = defaultStorage()
-): boolean {
-  const normalized = normalizeMassDensitySelection(selection);
+): void {
   const stored = readStored(storage);
-  if (normalized.kind === 'unit') {
-    if (!(projectId in stored.selections)) {
-      return true;
-    }
-    delete stored.selections[projectId];
-  } else {
-    stored.selections[projectId] = normalized;
-  }
-  return writeStored(stored, storage);
+  if (!(projectId in stored.selections)) return;
+  delete stored.selections[projectId];
+  writeStored(stored, storage);
 }

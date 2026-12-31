@@ -113,6 +113,8 @@ import {
   type SketchProfileReference,
   type UnitSystem,
   UNIT_SYSTEM_WORDS,
+  describeMassDensitySelection,
+  type BodyMaterialSetInput,
   isDatumPlaneRef,
   isFeatureRollbackSuppressed,
   ownEntry,
@@ -272,6 +274,7 @@ import {
   type PrintClearanceSetInput,
   setDisplayUnits,
   type DisplayUnitsSetInput,
+  setBodyMaterial,
   applyUnitsConversion,
   unitsConvertLabel,
   type UnitsConvertInput,
@@ -499,6 +502,7 @@ export type CommandKind =
   | 'objectFolder.move'
   | 'printClearance.set'
   | 'displayUnits.set'
+  | 'bodyMaterial.set'
   | 'units.convert'
   | 'configuration.create'
   | 'configuration.delete'
@@ -660,6 +664,7 @@ export type AnyCommand =
   | CommandDefinition<ObjectFolderMoveInput>
   | CommandDefinition<PrintClearanceSetInput>
   | CommandDefinition<DisplayUnitsSetInput>
+  | CommandDefinition<BodyMaterialSetInput>
   | CommandDefinition<UnitsConvertInput>
   | CommandDefinition<ConfigurationCreateInput>
   | CommandDefinition<Record<string, never>>
@@ -4221,6 +4226,17 @@ export const commandFactories = {
       setDisplayUnits(document, payload)
     );
   },
+  /** F02 (schema v176): what the listed bodies are made of. */
+  setBodyMaterial(
+    payload: BodyMaterialSetInput,
+    label = payload.material.kind === 'unit'
+      ? 'Clear material'
+      : `Set material to ${describeMassDensitySelection(payload.material)}`
+  ): CommandDefinition<BodyMaterialSetInput> {
+    return makeCommand('bodyMaterial.set', label, payload, (document) =>
+      setBodyMaterial(document, payload)
+    );
+  },
   /**
    * I03 (schema v154): converts the stored units by a payload the kernel
    * authored (`prepareUnitsConversion`). Applying it needs no kernel: the
@@ -6738,16 +6754,26 @@ function displayUnitsOnly(entry: DocumentHistoryEntry | undefined): boolean {
   return sectionOnly(entry, isDisplayUnitsCommandKind, 'displayUnits');
 }
 
+/** F02: a command that sets what bodies are made of, never their shape. */
+export function isBodyMaterialCommandKind(kind: string): boolean {
+  return kind === 'bodyMaterial.set';
+}
+
+function bodyMaterialOnly(entry: DocumentHistoryEntry | undefined): boolean {
+  return sectionOnly(entry, isBodyMaterialCommandKind, 'bodyMaterials');
+}
+
 /**
- * A command that edits reference images (I05), the model's PMI (D07) or the
- * display units (I03), never the geometry: the workspace keeps its ready
- * geometry for it.
+ * A command that edits reference images (I05), the model's PMI (D07), the
+ * display units (I03) or body materials (F02), never the geometry: the
+ * workspace keeps its ready geometry for it.
  */
 export function isGeometryFreeCommandKind(kind: string): boolean {
   return (
     isReferenceImageCommandKind(kind) ||
     isModelPmiCommandKind(kind) ||
-    isDisplayUnitsCommandKind(kind)
+    isDisplayUnitsCommandKind(kind) ||
+    isBodyMaterialCommandKind(kind)
   );
 }
 
@@ -6759,7 +6785,13 @@ function referenceImageOnly(entry: DocumentHistoryEntry | undefined): boolean {
 function sectionOnly(
   entry: DocumentHistoryEntry | undefined,
   isSectionKind: (kind: string) => boolean,
-  field: 'drawings' | 'referenceImages' | 'assembly' | 'pmi' | 'displayUnits'
+  field:
+    | 'drawings'
+    | 'referenceImages'
+    | 'assembly'
+    | 'pmi'
+    | 'displayUnits'
+    | 'bodyMaterials'
 ): boolean {
   if (!entry?.commandKinds?.length) return false;
   if (!entry.commandKinds.every(isSectionKind)) return false;
@@ -6977,21 +7009,25 @@ export class CommandManager {
     return referenceImageOnly(this.history?.entries[this.history.cursor]);
   }
   /**
-   * Whether undo would revert reference-image, PMI or display-unit edits
-   * only, which leave the model's geometry alone.
+   * Whether undo would revert reference-image, PMI, display-unit or body
+   * material edits only, which leave the model's geometry alone.
    */
   get undoIsGeometryFree(): boolean {
     return (
       this.undoIsReferenceImageOnly ||
       this.undoIsModelPmiOnly ||
-      displayUnitsOnly(this.history?.entries[(this.history?.cursor ?? 0) - 1])
+      displayUnitsOnly(
+        this.history?.entries[(this.history?.cursor ?? 0) - 1]
+      ) ||
+      bodyMaterialOnly(this.history?.entries[(this.history?.cursor ?? 0) - 1])
     );
   }
   get redoIsGeometryFree(): boolean {
     return (
       this.redoIsReferenceImageOnly ||
       this.redoIsModelPmiOnly ||
-      displayUnitsOnly(this.history?.entries[this.history.cursor])
+      displayUnitsOnly(this.history?.entries[this.history.cursor]) ||
+      bodyMaterialOnly(this.history?.entries[this.history.cursor])
     );
   }
   /** I03: whether undo would only switch the display units back. */
@@ -7751,6 +7787,9 @@ export function replayCommands(
         break;
       case 'displayUnits.set':
         next = setDisplayUnits(next, command.payload as DisplayUnitsSetInput);
+        break;
+      case 'bodyMaterial.set':
+        next = setBodyMaterial(next, command.payload as BodyMaterialSetInput);
         break;
       case 'units.convert':
         next = applyUnitsConversion(next, command.payload as UnitsConvertInput);

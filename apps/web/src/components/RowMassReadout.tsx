@@ -1,6 +1,7 @@
+import { useMemo } from 'react';
+import { bodyMaterialReader } from '@openzcad/document-core';
 import type { DocumentMassRead } from '@openzcad/kernel-adapter/exact';
 import {
-  configurationMaterial,
   convertMass,
   describeMassDensitySelection,
   displayMassUnit,
@@ -66,12 +67,14 @@ export function RowMassReadout({
   const rowName = rowNameOf(document, rowKey.split('\u0001')[0]!);
   const read = entry?.state === 'ready' ? entry.read : null;
   // The row's own material decides, as the active row's does in Build;
-  // without a material column, the material this browser remembers.
-  const rowMaterial = read
-    ? configurationMaterial(read.row.configurations)
-    : null;
-  const selection = rowMaterial ?? loadMassDensitySelection(document.projectId);
-  const density = resolveDensityKgPerM3(selection);
+  // without a material column, each body's own. Read from this document: the
+  // row's build is kept across a material change, which rebuilds nothing. A
+  // body the document says nothing about shows what this browser remembers.
+  const rowId = read?.row.configurations?.activeRowId;
+  const materialOf = useMemo(
+    () => bodyMaterialReader(document, rowId),
+    [document, rowId]
+  );
   const ids = [...new Set(bodyIds)].sort();
   return (
     <fieldset className="drawing-bodies drawing-row-mass">
@@ -99,11 +102,6 @@ export function RowMassReadout({
               {standInRowMessage(document, entry.read)}
             </p>
           )}
-          <p className="drawing-hint">
-            {density === null
-              ? 'At unit density.'
-              : `Material: ${describeMassDensitySelection(selection)}.`}
-          </p>
           {ids.map((bodyId) => {
             const body = entry.read.built.bodies[bodyId];
             const name =
@@ -115,6 +113,10 @@ export function RowMassReadout({
             const standIn = entry.read.built.failedBodies.get(bodyId);
             const mass: DocumentMassRead | undefined =
               entry.read.built.mass[bodyId];
+            const selection =
+              materialOf(bodyId) ??
+              loadMassDensitySelection(document.projectId);
+            const density = resolveDensityKgPerM3(selection);
             return (
               <div key={bodyId} className="drawing-row-mass-body">
                 <b>{name}</b>
@@ -140,6 +142,12 @@ export function RowMassReadout({
                       <span className="drawing-hint">{mass.reason}</span>
                     ) : (
                       <div className="kv-grid">
+                        <b>material</b>
+                        <span>
+                          {density === null
+                            ? 'Unit density'
+                            : describeMassDensitySelection(selection)}
+                        </span>
                         <b>volume</b>
                         <span>
                           {formatMeasuredQuantity(shown.power(mass.volume, 3))}{' '}

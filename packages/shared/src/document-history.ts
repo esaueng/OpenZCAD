@@ -5,6 +5,7 @@ import { printClearanceError } from './print-clearance';
 import { displayUnitsError } from './display-units';
 import { assemblySetError } from './assembly';
 import { configurationSetError } from './configurations';
+import { bodyMaterialsError } from './body-materials';
 import { modelPmiSetError } from './model-pmi';
 import {
   documentFeatureKinds,
@@ -44,7 +45,8 @@ export const HISTORY_FIELDS = [
   'printClearance',
   'configurations',
   'pmi',
-  'displayUnits'
+  'displayUnits',
+  'bodyMaterials'
 ] as const;
 export type HistoryField = (typeof HISTORY_FIELDS)[number];
 
@@ -281,6 +283,15 @@ export function isDocumentHistory(
           (change.key !== undefined ||
             [change.before, change.after].some(
               (side) => side !== undefined && displayUnitsError(side) !== null
+            ))
+        )
+          return false;
+        // The same holds for the F02 body materials.
+        if (
+          change.field === 'bodyMaterials' &&
+          (change.key !== undefined ||
+            [change.before, change.after].some(
+              (side) => side !== undefined && bodyMaterialsError(side) !== null
             ))
         )
           return false;

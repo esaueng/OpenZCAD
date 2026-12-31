@@ -9,6 +9,7 @@ import {
   importStepBody,
   listNodesByKind,
   listObjectFolders,
+  setBodyMaterial,
   setNodeMetadata
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
@@ -199,6 +200,31 @@ describe('insert project', { timeout: 120_000 }, () => {
     } finally {
       exact.dispose();
     }
+  });
+
+  it('brings along what each body is made of', async () => {
+    const steel = { kind: 'preset', presetId: 'steel' } as const;
+    const made = gearbox();
+    // On the plate alone; the union says nothing and stays unset.
+    const source = setBodyMaterial(made, {
+      bodyIds: [made.bodyOrder[0]!],
+      material: steel
+    });
+    const prepared = await prepareProjectInsert(backupOf(source), user);
+    expect(prepared.bodies.map((body) => body.material)).toEqual([
+      steel,
+      undefined
+    ]);
+    const target = createProjectDocument('Target', user);
+    const layout = projectInsertLayout(
+      prepared,
+      { solidIndices: [0, 1], document: target },
+      () => 'folder_gearbox'
+    );
+    const added = insertInto(target, prepared.stepText, layout);
+    expect(added.document.bodyMaterials).toEqual({
+      [added.bodyIds[0]!]: steel
+    });
   });
 
   it('numbers a name already taken and names a body that did not read back', async () => {
