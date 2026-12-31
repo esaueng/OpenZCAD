@@ -911,16 +911,17 @@
     margin-right: 0;
   }
 
-  /* Nor does a short bar spare the word "commands" to keep the key: a phone
-     read "Search · ?". */
+  /* Nor does the bar name a key it cannot be given, at any width: a wide one
+     read "Search commands · ? shortcuts". A short one keeps the word
+     "commands" rather than the key: a phone read "Search · ?". */
+  .workspace-hint-key,
+  .workspace-hint-key + .workspace-hint-spare {
+    display: none;
+  }
+
   @container workspace-hint (max-width: 240px) {
     .workspace-hint-spare {
       display: inline;
-    }
-
-    .workspace-hint-key,
-    .workspace-hint-key + .workspace-hint-spare {
-      display: none;
     }
   }
 }

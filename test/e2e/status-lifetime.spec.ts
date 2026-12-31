@@ -102,3 +102,65 @@ test('status messages are retired by the next selection and expire on their own'
   await page.waitForTimeout(STATUS_LIFETIME_MS + 500);
   await expect(statusLine).toContainText('Sketching on the XY plane');
 });
+
+/** The pick's card over the bar already names the body and counts the pick. */
+test('a bare count of the selection is read out, not drawn over the pick', async ({
+  page
+}) => {
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('One notice');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await createPrimitiveInPlace(page, 'box');
+  const toast = page.locator('.workspace-toast');
+  await expect(toast).not.toHaveClass(/hidden/);
+  await expect(toast).toContainText('Added box.');
+
+  await page.locator('.body-row-main').first().click();
+  await expect(page.locator('.workspace-hint.is-selection')).toBeVisible();
+  await expect(page.getByRole('contentinfo')).toContainText('1 body selected.');
+  await expect(toast).toHaveClass(/hidden/);
+
+  // What the heading does not say is still a notice.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.workspace-hint.is-selection')).toHaveCount(0);
+  await expect(toast).not.toHaveClass(/hidden/);
+});
+
+test('a joint card’s first step goes with the card', async ({ page }) => {
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: /^Open demo: Scissors/ }).click();
+  await expect(page.locator('.viewer-host canvas')).toBeVisible({
+    timeout: 120_000
+  });
+  await page
+    .getByRole('group', { name: 'Workspace mode' })
+    .getByRole('button', { name: 'Assemble', exact: true })
+    .click();
+  const line = page.locator('.workspace-toast-body');
+  await page.keyboard.press('j');
+  await expect(line).toContainText('Joint · pick the part that moves.');
+  await page.keyboard.press('Escape');
+  await expect(line).not.toContainText('Joint ·', { timeout: 2_000 });
+});
+
+test.describe('a tablet with no keys', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 1180, height: 820 }
+  });
+
+  test('the search bar at rest names no key', async ({ page }) => {
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('No keys');
+    await page.getByRole('button', { name: 'New project' }).click();
+    const resting = page.locator('.command-bar-lane .workspace-hint-text');
+    await expect(resting).toBeVisible({ timeout: 60_000 });
+    await expect
+      .poll(() => resting.evaluate((node: HTMLElement) => node.innerText))
+      .toBe('Search commands');
+  });
+});

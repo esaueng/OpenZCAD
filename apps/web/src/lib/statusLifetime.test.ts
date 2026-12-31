@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CARD_STEP,
+  clearCardStep,
   clearCommandEnd,
   COMMAND_END,
+  SELECTION_COUNT,
   nextStatusEntry,
   statusMuted,
   statusEntryTone,
@@ -94,7 +97,12 @@ describe('status lifetime', () => {
   it('mutes behind a card only the refusal that card shows', () => {
     // Re-check of #2546: a failed offset left on its card muted a later
     // duplicate-name refusal from Parameters, and its Why?.
-    const card = { cardUp: true, cardShowsError: true };
+    const card = {
+      cardUp: true,
+      cardShowsError: true,
+      pickUp: false,
+      stateUp: false
+    };
     expect(
       statusMuted({ ...card, entry: { refusal: true, onCard: true } })
     ).toBe(true);
@@ -102,14 +110,44 @@ describe('status lifetime', () => {
     // A card with no error mutes only what is not a refusal.
     expect(
       statusMuted({
-        cardUp: true,
+        ...card,
         cardShowsError: false,
         entry: { refusal: true, onCard: true }
       })
     ).toBe(false);
     expect(statusMuted({ ...card, entry: {} })).toBe(true);
     expect(
-      statusMuted({ cardUp: false, cardShowsError: false, entry: {} })
+      statusMuted({
+        cardUp: false,
+        cardShowsError: false,
+        pickUp: false,
+        stateUp: false,
+        entry: {}
+      })
+    ).toBe(false);
+  });
+
+  it('mutes a bare count of the selection only while the pick is named', () => {
+    const stage = { cardUp: false, cardShowsError: false, stateUp: false };
+    expect(
+      statusMuted({ ...stage, pickUp: true, entry: SELECTION_COUNT })
+    ).toBe(true);
+    expect(
+      statusMuted({ ...stage, pickUp: false, entry: SELECTION_COUNT })
+    ).toBe(false);
+    // A cut's line or a rebuild's phase would go with it, and its own words.
+    expect(
+      statusMuted({
+        ...stage,
+        pickUp: true,
+        stateUp: true,
+        entry: SELECTION_COUNT
+      })
+    ).toBe(false);
+    // Any other message still shows over a pick.
+    expect(statusMuted({ ...stage, pickUp: true, entry: {} })).toBe(false);
+    expect(
+      statusMuted({ ...stage, pickUp: true, entry: { refusal: true } })
     ).toBe(false);
   });
 
@@ -210,5 +248,19 @@ describe('clearCommandEnd', () => {
       const current = entry(text);
       expect(clearCommandEnd(current)).toBe(current);
     }
+  });
+});
+
+describe('clearCardStep', () => {
+  it('takes off a card’s first step and nothing said since', () => {
+    const step = {
+      text: 'Joint · click the part that moves.',
+      at: 1000,
+      sticky: false,
+      ...CARD_STEP
+    };
+    expect(clearCardStep(step).at).toBe(0);
+    const added = { text: 'Added Joint 1.', at: 1000, sticky: false };
+    expect(clearCardStep(added)).toBe(added);
   });
 });

@@ -314,6 +314,11 @@ export function subscribeAssemblyRuntime(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Whether the joint, motion or gear card has the panel. */
+export function assemblyCardOpen(state: AssemblyRuntimeState): boolean {
+  return Boolean(state.jointTool ?? state.motionSetup ?? state.gearMesh);
+}
+
 /** React binding; pass a selector that returns a stable value. */
 export function useAssemblyRuntime<T>(
   select: (s: AssemblyRuntimeState) => T
