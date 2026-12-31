@@ -53,6 +53,9 @@ const PATH_ROUNDING = 1e-12;
 /** A direction's part this small runs along the other axes. */
 const ALONG = 1e-9;
 
+/** The same of a turned box's side, where a quarter turn leaves some noise. */
+const ASKEW = 1e-9;
+
 export interface PatternBox {
   min: Vector3;
   max: Vector3;
@@ -103,8 +106,11 @@ export interface PatternRun {
   length: number;
   /** Whether it ends where it starts, where the original already stands. */
   closed: boolean;
-  /** How a copy `distance` along the path is moved from the original. */
-  at(distance: number): Vector3;
+  /**
+   * Where the copy `distance` along the path puts a point of the original,
+   * as the build does: moved, and turned where it follows the path.
+   */
+  at(distance: number): (point: Vector3) => Vector3;
 }
 
 export interface PatternSpacingInput {
@@ -131,48 +137,279 @@ export interface PatternSpacingInput {
 /**
  * `length`, or the next tidy number under it: a whole fine step, and two
  * figures under a coarse one, where a fine step is too much of the length to
- * lose. The numbers do not depend on the length asked for, so a shorter one
- * never comes out longer.
+ * lose; `finer` adds that many figures. The numbers do not depend on the
+ * length asked for, so a shorter one never comes out longer.
  */
-function tidyUnder(length: number, coarse: number, fine: number): number {
-  const step =
+function tidyUnder(
+  length: number,
+  [coarse, fine]: readonly [number, number],
+  finer = 0
+): number {
+  const tidy =
     length < coarse ? 10 ** (Math.floor(Math.log10(length)) - 1) : fine;
+  const step = tidy / 10 ** finer;
   const steps = Math.floor((length / step) * (1 + PATH_ROUNDING));
   return Number((steps * step).toPrecision(12));
 }
 
+/** A copy's box as it stands: turned, where the copy turns with its path. */
+interface PlacedBox {
+  centre: Vector3;
+  /** The box's own directions, each with how far it reaches either way. */
+  sides: readonly { way: Vector3; half: number }[];
+  /** How far it reaches along the world's axes. */
+  reach: Vector3;
+  /** Whether its sides stand off the world's axes. */
+  askew: boolean;
+}
+
+function dot(a: Vector3, b: Vector3): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+function placedBox(
+  box: PatternBox,
+  place: (point: Vector3) => Vector3
+): PlacedBox {
+  const middle = {
+    x: (box.min.x + box.max.x) / 2,
+    y: (box.min.y + box.max.y) / 2,
+    z: (box.min.z + box.max.z) / 2
+  };
+  const centre = place(middle);
+  const sides = AXES.map((axis) => {
+    const end = place({ ...middle, [axis]: middle[axis] + 1 });
+    return {
+      way: { x: end.x - centre.x, y: end.y - centre.y, z: end.z - centre.z },
+      half: (box.max[axis] - box.min[axis]) / 2
+    };
+  });
+  const reach = (axis: (typeof AXES)[number]) =>
+    sides.reduce((sum, { way, half }) => sum + Math.abs(way[axis]) * half, 0);
+  return {
+    centre,
+    sides,
+    reach: { x: reach('x'), y: reach('y'), z: reach('z') },
+    askew: sides.some(({ way }) =>
+      AXES.some((axis) => {
+        const along = Math.abs(way[axis]);
+        return along > ASKEW && along < 1 - ASKEW;
+      })
+    )
+  };
+}
+
 /**
- * The widest tidy spacing, `share` or less, that keeps every copy on a path
- * clear of the others and on the part. Lengths are in the unit shown.
+ * Whether some direction parts two boxes, which it does for any two that do
+ * not meet: one of the world's axes, or for boxes off them, one square to a
+ * side of either or to an edge of each. `needed` is how far apart the
+ * middles of two boxes stand, along a direction they fill `size` of.
+ */
+function boxesApart(
+  a: PlacedBox,
+  b: PlacedBox,
+  needed: (size: number) => number
+): boolean {
+  if (
+    AXES.some(
+      (axis) =>
+        Math.abs(b.centre[axis] - a.centre[axis]) >=
+        needed(a.reach[axis] + b.reach[axis])
+    )
+  ) {
+    return true;
+  }
+  if (!a.askew && !b.askew) return false;
+  const between = {
+    x: b.centre.x - a.centre.x,
+    y: b.centre.y - a.centre.y,
+    z: b.centre.z - a.centre.z
+  };
+  const parts = (way: Vector3) => {
+    const length = Math.sqrt(dot(way, way));
+    if (length <= ASKEW) return false;
+    let filled = 0;
+    for (const side of a.sides)
+      filled += Math.abs(dot(side.way, way)) * side.half;
+    for (const side of b.sides)
+      filled += Math.abs(dot(side.way, way)) * side.half;
+    return Math.abs(dot(between, way)) / length >= needed(filled / length);
+  };
+  return (
+    a.sides.some(({ way }) => parts(way)) ||
+    b.sides.some(({ way }) => parts(way)) ||
+    a.sides.some(({ way: one }) =>
+      b.sides.some(({ way: other }) =>
+        parts({
+          x: one.y * other.z - one.z * other.y,
+          y: one.z * other.x - one.x * other.z,
+          z: one.x * other.y - one.y * other.x
+        })
+      )
+    )
+  );
+}
+
+/**
+ * The spacings tried on a path, as shares of the widest it has room for: the
+ * widest first and evenly down, then ever closer, for a feature that is small
+ * beside its path. Their number is what bounds the work, however long the
+ * path is.
+ */
+const TRIED: readonly number[] = [
+  ...Array.from({ length: 96 }, (_unused, index) => 1 - index / 96),
+  ...Array.from({ length: 40 }, (_unused, index) => 0.7 ** (index + 1) / 96)
+];
+const TRIED_CLOSEST_FIRST: readonly number[] = [...TRIED].reverse();
+
+/** The most halvings between a spacing that will do and one that will not. */
+const HALVINGS = 24;
+
+/**
+ * The most work one start may take, in pairs of copies compared, with a copy
+ * placed worth twenty of them: about ten milliseconds, for a start is worked
+ * out on every render until the user sets one. Only near a hundred copies
+ * that keep meeting come to it, and they take what was found by then.
+ */
+const MOST_WORK = 100_000;
+const PLACING = 20;
+
+/** The figures added, at most, to a spacing that fits between tidy numbers. */
+const FINEST = 4;
+
+/**
+ * The spacing for copies on a path, `share` or less, in the unit shown: the
+ * widest tidy number that keeps each copy a gap from the others and on the
+ * part, and what comes nearest to that where none does.
  */
 function spacingOnPath(
   share: number,
-  [coarse, fine]: readonly [number, number],
-  /** How the copies are moved that far apart, the original first. */
-  copiesAt: (spacing: number) => Vector3[],
-  apart: (a: Vector3, b: Vector3) => boolean,
-  onPart: (copy: Vector3) => boolean
+  steps: readonly [number, number],
+  count: number,
+  placeAt: (spacing: number, index: number) => (point: Vector3) => Vector3,
+  box: PatternBox | null,
+  part: PatternBox | null,
+  slack: number
 ): number {
-  const most = tidyUnder(share, coarse, fine);
-  const least = Math.min(most, fine) / 100;
-  let closest: number | null = null;
-  for (
-    let spacing = most;
-    spacing > least;
-    spacing = tidyUnder(spacing * (1 - ROUNDING), coarse, fine)
-  ) {
-    const copies = copiesAt(spacing);
-    const clear = copies.every((copy, index) =>
-      copies.slice(0, index).every((other) => apart(other, copy))
+  const tidy = (length: number) => tidyUnder(length, steps);
+  if (!box) return tidy(share);
+
+  // One spacing's copies, each placed when it is first asked for.
+  let work = 0;
+  let placedFor = NaN;
+  let placed: PlacedBox[] = [];
+  const copy = (spacing: number, index: number) => {
+    if (spacing !== placedFor) {
+      placedFor = spacing;
+      placed = [];
+    }
+    const there = placed[index];
+    if (there) return there;
+    work += PLACING;
+    return (placed[index] = placedBox(box, placeAt(spacing, index)));
+  };
+  const onPart = (spacing: number, within: PatternBox) => {
+    for (let index = count - 1; index > 0; index -= 1) {
+      const { centre, reach } = copy(spacing, index);
+      if (
+        AXES.some(
+          (axis) =>
+            centre[axis] - reach[axis] < within.min[axis] - slack ||
+            centre[axis] + reach[axis] > within.max[axis] + slack
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // The two copies that met last are asked first: at the next spacing they
+  // most likely meet again, and no others need be looked at.
+  let met: [number, number] = [0, 1];
+  /** Whether the copies are `gap` apart, and on `within` where it is given. */
+  const clear = (
+    spacing: number,
+    gap: number,
+    within: PatternBox | null = null
+  ) => {
+    // Mesh noise may take a hair off the gap, never all of it: a side
+    // thinner than that would be clear of itself.
+    const needed = (size: number) =>
+      Math.max(size * (1 + gap) - slack, size + slack);
+    const apart = (one: number, other: number) => {
+      work += 1;
+      return (
+        work <= MOST_WORK &&
+        boxesApart(copy(spacing, one), copy(spacing, other), needed)
+      );
+    };
+    if (met[1] < count && !apart(...met)) return false;
+    if (within && !onPart(spacing, within)) return false;
+    for (let other = 1; other < count; other += 1) {
+      for (let one = other - 1; one >= 0; one -= 1) {
+        if (!apart(one, other)) {
+          met = [one, other];
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  /** The first spacing tried that will do, up to the edge of those that will. */
+  const search = (
+    will: (spacing: number) => boolean,
+    round: (length: number) => number = tidy,
+    shares = TRIED
+  ): number | null => {
+    let not: number | null = null;
+    for (const tried of shares) {
+      if (work > MOST_WORK) return null;
+      let found = round(share * tried);
+      if (found === not) continue;
+      if (!will(found)) {
+        not = found;
+        continue;
+      }
+      for (let halving = 0; not !== null && halving < HALVINGS; halving += 1) {
+        const middle: number = round((found + not) / 2);
+        if (middle === found || middle === not) break;
+        if (will(middle)) found = middle;
+        else not = middle;
+      }
+      return found;
+    }
+    return null;
+  };
+
+  for (const gap of [GAP, 0]) {
+    const apart = (spacing: number) => clear(spacing, gap);
+    // Where the part has no room for them all, apart wins, as close as that
+    // allows, as it does along a direction.
+    const found = part
+      ? (search((spacing) => clear(spacing, gap, part)) ??
+        search(apart, tidy, TRIED_CLOSEST_FIRST))
+      : search(apart);
+    if (found !== null) return found;
+    // Between two tidy numbers there may still be one that will do. Far above
+    // a step the tries lie further apart than those, and only the widest is
+    // worth another.
+    const between = search(
+      apart,
+      (length) => length,
+      share > TRIED.length * steps[1] ? [1] : TRIED
     );
-    if (!clear) continue;
-    if (copies.every(onPart)) return spacing;
-    closest = spacing;
+    if (between !== null) {
+      for (let finer = 1; finer <= FINEST; finer += 1) {
+        const finely = tidyUnder(between, steps, finer);
+        if (apart(finely)) return finely;
+      }
+      return between;
+    }
   }
-  // Where the part has no room for them all, apart wins, as close as that
-  // allows. Where the path has none, they share it out all the same: past
+  // The path has no room for them: they share it out all the same, for past
   // its end there is nowhere to put a copy.
-  return closest ?? most;
+  return tidy(share);
 }
 
 /**
@@ -199,32 +436,16 @@ export function defaultPatternSpacing({
   if (along && 'at' in along) {
     // On a closed path the last gap leads back to the original.
     const gaps = Math.max(along.closed ? count : count - 1, 1);
-    const within = part && boxAround([part]);
-    const loose = inUnits(slack);
+    // As along a direction, a feature with no size says nothing of its part.
+    const sized = box && AXES.some((axis) => box.max[axis] > box.min[axis]);
     const spacing = spacingOnPath(
       inShown(along.length) / gaps,
       TIDY_STEPS[shown],
-      (between) =>
-        Array.from({ length: count }, (_unused, index) =>
-          along.at(inUnits(between) * index)
-        ),
-      // The copies are moved, so two are apart where one axis parts their
-      // boxes. One that turns to follow the path is measured as it stands.
-      (a, b) =>
-        !box ||
-        AXES.some(
-          (axis) =>
-            Math.abs(a[axis] - b[axis]) >=
-            (box.max[axis] - box.min[axis]) * (1 + GAP) - loose
-        ),
-      (copy) =>
-        !box ||
-        !within ||
-        AXES.every(
-          (axis) =>
-            box.min[axis] + copy[axis] >= within.min[axis] - loose &&
-            box.max[axis] + copy[axis] <= within.max[axis] + loose
-        )
+      count,
+      (between, index) => along.at(inUnits(between) * index),
+      box,
+      sized && part ? boxAround([part]) : null,
+      inUnits(slack)
     );
     return Number(inUnits(spacing).toPrecision(12));
   }

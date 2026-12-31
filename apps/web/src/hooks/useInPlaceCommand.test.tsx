@@ -2473,6 +2473,12 @@ describe("a new pattern's spacing", () => {
       hook.result.current.setValue('count', 3);
     });
     expect(hook.result.current.values.spacing).toBe(25);
+    // Let go again (its entry canceled), it is the start as it stands now.
+    act(() =>
+      hook.result.current.restoreValue('spacing', 40, undefined, false)
+    );
+    expect(hook.result.current.values.spacing).toBe(60);
+    expect(hook.result.current.request).toMatchObject({ spacing: 60 });
   });
 
   it('follows the direction until it is set, then stays', () => {

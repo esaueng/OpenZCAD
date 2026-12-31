@@ -259,20 +259,26 @@ describe('defaultPatternSpacing', () => {
   });
 
   describe('along a path', () => {
+    const moved = (by: Vector3) => (point: Vector3) => ({
+      x: point.x + by.x,
+      y: point.y + by.y,
+      z: point.z + by.z
+    });
     const straight = (length: number): PatternRun => ({
       length,
       closed: false,
-      at: (distance) => ({ x: distance, y: 0, z: 0 })
+      at: (distance) => moved({ x: distance, y: 0, z: 0 })
     });
     /** Counter-clockwise from +x, `degrees` round. */
     const round = (radius: number, degrees: number): PatternRun => ({
       length: (radius * degrees * Math.PI) / 180,
       closed: degrees === 360,
-      at: (distance) => ({
-        x: radius * (Math.cos(distance / radius) - 1),
-        y: radius * Math.sin(distance / radius),
-        z: 0
-      })
+      at: (distance) =>
+        moved({
+          x: radius * (Math.cos(distance / radius) - 1),
+          y: radius * Math.sin(distance / radius),
+          z: 0
+        })
     });
     const along = (
       run: PatternRun,
@@ -299,7 +305,7 @@ describe('defaultPatternSpacing', () => {
       // copy of a 20 mm body would stand in the first.
       const step = along(round(50, 340), 20);
       expect(step).toBeLessThan(148);
-      const last = round(50, 340).at(step * 2);
+      const last = round(50, 340).at(step * 2)({ x: 0, y: 0, z: 0 });
       expect(Math.max(Math.abs(last.x), Math.abs(last.y))).toBeGreaterThan(20);
     });
 
@@ -313,6 +319,63 @@ describe('defaultPatternSpacing', () => {
     it('stays on a path too short to keep the copies apart', () => {
       expect(along(straight(40), 30)).toBe(20);
       expect(along(straight(120), 30, { count: 10 })).toBe(13);
+    });
+
+    it('gives up the gap, then a tidy number, before it lets copies meet', () => {
+      // 10.95 mm each: no room for the gap, and 10 mm is inside the body.
+      expect(along(straight(21.9), 10.5)).toBe(10.9);
+      expect(along(straight(20.02), 10)).toBe(10.01);
+      expect(along(straight(301), 150.2)).toBe(150.5);
+      // A gap that fits between whole millimetres is kept.
+      expect(along(straight(25.2), 10)).toBe(12.6);
+    });
+
+    it('is not clear along a side thinner than the mesh noise allowed for', () => {
+      // Up one side of a slot 2 mm wide and back down the other.
+      const slot: PatternRun = {
+        length: 102,
+        closed: false,
+        at: (distance) =>
+          moved({
+            x: distance < 50 ? distance : Math.min(50, 102 - distance),
+            y: Math.min(Math.max(distance - 50, 0), 2),
+            z: 0
+          })
+      };
+      expect(spacing(box(10, 10, 0.003), { along: slot })).toBe(44);
+      expect(spacing(box(10, 10, 10), { along: slot })).toBe(44);
+    });
+
+    it('places a bounded number of copies, however long the path is', () => {
+      let placed = 0;
+      const counted = (run: PatternRun): PatternRun => ({
+        ...run,
+        at: (distance) => {
+          placed += 1;
+          return run.at(distance);
+        }
+      });
+      const cost = (
+        run: PatternRun,
+        boxes: PatternBox,
+        part: PatternBox | null = null
+      ) => {
+        placed = 0;
+        const step = spacing(boxes, { along: counted(run), part, count: 100 });
+        return { step, placed };
+      };
+      // A 1 mm feature on a 100 mm part, along 990 m.
+      const far = cost(straight(990_000), box(1), box(100));
+      expect(far.step).toBe(1.3);
+      expect(far.placed).toBeLessThan(1000);
+      // Round and round one circle, where every copy comes to meet another.
+      for (const turns of [3, 40, 1000]) {
+        for (const size of [0.5, 5, 60]) {
+          const { step, placed } = cost(round(50, 360 * turns + 1), box(size));
+          expect(step).toBeGreaterThan(0);
+          expect(placed, `${size} round ${turns} times`).toBeLessThan(5100);
+        }
+      }
     });
 
     it('is tidy in the unit the project is shown in', () => {

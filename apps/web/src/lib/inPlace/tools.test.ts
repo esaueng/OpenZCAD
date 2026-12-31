@@ -2257,6 +2257,109 @@ describe('patterns', () => {
         }
       });
 
+      /** The start on a path of straight lines, for a body of its own. */
+      const onLines = (
+        points: [number, number][],
+        body: Pick<BodyPick, 'min' | 'max'>,
+        options: Record<string, string> = {},
+        more: Partial<InPlaceContext> = {},
+        numbers: Record<string, number> = {}
+      ) => {
+        let read = 0;
+        const curves = points.slice(1).map(([x, y], index) => ({
+          kind: 'line' as const,
+          id: `line_${index}`,
+          get start() {
+            read += 1;
+            return { x: points[index]![0], y: points[index]![1] };
+          },
+          end: { x, y }
+        }));
+        const basis = {
+          origin: { x: 0, y: 0, z: 0 },
+          u: { x: 1, y: 0, z: 0 },
+          v: { x: 0, y: 1, z: 0 },
+          normal: { x: 0, y: 0, z: 1 }
+        };
+        const start = of(
+          path,
+          options,
+          numbers,
+          { ...mm, sketchPath: () => ({ basis, curves }), ...more },
+          {
+            ...EMPTY,
+            bodies: [{ bodyId: 'body_a' as BodyId, ...body }],
+            path: curves.map(({ id }) => ({ sketchId: SKETCH, entityId: id }))
+          }
+        );
+        return { start, read };
+      };
+
+      it('measures a copy that follows the path as it is turned', () => {
+        // A 10 mm cube 50 mm off the start: at 50 mm each, the last copy's
+        // quarter turn about the start would bring it back onto the first.
+        const corner: [number, number][] = [
+          [0, 0],
+          [50, 0],
+          [50, 50]
+        ];
+        const cube = {
+          min: { x: -5, y: 45, z: 0 },
+          max: { x: 5, y: 55, z: 10 }
+        };
+        expect(onLines(corner, cube).start).toEqual({ spacing: 50 });
+        expect(onLines(corner, cube, { orient: 'tangent' }).start).toEqual({
+          spacing: 43
+        });
+      });
+
+      it('keeps copies apart between tidy numbers, and thin ones too', () => {
+        const at = (x: number, y: number, z: number, from = 0) => ({
+          min: { x: from, y: from, z: 0 },
+          max: { x: from + x, y: from + y, z }
+        });
+        expect(
+          onLines(
+            [
+              [0, 0],
+              [21.9, 0]
+            ],
+            at(10.5, 10.5, 10.5)
+          ).start
+        ).toEqual({ spacing: 10.9 });
+        expect(
+          onLines(
+            [
+              [0, 0],
+              [50, 0],
+              [50, 2],
+              [0, 2]
+            ],
+            at(10, 10, 0.003, -5)
+          ).start
+        ).toEqual({ spacing: 44 });
+      });
+
+      it('is not worked out while a spacing the user set stands', () => {
+        const long: [number, number][] = [
+          [0, 0],
+          [990_000, 0]
+        ];
+        const body = {
+          min: { x: 0, y: 0, z: 0 },
+          max: { x: 20_000, y: 1, z: 1 }
+        };
+        // No room for a hundred of them: every try is made, and all fail.
+        const free = onLines(long, body, {}, {}, { count: 100 });
+        expect(free.start).toEqual({ spacing: 10_000 });
+        expect(free.read).toBeLessThan(5000);
+        const set = { touched: ['spacing'] };
+        expect(onLines(long, body, {}, set, { count: 100 })).toEqual({
+          start: {},
+          read: 0
+        });
+      });
+
       it('is 20 mm until the path can be read', () => {
         expect(on([])).toEqual({ spacing: 20 });
         expect(on(['a'], {}, { sketchPath: () => null })).toEqual({
