@@ -11,7 +11,7 @@
   "assembly-step-roundtrip.spec.ts": 11,
   "assembly.spec.ts": 152,
   "assistant-parameterize.spec.ts": 9,
-  "assistant-tablet-width.spec.ts": 13,
+  "assistant-tablet-width.spec.ts": 20,
   "boolean-card-repick.spec.ts": 44,
   "boolean-selection.spec.ts": 11,
   "bore-rest-validation.spec.ts": 51,

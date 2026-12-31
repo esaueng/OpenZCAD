@@ -45,6 +45,16 @@ describe('the assistant on a tablet', () => {
     expect(range).toMatch(/max-width:\s*var\(--stream-w\)/);
     expect(range).toMatch(/\.viewer-rail-stack\s*\{\s*top:/);
     expect(css.slice(0, at)).not.toContain('--stream-w');
+    // The cube moves at once, so the stream's height and the bar's width do
+    // too: eased, one ran over the cube and the other fell short of the
+    // stream for 200ms.
+    for (const width of ['max-width', 'width']) {
+      expect(range).toMatch(
+        new RegExp(
+          `\\{\\s*${width}:\\s*var\\(--stream-w\\);[^}]*transition:\\s*none;`
+        )
+      );
+    }
     // The compact workspace places the assistant and the cube itself.
     for (const [head] of css.slice(at).matchAll(/^ {2}\.[^{]*\{/gm)) {
       for (const selector of head.split(/,\n {2}(?=\S)/)) {

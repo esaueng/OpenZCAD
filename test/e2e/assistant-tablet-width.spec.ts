@@ -3,6 +3,7 @@ import {
   ALL_PANELS_DOCKED,
   askAssistant,
   expect,
+  featureCardFromHistory,
   MODEL_ONLY,
   openAssistant,
   promptField,
@@ -40,6 +41,13 @@ const AROUND_THE_CUBE = {
 
 const CUBE = '.viewer-rail-stack';
 
+/** The cards on the right, which share the stage's height with the stream. */
+const CARDS =
+  '.stage-right > .inspector-float, .stage-right > .command-float > *, .panel-unpinned, .comments-panel';
+
+/** What a card needs to be worked in: a model panel's own least height. */
+const USABLE_HEIGHT = 180;
+
 async function openBracket(page: Page, docked: boolean) {
   await stubApi(page, {
     assistantEnabled: true,
@@ -55,20 +63,32 @@ async function openBracket(page: Page, docked: boolean) {
   await waitForStillViewport(page);
 }
 
-/** The faults in how the stream, the bar and the cube stand together. */
+/** The faults in how the stream, the bar, the cube and any card stand. */
 function faults(page: Page) {
   return page.evaluate(
-    ([around, cubeSelector]) => {
-      const boxes = (selector: string) =>
+    ([around, cubeSelector, cards, usable]) => {
+      const shown = (selector: string) =>
         [...document.querySelectorAll(selector)]
           .filter((node) => node.checkVisibility({ visibilityProperty: true }))
-          .map((node) => node.getBoundingClientRect())
-          .filter((box) => box.width > 0 && box.height > 0);
+          .map((node) => node.getBoundingClientRect());
+      const boxes = (selector: string) =>
+        shown(selector).filter((box) => box.width > 0 && box.height > 0);
       const found: string[] = [];
       const [stream] = boxes('.assistant-panel');
       const [bar] = boxes('.command-bar');
       const [cube] = boxes(cubeSelector);
-      if (!bar || !cube) return ['no bar or no cube'];
+      if (!bar) return ['no bar'];
+      // Measured with the ones that have no height left: a card squeezed to
+      // nothing is the fault, not a card that is not there.
+      for (const card of shown(cards)) {
+        const met =
+          stream && stream.left < card.right && card.left < stream.right;
+        const clear =
+          (met ? Math.min(card.bottom, stream.top) : card.bottom) - card.top;
+        if (clear < usable) {
+          found.push(`a card has ${Math.round(clear)}px clear of the stream`);
+        }
+      }
       if (
         stream &&
         (Math.abs(stream.left - bar.left) > 1 ||
@@ -77,6 +97,12 @@ function faults(page: Page) {
         found.push(
           `the assistant runs ${stream.left} to ${stream.right}, the bar ${bar.left} to ${bar.right}`
         );
+      }
+      // A narrow stage puts the cube away while an inspector is open.
+      if (!cube) {
+        return shown('.inspector-float').length > 0
+          ? found
+          : [...found, 'no cube'];
       }
       if (
         cube.left < 0 ||
@@ -100,11 +126,11 @@ function faults(page: Page) {
       }
       return found;
     },
-    [AROUND_THE_CUBE, CUBE] as const
+    [AROUND_THE_CUBE, CUBE, CARDS, USABLE_HEIGHT] as const
   );
 }
 
-/** Polled: the bar grows as it takes focus, over its own transition. */
+/** Polled: a command's card and the conversation arrive in their own time. */
 async function expectClear(page: Page, state: string) {
   await expect.poll(() => faults(page), { message: state }).toEqual([]);
 }
@@ -127,6 +153,101 @@ async function watchCube(page: Page) {
       () => (window as unknown as { cubePlaces: string[] }).cubePlaces
     );
 }
+
+/**
+ * Samples every frame from here on for the stream's edges against the bar's,
+ * and for the stream over the cube, and says which frames were wrong. A look
+ * at where things settle misses both: they met for the 200ms of a glide.
+ */
+async function watchFrames(page: Page) {
+  expect(
+    await page.evaluate(
+      () =>
+        matchMedia('(prefers-reduced-motion: reduce)').matches ||
+        document.querySelector('[data-reduced-motion="true"]') !== null
+    ),
+    'motion is on'
+  ).toBe(false);
+  await page.evaluate((cubeSelector) => {
+    const seen = { withStream: 0, wrong: [] as string[] };
+    (window as unknown as { streamFrames: typeof seen }).streamFrames = seen;
+    const box = (selector: string) => {
+      const node = document.querySelector(selector);
+      return node?.checkVisibility({ visibilityProperty: true })
+        ? node.getBoundingClientRect()
+        : null;
+    };
+    const look = () => {
+      const stream = box('.assistant-panel');
+      const bar = box('.command-bar');
+      const cube = box(cubeSelector);
+      if (stream && bar) {
+        seen.withStream += 1;
+        if (
+          Math.abs(stream.left - bar.left) > 1 ||
+          Math.abs(stream.right - bar.right) > 1
+        ) {
+          seen.wrong.push(
+            `stream ${Math.round(stream.width)}px on a ${Math.round(bar.width)}px bar`
+          );
+        }
+      }
+      if (
+        stream &&
+        cube &&
+        cube.left < stream.right - 0.5 &&
+        stream.left < cube.right - 0.5 &&
+        cube.top < stream.bottom - 0.5 &&
+        stream.top < cube.bottom - 0.5
+      ) {
+        seen.wrong.push(
+          `stream over ${Math.round(cube.bottom - Math.max(cube.top, stream.top))}px of the cube`
+        );
+      }
+      requestAnimationFrame(look);
+    };
+    look();
+  }, CUBE);
+  return async (state: string) => {
+    // Past the longest a glide here has taken, and with frames to show.
+    await page.waitForTimeout(400);
+    const seen = await page.evaluate(() => {
+      const all = (
+        window as unknown as {
+          streamFrames: { withStream: number; wrong: string[] };
+        }
+      ).streamFrames;
+      const now = { ...all };
+      all.withStream = 0;
+      all.wrong = [];
+      return now;
+    });
+    expect(seen.wrong, state).toEqual([]);
+    return seen.withStream;
+  };
+}
+
+/** Turns enough to fill the stage, so History has a height to take. */
+async function talkAtLength(page: Page) {
+  for (const [index, text] of [
+    'Add a 10 mm cube on the top face',
+    'Add another beside it',
+    'And one more behind them'
+  ].entries()) {
+    await askAssistant(page, text);
+    await expect(page.locator('.assistant-card.proposal')).toHaveCount(
+      index + 1
+    );
+  }
+}
+
+const historyButton = (page: Page) =>
+  page.locator('.assistant-head').getByRole('button', { name: 'History' });
+
+const streamHeight = (page: Page) =>
+  page
+    .locator('.assistant-panel')
+    .evaluate((panel) => panel.getBoundingClientRect().height);
 
 for (const viewport of TABLETS) {
   test.describe(`${viewport.width} × ${viewport.height}, touch`, () => {
@@ -166,10 +287,7 @@ for (const viewport of TABLETS) {
           await expect(page.locator('.in-place-command')).toHaveCount(0);
 
           await openAssistant(page);
-          await page
-            .locator('.assistant-head')
-            .getByRole('button', { name: 'History' })
-            .click();
+          await historyButton(page).click();
           await expectClear(page, 'with the history open');
 
           // Tucked away, the cube is back where it was.
@@ -180,6 +298,56 @@ for (const viewport of TABLETS) {
         }
       );
     }
+
+    test('the bar has the assistant’s edges on every frame it opens and closes', async ({
+      page
+    }) => {
+      await openBracket(page, true);
+      const framesAreRight = await watchFrames(page);
+      const hide = async () => {
+        await page.getByRole('button', { name: 'Hide the assistant' }).click();
+        await expect(page.locator('.assistant-panel')).toBeHidden();
+        await promptField(page).evaluate((field) => field.blur());
+      };
+
+      // From the bar's narrow rest width, by the key and by a tap.
+      await page.keyboard.press('Control+j');
+      await expect(page.locator('.assistant-panel')).toBeVisible();
+      expect(await framesAreRight('opening by key')).toBeGreaterThan(5);
+      await hide();
+      await framesAreRight('closing');
+      await promptField(page).tap();
+      await expect(page.locator('.assistant-panel')).toBeVisible();
+      expect(await framesAreRight('opening by tap')).toBeGreaterThan(5);
+      await hide();
+      await framesAreRight('closing again');
+    });
+
+    test('History opens and closes clear of the cube on every frame', async ({
+      page
+    }) => {
+      await openBracket(page, true);
+      await openAssistant(page);
+      await talkAtLength(page);
+      await expectClear(page, 'before History');
+      const everyday = await streamHeight(page);
+      const framesAreRight = await watchFrames(page);
+
+      for (const round of ['once', 'again']) {
+        await historyButton(page).click();
+        expect(
+          await framesAreRight(`opening History ${round}`)
+        ).toBeGreaterThan(5);
+        expect(await streamHeight(page)).toBeGreaterThan(everyday + 100);
+        await historyButton(page).click();
+        expect(
+          await framesAreRight(`closing History ${round}`)
+        ).toBeGreaterThan(5);
+        expect(
+          Math.abs((await streamHeight(page)) - everyday)
+        ).toBeLessThanOrEqual(1);
+      }
+    });
 
     test('the assistant ends at the relations in a sketch, with the bar', async ({
       page
@@ -220,6 +388,86 @@ for (const viewport of TABLETS) {
       await expect(page.locator('.assistant-panel')).toBeVisible();
       await expectClear(page, 'after a turn');
     });
+  });
+}
+
+/** The cards that can stand on the right with the assistant open. */
+const CARDS_TO_OPEN = [
+  {
+    name: 'a feature’s inspector',
+    docked: true,
+    card: '.stage-right > .inspector-float',
+    open: async (page: Page) => {
+      await featureCardFromHistory(
+        page,
+        page
+          .locator('.feature-row, .history-timeline li')
+          .filter({ hasText: 'Base plate' })
+          .first()
+      );
+    }
+  },
+  {
+    name: 'Measure',
+    docked: true,
+    card: '.command-float > .measurement-dock',
+    open: async (page: Page) => {
+      await promptField(page).fill('/measure');
+      await page.keyboard.press('Enter');
+    }
+  },
+  {
+    name: 'an unpinned panel',
+    docked: false,
+    card: '.panel-unpinned',
+    open: async (page: Page) => {
+      await page
+        .locator('.instrument-rail')
+        .getByRole('button', { name: /^Parameters/ })
+        .click();
+    }
+  }
+];
+
+for (const viewport of [...TABLETS, { width: 1366, height: 1024 }]) {
+  test.describe(`a card at ${viewport.width} × ${viewport.height}, touch`, () => {
+    test.use({ viewport, hasTouch: true });
+
+    // Upright, History took all of the stage over the prompt and the cube,
+    // and left the inspector no height at all.
+    for (const { name, docked, card, open } of CARDS_TO_OPEN) {
+      test(
+        `${name} keeps a height to work in beside the assistant`,
+        docked && viewport.width === 768 && name.endsWith('inspector')
+          ? { tag: '@ci-smoke' }
+          : {},
+        async ({ page }) => {
+          test.setTimeout(90_000);
+          await openBracket(page, docked);
+          await openAssistant(page);
+          await talkAtLength(page);
+          await open(page);
+          await expect(page.locator(card)).toBeVisible();
+          const settled = async (state: string) => {
+            await expect(page.locator(card), state).toHaveCount(1);
+            await expectClear(page, state);
+          };
+          await openAssistant(page);
+          await settled('with the assistant open');
+          await historyButton(page).click();
+          await expect(historyButton(page)).toHaveAttribute(
+            'aria-pressed',
+            'true'
+          );
+          await settled('with the history open');
+          await historyButton(page).click();
+          await settled('with the history closed again');
+          await promptField(page).fill('/');
+          await expect(page.locator('.command-bar-float')).toBeVisible();
+          await settled('with the list open');
+        }
+      );
+    }
   });
 }
 

@@ -1401,21 +1401,36 @@
     --stream-foot: calc(var(--island-gap) + var(--command-bar-h));
     --stream-lane: calc(100vw - var(--lane-inset) - var(--lane-right));
     --stream-w: min(max(var(--command-bar-w), 520px), var(--stream-lane));
+    /* The stream's right edge, from the window's. */
+    --stream-end: calc(
+      var(--lane-right) + (var(--stream-lane) - var(--stream-w)) / 2
+    );
     /* How far the stream would run into the cube's column, 12px of
        clearance included; negative where it stays clear. Times a large
        number it picks one place or the other, as --tour-left does. */
     --cube-in-way: calc(
       var(--lane-end) - var(--right-peek-w, 0px) + var(--cube-size) + 12px -
-        var(--lane-right) - (var(--stream-lane) - var(--stream-w)) / 2
+        var(--stream-end)
     );
+    /* The same for a card on the right. --card-end is its left edge, from
+       the window's right, and nothing while no card is open (below). */
+    --card-in-way: calc(var(--card-end, 0px) - var(--stream-end));
     /* How far off the stage's foot the cube rests (workspace-column.css). */
     --cube-rest: 4px;
     /* The cube and 14px under it, for the tips of its axes. */
     --cube-stand: calc(var(--cube-size) + 14px);
     /* The stream leaves the cube its height over it, under a sketch's
-       heading where there is one. */
+       heading where there is one. History takes the rest of the stage, but
+       not from a card over the stream: it keeps to the everyday height
+       there. Upright it left a feature's inspector no height at all. */
     --stream-cap: min(
-      max(46vh, calc(var(--stream-history, 0) * 100%)),
+      max(
+        46vh,
+        calc(
+          var(--stream-history, 0) *
+            (100% - max(0px, var(--card-in-way)) * 9999)
+        )
+      ),
       calc(
         100% - var(--stage-top) - var(--stream-foot) -
           clamp(
@@ -1432,6 +1447,9 @@
     > .assistant-panel {
     max-width: var(--stream-w);
     max-height: var(--stream-cap);
+    /* At once, as the cube and the cards over it move. Easing down from
+       History, the stream ran over the cube that was back in its place. */
+    transition: none;
   }
 
   .app-shell:not([data-shell='compact'])
@@ -1439,6 +1457,9 @@
     .command-bar-lane
     > .command-bar-row {
     width: var(--stream-w);
+    /* At once: the stream is this wide from its first frame, and stood out
+       past both ends of a bar still growing from its rest width. */
+    transition: none;
   }
 
   /* The commands take the conversation's place, and no more height. */
@@ -1480,7 +1501,9 @@
   }
 
   /* The right lane, an unpinned panel and the comments end above the cube
-     wherever it stands, as they do with the stream closed. */
+     wherever it stands, as they do with the stream closed, and above a
+     stream they would meet: at 1366 × 1024 with panels docked a feature's
+     inspector ran down over the stream and its buttons. */
   .app-shell:not([data-shell='compact'])
     .workspace.with-assistant
     .viewer-area
@@ -1491,8 +1514,45 @@
       min(
         calc(var(--stream-foot) + var(--stream-cap) + var(--lane-cube-stand)),
         calc(var(--cube-in-way) * 9999)
+      ),
+      min(
+        calc(var(--stream-foot) + var(--stream-cap)),
+        calc(var(--card-in-way) * 9999)
       )
     );
+  }
+
+  /* What stands on the right, over the stream or beside it: an unpinned
+     panel or the section's controls (each up to 300px), the comments, or a
+     card in the right lane, which stands past an unpinned panel. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.panel-unpinned, .rail-section-panel),
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.panel-unpinned, .rail-section-panel)
+    ~ .assistant-panel {
+    --card-end: calc(var(--lane-end) - var(--right-peek-w, 0px) + 300px);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.comments-panel),
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.comments-panel)
+    ~ .assistant-panel {
+    --card-end: calc(var(--lane-end) + 340px);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:is(.has-command, .has-inspector),
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:is(.has-command, .has-inspector)
+    ~ .assistant-panel {
+    --card-end: calc(var(--lane-end) + var(--context-w));
   }
 
   /* A card in the right lane, or the section's controls over it: the cube
@@ -1553,6 +1613,17 @@
       var(--rail-w) * 2 + var(--island-gap) * 3 + var(--right-panels-w)
     );
     --lane-right: var(--lane-end);
+  }
+}
+
+@media (pointer: coarse) and (min-width: 601px) and (max-width: 820px) and (min-height: 501px) {
+  /* An inspector puts the cube away here (responsive.css), and takes its
+     room. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .viewer-area.has-inspector
+    .stage-right {
+    --lane-cube-stand: 0px;
   }
 }
 
