@@ -107,6 +107,29 @@ describe('compact panel sheet density', () => {
   });
 });
 
+describe('compact Assemble page', () => {
+  // motion-study.css sizes the player's buttons for a finger under a coarse
+  // pointer only; the compact layout can be chosen with a mouse too, where
+  // Loop stood at 26px beside a 44px Play.
+  it('gives every button of the player the compact target', () => {
+    const player = readFileSync(
+      resolve(__dirname, '../components/assembly/AssemblyPlayer.tsx'),
+      'utf8'
+    );
+    const buttons = [
+      ...player.matchAll(/<button\b[^]*?className="([\w-]+)/g)
+    ].map((match) => match[1]!);
+    expect(buttons).toContain('assembly-player-loop');
+    const targets = selectorsWith(
+      css,
+      /min-width:\s*var\(--compact-target\);\s*min-height:\s*var\(--compact-target\)/
+    ).filter((selector) => selector.startsWith('.compact-assemble-page'));
+    for (const name of buttons) {
+      expect(targets.join('\n')).toMatch(new RegExp(`\\.${name}\\b(?!-)`));
+    }
+  });
+});
+
 describe('compact stage status', () => {
   // A size chip (at most three over the viewer's overlay layer) lay across
   // the words of a refusal: the only word on why a value went back.

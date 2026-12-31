@@ -1116,6 +1116,12 @@ function keptWithinLimit<T extends { fingerprint: string }>(
   });
 }
 
+/** Two keyed elements in this order, or the other way round. */
+const inOrder = (swapped: boolean, first: ReactNode, second: ReactNode) =>
+  swapped ? [second, first] : [first, second];
+
+/** What the sheet's chip says when nothing is asked of anyone. */
+const UP_TO_DATE = 'Drawing up to date';
 /** The export buttons' titles, and the same while the sheet is outdated. */
 const EXPORT_TITLES = {
   pdf: 'Export this sheet as a vector PDF',
@@ -5720,6 +5726,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const compactHost = useCompactTrayHost();
   const compact = compactHost !== null;
   const touchOnly = useMediaQuery(TOUCH_ONLY_QUERY);
+  // The width where drawing.css lays the actions in one row read sideways.
+  const actionsScroll = useMediaQuery('(max-width: 520px)');
   /** The sheet as the running tool found it; null while none runs. */
   const runSheet = useRef<{ sheet: DrawingSheet | null | undefined } | null>(
     null
@@ -10572,7 +10580,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ? 'Drawing the views…'
         : viewsOffPaper
           ? 'Views off the paper'
-          : 'Drawing up to date';
+          : UP_TO_DATE;
   // #2382: an Update would mark the drawing of a failed feature's input
   // current, so none is offered until the feature builds.
   const canUpdate =
@@ -11966,7 +11974,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               </button>
               {syncLabel && (
                 <span
-                  className={`drawing-sync${viewsOffPaper ? ' is-warning' : ''}`}
+                  className={`drawing-sync${viewsOffPaper ? ' is-warning' : ''}${syncLabel === UP_TO_DATE ? ' is-current' : ''}`}
                 >
                   <span className="drawing-sync-dot" aria-hidden="true" />
                   {syncLabel}
@@ -12036,108 +12044,115 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 </span>
               )}
               {historySteps}
-              <div
-                className="drawing-zoom"
-                role="toolbar"
-                aria-label="Sheet zoom"
-              >
-                <button
-                  type="button"
-                  className="drawing-zoom-button"
-                  aria-label="Zoom out"
-                  title="Zoom out (scroll wheel or pinch on the sheet)"
-                  disabled={zoom.zoom <= 1}
-                  onClick={() => zoomBy(1 / SHEET_ZOOM_STEP)}
+              {/* On a phone Export comes before the zoom, which a pinch does
+                  there: in the row's own order, so the focus follows it. */}
+              {inOrder(
+                actionsScroll,
+                <div
+                  key="zoom"
+                  className="drawing-zoom"
+                  role="toolbar"
+                  aria-label="Sheet zoom"
                 >
-                  <ZoomOut size={14} aria-hidden="true" />
-                </button>
-                {/* Plain text, not an <output>: that is a live "status", and the
-                  sheet's status lines must stay the only ones. */}
-                <span className="drawing-zoom-level" title="Zoom level">
-                  {Math.round(zoom.zoom * 100)}%
-                </span>
-                <button
-                  type="button"
-                  className="drawing-zoom-button"
-                  aria-label="Zoom in"
-                  title="Zoom in (scroll wheel or pinch on the sheet)"
-                  disabled={zoom.zoom >= MAX_SHEET_ZOOM}
-                  onClick={() => zoomBy(SHEET_ZOOM_STEP)}
-                >
-                  <ZoomIn size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="drawing-zoom-button"
-                  aria-label="Fit sheet"
-                  title="Show the whole sheet"
-                  disabled={zoom.zoom <= 1}
-                  onClick={() => setSheetZoom(fitSheetZoom(paper))}
-                >
-                  <Maximize size={14} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="drawing-zoom-button"
-                  aria-label="Dark paper"
-                  aria-pressed={darkPaper}
-                  title={
-                    darkPaper
-                      ? 'Show the paper white. Exports are always white.'
-                      : 'Show the paper dark. Exports stay white.'
-                  }
-                  onClick={toggleDarkPaper}
-                >
-                  {darkPaper ? (
-                    <Sun size={14} aria-hidden="true" />
-                  ) : (
-                    <Moon size={14} aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="drawing-zoom-button"
+                    aria-label="Zoom out"
+                    title="Zoom out (scroll wheel or pinch on the sheet)"
+                    disabled={zoom.zoom <= 1}
+                    onClick={() => zoomBy(1 / SHEET_ZOOM_STEP)}
+                  >
+                    <ZoomOut size={14} aria-hidden="true" />
+                  </button>
+                  {/* Plain text, not an <output>: that is a live "status", and the
+                      sheet's status lines must stay the only ones. */}
+                  <span className="drawing-zoom-level" title="Zoom level">
+                    {Math.round(zoom.zoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    className="drawing-zoom-button"
+                    aria-label="Zoom in"
+                    title="Zoom in (scroll wheel or pinch on the sheet)"
+                    disabled={zoom.zoom >= MAX_SHEET_ZOOM}
+                    onClick={() => zoomBy(SHEET_ZOOM_STEP)}
+                  >
+                    <ZoomIn size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="drawing-zoom-button"
+                    aria-label="Fit sheet"
+                    title="Show the whole sheet"
+                    disabled={zoom.zoom <= 1}
+                    onClick={() => setSheetZoom(fitSheetZoom(paper))}
+                  >
+                    <Maximize size={14} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="drawing-zoom-button"
+                    aria-label="Dark paper"
+                    aria-pressed={darkPaper}
+                    title={
+                      darkPaper
+                        ? 'Show the paper white. Exports are always white.'
+                        : 'Show the paper dark. Exports stay white.'
+                    }
+                    onClick={toggleDarkPaper}
+                  >
+                    {darkPaper ? (
+                      <Sun size={14} aria-hidden="true" />
+                    ) : (
+                      <Moon size={14} aria-hidden="true" />
+                    )}
+                  </button>
+                </div>,
+                <div key="export" className="drawing-export">
+                  {/* Out of date, an export is of the earlier model: Update, or
+                      the feature that holds it up, comes first. */}
+                  <button
+                    type="button"
+                    className={outdated ? 'secondary' : 'primary'}
+                    disabled={exportReason !== null}
+                    title={exportTitle('pdf')}
+                    onClick={() => void exportSheet('pdf')}
+                  >
+                    <FileDown size={13} aria-hidden="true" /> Export PDF
+                  </button>
+                  {sheets.length > 1 && (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={substituting !== null}
+                      title="Export every sheet in tab order as one PDF"
+                      onClick={startPdfBatch}
+                    >
+                      Export all sheets PDF
+                    </button>
                   )}
-                </button>
-              </div>
-              <div className="drawing-export">
-                {/* Out of date, Update is the one thing to press first. */}
-                <button
-                  type="button"
-                  className={canUpdate ? 'secondary' : 'primary'}
-                  disabled={exportReason !== null}
-                  title={exportTitle('pdf')}
-                  onClick={() => void exportSheet('pdf')}
-                >
-                  <FileDown size={13} aria-hidden="true" /> Export PDF
-                </button>
-                {sheets.length > 1 && (
                   <button
                     type="button"
                     className="secondary"
-                    disabled={substituting !== null}
-                    title="Export every sheet in tab order as one PDF"
-                    onClick={startPdfBatch}
+                    aria-label="Export SVG"
+                    disabled={exportReason !== null}
+                    title={exportTitle('svg')}
+                    onClick={() => void exportSheet('svg')}
                   >
-                    Export all sheets PDF
+                    SVG
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="secondary"
-                  aria-label="Export SVG"
-                  disabled={exportReason !== null}
-                  title={exportTitle('svg')}
-                  onClick={() => void exportSheet('svg')}
-                >
-                  SVG
-                </button>
-                <button
-                  type="button"
-                  className="secondary"
-                  aria-label="Export DXF"
-                  disabled={exportReason !== null}
-                  title={exportTitle('dxf')}
-                  onClick={() => void exportSheet('dxf')}
-                >
-                  DXF
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    className="secondary"
+                    aria-label="Export DXF"
+                    disabled={exportReason !== null}
+                    title={exportTitle('dxf')}
+                    onClick={() => void exportSheet('dxf')}
+                  >
+                    DXF
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

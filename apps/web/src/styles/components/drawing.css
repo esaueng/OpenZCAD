@@ -1310,18 +1310,9 @@
   }
 
   /* The actions are one row read sideways, and Export stood past its end.
-     Up to date asks nothing of anyone, and a pinch zooms: the first makes
-     room, the zoom goes last. */
-  .drawing-sync:not(.is-pending, .is-outdated, .is-warning) {
+     Up to date asks nothing of anyone, so it makes room. */
+  .drawing-sync.is-current {
     display: none;
-  }
-
-  .drawing-zoom {
-    order: 1;
-  }
-
-  .drawing-stage-actions::after {
-    order: 2;
   }
 }
 

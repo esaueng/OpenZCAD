@@ -6717,7 +6717,7 @@ describe('DrawingWorkspace export integrity', () => {
     // The control: the same sheet once the cut builds.
     rerender(<DrawingWorkspace document={document} {...props} />);
     await waitFor(() => expect(svg.disabled).toBe(false));
-    expect(screen.getByText('Drawing up to date')).toBeTruthy();
+    expect(screen.getByText('Drawing up to date')).toHaveClass('is-current');
     // A failure on a body this sheet does not draw holds it back too, as
     // any failure in a pinned row's build does: the build is not the
     // design, and what the failed feature would have done to the bodies
@@ -6800,6 +6800,10 @@ describe('DrawingWorkspace export integrity', () => {
       name: 'Export SVG'
     });
     expect(svg.disabled).toBe(false);
+    // Of the earlier model, so not the one solid button on the bar.
+    expect(screen.getByRole('button', { name: 'Export PDF' })).toHaveClass(
+      'secondary'
+    );
     fireEvent.click(svg);
     await waitFor(() => expect(saved).toHaveLength(1));
     // The export says which drawing it wrote, and when that was drawn.
