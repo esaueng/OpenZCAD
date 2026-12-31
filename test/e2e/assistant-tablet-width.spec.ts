@@ -10,6 +10,7 @@ import {
   stubApi,
   stubAssistant,
   test,
+  type SeedPanelLayout,
   waitForStillViewport
 } from './openzcad-fixtures';
 
@@ -48,11 +49,15 @@ const CARDS =
 /** What a card needs to be worked in: a model panel's own least height. */
 const USABLE_HEIGHT = 180;
 
-async function openBracket(page: Page, docked: boolean) {
+async function openBracket(
+  page: Page,
+  docked: boolean,
+  options: SeedPanelLayout['options'] = {}
+) {
   await stubApi(page, {
     assistantEnabled: true,
     commandFoldClosed: true,
-    panelLayout: docked ? ALL_PANELS_DOCKED : MODEL_ONLY
+    panelLayout: { ...(docked ? ALL_PANELS_DOCKED : MODEL_ONLY), options }
   });
   await stubAssistant(page);
   await page.goto('/');
@@ -470,6 +475,33 @@ for (const viewport of [...TABLETS, { width: 1366, height: 1024 }]) {
     }
   });
 }
+
+// Panels can be set to 256, 296 or 360px (View options, Column width). At the
+// widest, History ran over the panel's left edge from a guess of 300px.
+test.describe('the widest panel at 1280 × 800, touch', () => {
+  test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
+
+  test('an unpinned panel is clear of the assistant and its history', async ({
+    page
+  }) => {
+    test.setTimeout(90_000);
+    await openBracket(page, false, { width: 'wide' });
+    await openAssistant(page);
+    await talkAtLength(page);
+    await page
+      .locator('.instrument-rail')
+      .getByRole('button', { name: /^History/ })
+      .click();
+    const panel = page.locator('.panel-unpinned');
+    await expect(panel).toBeVisible();
+    expect((await panel.boundingBox())!.width).toBe(360);
+    await openAssistant(page);
+    await expectClear(page, 'with the assistant open');
+    await historyButton(page).click();
+    await expect(historyButton(page)).toHaveAttribute('aria-pressed', 'true');
+    await expectClear(page, 'with the history open');
+  });
+});
 
 for (const { name, viewport, hasTouch } of [
   {

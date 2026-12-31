@@ -1523,8 +1523,9 @@
   }
 
   /* What stands on the right, over the stream or beside it: an unpinned
-     panel or the section's controls (each up to 300px), the comments, or a
-     card in the right lane, which stands past an unpinned panel. */
+     panel at the width set for it, the section's controls (up to 300px),
+     the comments, or a card in the right lane, which stands past an unpinned
+     panel. */
   .app-shell:not([data-shell='compact'])
     .workspace.with-assistant
     > .viewer-area:has(.panel-unpinned, .rail-section-panel),
@@ -1532,7 +1533,10 @@
     .workspace.with-assistant
     > .viewer-area:has(.panel-unpinned, .rail-section-panel)
     ~ .assistant-panel {
-    --card-end: calc(var(--lane-end) - var(--right-peek-w, 0px) + 300px);
+    --card-end: calc(
+      var(--lane-end) - var(--right-peek-w, 0px) +
+        max(300px, var(--right-slot-w, 0px))
+    );
   }
 
   .app-shell:not([data-shell='compact'])
