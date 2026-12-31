@@ -105,6 +105,7 @@ import {
   type AssistantPromptFilesDetail,
   type AssistantPromptKeyDetail
 } from '../../lib/assistant/promptKeys';
+import { pressesTabletCube } from '../../lib/assistant/tabletStage';
 import {
   ASSISTANT_NOT_ON_SERVER,
   unconfiguredAssistantMessage
@@ -1169,6 +1170,7 @@ export function AssistantPanel({
         !(target instanceof Element) ||
         panelRef.current?.contains(target) ||
         target.closest(ASSISTANT_PROMPT_SELECTOR) ||
+        pressesTabletCube(target) ||
         // The consent question and the shared confirm (Clear conversation)
         // are the panel's own, portaled out of it.
         target.closest('[data-assistant-consent]') ||
@@ -1182,6 +1184,19 @@ export function AssistantPanel({
     return () =>
       window.document.removeEventListener('pointerdown', onPointerDown, true);
   }, [collapsed, hidden, onCollapsedChange]);
+
+  // History takes the stage's height, and a tablet's view cube, which stands
+  // over the stream (assistant.css), makes way for it. Written as a style, as
+  // the docks write their widths: the viewer paints the cube, and redraws it
+  // when an ancestor's style changes (OrientationWidget).
+  useLayoutEffect(() => {
+    if (!scrollback || collapsed || hidden) return;
+    const workspace = panelRef.current?.closest<HTMLElement>('.workspace');
+    workspace?.style.setProperty('--stream-history', '1');
+    return () => {
+      workspace?.style.removeProperty('--stream-history');
+    };
+  }, [scrollback, collapsed, hidden]);
 
   // Reopening the stream lands at the newest turn, which stands on the prompt.
   useLayoutEffect(() => {

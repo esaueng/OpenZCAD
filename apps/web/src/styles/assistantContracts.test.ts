@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ASSISTANT_TABLET_QUERY } from '../lib/assistant/tabletStage';
 
 /**
  * Layout rules of the assistant stream the happy-dom suite cannot see by
@@ -30,6 +31,25 @@ describe('assistant stream width', () => {
       expect(rule(selector), selector).toMatch(
         /grid-template-columns:\s*minmax\(0, 1fr\)/
       );
+    }
+  });
+});
+
+describe('the assistant on a tablet', () => {
+  it('holds the stream’s width and the cube’s step to the range the press reads', () => {
+    // AssistantPanel leaves the stream open for a press on the cube in the
+    // same windows the sheet moves the cube in.
+    const at = css.indexOf(`@media ${ASSISTANT_TABLET_QUERY} {`);
+    expect(at).toBeGreaterThan(-1);
+    const range = css.slice(at, css.indexOf('\n@media', at + 1));
+    expect(range).toMatch(/max-width:\s*var\(--stream-w\)/);
+    expect(range).toMatch(/\.viewer-rail-stack\s*\{\s*top:/);
+    expect(css.slice(0, at)).not.toContain('--stream-w');
+    // The compact workspace places the assistant and the cube itself.
+    for (const [head] of css.slice(at).matchAll(/^ {2}\.[^{]*\{/gm)) {
+      for (const selector of head.split(/,\n {2}(?=\S)/)) {
+        expect(selector).toContain(":not([data-shell='compact'])");
+      }
     }
   });
 });

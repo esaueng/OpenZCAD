@@ -1,0 +1,5 @@
+---
+row: U13
+---
+
+On a tablet the assistant is as wide as the command bar under it, with or without docked panels and in a sketch (owner decision 14). At 1024 × 768 with panels docked it was a 280px conversation on a 492px bar. Where that width reaches the view cube, the cube stands over the tallest the conversation may be, so it moves once as the assistant opens and returns when it closes; a press on it there turns the view and leaves the assistant open. The right lane and a running command's card keep clear of it. Windows with a mouse, phones and the compact workspace are as they were (`apps/web/src/styles/components/assistant.css`, `apps/web/src/lib/assistant/tabletStage.ts`). A block of code in a reply no longer leaves a dark strip over the model when the conversation scrolls. The browser cases measure both edges and everything around the cube at 1024 × 768 and 768 × 1024, with a card, the command list, a running Box, the history and a sketch (`test/e2e/assistant-tablet-width.spec.ts`).

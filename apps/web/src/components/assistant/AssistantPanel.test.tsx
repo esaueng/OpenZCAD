@@ -24,6 +24,7 @@ import {
   sendAssistantPromptFiles,
   sendAssistantPromptKey
 } from '../../lib/assistant/promptKeys';
+import { ASSISTANT_TABLET_QUERY } from '../../lib/assistant/tabletStage';
 import { AssistantPanel, type AssistantActivity } from './AssistantPanel';
 
 const doc = createProjectDocument('Bracket', toUserId('user_a'));
@@ -1310,6 +1311,80 @@ describe('prompt keys on the open proposal', () => {
       outside.remove();
       prompt.remove();
     }
+  });
+
+  // The cube stands clear of a tablet's stream to be used beside it. Tucking
+  // the stream away moved the cube back from under the finger.
+  it('stays open on a press on a tablet’s view cube, and only there', async () => {
+    const onCollapsedChange = vi.fn();
+    const shell = window.document.createElement('div');
+    shell.className = 'app-shell';
+    shell.innerHTML = '<div class="viewer-rail-stack"><button></button></div>';
+    window.document.body.append(shell);
+    const face = shell.querySelector('button')!;
+    let tablet = true;
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: tablet && query === ASSISTANT_TABLET_QUERY,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }));
+    try {
+      const user = userEvent.setup();
+      render(
+        <AssistantPanel
+          document={doc}
+          selection={{ bodyIds: [], featureIds: [], topologies: [] }}
+          onApply={vi.fn().mockResolvedValue(true)}
+          onPreview={vi.fn().mockResolvedValue({ ok: true })}
+          collapsed={false}
+          onCollapsedChange={onCollapsedChange}
+          confirmDestructive={false}
+        />
+      );
+      await act(async () => {});
+      await user.click(face);
+      expect(onCollapsedChange).not.toHaveBeenCalled();
+
+      tablet = false;
+      await user.click(face);
+      expect(onCollapsedChange).toHaveBeenCalledWith(true);
+    } finally {
+      shell.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // History takes the stage's height, so the cube over the stream needs to
+  // know (assistant.css).
+  it('tells the workspace while the history is open', async () => {
+    const user = userEvent.setup();
+    const props = {
+      document: doc,
+      selection: { bodyIds: [], featureIds: [], topologies: [] },
+      onApply: vi.fn().mockResolvedValue(true),
+      onPreview: vi.fn().mockResolvedValue({ ok: true }),
+      onCollapsedChange: vi.fn(),
+      confirmDestructive: false
+    };
+    const { container, rerender } = render(
+      <div className="workspace">
+        <AssistantPanel {...props} collapsed={false} />
+      </div>
+    );
+    await act(async () => {});
+    const workspace = container.querySelector<HTMLElement>('.workspace')!;
+    const told = () => workspace.style.getPropertyValue('--stream-history');
+    expect(told()).toBe('');
+
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    expect(told()).toBe('1');
+
+    rerender(
+      <div className="workspace">
+        <AssistantPanel {...props} collapsed />
+      </div>
+    );
+    expect(told()).toBe('');
   });
 
   it('leaves a hidden stream alone on a press outside it', async () => {

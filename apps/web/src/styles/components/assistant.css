@@ -1377,3 +1377,226 @@
 .assistant-optin p.assistant-optin-status {
   color: var(--color-text);
 }
+
+/* ── On a tablet ────────────────────────────────────────────
+   The stream and the bar it stands on are one width, all the time it is
+   open: the bar's in-use width (520px, or the lane where that is less).
+   Docked panels leave the bar a narrow rest width, which the stream kept
+   while the bar under it grew: at 1024 × 768 a 280px conversation stood on
+   a 492px bar (owner decision 14, 31 Dec 2026).
+
+   At that width it can reach the view cube, and upright it always did. The
+   cube then stands over the tallest the stream may be, so it moves once as
+   the stream opens and not again as the conversation grows. Where the two
+   are clear of each other it keeps its place.
+
+   The range is ASSISTANT_TABLET_QUERY (lib/assistant/tabletStage.ts). A
+   phone, on its side too, and a window with a mouse keep the rules above;
+   the compact workspace has its own (compact-surfaces.css). */
+@media (pointer: coarse) and (min-width: 601px) and (min-height: 501px) {
+  .app-shell:not([data-shell='compact']) .workspace.with-assistant,
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > :is(.viewer-area, .assistant-panel) {
+    --stream-foot: calc(var(--island-gap) + var(--command-bar-h));
+    --stream-lane: calc(100vw - var(--lane-inset) - var(--lane-right));
+    --stream-w: min(max(var(--command-bar-w), 520px), var(--stream-lane));
+    /* How far the stream would run into the cube's column, 12px of
+       clearance included; negative where it stays clear. Times a large
+       number it picks one place or the other, as --tour-left does. */
+    --cube-in-way: calc(
+      var(--lane-end) - var(--right-peek-w, 0px) + var(--cube-size) + 12px -
+        var(--lane-right) - (var(--stream-lane) - var(--stream-w)) / 2
+    );
+    /* How far off the stage's foot the cube rests (workspace-column.css). */
+    --cube-rest: 4px;
+    /* The cube and 14px under it, for the tips of its axes. */
+    --cube-stand: calc(var(--cube-size) + 14px);
+    /* The stream leaves the cube its height over it, under a sketch's
+       heading where there is one. */
+    --stream-cap: min(
+      max(46vh, calc(var(--stream-history, 0) * 100%)),
+      calc(
+        100% - var(--stage-top) - var(--stream-foot) -
+          clamp(
+            0px,
+            calc(var(--cube-in-way) * 9999),
+            calc(var(--cube-stand) + var(--sketch-heading-h, 0px))
+          )
+      )
+    );
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .assistant-panel {
+    max-width: var(--stream-w);
+    max-height: var(--stream-cap);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .command-bar-lane
+    > .command-bar-row {
+    width: var(--stream-w);
+  }
+
+  /* The commands take the conversation's place, and no more height. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .command-bar-float
+    .palette-list {
+    max-height: calc(
+      round(down, min(322px, 55vh - 38px, 46vh - 42px), 33px) + 7px
+    );
+  }
+
+  /* A running command's card keeps left of the cube's corner. With the cube
+     over the stream it takes the bar's lane instead. */
+  .app-shell:not([data-shell='compact']) .workspace.with-assistant {
+    --command-card-clear: min(
+      calc(var(--stage-corner-w) - 32px),
+      max(0px, calc(var(--cube-in-way) * -9999))
+    );
+  }
+
+  /* `top` and a height, so the lifts that set `bottom` (a command's card, a
+     notice) do not move the cube a second time. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .viewer-area
+    .viewer-rail-stack {
+    top: max(
+      calc(100% - var(--stream-foot) - var(--stream-cap) - var(--cube-stand)),
+      calc(
+        100% - var(--cube-rest) - var(--cube-size) -
+          max(0px, var(--cube-in-way)) * 9999
+      )
+    );
+    right: calc(
+      var(--lane-end) - var(--right-peek-w, 0px) + var(--cube-step, 0px)
+    );
+    height: max-content;
+  }
+
+  /* The right lane, an unpinned panel and the comments end above the cube
+     wherever it stands, as they do with the stream closed. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .viewer-area
+    :is(.stage-right, .panel-unpinned, .comments-panel) {
+    --lane-cube-stand: var(--cube-stand);
+    --stage-corner-h: max(
+      calc(var(--cube-rest) + var(--cube-size) + 4px),
+      min(
+        calc(var(--stream-foot) + var(--stream-cap) + var(--lane-cube-stand)),
+        calc(var(--cube-in-way) * 9999)
+      )
+    );
+  }
+
+  /* A card in the right lane, or the section's controls over it: the cube
+     steps left past it where the stage has the room, and the lane runs down
+     to the stream. An upright tablet with docked panels has none, so there
+     the card ends above the cube. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area {
+    --cube-beside: calc(
+      100vw - var(--left-dock-w, 0px) - var(--column-w) - var(--island-gap) *
+        3 - var(--rail-band, calc(var(--lane-end) - var(--right-panels-w))) -
+        var(--right-panels-w) - var(--context-w) - var(--cube-size)
+    );
+    --cube-past-card: clamp(
+      0px,
+      calc(min(var(--cube-beside), var(--cube-in-way)) * 9999),
+      calc(var(--context-w) + var(--island-gap))
+    );
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .viewer-area:is(.has-command, .has-inspector, :has(.rail-section-panel))
+    .viewer-rail-stack {
+    --cube-step: var(--cube-past-card);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .viewer-area:is(.has-command, .has-inspector)
+    .stage-right {
+    --lane-cube-stand: clamp(
+      0px,
+      calc(var(--cube-beside) * -9999),
+      var(--cube-stand)
+    );
+  }
+}
+
+@media (pointer: coarse) and (min-width: 601px) and (max-width: 960px) and (min-height: 501px) {
+  /* Upright the cube rests over the bar and its status row. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area {
+    --cube-rest: calc(
+      var(--island-gap) * 2 + var(--command-bar-h) + var(--status-row-h)
+    );
+  }
+
+  /* Sketching, the bar ends at the relations (target-size.css). The stream
+     stands outside the area that says so, and ran on under them. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.sketch-relations)
+    ~ .assistant-panel {
+    --lane-end: calc(
+      var(--rail-w) * 2 + var(--island-gap) * 3 + var(--right-panels-w)
+    );
+    --lane-right: var(--lane-end);
+  }
+}
+
+@media (pointer: coarse) and (min-width: 961px) and (min-height: 501px) {
+  /* Wider, the relations have the readout beside them (quiet-stage.css), and
+     the bar ends at the cube. That makes way for the stream here, so the two
+     take as much of its room as 520px needs. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.sketch-relations)
+    ~ .assistant-panel {
+    --lane-end: calc(
+      var(--rail-w) * 3 + var(--island-gap) * 4 + var(--right-panels-w)
+    );
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.sketch-relations),
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.sketch-relations)
+    ~ .assistant-panel {
+    --lane-right: calc(
+      var(--lane-end) +
+        clamp(
+          0px,
+          calc(100vw - var(--lane-inset) - var(--lane-end) - 520px),
+          calc(var(--cube-size) + 12px)
+        )
+    );
+  }
+}
+
+/* Draw's bar runs the window's width there (quiet-stage.css). */
+@media (pointer: coarse) and (min-width: 601px) and (max-width: 720px) and (min-height: 501px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.drawing-workspace),
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.drawing-workspace)
+    ~ .assistant-panel {
+    --lane-inset: var(--island-gap);
+    --lane-right: var(--island-gap);
+  }
+}
