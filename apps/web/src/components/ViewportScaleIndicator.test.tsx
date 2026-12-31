@@ -166,6 +166,25 @@ describe('ViewportScaleIndicator', () => {
     ).toEqual({ left: 10, bottom: 834, maxLengthPx: 200 });
   });
 
+  it('stands in the stage corner under an assembly sidebar that ends above it', () => {
+    // The stylesheet puts the corner past the sidebar's 304px.
+    const corner = { left: 324, bottom: 890 };
+    const bar = { left: 540, top: 856, right: 900, bottom: 890 };
+    const sidebar = { left: 10, top: 60, right: 314, bottom: 283 };
+    expect(scaleRulePlacement(corner, 60, null, bar, null, sidebar)).toEqual({
+      left: 10,
+      bottom: 890,
+      maxLengthPx: 200
+    });
+    // One long enough to reach the whole rule keeps it beside.
+    expect(
+      scaleRulePlacement(corner, 60, null, bar, null, {
+        ...sidebar,
+        bottom: 700
+      })
+    ).toEqual({ left: 324, bottom: 890, maxLengthPx: 200 });
+  });
+
   it('strokes the rule in the stage ink, not the chrome text colours', () => {
     // The rule sits straight on the stage, so it follows the stage's ink
     // rather than the chrome's, which can differ from it.
