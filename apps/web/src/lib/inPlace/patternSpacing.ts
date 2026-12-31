@@ -138,18 +138,19 @@ export function defaultPatternSpacing({
   );
   const apart = extent * (1 + GAP);
   const [coarse, fine] = TIDY_STEPS[shown];
-  // Counted in whole fine steps from here on, so that no two comparisons can
-  // round one length two ways and let the spacing grow with the count.
+  // Each length is counted in whole fine steps once, and only those counts are
+  // compared: rounded twice, one length could fall on both sides of a step and
+  // the spacing would grow with the count.
   const toCoarse = Math.round(coarse / fine);
   const slack = coarse * STEP_SLACK;
-  const reaching = (length: number, step: number) =>
-    Math.ceil((length - slack) / step - ROUNDING);
+  const reaching = (length: number) =>
+    Math.max(1, Math.ceil((length - slack) / fine - ROUNDING));
   const stored = (steps: number) =>
     Number(convertLength(steps * fine, shown, units).toPrecision(12));
 
-  const least = Math.max(1, reaching(apart, fine));
-  const smallBody = convertLength(SMALL_BODY_MM, 'mm', shown);
-  const wanted = reaching(Math.max(apart, smallBody), coarse) * toCoarse;
+  const least = reaching(apart);
+  const smallBody = reaching(convertLength(SMALL_BODY_MM, 'mm', shown));
+  const wanted = Math.ceil(Math.max(least, smallBody) / toCoarse) * toCoarse;
 
   // A feature with no size along the direction (one the mesh cannot measure)
   // says nothing of how close its copies may come.

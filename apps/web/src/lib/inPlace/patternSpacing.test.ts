@@ -219,6 +219,16 @@ describe('defaultPatternSpacing', () => {
       expect([3, 4, 5].map(on)).toEqual([0.6, 0.6, 0.6]);
     });
 
+    it('counts one boundary one way for the coarse step and the fine', () => {
+      const from = Math.fround(0.027249998);
+      const on = (count: number) =>
+        spacing(
+          { min: { x: from, y: 0, z: 0 }, max: { x: 20.03125, y: 9, z: 9 } },
+          { count, part: box(80, 40, 10) }
+        )!;
+      expect(on(4)).toBeLessThanOrEqual(on(3));
+    });
+
     it('starts a feature of no known size 20 mm apart, in any unit', () => {
       const point = (at: number) => box(0, 0, 0, { x: at, y: at, z: at });
       const part = box(0.04, 0.3, 0.1);
