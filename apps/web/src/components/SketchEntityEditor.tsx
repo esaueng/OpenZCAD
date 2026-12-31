@@ -153,6 +153,8 @@ interface FieldDefinition {
    * disable Apply on an object the user had not touched.
    */
   fallback?: string;
+  /** One value between pairs: it takes a row, so the pairs keep theirs. */
+  alone?: boolean;
 }
 
 const FIELDS: Record<
@@ -172,7 +174,7 @@ const FIELDS: Record<
     { key: 'centerY', label: 'Center Y' }
   ],
   circle: [
-    { key: 'radius', label: 'Radius' },
+    { key: 'radius', label: 'Radius', alone: true },
     { key: 'centerX', label: 'Center X' },
     { key: 'centerY', label: 'Center Y' }
   ],
@@ -183,7 +185,7 @@ const FIELDS: Record<
     { key: 'centerY', label: 'Center Y' }
   ],
   arc: [
-    { key: 'radius', label: 'Radius' },
+    { key: 'radius', label: 'Radius', alone: true },
     { key: 'centerX', label: 'Center X' },
     { key: 'centerY', label: 'Center Y' },
     { key: 'startAngleDeg', label: 'Start angle', dimension: 'angle' },
@@ -216,7 +218,7 @@ const ELLIPSE_FIELDS: FieldDefinition[] = [
   { key: 'radiusY', label: 'Radius Y' },
   { key: 'centerX', label: 'Center X' },
   { key: 'centerY', label: 'Center Y' },
-  { key: 'rotationDeg', label: 'Rotation', dimension: 'angle' }
+  { key: 'rotationDeg', label: 'Rotation', dimension: 'angle', alone: true }
 ];
 
 /**
@@ -794,10 +796,12 @@ export function SketchEntityEditor({
   const valueInput = ({
     key,
     label,
-    dimension = 'length'
+    dimension = 'length',
+    alone
   }: FieldDefinition) => (
     <ExprInput
       key={key}
+      className={alone ? 'is-alone' : undefined}
       // Every value says its unit (I11); the field keeps its
       // plain name for assistive tech and the keyboard.
       label={

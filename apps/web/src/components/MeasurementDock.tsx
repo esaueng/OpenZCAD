@@ -242,17 +242,11 @@ export function MeasurementDock({
   );
   const picks = (
     <div className="measurement-picks" role="group" aria-label="Picks">
-      <PickSlot
-        letter="A"
-        label={first?.label ?? null}
-        empty="Pick"
-        entityFirst={inSheet}
-      />
+      <PickSlot letter="A" label={first?.label ?? null} empty="Pick" />
       <PickSlot
         letter="B"
         label={second?.label ?? null}
         empty={first ? 'Compare…' : 'Optional'}
-        entityFirst={inSheet}
       />
       {first ? (
         <button
@@ -686,17 +680,15 @@ export function MeasurementDock({
 function PickSlot({
   letter,
   label,
-  empty,
-  entityFirst = false
+  empty
 }: {
   letter: 'A' | 'B';
   label: string | null;
   empty: string;
-  /** Leads with the face or edge, its body after it, which a cut drops. */
-  entityFirst?: boolean;
 }) {
+  // Leads with the face or edge, its body after it, which a cut drops.
   let shown: ReactNode = label ?? empty;
-  if (label && entityFirst) {
+  if (label) {
     const { owner, entity } = splitOwnedTopologyName(label);
     shown = owner ? (
       <>

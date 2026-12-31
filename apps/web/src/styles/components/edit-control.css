@@ -96,6 +96,18 @@
   border-color: var(--color-error);
 }
 
+/* `width` holds off `field-sizing`, so an expression past nine characters
+   showed its tail alone (".125 in" of "2 in + 0.125 in"). Where the field can
+   size itself it starts at those nine and grows with what is typed. */
+@supports (field-sizing: content) {
+  .keypad-value {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: calc(9ch + 14px);
+    max-width: 26ch;
+  }
+}
+
 /* The evaluated value of an expression or another unit, inline after the
    field, in document units. Empty, it takes no room. */
 .keypad-expr-preview {
@@ -267,6 +279,11 @@
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+/* That fill holds at rest: buttons.css's bare rest outranked it. */
+.keypad-units button:not(.active):not(:hover):not(:focus-visible) {
+  background: var(--color-surface);
 }
 
 .keypad-units button.active {
@@ -920,4 +937,69 @@
   .live-session-notice-spinner {
     animation: none;
   }
+}
+
+/* ── A command's Options: every row on the sheet's two edges ─────────
+   Over the bar's own rules in quiet-stage.css, which this sheet follows. */
+
+/* Equal parts: sized by their words, the splits of four rows of choices fell
+   in four places. A part is never narrower than its words, so a row too long
+   for the sheet still overflows, and turns into a menu (OptionRow). */
+.in-place-param-segments > .in-place-option-choice {
+  flex: 1 0 0;
+  min-width: max-content;
+}
+
+/* Two numbers under a row of choices (a pattern's Spacing and Count) took
+   two of four columns and left the rest of the row empty: they share it. One
+   alone takes half, so its value stays near its name. */
+.in-place-command:not(.is-tray) .in-place-params-grid.is-compact:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.in-place-command:not(.is-tray) .in-place-params-grid.is-compact > * {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.in-place-command:not(.is-tray)
+  .in-place-params-grid.is-compact
+  > :is(.in-place-param-value:not(.is-vector), .in-place-param-row.is-keypad) {
+  flex-basis: 150px;
+  max-width: calc(50% - 2px);
+}
+
+.in-place-command:not(.is-tray)
+  .in-place-params-grid.is-compact
+  > .in-place-param-value:not(.is-vector):has(.is-refused, .is-noted) {
+  flex-basis: 100%;
+  max-width: none;
+}
+
+/* A value the keypad opens is as tall as one typed in its place. */
+.in-place-command:not(.is-tray)
+  .in-place-params-grid.is-compact
+  > .in-place-param-row.is-keypad {
+  min-height: 32px;
+}
+
+/* What stands under a boxed group starts where the group's rows do. */
+.in-place-params:has(> .in-place-params-section.is-boxed)
+  > :is(
+    .in-place-params-actions,
+    .in-place-params-section.is-foldable:not(.is-boxed)
+  ) {
+  padding-inline: 6px;
+}
+
+/* The rule over Switch to stands off the buttons above it. */
+.in-place-params > .in-place-params-actions + .in-place-params-switch {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-2);
+}
+
+/* Bare at rest, Why? ends where the state beside it does, over Done. */
+.in-place-command-ways > .in-place-command-options:last-child > summary {
+  margin-right: -8px;
 }

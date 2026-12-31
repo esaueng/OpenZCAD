@@ -541,3 +541,54 @@
   border: 0;
   min-width: 0;
 }
+
+/* ── The flyouts beside the sketch rail ──────────────────────────────
+   The entity's values, its shape's and its constraints are parts of one
+   surface, told apart by a rule. Each had a card of its own on that surface:
+   a second border 6px inside the first, round every one of them. */
+.workspace-column-float .sketch-flyouts .sketch-entity-dock {
+  gap: 0;
+  padding: 0;
+}
+
+.workspace-column-float
+  .sketch-flyouts
+  .sketch-entity-dock
+  > :is(.sketch-entity-editor, .sketch-entity-constraints) {
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.workspace-column-float
+  .sketch-flyouts
+  .sketch-entity-dock
+  > :is(.sketch-entity-editor, .sketch-entity-constraints)
+  + :is(.sketch-entity-editor, .sketch-entity-constraints) {
+  border-top: var(--border-thin);
+}
+
+/* A palette taller than the room scrolls inside its own frame, as the entity
+   editor does (quiet-stage.css): the frame scrolled with it, so a list was
+   cut straight across with no edge above or below. */
+@media (min-width: 641px) {
+  .viewer-area
+    .workspace-column-float
+    .sketch-flyouts:has(> .sketch-palette:only-child) {
+    padding: 0;
+    background: var(--color-surface);
+    border: var(--border-thin);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--surface-rim), var(--shadow-2);
+  }
+
+  .viewer-area
+    .workspace-column-float
+    .sketch-flyouts
+    > .sketch-palette:only-child {
+    background: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}

@@ -164,6 +164,20 @@ describe('MeasurementDock', () => {
     expect(screen.queryByRole('button', { name: /^Keep/ })).toBeNull();
   });
 
+  it('leads a pick with its face or edge, so a cut drops only the body’s name', () => {
+    renderDock({
+      session: session({ first: { label: 'Mounting Bracket · Top face' } })
+    });
+    const picks = screen.getByRole('group', { name: 'Picks' });
+    expect(
+      picks.querySelector('[data-slot="A"] .measurement-pick-label')
+    ).toHaveTextContent(/^Top face Mounting Bracket$/);
+    // Said aloud and on hover it stays the whole name, body first.
+    expect(
+      screen.getByText('Pick A: Mounting Bracket · Top face')
+    ).toBeInTheDocument();
+  });
+
   it('shows two picks, the reading large, and every other reading to choose (A)', () => {
     const onChooseReading = vi.fn();
     const onKeep = vi.fn();

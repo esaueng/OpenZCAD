@@ -1232,6 +1232,8 @@ import {
 } from './lib/platformShortcut';
 import { askedCommand, askedTransaction } from './lib/userRequest';
 import {
+  clearCommandEnd,
+  COMMAND_END,
   nextStatusEntry,
   retireStatus,
   statusMuted,
@@ -3699,7 +3701,6 @@ const NO_MEASURE_HIGHLIGHTS: TopologySelection[] = [];
 // held to its size budget, and each repeat ships in it again.
 const ACCOUNT_COPY_REPAIR_STATUS =
   'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.';
-const EXTRUDE_BACK_IN_SKETCH = 'Extrude canceled · back in the sketch.';
 const OFFLINE_MODE_SETTINGS_MESSAGE =
   'Offline mode active · cloud functions are disabled on this device.';
 const CLOUD_UNAVAILABLE_SETTINGS_MESSAGE =
@@ -4916,6 +4917,8 @@ export function App() {
         refusal?: boolean;
         /** The refusal the tool card shows itself (StatusEntry.onCard). */
         onCard?: boolean;
+        /** A command put away with nothing done (StatusEntry). */
+        commandEnd?: boolean;
       }
     ) => {
       const at = Date.now();
@@ -4930,6 +4933,7 @@ export function App() {
         ...(options?.neutral ? { neutral: true } : {}),
         ...(options?.refusal ? { refusal: true } : {}),
         ...(options?.onCard ? { onCard: true } : {}),
+        ...(options?.commandEnd ? COMMAND_END : {}),
         at,
         sticky: options?.sticky ?? false,
         ...(options?.immediate || options?.sticky ? { immediate: true } : {})
@@ -8715,7 +8719,7 @@ export function App() {
   function cancelPattern(): void {
     if (!patternAbortRef.current) return;
     patternAbortRef.current?.abort();
-    setStatus('Pattern canceled; no change was applied.');
+    setStatus('Pattern canceled; no change was applied.', COMMAND_END);
   }
   const edgeFormCandidate = useRef<{
     command: AnyCommand;
@@ -15341,7 +15345,7 @@ export function App() {
     // Ended by another command (a Revolve from its Options), the sketch is
     // only that command's ground: its bar speaks, not the Extrude it left.
     if (tool === null && !inPlaceRef.current.active)
-      setStatus(EXTRUDE_BACK_IN_SKETCH);
+      setStatus('Extrude canceled · back in the sketch.', COMMAND_END);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
 
@@ -15466,7 +15470,7 @@ export function App() {
       return;
     }
     // Where the last command ended is stale over the next one's card.
-    if (status === EXTRUDE_BACK_IN_SKETCH) setStatus('');
+    setStatusEntry(clearCommandEnd);
     // S06: the Sketch tool follows the pick. Read here, before a running
     // command is cancelled or an armed face handle dropped, and refused
     // here, so a pick that is not ready yet leaves everything as it was.
@@ -16154,7 +16158,7 @@ export function App() {
     // clear() invalidates pending preview callbacks before replacing their
     // last instruction: there is no Apply action after this bar closes.
     edgeFormCandidate.current = null;
-    setStatus('Edit canceled; no change was applied.');
+    setStatus('Edit canceled; no change was applied.', COMMAND_END);
     setSelectedFeatureNode(null);
     setSelectedBodyIds([]);
     // The profiles its History row lit go too, as an in-place edit's do.
@@ -17208,7 +17212,8 @@ export function App() {
     setStatus(
       sketch
         ? 'Move canceled; the sketch is unchanged.'
-        : 'Move canceled; nothing was added.'
+        : 'Move canceled; nothing was added.',
+      COMMAND_END
     );
   }
 
@@ -18560,7 +18565,7 @@ export function App() {
   function toggleSectionPick() {
     if (sectionPick) {
       setSectionPick(false);
-      setStatus('Section pick canceled.', { immediate: true });
+      setStatus('Section pick canceled.', { immediate: true, ...COMMAND_END });
       return;
     }
     const refusal = sectionPickRefusal();
@@ -36036,7 +36041,7 @@ export function App() {
     setBusy(false);
     dispatchInteraction({ type: 'escape' });
     setSelectedProfiles([]);
-    setStatus('Extrude canceled · the model is unchanged.');
+    setStatus('Extrude canceled · the model is unchanged.', COMMAND_END);
     return true;
   }
 
@@ -38345,12 +38350,12 @@ export function App() {
       );
     } else if (open.kind === 'sketch-dimension') {
       setSketchDimensionDraft(null);
-      setStatus('Dimension entry canceled.');
+      setStatus('Dimension entry canceled.', COMMAND_END);
     } else if (open.kind === 'sketch-fillet') {
       sketchFillet.previewRadius(null);
     } else if (open.kind === 'sketch-edit') {
       setSketchEditDraft(null);
-      setStatus('Modify tool canceled.');
+      setStatus('Modify tool canceled.', COMMAND_END);
     } else {
       offsetSetterRef.current?.(open.baseline ?? 0);
       if (open.kind === 'radius') {
@@ -41404,7 +41409,7 @@ export function App() {
       onPick: () => {
         if (mine(toFacePick)) {
           setToFacePick(null);
-          setStatus('Face pick canceled.');
+          setStatus('Face pick canceled.', COMMAND_END);
           return;
         }
         setFaceRepair(null);
@@ -41466,7 +41471,7 @@ export function App() {
       onPick: () => {
         if (mine(toFacePick)) {
           setToFacePick(null);
-          setStatus('Start face pick canceled.');
+          setStatus('Start face pick canceled.', COMMAND_END);
           return;
         }
         setFaceRepair(null);
@@ -42611,7 +42616,7 @@ export function App() {
         if (event.key === 'Escape') {
           event.preventDefault();
           cancelPanel();
-          setStatus('Sketch canceled · no plane was chosen.');
+          setStatus('Sketch canceled · no plane was chosen.', COMMAND_END);
         }
         return;
       }
@@ -42710,7 +42715,10 @@ export function App() {
         event.preventDefault();
         if (toFacePick) {
           setToFacePick(null);
-          setStatus('Face pick canceled · the feature is unchanged.');
+          setStatus(
+            'Face pick canceled · the feature is unchanged.',
+            COMMAND_END
+          );
           return;
         }
         if (!cancelOpenKeypad()) cancelExtrudeEdit();
@@ -43078,7 +43086,7 @@ export function App() {
           if (sectionPick) {
             event.preventDefault();
             setSectionPick(false);
-            setStatus('Section pick canceled.');
+            setStatus('Section pick canceled.', COMMAND_END);
             return;
           }
           if (cancelPendingRegionExtrusion()) {
@@ -43103,7 +43111,8 @@ export function App() {
             setStatus(
               datumRepair?.vertices
                 ? 'Vertex repair canceled · the feature is unchanged.'
-                : 'Face pick canceled · the feature is unchanged.'
+                : 'Face pick canceled · the feature is unchanged.',
+              COMMAND_END
             );
             return;
           }
@@ -46162,7 +46171,7 @@ export function App() {
       onEnterSketch={enterSketchOn}
       onCancel={() => {
         cancelPanel();
-        setStatus('Sketch canceled · no plane was chosen.');
+        setStatus('Sketch canceled · no plane was chosen.', COMMAND_END);
       }}
     />
   ) : tool === null &&

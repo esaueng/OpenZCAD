@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clearCommandEnd,
+  COMMAND_END,
   nextStatusEntry,
   statusMuted,
   statusEntryTone,
@@ -180,5 +182,33 @@ describe('withdrawStatus', () => {
     expect(
       statusEntryTone({ text: 'Start the line on a view.', refusal: true })
     ).toBe('warning');
+  });
+});
+
+describe('clearCommandEnd', () => {
+  const entry = (text: string, extra = {}) => ({
+    text,
+    at: 1000,
+    sticky: false,
+    ...extra
+  });
+
+  it('takes off the message of a command put away with nothing done', () => {
+    expect(
+      clearCommandEnd(entry('Box canceled; nothing was added.', COMMAND_END)).at
+    ).toBe(0);
+  });
+
+  it('goes by the mark, not by the words', () => {
+    // A project's own name reads like a canceled command.
+    for (const text of [
+      'Opened Order canceled. Account copy needs repair; saved on this device.',
+      'Account restore canceled. Your work remains saved on this device.',
+      'Added box.',
+      ''
+    ]) {
+      const current = entry(text);
+      expect(clearCommandEnd(current)).toBe(current);
+    }
   });
 });
