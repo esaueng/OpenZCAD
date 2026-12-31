@@ -246,6 +246,29 @@ it('does not download when account discovery fails and permits retry', async () 
   );
 });
 
+it('names the download for the day it is where the person is', async () => {
+  // 20:17 in New York on 9 December is already the 10th in UTC (review J12).
+  const zone = process.env.TZ;
+  const download = vi
+    .spyOn(transfers, 'downloadBackupFile')
+    .mockResolvedValue('downloaded');
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 10, 1, 17) });
+  try {
+    process.env.TZ = 'America/New_York';
+    await downloadAllData(options());
+    process.env.TZ = 'Asia/Tokyo';
+    await downloadAllData(options());
+  } finally {
+    vi.useRealTimers();
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+  expect(download.mock.calls.map(([name]) => name)).toEqual([
+    'openzcad-data-2026-12-09.zip',
+    'openzcad-data-2026-12-10.zip'
+  ]);
+});
+
 it('answers null when the person dismisses the save', async () => {
   vi.spyOn(transfers, 'downloadBackupFile').mockResolvedValue('cancelled');
   await expect(downloadAllData(options())).resolves.toBeNull();

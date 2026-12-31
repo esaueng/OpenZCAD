@@ -6,6 +6,7 @@
  * grouping is a pure function of the entries and a reference time so the labels
  * are testable — `Date.now()` is never read in here.
  */
+import { localIsoDate } from '../localDate';
 import type { AssistantEntry } from './conversation';
 
 export interface AssistantThreadGroup {
@@ -22,13 +23,6 @@ function startOfDay(at: number): number {
   const date = new Date(at);
   date.setHours(0, 0, 0, 0);
   return date.getTime();
-}
-
-function dayKey(at: number): string {
-  const date = new Date(at);
-  const month = `${date.getMonth() + 1}`.padStart(2, '0');
-  const day = `${date.getDate()}`.padStart(2, '0');
-  return `${date.getFullYear()}-${month}-${day}`;
 }
 
 /**
@@ -77,7 +71,7 @@ export function groupThreadByDay(
 ): AssistantThreadGroup[] {
   const groups: AssistantThreadGroup[] = [];
   for (const entry of entries) {
-    const key = entry.at ? dayKey(entry.at) : 'undated';
+    const key = entry.at ? localIsoDate(entry.at) : 'undated';
     const last = groups[groups.length - 1];
     if (last && last.key === key) {
       last.entries.push(entry);

@@ -1610,24 +1610,18 @@
   height: 26px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--color-border);
+  /* Drawn at rest, so Bold and Italic read as switches beside a chosen one. */
+  border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm, 4px);
-  background: transparent;
+  background: var(--color-surface-hover);
   color: var(--color-text-muted);
   cursor: pointer;
   font-size: var(--fs-sm);
   line-height: 1;
 }
 
-/* Drawn at rest, so Bold and Italic read as switches beside a chosen one. */
-.text-style-toggles .toggle:not(.active):not(:hover):not(:focus-visible) {
-  background: var(--color-surface-hover);
-  border-color: var(--color-border-strong);
-}
-
 .text-style-toggles .toggle:not(.active):hover {
   color: var(--color-text);
-  border-color: var(--color-border-strong, var(--color-border));
 }
 
 .text-style-toggles .toggle.active {

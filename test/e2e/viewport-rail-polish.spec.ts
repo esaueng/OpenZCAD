@@ -101,6 +101,50 @@ test(
   }
 );
 
+test('a rail button for an open panel is quieter than a tool that is on', async ({
+  page
+}) => {
+  // U13 owner decision 10: up to five open panels each lit a solid button,
+  // which outweighed the tools and the model.
+  test.setTimeout(120_000);
+  await openBracket(page);
+  const paint = (name: string | RegExp, toolbar: string) =>
+    page
+      .getByRole('toolbar', { name: toolbar })
+      .getByRole('button', { name })
+      .evaluate((button) => {
+        const { color, backgroundColor } = getComputedStyle(button);
+        return { color, backgroundColor };
+      });
+  const panels = page.getByRole('toolbar', { name: 'Model panels' });
+  const history = panels.getByRole('button', { name: 'History panel' });
+  if ((await history.getAttribute('aria-pressed')) !== 'true')
+    await history.click();
+  await expect(history).toHaveAttribute('aria-pressed', 'true');
+  const grid = await paint(/^Toggle grid/, 'Viewer bar');
+  const open = await paint('History panel', 'Model panels');
+  // The accent is the tool's fill and the panel button's icon.
+  expect(open.color).toBe(grid.backgroundColor);
+  expect(open.backgroundColor).not.toBe(grid.backgroundColor);
+  // Pointing at it keeps the icon's accent.
+  await history.hover();
+  expect((await paint('History panel', 'Model panels')).color).toBe(open.color);
+  await history.click();
+  await expect(history).toHaveAttribute('aria-pressed', 'false');
+  await page.mouse.move(700, 450);
+  expect((await paint('History panel', 'Model panels')).color).not.toBe(
+    open.color
+  );
+
+  // Tweak's rail says the same thing the same way.
+  await page.getByRole('button', { name: 'Tweak', exact: true }).click();
+  const parameters = page
+    .getByRole('toolbar', { name: 'Tweak tools' })
+    .getByRole('button', { name: 'Parameters', exact: true });
+  await expect(parameters).toHaveAttribute('aria-expanded', 'true');
+  expect(await paint('Parameters', 'Tweak tools')).toEqual(open);
+});
+
 test('W names the mode the model shows, even pressed inside the toast’s dwell', async ({
   page
 }) => {
