@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within
 } from '@testing-library/react';
 import type { ComponentProps } from 'react';
@@ -1508,6 +1509,49 @@ describe('the short rail’s More view tools', () => {
       expect(rail).toHaveFocus();
       act(() => (rail as HTMLElement).blur());
       expect(rail).not.toHaveAttribute('tabindex');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('gives the keyboard to the open flyout’s button where that has the place of "…"', async () => {
+    const resized: (() => void)[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          resized.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    try {
+      const rail = renderWithRoomFor(6);
+      const resize = (places_: number) =>
+        act(() => {
+          places = places_;
+          for (const callback of resized) callback();
+        });
+      const views = rail.querySelector<HTMLElement>(
+        '[data-rail-tool="views"]'
+      )!;
+      const more = screen.getByRole('button', { name: 'More view tools' });
+      resize(40);
+      fireEvent.click(views);
+      expect(views).toHaveAttribute('aria-expanded', 'true');
+      // On to another tool, whose place then goes with that of "…".
+      const fit = rail.querySelector<HTMLElement>('[data-rail-tool="fit"]')!;
+      act(() => fit.focus());
+      resize(3);
+      expect(onRail(rail)).toContain(views);
+      expect(onRail(rail)).not.toContain(more);
+      expect(views).toHaveFocus();
+      // The flyout closes, and "…" has its place and the keyboard again.
+      fireEvent.click(views);
+      await waitFor(() => expect(onRail(rail)).toContain(more));
+      expect(more).toHaveFocus();
     } finally {
       vi.unstubAllGlobals();
     }

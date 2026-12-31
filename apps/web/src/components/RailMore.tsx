@@ -8,6 +8,7 @@ import {
 } from 'react';
 import { Check, Ellipsis } from 'lucide-react';
 import {
+  focusRailMore,
   isFlatRail,
   isViewSetting,
   useRailMore,
@@ -235,15 +236,18 @@ export function RailMore({
       if (event.key === 'Escape') {
         event.stopPropagation();
         setAsked(false);
-        moreRef.current?.focus();
+        if (moreRef.current) focusRailMore(moreRef.current);
         return;
       }
       // A shortcut goes on to its tool; the menu steps aside (I54), and the
       // keyboard does not go with it.
       if (isWorkspaceShortcutKey(event)) {
         setAsked(false);
-        if (menuRef.current?.contains(document.activeElement))
-          moreRef.current?.focus({ preventScroll: true });
+        if (
+          moreRef.current &&
+          menuRef.current?.contains(document.activeElement)
+        )
+          focusRailMore(moreRef.current);
       }
     }
     window.addEventListener('pointerdown', onPointerDown);

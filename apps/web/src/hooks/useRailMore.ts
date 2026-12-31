@@ -291,7 +291,12 @@ function focusFirst(
   rail: HTMLElement
 ) {
   const next = candidates.find(
-    (item) => item && isDrawn(item) && !item.matches(':disabled')
+    (item) =>
+      item &&
+      !item.hidden &&
+      !item.closest(`[${RAIL_OVERFLOW}]`) &&
+      isDrawn(item) &&
+      !item.matches(':disabled')
   );
   if (!next && !rail.hasAttribute('tabindex')) {
     rail.tabIndex = -1;
@@ -299,7 +304,37 @@ function focusFirst(
       once: true
     });
   }
-  (next ?? rail).focus({ preventScroll: true });
+  const target = next ?? rail;
+  if (document.activeElement !== target) target.focus({ preventScroll: true });
+}
+
+/** The button that has the place of "…" while its flyout is open. */
+function inPlaceOfMore(
+  rail: Element,
+  more: HTMLElement
+): HTMLButtonElement | undefined {
+  return more.hasAttribute(RAIL_OVERFLOW)
+    ? railButtons(rail).find(
+        (button) =>
+          button.getAttribute('aria-expanded') === 'true' &&
+          !button.closest(`[${RAIL_OVERFLOW}]`)
+      )
+    : undefined;
+}
+
+/** Gives the keyboard to a rail's "…", or to the button in its place. */
+export function focusRailMore(more: HTMLElement) {
+  const rail = more.closest<HTMLElement>(`[${FITTED}]`);
+  if (rail) {
+    focusFirst(
+      [
+        more,
+        inPlaceOfMore(rail, more),
+        ...ownParts<HTMLElement>(rail, 'button').reverse()
+      ],
+      rail
+    );
+  } else more.focus({ preventScroll: true });
 }
 
 /** The state of the rail's buttons, read without a style or layout pass. */
@@ -397,32 +432,30 @@ export function useRailMore(
       // The keyboard goes with its button, to the one that now leads to it.
       // Measured without its "…", the rail let go of a focus that was there.
       const row = (focused as HTMLElement | null)?.dataset?.railRow;
-      const moreShown = !more.hidden && !more.hasAttribute(RAIL_OVERFLOW);
-      // What came back to the rail, then anything that stands on it.
-      const back = () => [
-        ...away.map(({ button }) => button),
-        ...ownParts<HTMLElement>(rail, 'button')
-          .filter((button) => button !== more)
-          .reverse()
-      ];
-      if (
-        next.some((item) => item.button === focused) ||
-        (focused === more && moreShown)
-      ) {
-        if (document.activeElement !== more)
-          more.focus({ preventScroll: true });
-      } else if (focused === more) {
-        focusFirst(back(), rail);
-      } else if (
+      // A row of the open menu, whose own button is back on the rail.
+      const cameBack =
         row !== undefined &&
         away.some((item) => item.tool === row) &&
-        !next.some((item) => item.tool === row)
+        !next.some((item) => item.tool === row);
+      if (
+        cameBack ||
+        focused === more ||
+        next.some((item) => item.button === focused)
       ) {
-        // A row of the open menu, whose own button is back on the rail.
-        const own = railButtons(rail).find(
-          (button) => button.dataset.railTool === row
+        focusFirst(
+          [
+            cameBack
+              ? railButtons(rail).find(
+                  (button) => button.dataset.railTool === row
+                )
+              : more,
+            inPlaceOfMore(rail, more),
+            // Everything fits again: the first tool that came back.
+            ...away.map(({ button }) => button),
+            ...ownParts<HTMLElement>(rail, 'button').reverse()
+          ],
+          rail
         );
-        focusFirst([own, ...back()], rail);
       }
       away = next;
       const fresh = first;

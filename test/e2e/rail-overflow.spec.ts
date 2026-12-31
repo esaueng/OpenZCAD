@@ -480,6 +480,46 @@ test.describe('a tool behind the …', () => {
     });
   }
 
+  test('the keyboard stays on the rail when the window shrinks to its open flyout', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 568, height: 420 });
+    await stubApi(page, { commandFoldClosed: true });
+    await page.goto('/');
+    await page
+      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+      .click();
+    await expect(page.locator('.command-more-toggle')).toBeVisible({
+      timeout: 120_000
+    });
+    await page.keyboard.press('s');
+    await page
+      .locator('.sketch-plane-prompt .sketch-plane-tile')
+      .first()
+      .click();
+    const rail = page.locator('.sketch-relations');
+    const more = rail.getByRole('button', { name: 'More relations' });
+    const points = rail.locator('[data-rail-tool="point-relations"]');
+    await more.click();
+    await page
+      .locator('.rail-more-menu')
+      .getByRole('button', { name: 'Point relations' })
+      .click();
+    await expect(points).toHaveAttribute('aria-expanded', 'true');
+    // Both stand here; shorter, the open flyout's button is the one left.
+    await more.click();
+    await expect(page.locator('.rail-more-menu')).toBeVisible();
+    await page.setViewportSize({ width: 568, height: 340 });
+    await expect(more).toBeHidden();
+    await expect(points).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(points).toBeVisible();
+    expect(
+      await rail.evaluate((element) => element.contains(document.activeElement))
+    ).toBe(true);
+  });
+
   test('the keyboard stays on the rail when the window grows past the menu', async ({
     page
   }) => {
