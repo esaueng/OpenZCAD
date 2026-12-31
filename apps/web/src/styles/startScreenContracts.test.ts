@@ -637,11 +637,17 @@ describe('library notices', () => {
       expect(rule(css, selector)).toContain('var(--start-selection-bar-h');
   });
 
+  it('are drawn a step larger than the stage’s, to be seen under a full shelf', () => {
+    const card = rule(css, '.start-screen ~ .toast');
+    expect(card).toMatch(/font-size:\s*var\(--fs-base\)/);
+    expect(card).toMatch(/min-height:\s*40px/);
+  });
+
   it('are as wide as their words, and wrap where the window is narrow', () => {
     // Held by its centre, a shrink-to-fit box stops at half the window.
     expect(rule(css, '.start-screen ~ .toast')).toMatch(/width:\s*max-content/);
     expect(flat).toMatch(
-      /@media \(max-width: 900px\) \{ \.start-screen ~ \.toast \{[^}]*\} \.start-screen ~ \.toast \.oz-toast-message \{ white-space: normal; \}/
+      /@media \(max-width: 900px\) \{ \.start-screen ~ \.toast \{[^}]*\} \.start-screen ~ \.toast \.oz-toast-message \{ white-space: normal; overflow-wrap: anywhere; \}/
     );
   });
 });
