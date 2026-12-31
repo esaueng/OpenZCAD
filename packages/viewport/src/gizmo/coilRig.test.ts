@@ -112,4 +112,57 @@ describe('coil end rig', () => {
     expect(rig.valueFromRay!(new THREE.Ray(eye, through), 3)).toBeCloseTo(3);
     rig.dispose();
   });
+
+  describe('reads a drag one way from its grab to its end', () => {
+    const COIL = { ...PARAMS, pitch: 2.5 };
+    const at = (turns: number) => {
+      const angle = turns * Math.PI * 2;
+      return new THREE.Vector3(
+        10 * Math.cos(angle),
+        10 * Math.sin(angle),
+        2.5 * turns
+      );
+    };
+    const rayFrom = (eye: THREE.Vector3, through: THREE.Vector3) =>
+      new THREE.Ray(eye, through.clone().sub(eye).normalize());
+
+    it('follows the coil round where the view passes edge-on', () => {
+      const rig = buildCoilHandle(COIL);
+      // Close in, the rays through the coil's near side look down on it and
+      // those through its far side skim it: the drag crosses from one to the
+      // other, where the height gave the quarter turn as two whole ones.
+      const eye = new THREE.Vector3(22, -22, 19);
+      const grab = rayFrom(eye, at(3));
+      expect(-grab.direction.z).toBeGreaterThan(0.3);
+      expect(-rayFrom(eye, at(3.25)).direction.z).toBeLessThan(0.3);
+      let turns = 3;
+      for (let step = 1; step <= 16; step += 1) {
+        const wanted = 3 + (0.25 * step) / 16;
+        turns = rig.valueFromRay!(
+          rayFrom(eye, at(wanted)),
+          turns,
+          undefined,
+          grab
+        )!;
+        expect(Math.abs(turns - wanted)).toBeLessThan(0.03);
+      }
+      rig.dispose();
+    });
+
+    it('keeps to the height once taken from the side', () => {
+      const rig = buildCoilHandle(COIL);
+      const eye = new THREE.Vector3(40, 0, 15);
+      const grab = rayFrom(eye, at(3));
+      expect(-grab.direction.z).toBeLessThan(0.3);
+      // Straight down past two turns, to where the view looks down on the
+      // coil enough to read an angle: two fewer, where the angle, which had
+      // not changed, gave none.
+      const below = rayFrom(eye, at(1));
+      expect(-below.direction.z).toBeGreaterThan(0.3);
+      const turns = rig.valueFromRay!(below, 3, undefined, grab)!;
+      expect(turns).toBeCloseTo(1, 6);
+      expect(rig.valueFromRay!(below, turns, undefined, grab)).toBeCloseTo(1);
+      rig.dispose();
+    });
+  });
 });

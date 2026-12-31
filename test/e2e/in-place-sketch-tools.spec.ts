@@ -324,10 +324,8 @@ test('Sweep runs in place: profile, path curve clicks, Done', async ({
   expect(sweeps[0]!.path.entityIds).toHaveLength(2);
 });
 
-test('Helical sweep runs in place: profile, then axis, then height and turns', async ({
-  page
-}) => {
-  test.setTimeout(120_000);
+/** Starts a Helical sweep on a circle 10 from the axis, both picked. */
+async function startCoil(page: Page) {
   await stubApi(page, { panelLayout: MODEL_ONLY });
   let document = withMarker('In-place helix');
   document = addSketchFeature(document, {
@@ -356,15 +354,20 @@ test('Helical sweep runs in place: profile, then axis, then height and turns', a
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
   });
+  // Done comes on before the coil is drawn. F framed what was on the stage,
+  // the marker alone, on a slow runner.
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '2', {
+    timeout: 30_000
+  });
+  return { canvas, bar };
+}
 
-  // Drag the coil's end a quarter turn further along it: wound in place,
-  // the coil starts at the profile, along +X here, 2.5 apart, so three
-  // turns end at (10, 0, 7.5) and 3.25 at (0, 10, 8.125).
-  const turns = page.getByTestId('command-handle-turns');
-  await expect(turns).toHaveText('Turns 3');
-  // Framed on the coil, so its end and chip stand clear of the top bar.
-  await page.keyboard.press('f');
-  await waitForStillViewport(page);
+/**
+ * Drags the coil's end a quarter turn further along it: wound in place, the
+ * coil starts at the profile, along +X here, 2.5 apart, so three turns end at
+ * (10, 0, 7.5) and 3.25 at (0, 10, 8.125).
+ */
+async function windQuarterTurn(page: Page, canvas: Locator) {
   // The pointer follows the coil, as a hand does, rather than cutting
   // across its middle where every direction round the axis is near.
   const end = (await commandHandles(canvas)).turns!;
@@ -386,6 +389,19 @@ test('Helical sweep runs in place: profile, then axis, then height and turns', a
     .poll(async () => (await commandHandles(canvas)).turns?.value ?? 0)
     .toBeGreaterThan(3.15);
   expect((await commandHandles(canvas)).turns!.value).toBeLessThan(3.35);
+}
+
+test('Helical sweep runs in place: profile, then axis, then height and turns', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  const { canvas, bar } = await startCoil(page);
+  const turns = page.getByTestId('command-handle-turns');
+  await expect(turns).toHaveText('Turns 3');
+  // Framed on the coil, so its end and chip stand clear of the top bar.
+  await page.keyboard.press('f');
+  await waitForStillViewport(page);
+  await windQuarterTurn(page, canvas);
   await expect(turns).not.toHaveText('Turns 3');
   await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
     timeout: 30_000
@@ -411,4 +427,17 @@ test('Helical sweep runs in place: profile, then axis, then height and turns', a
   expect(Number(helices[0]!.radius)).toBeCloseTo(10, 6);
   // Wound where the profile sits, as exact curved surfaces.
   expect(helices[0]!.construction).toBe('in-place');
+});
+
+test('a close view winds the coil on by the turn its end is dragged', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  const { canvas } = await startCoil(page);
+  await expect(page.getByTestId('command-handle-turns')).toHaveText('Turns 3');
+  // Left as framed on the marker, the view looks down on the coil's near
+  // side and skims its far one. The drag crosses between them, where the
+  // turns jumped to 2.5, 4.4 and 4.8.
+  await waitForStillViewport(page);
+  await windQuarterTurn(page, canvas);
 });

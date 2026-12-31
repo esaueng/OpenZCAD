@@ -21,7 +21,9 @@ import { SELECTION_SEMANTICS } from '../render/semantics';
  * along the axis, its angle round the axis (kept continuous past each full
  * turn, as the angle rig does) is how far the coil winds. Seen from the side,
  * where going round reads as going back and forth, its height along the axis
- * divided by the pitch is.
+ * divided by the pitch is. The view the end was taken in decides for the whole
+ * drag: the two agree only at the end itself, so changing over part way round
+ * jumped the coil by whole turns.
  */
 export interface CoilRigParams {
   /** The axis point level with where the coil starts. */
@@ -134,8 +136,13 @@ export function buildCoilHandle(params: CoilRigParams): DragRig {
     value() {
       return current;
     },
-    valueFromRay(ray: THREE.Ray, previous: number) {
-      const along = Math.abs(ray.direction.clone().normalize().dot(axis));
+    valueFromRay(
+      ray: THREE.Ray,
+      previous: number,
+      _snap?: number,
+      grab: THREE.Ray = ray
+    ) {
+      const along = Math.abs(grab.direction.clone().normalize().dot(axis));
       if (along >= EDGE_ON_COS || pitch === 0) {
         // Round the axis, on the plane level with the coil's end now.
         const level = center

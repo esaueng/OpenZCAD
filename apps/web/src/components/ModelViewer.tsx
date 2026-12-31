@@ -4375,6 +4375,8 @@ export function ModelViewer({
     pointerId: number;
     valueId: string;
     startValue: number;
+    /** The ray that took hold of it. The drag outlives a rebuilt rig. */
+    grab: THREE.Ray;
   } | null>(null);
   /**
    * Ends a held command drag as pointer-up would, without a value: the rig
@@ -14327,7 +14329,8 @@ export function ModelViewer({
         const next = draggedRig.valueFromRay?.(
           context.raycaster.ray,
           draggedRig.value(),
-          snapsItself && !free ? step : undefined
+          snapsItself && !free ? step : undefined,
+          commandDrag.grab
         );
         if (next !== null && next !== undefined) {
           const value =
@@ -14968,7 +14971,8 @@ export function ModelViewer({
           commandDragRef.current = {
             pointerId: event.pointerId,
             valueId,
-            startValue: rig.value()
+            startValue: rig.value(),
+            grab: context.raycaster.ray.clone()
           };
           onDirectManipulationChangeRef.current(true);
           gestures.capture(event, 'grabbing');

@@ -63,7 +63,13 @@ export interface DragRig {
      * is no multiple of the step (a 12.04 face) still reaches that end.
      * Rigs that omit it are snapped by the viewport after their clamp.
      */
-    snap?: number
+    snap?: number,
+    /**
+     * The ray that took hold of the handle. A rig that can read the pointer
+     * more than one way picks the way from this one, so a drag that crosses
+     * the view where they part is read the same way to its end.
+     */
+    grab?: THREE.Ray
   ): number | null;
   /**
    * Hides the rig's reference/sweep ghost while the body preview shows the
