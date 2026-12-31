@@ -88,6 +88,9 @@ export function DisplayModeMenu({
 
   // Close on an outside pointer, on Escape (handing the keyboard back to the
   // button), and on a workspace shortcut, which goes on to do its own work.
+  // The shortcut takes the menu's items with it, so a keyboard that was on one
+  // goes to the button too (RailMore does the same); one that was elsewhere,
+  // or a press outside, keeps its place.
   useEffect(() => {
     if (!open) return;
     function close() {
@@ -104,7 +107,11 @@ export function DisplayModeMenu({
         triggerRef.current?.focus();
         return;
       }
-      if (isWorkspaceShortcutKey(event)) close();
+      if (isWorkspaceShortcutKey(event)) {
+        if (anchorRef.current?.contains(document.activeElement))
+          triggerRef.current?.focus();
+        close();
+      }
     }
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown, true);

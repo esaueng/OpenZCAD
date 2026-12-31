@@ -597,19 +597,71 @@
    over the bar's rows there (quiet-stage.css). A command's card stands in
    the same lane over the search bar, centred on
    it, and at 768px with the panels docked it covered the cube completely
-   (I7). While one is up the cube steps above it, and above the status row
-   that stands on it too. */
-@media (min-width: 521px) and (max-width: 960px) {
+   (I7); on a phone, where it runs the stage's width, it left the cube's top
+   edge. While one is up the cube steps above it, and above the notices that
+   stand on it too, but never under the top bar. */
+@media (max-width: 960px) {
   .workspace.column-layout
     .viewer-area:has(.in-place-command)
     .viewer-rail-stack {
-    bottom: calc(var(--lane-base) + var(--in-place-command-h, 38px) + 10px);
+    --command-cube-foot: calc(
+      var(--lane-base) + var(--in-place-command-h, 38px) + 10px +
+        var(--command-notices-h, 0px)
+    );
+
+    bottom: min(
+      var(--command-cube-foot),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
   }
 
-  .workspace.column-layout
-    .viewer-area:has(.in-place-command):has(.workspace-toast:not(.hidden))
+  /* The status row: a line's height, or a wrapped one's own. */
+  .viewer-area:has(.in-place-command):has(.workspace-toast:not(.hidden))
     .viewer-rail-stack {
-    bottom: calc(var(--lane-base) + var(--in-place-command-h, 38px) + 50px);
+    --command-notices-h: max(
+      40px,
+      calc(var(--workspace-status-live-h, 28px) + 12px)
+    );
+  }
+}
+
+@media (max-width: 520px) {
+  /* Beside the tool rail, across from its own corner: a new shape's width
+     points down and to the right, and over the bar in that corner the cube
+     took the presses meant for the arrow and its value. The width holds
+     where a rule below sets the right edge as well.
+     The modeling guide spans the stage over the same bar, and the model is
+     framed above it, so the cube stands on the guide: under it, it pushed
+     the guide up and Box's values out of reach. */
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.in-place-command)
+    .viewer-rail-stack {
+    left: calc(var(--column-w) + var(--island-gap) * 2);
+    bottom: min(
+      max(
+        var(--command-cube-foot),
+        calc(var(--workspace-tour-claim, 0px) + 8px)
+      ),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
+    width: var(--cube-size);
+  }
+
+  /* An Undo is centred on the bar, so only a phone's reaches the cube. A
+     settled status steps aside for it (quiet-stage.css). */
+  .viewer-area:has(.in-place-command):has(.toast:not(.closing))
+    .viewer-rail-stack {
+    --command-notices-h: 56px;
+  }
+
+  .viewer-area:has(.in-place-command):has(.toast:not(.closing)):has(
+      .workspace-toast:not(.hidden, .ready)
+    )
+    .viewer-rail-stack {
+    --command-notices-h: calc(
+      max(40px, calc(var(--workspace-status-live-h, 28px) + 12px)) + 56px
+    );
   }
 }
 

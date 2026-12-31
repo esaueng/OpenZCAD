@@ -5430,7 +5430,10 @@ export function StartScreen({
         </div>
       </section>
 
-      {fresh && showModelLibrary && !compact && !narrow && <StartModelPhotos />}
+      {/* Under the examples, and gone with them under another shelf. */}
+      {fresh && showModelLibrary && !compact && examplesHere && (
+        <StartModelPhotos />
+      )}
 
       <section className="start-column-foot" aria-label="Account and app">
         <aside className="start-cloud" aria-label="Cloud sync">

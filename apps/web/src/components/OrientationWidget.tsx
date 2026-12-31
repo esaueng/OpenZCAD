@@ -25,6 +25,7 @@ import {
 } from './viewer/orientationCube';
 import { useRovingToolbar } from '../hooks/useRovingToolbar';
 import { useKeymap } from '../lib/keymap';
+import { watchPlace } from '../lib/watchPlace';
 import { Tooltip } from './Tooltip';
 
 const AXIS_COLORS = {
@@ -490,13 +491,22 @@ export function OrientationWidget({
             attributeFilter: ['class', 'style']
           });
         }
+        // The stylesheet moves it too, for what stands beside it on the
+        // stage: View's player lifts it by its `:has()`, no ancestor changes,
+        // and the cube stayed painted 66px under its click targets.
+        const place = svg ? watchPlace(svg, onChange) : null;
         const resize =
           typeof ResizeObserver === 'undefined'
             ? null
-            : new ResizeObserver(() => onChange());
+            : new ResizeObserver(() => {
+                // It has no box to watch while its corner is taken.
+                place?.rearm();
+                onChange();
+              });
         if (svg?.parentElement) resize?.observe(svg.parentElement);
         return () => {
           ancestors.disconnect();
+          place?.stop();
           resize?.disconnect();
           if (state.overlayChanged === onChange) {
             state.overlayChanged = null;
