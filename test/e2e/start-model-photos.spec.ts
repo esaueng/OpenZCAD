@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, stubAnonymousApi, test } from './openzcad-fixtures';
+import { expect, stubAnonymousApi, stubApi, test } from './openzcad-fixtures';
 
 const photoRow = (page: Page) =>
   page.getByRole('region', { name: 'From the Model library' });
@@ -127,8 +127,16 @@ test('the photos follow the room: four over four cards, none in a short window',
     [1100, 700],
     [1024, 768],
     [1440, 900],
-    [820, 1180],
-    [390, 844]
+    [1180, 820],
+    // One column: a phone, a single column of examples, a window narrower than
+    // a tablet, where a name took a second line under the account line, and one
+    // too low.
+    [390, 844],
+    [700, 1100],
+    [721, 1100],
+    [724, 1100],
+    [743, 1133],
+    [768, 954]
   ] as const) {
     await page.setViewportSize({ width, height });
     await expect(row, `at ${width}x${height}`).toBeHidden();
@@ -197,4 +205,171 @@ test('a photo that does not load leaves its name, its link and its space', async
     );
   expect(new Set(heights).size).toBe(1);
   await expect(link).toHaveAttribute('href', '/models/walking-stick-foot');
+});
+
+const UPRIGHT_TABLETS = [
+  [744, 1133],
+  [768, 1024],
+  [820, 1180],
+  [1024, 1366]
+] as const;
+
+/** The e2e build lists a fifth example for its own specs. The app ships four,
+ *  two rows of two, and those are what a tablet's page is laid out around. */
+const shippedExamplesOnly = (page: Page) =>
+  page.addStyleTag({
+    content: '.demo-item:nth-child(n + 5) { display: none !important; }'
+  });
+
+test.describe('on an upright tablet', () => {
+  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+
+  test(
+    'the photos stand under the examples with every action still in view',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await openFirstRun(page, 768, 1024);
+      await shippedExamplesOnly(page);
+      const row = photoRow(page);
+      for (const [width, height] of UPRIGHT_TABLETS) {
+        await page.setViewportSize({ width, height });
+        const at = `at ${width}x${height}`;
+        await expect(row, at).toBeVisible();
+        await expect(row.getByRole('link'), at).toHaveCount(4);
+        expect(await overflow(page), at).toEqual({ page: 0, screen: 0 });
+
+        for (const action of [
+          page.getByRole('button', { name: 'New project' }),
+          page.getByRole('button', { name: /^Open demo: Mounting Bracket/ }),
+          page.getByRole('button', { name: /^Open demo: Scissors/ }),
+          row.getByRole('link').last(),
+          page.getByRole('button', { name: 'Storage details' }),
+          page.getByRole('button', { name: /^About OpenZCAD/ })
+        ])
+          await expect(action, at).toBeInViewport({ ratio: 1 });
+
+        const layout = await page.evaluate(() => {
+          const boxes = (selector: string) =>
+            [...document.querySelectorAll(selector)]
+              .map((item) => item.getBoundingClientRect())
+              .filter((box) => box.height > 0);
+          const cards = boxes('.demo-item');
+          const photos = boxes('.start-model-photo');
+          return {
+            left: photos[0]!.left - cards[0]!.left,
+            right: photos.at(-1)!.right - cards[1]!.right,
+            under: photos[0]!.top - cards.at(-1)!.bottom,
+            // Half its width at least: less is a strip, not a photo.
+            shape: Math.min(...photos.map((box) => box.height / box.width)),
+            cut: [...document.querySelectorAll('.start-model-name')].filter(
+              (name) => name.scrollWidth > name.clientWidth
+            ).length
+          };
+        });
+        expect(Math.abs(layout.left), at).toBeLessThan(1);
+        expect(Math.abs(layout.right), at).toBeLessThan(1);
+        expect(layout.under, at).toBeGreaterThan(0);
+        expect(layout.shape, at).toBeGreaterThanOrEqual(0.5);
+        expect(layout.cut, at).toBe(0);
+      }
+
+      // The account line now ends the page: its details open over it.
+      await page.setViewportSize({ width: 768, height: 1024 });
+      await page.getByRole('button', { name: 'Storage details' }).click();
+      const details = page.getByRole('dialog', { name: 'Storage' });
+      await expect(details).toBeInViewport({ ratio: 1 });
+      expect(await overflow(page)).toEqual({ page: 0, screen: 0 });
+    }
+  );
+
+  test('news of an update joins the account line, and the photos stay', async ({
+    page
+  }) => {
+    // Every read names another build (start-screen-update-notice.spec.ts).
+    let reads = 0;
+    await page.route('**/build-meta.json*', (route) =>
+      route.fulfill({ json: { commit: `newer-build-${++reads}` } })
+    );
+    await openFirstRun(page, 768, 1024);
+    await shippedExamplesOnly(page);
+    const notice = page.locator('.start-update');
+    await expect(async () => {
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event('visibilitychange'))
+      );
+      await expect(notice).toBeVisible({ timeout: 500 });
+    }).toPass();
+    await expect(photoRow(page)).toBeVisible();
+    expect(await overflow(page)).toEqual({ page: 0, screen: 0 });
+    const [reload, storage] = await Promise.all([
+      notice.getByRole('button', { name: 'Reload' }).boundingBox(),
+      page.getByRole('button', { name: 'Storage details' }).boundingBox()
+    ]);
+    expect(reload!.x + reload!.width).toBeLessThanOrEqual(storage!.x);
+  });
+
+  test('another shelf has neither the examples nor the photos', async ({
+    page
+  }) => {
+    await openFirstRun(page, 768, 1024);
+    await shippedExamplesOnly(page);
+    await expect(photoRow(page)).toBeVisible();
+    await page.getByRole('tab', { name: /^Archive/ }).click();
+    await expect(page.getByText('Nothing archived.')).toBeVisible();
+    await expect(page.locator('.start-models')).toHaveCount(0);
+    // The account line follows the shelf: no room is kept for the photos.
+    const [shelf, foot] = await page.evaluate(() =>
+      ['.start-body', '.start-column-foot'].map(
+        (selector) =>
+          document
+            .querySelector(selector)!
+            .getBoundingClientRect()
+            .toJSON() as DOMRect
+      )
+    );
+    expect(foot!.top - shelf!.bottom).toBeLessThan(24);
+  });
+
+  test('a library with a project has no photos', async ({ page }) => {
+    await stubApi(page);
+    await page.route('**/api/projects', (route) =>
+      route.fulfill({
+        json: {
+          projects: [
+            {
+              projectId: 'saved-1',
+              name: 'Lid',
+              revisionCount: 1,
+              updatedAt: '2026-12-13T12:00:00.000Z',
+              organization: { status: 'active', pinned: false, sortOrder: 0 }
+            }
+          ]
+        }
+      })
+    );
+    await page.goto('/');
+    await expect(
+      page.locator('.start-tile-name', { hasText: 'Lid' })
+    ).toBeVisible();
+    for (const [width, height] of UPRIGHT_TABLETS) {
+      await page.setViewportSize({ width, height });
+      const at = `at ${width}x${height}`;
+      await expect(page.locator('.start-models'), at).toHaveCount(0);
+      // About keeps its own line under the account.
+      const [account, about] = await page.evaluate(() =>
+        ['.start-cloud', '.start-about-button'].map(
+          (selector) =>
+            document
+              .querySelector(selector)!
+              .getBoundingClientRect()
+              .toJSON() as DOMRect
+        )
+      );
+      expect(about!.top, at).toBeGreaterThanOrEqual(account!.bottom);
+      await expect(
+        page.getByRole('button', { name: 'New project' }),
+        at
+      ).toBeInViewport({ ratio: 1 });
+    }
+  });
 });

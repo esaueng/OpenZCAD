@@ -1076,6 +1076,20 @@ describe('StartScreen library discovery', () => {
     expect(document.querySelectorAll('.start-screen .primary')).toHaveLength(0);
   });
 
+  const oneColumn = () => {
+    const { matchMedia } = window;
+    window.matchMedia = (query) =>
+      ({
+        ...matchMedia.call(window, query),
+        matches: query === '(max-width: 900px)',
+        addEventListener() {},
+        removeEventListener() {}
+      }) as MediaQueryList;
+    onTestFinished(() => {
+      window.matchMedia = matchMedia;
+    });
+  };
+
   describe('Model library photos', () => {
     const row = () =>
       screen.queryByRole('region', { name: 'From the Model library' });
@@ -1125,6 +1139,19 @@ describe('StartScreen library discovery', () => {
       expect(row()!.querySelectorAll('img')).toHaveLength(4);
     });
 
+    it('leave with the examples under another shelf of the one column', () => {
+      oneColumn();
+      renderStartScreen({ projects: [], showModelLibrary: true });
+      expect(row()).not.toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: /Archive/ }));
+      expect(
+        screen.queryByRole('region', { name: 'Example projects' })
+      ).toBeNull();
+      expect(row()).toBeNull();
+      fireEvent.click(screen.getByRole('tab', { name: /Projects/ }));
+      expect(row()).not.toBeNull();
+    });
+
     it('are for the first run, and for a build with the Model library', () => {
       const { unmount } = renderStartScreen({
         projects: [localProject],
@@ -1146,20 +1173,6 @@ describe('StartScreen library discovery', () => {
       const button = screen.getByRole('button', { name: 'New project' });
       return button.classList.contains('primary') ? 'primary' : 'secondary';
     };
-    const oneColumn = () => {
-      const { matchMedia } = window;
-      window.matchMedia = (query) =>
-        ({
-          ...matchMedia.call(window, query),
-          matches: query === '(max-width: 900px)',
-          addEventListener() {},
-          removeEventListener() {}
-        }) as MediaQueryList;
-      onTestFinished(() => {
-        window.matchMedia = matchMedia;
-      });
-    };
-
     it.each(['archived', 'deleted'] as const)(
       'leads while every project is %s: the empty shelf offers no other way in',
       (status) => {
