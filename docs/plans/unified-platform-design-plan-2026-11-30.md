@@ -292,5 +292,30 @@ Decided 2026-11-30:
    (option A): "Search commands · ? shortcuts" in the idle bar, and "N
    warnings in log" small beside the toast.
 
-Reviewed before writing by `gpt-6.2-sol` (high effort). Its five findings
+Decided 2026-12-31, from pictures of each choice after the polish round:
+
+10. **A rail button for an open panel is quiet** (amends decision 6). It only
+    says which panels are open, and up to five can be, so it is a soft fill
+    with the accent icon. A tool that is on (the grid, Section, an armed
+    tool) stays the solid accent.
+11. **No rail folds into two columns**, at any size or with any input. What
+    does not fit goes behind the rail's own More button.
+12. **One version never replaces another on one click.** "Choose a version to
+    keep" asks once more, naming what is replaced. Keep both stays one click.
+13. **The dangerous button comes last** in the encryption reset, as in every
+    other dialog.
+14. **The assistant matches the command bar's width on a tablet**, and the
+    view cube moves out of its way.
+15. **New project is secondary once the library has projects**, and the solid
+    primary while it is empty.
+16. **The first-run page shows Model library photos** under the examples where
+    the window is tall enough, linking to the Model library.
+17. **Section's YZ direction is "Right"**, as on the view cube, not "Side".
+18. **A sketch rectangle's Width and Height name their unit**, as Radius does.
+19. **A new linear pattern starts with spacing that fits the body**, not a
+    fixed 20 mm, so default copies stay apart. Saved patterns do not change.
+20. **A phone's Assembly panel is a half-height sheet**, so the model stays in
+    view while a joint is edited.
+
+Decisions 1–9 were reviewed before writing by `gpt-6.2-sol` (high effort). Its five findings
 are folded in as decisions 4–7 and slices 1, 4 and 9.

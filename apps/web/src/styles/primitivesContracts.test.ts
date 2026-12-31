@@ -24,6 +24,13 @@ function rules(css: string): { selector: string; body: string }[] {
   }));
 }
 
+/** Rail buttons whose panel is open (owner decision 10). */
+const PANEL_OPEN = [
+  '.rail-button.panel-open',
+  '.view-rail > button.panel-open',
+  '.tweak-rail button.panel-open'
+];
+
 const sheets = readdirSync(components)
   .filter((name) => name.endsWith('.css'))
   .map((name) => ({
@@ -452,9 +459,7 @@ describe('rail buttons that are on', () => {
   // icon, as a chosen segment is; the tint stood 1.2:1 from the island.
   const RAIL_ON = [
     ['drawing.css', '.drawing-rail-button.active'],
-    ['quiet-stage.css', '.view-rail > button.active'],
     ['quiet-stage.css', 'button.command-rail.active'],
-    ['quiet-stage.css', '.tweak-rail button.active'],
     ['quiet-stage.css', '.workspace-column .sketch-rail button.active'],
     [
       'selection-rail.css',
@@ -532,10 +537,10 @@ describe('rail buttons that are on', () => {
     );
     expect(paint.body).toMatch(/background:\s*var\(--color-accent\)/);
     expect(paint.body).toMatch(/color:\s*var\(--color-on-accent\)/);
-    // What an on button holds takes its colour, but for the two parts that
-    // keep their own ground.
+    // What an on button holds takes its colour, but for the name that hangs
+    // outside its button.
     const held = rules(css).find(({ selector }) =>
-      selector.includes(':not(.rail-count, .sketch-relation-name')
+      selector.includes(':not(.sketch-relation-name')
     );
     expect(held?.body).toMatch(/color:\s*inherit/);
     // Every on host's contents, and the key caps of those that show one.
@@ -613,14 +618,45 @@ describe('rail buttons that are on', () => {
     expect(body).toMatch(/color:\s*var\(--color-accent\)/);
   });
 
-  it('inverts the view rail count badge on an on button', () => {
-    // Its own surface carried the on-accent digits at 1:1.
-    const body =
-      rules(readFileSync(join(components, 'quiet-stage.css'), 'utf8')).find(
-        ({ selector }) => selector === '.view-rail > button.active .rail-count'
-      )?.body ?? '';
-    expect(body).toMatch(/color:\s*var\(--color-accent\)/);
-    expect(body).toMatch(/background:\s*var\(--color-on-accent\)/);
+  it('keeps a button whose panel is open quieter than a tool that is on', () => {
+    // Owner decision 10: five solid buttons in a row, which only said which
+    // panels were open, outweighed everything else on the stage.
+    const css = readFileSync(join(components, 'on-state.css'), 'utf8');
+    const open = rules(css).find(
+      ({ selector }) => parts(selector).join() === PANEL_OPEN.join()
+    );
+    expect(open?.body).toMatch(/(^|;)\s*color:\s*var\(--color-accent\)/);
+    expect(open?.body).toMatch(/background:\s*var\(--color-surface-hover\)/);
+    // Pointing at one must not take its accent icon: every rule that
+    // recolours a hovered rail button leaves it out.
+    const hosts = PANEL_OPEN.map((on) => on.replace('.panel-open', ''));
+    const repainting = sheets.flatMap(({ name, css: sheet }) =>
+      rules(sheet).flatMap(({ selector, body }) =>
+        /(^|;)\s*color\s*:/.test(body)
+          ? parts(selector)
+              .filter(
+                (part) =>
+                  /:hover/.test(part) &&
+                  hosts.some((host) => startsWithBase(part, host)) &&
+                  !part.includes('.panel-open')
+              )
+              .map((part) => `${name}: ${part}`)
+          : []
+      )
+    );
+    expect(repainting).toEqual([]);
+    // And it is never both: the solid accent is for a tool that is on.
+    for (const file of [
+      'App.tsx',
+      'components/ViewModeRail.tsx',
+      'components/TweakPanel.tsx'
+    ]) {
+      const source = readFileSync(join(src, file), 'utf8');
+      expect(source, file).toMatch(/panel-open/);
+      expect(source, file).not.toMatch(
+        /(open|showing|showParameters) \? '? ?active'/
+      );
+    }
   });
 
   it("lights Draw's Select only when it is pressed", () => {
@@ -1333,18 +1369,17 @@ describe('selected list rows', () => {
   it('rings an inverted toggle in the accent, inside it', () => {
     // An on-accent ring on the on-accent ground read 1:1.
     const ring = onRule((selector) =>
-      /:is\(\s*\.row-rollback\.is-active,\s*\.row-visibility\.is-active,\s*\.assembly-row-action\.assembly-row-pin\.is-on\s*\):focus-visible$/.test(
+      /:is\(\s*\.row-rollback\.is-active,\s*\.row-visibility\.is-active\s*\):focus-visible$/.test(
         selector
       )
     );
-    // The Assemble row's fixed pin inverts on its selected line too.
     expect(ring?.selector).toContain(
       '.assembly-row.is-selected > .assembly-row-line'
     );
     const inverted = onRule(
       (selector) =>
         selector.includes(".start-tile-select[aria-checked='true']") &&
-        selector.includes('.assembly-row-action.assembly-row-pin.is-on')
+        selector.includes('.row-visibility.is-active')
     );
     expect(inverted?.selector).toContain(
       '.assembly-row.is-selected > .assembly-row-line'
@@ -1588,8 +1623,6 @@ describe('selected list rows', () => {
     // option, the current tab, section or shelf is the solid accent with
     // on-accent content. The tints stood about 1.2:1 from their ground.
     const TOGGLES = [
-      ['assembly.css', '.assembly-pin.is-on', '.is-on'],
-      ['assembly.css', '.assembly-row-action.assembly-row-pin.is-on', '.is-on'],
       ['assembly.css', '.assembly-kind-option.is-active', '.is-active'],
       ['assistant.css', '.assistant-head-action.active', '.active'],
       [
@@ -1623,11 +1656,6 @@ describe('selected list rows', () => {
       [
         'motion-study.css',
         ".motion-toggle[aria-pressed='true']",
-        "[aria-pressed='true']"
-      ],
-      [
-        'motion-study.css',
-        ".assembly-player-toggle[aria-pressed='true']",
         "[aria-pressed='true']"
       ],
       ['settings.css', '.settings-nav nav button.active', '.active'],
@@ -1706,7 +1734,7 @@ describe('selected list rows', () => {
     });
 
     const paint = onRules.find(({ selector }) =>
-      parts(selector).includes('.assembly-pin.is-on')
+      parts(selector).includes('.assembly-kind-option.is-active')
     );
 
     it('paints every on toggle last, in on-state.css', () => {
@@ -1729,7 +1757,7 @@ describe('selected list rows', () => {
     it('hands what an on toggle holds the on-accent, but its own-ground parts', () => {
       const held = onRules.find(
         ({ selector }) =>
-          selector.includes('.assembly-pin.is-on') &&
+          selector.includes('.assembly-kind-option.is-active') &&
           /\)\s*:not\(input, select, textarea, \.assembly-kind-suggested\)$/.test(
             selector
           )
@@ -1803,7 +1831,7 @@ describe('selected list rows', () => {
       const ring = onRules.find(
         ({ selector, body }) =>
           /outline-color:\s*var\(--color-on-accent\)/.test(body) &&
-          selector.includes('.assembly-pin.is-on')
+          selector.includes('.assembly-kind-option.is-active')
       );
       expect(ring?.body).toMatch(/outline-offset:\s*-2px/);
       const [list, sharing] = parts(ring!.selector);
@@ -1838,7 +1866,7 @@ describe('selected list rows', () => {
       const optOut = onRules.find(
         ({ selector, body }) =>
           /transition-property:\s*opacity, transform/.test(body) &&
-          selector.includes('.assembly-pin,')
+          selector.includes('.assembly-kind-option,')
       );
       expect(optOut).toBeDefined();
       const listed = parts(optOut!.selector);
@@ -1931,6 +1959,7 @@ describe('selected list rows', () => {
       ];
       const ALL = [
         ...RAILS,
+        ...PANEL_OPEN,
         ...SEGMENTS,
         '.mode-switch-option.active',
         ...SELECTED,
@@ -1948,7 +1977,9 @@ describe('selected list rows', () => {
       const PAINTED = parts(/^:is\((.*)\)$/.exec(list)?.[1] ?? '');
 
       it('marks everything chosen or on with the system highlight', () => {
-        expect(at).toBeGreaterThan(onState.indexOf('.assembly-pin.is-on,'));
+        expect(at).toBeGreaterThan(
+          onState.indexOf('.assembly-kind-option.is-active,')
+        );
         expect([...PAINTED].sort()).toEqual([...ALL].sort());
         expect(thumb).toBe('.mode-switch::before');
         expect(paint.body).toMatch(/color:\s*HighlightText/);
@@ -2188,6 +2219,23 @@ describe('selected list rows', () => {
         ).not.toMatch(/forced-color-adjust:\s*none/);
       });
 
+      it('keeps the highlight under a held open-panel button', () => {
+        // View's Parts and Tweak's Parameters carry aria-expanded, not
+        // aria-pressed, so the press fill's list still matched them: heavier
+        // than the forced paint, it put an app colour behind HighlightText.
+        const fill = rules(
+          readFileSync(join(components, 'pressed.css'), 'utf8')
+        ).find(({ body }) => body.includes('--color-surface-pressed'))!;
+        const limit = specificity(list);
+        const [generic = '', quiet = ''] = parts(tidy(fill.selector));
+        expect(generic).toMatch(
+          /:active:not\([^)]*'\], \.active, .*\.panel-open,/
+        );
+        expect(quiet).toContain('.panel-open');
+        expect(fill.body).toMatch(/!important/);
+        expect(compare(specificity(quiet), limit)).toBeLessThan(0);
+      });
+
       it('outweighs every app rule that paints an on state', () => {
         // .rail-button.active.open (three classes) kept the app's blue fill
         // over a two-class forced paint.
@@ -2261,18 +2309,16 @@ describe('selected list rows', () => {
             /^:is\((.*)\)\s*:focus-visible:not\(/.exec(inside!.selector)![1]!
           ).sort()
         ).toEqual([...ALL].sort());
-        // An inverted part (the Library pick box, rollback, isolate, the
-        // fixed pin) rings in the highlight, inside its own fill: outside
-        // it, the ring lay on the row's highlight (1:1).
+        // An inverted part (the Library pick box, rollback, isolate) rings in
+        // the highlight, inside its own fill: outside it, the ring lay on the
+        // row's highlight (1:1).
         const inverted = forced.find(
           ({ selector, body }) =>
             selector.includes(".start-tile-select[aria-checked='true']") &&
             /outline-color:\s*Highlight( !important)?;/.test(body)
         );
         expect(inverted?.body).toMatch(/outline-offset:\s*-3px/);
-        expect(inverted?.selector).toContain(
-          '.assembly-row-action.assembly-row-pin.is-on'
-        );
+        expect(inverted?.selector).toContain('.row-visibility.is-active');
         // On the phone the pick box's 44px target is bare, so its ring lies
         // on the row's highlight: it takes the highlight text there (the
         // Highlight ring was 1.5:1), and comes after the inverted ring.
@@ -2292,7 +2338,7 @@ describe('selected list rows', () => {
         );
         expect(bareTarget).toBeGreaterThan(-1);
         expect(phoneRing).toBeGreaterThan(forced.indexOf(inverted!));
-        // The view rail's count and a recommended kind's badge: inverted.
+        // A rail's count and a recommended kind's badge: inverted.
         const badge = forced.find(({ selector }) =>
           /:is\(\.rail-count, \.assembly-kind-suggested\)$/.test(selector)
         );

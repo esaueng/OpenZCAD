@@ -841,19 +841,6 @@
     inset: -8px;
   }
 
-  /* Alone at its row's end: at 44 px the tinted pill outweighed the card's
-     own button. */
-  .assembly-pin {
-    position: relative;
-    min-height: 30px;
-  }
-
-  .assembly-pin::after {
-    content: '';
-    position: absolute;
-    inset: -8px 0;
-  }
-
   .assembly-panel
     :is(
       .assembly-link-button,

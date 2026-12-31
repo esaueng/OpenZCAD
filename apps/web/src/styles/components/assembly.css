@@ -290,38 +290,6 @@
   }
 }
 
-/* The pins' solid paint, which nothing draws any more: on-state.css and its
-   contract still list both. */
-.assembly-pin {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  min-height: 24px;
-  padding: 0 var(--sp-2);
-  color: var(--color-text-subtle);
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  font: inherit;
-  font-size: var(--fs-xs);
-  cursor: pointer;
-}
-
-.assembly-pin:not(.is-on):hover:not(:disabled) {
-  color: var(--color-text);
-}
-
-.assembly-pin.is-on {
-  color: var(--color-on-accent);
-  background: var(--color-accent);
-  border-color: var(--color-accent);
-}
-
-.assembly-pin:disabled {
-  opacity: var(--opacity-disabled);
-  cursor: not-allowed;
-}
-
 /* ── Shared bits ─────────────────────────────────────────── */
 
 .assembly-muted {
@@ -697,17 +665,12 @@
 
 .assembly-row-line:hover .assembly-row-pin,
 .assembly-row-pin:focus-visible,
-.assembly-row-action.assembly-row-pin:is(.is-on, .is-fixed) {
+.assembly-row-action.assembly-row-pin.is-fixed {
   opacity: 1;
 }
 
 .assembly-row-action.assembly-row-pin.is-fixed {
   color: var(--color-text);
-}
-
-.assembly-row-action.assembly-row-pin.is-on {
-  color: var(--color-on-accent);
-  background: var(--color-accent);
 }
 
 /* A bill of materials row's item number: the one a drawing balloon and

@@ -95,7 +95,7 @@ export function createViewOptionsMenu(
           <button
             ref={buttonRef}
             type="button"
-            className={`rail-button${open ? ' active' : ''}`}
+            className={`rail-button${open ? ' open' : ''}`}
             data-rail-tool="panel-layout"
             aria-label="Panel layout"
             aria-haspopup="menu"

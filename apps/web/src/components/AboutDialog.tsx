@@ -4,13 +4,17 @@ import {
   ArrowUpRight,
   Cloud,
   Code,
+  EyeOff,
   Globe,
   History,
   HardDrive,
+  KeyRound,
+  LockKeyhole,
   MousePointer2,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Users,
   X
 } from 'lucide-react';
 import { useModalFocus } from '../lib/useModalFocus';
@@ -81,7 +85,7 @@ function highlights(host: AboutHost): readonly Highlight[] {
     {
       Icon: Cloud,
       title: 'An account when you want one',
-      body: 'Cloud saves, sharing, live collaboration and encryption.'
+      body: 'Cloud saves, sharing and live collaboration.'
     },
     {
       Icon: Sparkles,
@@ -92,14 +96,104 @@ function highlights(host: AboutHost): readonly Highlight[] {
 }
 
 /**
- * What OpenZCAD is, said once: the welcome card and About › Overview both
- * render this, so closing the card never loses what it showed.
+ * What end-to-end encryption gives a cloud project. Every line here is a
+ * claim the privacy policy makes too (`public/privacy.html`, sections 5 to
+ * 9): change them together.
  */
-export function AboutOverview({ lead = true }: { lead?: boolean }) {
+function encryptionPoints(host: AboutHost): readonly Highlight[] {
+  return [
+    {
+      Icon: EyeOff,
+      title: 'Unreadable to the server',
+      body: 'Models, names, files, comments and versions.'
+    },
+    {
+      Icon: KeyRound,
+      title: 'You hold the keys',
+      // The native apps cannot unlock with a passkey (`passkeysAvailable`).
+      body:
+        host === 'browser'
+          ? 'Unlock with a passkey, a recovery key or another device.'
+          : 'Unlock with a recovery key or another device.'
+    },
+    {
+      Icon: Users,
+      title: 'Still made for sharing',
+      body: 'Share links and live edits are encrypted too.'
+    }
+  ];
+}
+
+/**
+ * End-to-end encryption, ahead of the other points because few CAD tools
+ * offer it. It is off until the account turns it on, and a self-hosted server
+ * may not offer it (`E2EE_KEYS_ENABLED`), so the section says both. `details`
+ * adds the three points and the limits; the welcome card leaves them for
+ * About.
+ */
+function EncryptionFeature({ details }: { details: boolean }) {
+  const id = useId();
+  const host = aboutHost();
+  return (
+    <section className="about-encryption" aria-labelledby={`${id}-title`}>
+      <div className="about-encryption-head">
+        <span className="about-encryption-icon" aria-hidden="true">
+          <LockKeyhole size={20} />
+        </span>
+        <div>
+          <h3 id={`${id}-title`}>End-to-end encrypted cloud projects</h3>
+          <p>
+            Encrypted on your device before upload, so the server that stores
+            them can’t read them. Sign in, then turn it on in Settings →
+            Encryption. Self-hosted servers may not offer it.
+          </p>
+        </div>
+      </div>
+      {details && (
+        <>
+          <ul className="about-encryption-points" role="list">
+            {encryptionPoints(host).map(({ Icon, title, body }) => (
+              <li key={title}>
+                <strong>
+                  <Icon size={14} aria-hidden="true" />
+                  {title}
+                </strong>
+                <span>{body}</span>
+              </li>
+            ))}
+          </ul>
+          <MoreText summary="What encryption doesn’t cover">
+            The server still sees sizes, times, who the members are and which
+            device saved each version. The AI assistant, or an agent a member
+            connects, can read an encrypted project once that member allows it.
+            Anyone who has a full share link can open what it shares. Nobody can
+            recover your keys for you: if you lose every device, every passkey
+            and your recovery key, your encrypted cloud projects are lost. The
+            privacy policy says more.
+          </MoreText>
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * What OpenZCAD is, said once: the welcome card and About › Overview both
+ * render this, so closing the card never loses what it showed. About adds
+ * the detail on encryption.
+ */
+export function AboutOverview({
+  lead = true,
+  encryptionDetails = true
+}: {
+  lead?: boolean;
+  encryptionDetails?: boolean;
+}) {
   const host = aboutHost();
   return (
     <div className="about-overview">
       {lead && <p className="about-lead">{LEADS[host]}</p>}
+      <EncryptionFeature details={encryptionDetails} />
       <ul className="about-highlights">
         {highlights(host).map(({ Icon, title, body }) => (
           <li key={title}>
@@ -323,7 +417,7 @@ export function WelcomeDialog({
       initialFocusRef={getStartedRef}
     >
       <div className="about-body">
-        <AboutOverview />
+        <AboutOverview encryptionDetails={false} />
       </div>
       <footer className="about-actions">
         <span className="about-hint">You can find this again in About.</span>
