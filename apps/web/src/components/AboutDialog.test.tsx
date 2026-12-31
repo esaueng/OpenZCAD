@@ -54,15 +54,43 @@ describe('About OpenZCAD', () => {
     ).toBeTruthy();
     // It is off until the account turns it on, and never said to be on.
     expect(encryption).toHaveTextContent(
-      'Sign in, then turn it on in Settings → Encryption.'
+      'Sign in, then turn it on in Settings → Encryption. Self-hosted servers may not offer it.'
     );
     expect(within(encryption).getAllByRole('listitem')).toHaveLength(3);
     fireEvent.click(
       within(encryption).getByText('What encryption doesn’t cover')
     );
+    const limits = within(encryption).getByText(
+      /The server still sees sizes, times/
+    );
+    expect(limits).toHaveTextContent(
+      'Anyone who has a full share link can open what it shares.'
+    );
+    expect(limits).toHaveTextContent(
+      'if you lose every device, every passkey and your recovery key'
+    );
+  });
+
+  // `passkeysAvailable()` is false in both native apps.
+  it.each([
+    ['iPhone and iPad', { ios: true, desktop: false }],
+    ['the Mac app', { ios: false, desktop: true }]
+  ])('offers no passkey unlock on %s', (_name, shell) => {
+    Object.assign(host, shell);
+    render(<AboutOverview />);
     expect(
-      within(encryption).getByText(/The server still sees sizes, times/)
-    ).toHaveTextContent('if you lose every device and your recovery key');
+      screen.getByText('Unlock with a recovery key or another device.')
+    ).toBeVisible();
+    expect(screen.queryByText(/Unlock with a passkey/)).toBeNull();
+  });
+
+  it('offers passkey unlock in a browser', () => {
+    render(<AboutOverview />);
+    expect(
+      screen.getByText(
+        'Unlock with a passkey, a recovery key or another device.'
+      )
+    ).toBeVisible();
   });
 
   it('names encryption on the welcome and leaves its detail to About', () => {

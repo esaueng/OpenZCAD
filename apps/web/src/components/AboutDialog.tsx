@@ -100,32 +100,40 @@ function highlights(host: AboutHost): readonly Highlight[] {
  * claim the privacy policy makes too (`public/privacy.html`, sections 5 to
  * 9): change them together.
  */
-const ENCRYPTION_POINTS: readonly Highlight[] = [
-  {
-    Icon: EyeOff,
-    title: 'Unreadable to the server',
-    body: 'Models, names, files, comments and versions.'
-  },
-  {
-    Icon: KeyRound,
-    title: 'You hold the keys',
-    body: 'Unlock with a passkey, a recovery key or another device.'
-  },
-  {
-    Icon: Users,
-    title: 'Still made for sharing',
-    body: 'Share links and live edits are encrypted too.'
-  }
-];
+function encryptionPoints(host: AboutHost): readonly Highlight[] {
+  return [
+    {
+      Icon: EyeOff,
+      title: 'Unreadable to the server',
+      body: 'Models, names, files, comments and versions.'
+    },
+    {
+      Icon: KeyRound,
+      title: 'You hold the keys',
+      // The native apps cannot unlock with a passkey (`passkeysAvailable`).
+      body:
+        host === 'browser'
+          ? 'Unlock with a passkey, a recovery key or another device.'
+          : 'Unlock with a recovery key or another device.'
+    },
+    {
+      Icon: Users,
+      title: 'Still made for sharing',
+      body: 'Share links and live edits are encrypted too.'
+    }
+  ];
+}
 
 /**
  * End-to-end encryption, ahead of the other points because few CAD tools
- * offer it. It is off until the account turns it on, so the section says so
- * and where. `details` adds the three points and the limits; the welcome
- * card leaves them for About.
+ * offer it. It is off until the account turns it on, and a self-hosted server
+ * may not offer it (`E2EE_KEYS_ENABLED`), so the section says both. `details`
+ * adds the three points and the limits; the welcome card leaves them for
+ * About.
  */
 function EncryptionFeature({ details }: { details: boolean }) {
   const id = useId();
+  const host = aboutHost();
   return (
     <section className="about-encryption" aria-labelledby={`${id}-title`}>
       <div className="about-encryption-head">
@@ -135,16 +143,16 @@ function EncryptionFeature({ details }: { details: boolean }) {
         <div>
           <h3 id={`${id}-title`}>End-to-end encrypted cloud projects</h3>
           <p>
-            Encrypted on your device before upload, so only you and the people
-            you share with can open them. Sign in, then turn it on in Settings →
-            Encryption.
+            Encrypted on your device before upload, so the server that stores
+            them can’t read them. Sign in, then turn it on in Settings →
+            Encryption. Self-hosted servers may not offer it.
           </p>
         </div>
       </div>
       {details && (
         <>
           <ul className="about-encryption-points" role="list">
-            {ENCRYPTION_POINTS.map(({ Icon, title, body }) => (
+            {encryptionPoints(host).map(({ Icon, title, body }) => (
               <li key={title}>
                 <strong>
                   <Icon size={14} aria-hidden="true" />
@@ -158,8 +166,9 @@ function EncryptionFeature({ details }: { details: boolean }) {
             The server still sees sizes, times, who the members are and which
             device saved each version. The AI assistant, or an agent a member
             connects, can read an encrypted project once that member allows it.
-            Nobody can recover your keys for you: if you lose every device and
-            your recovery key, your encrypted cloud projects are lost. The
+            Anyone who has a full share link can open what it shares. Nobody can
+            recover your keys for you: if you lose every device, every passkey
+            and your recovery key, your encrypted cloud projects are lost. The
             privacy policy says more.
           </MoreText>
         </>
