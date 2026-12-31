@@ -1013,7 +1013,7 @@ export function startRoomSession(context: RoomSessionContext): () => void {
         if (conflictRef.current) {
           settleKeepMine(
             new Error(
-              'The room changed before Keep my version completed. Please retry.'
+              'The room changed before it took this browser’s version. Please retry.'
             )
           );
         }
@@ -1095,7 +1095,7 @@ export function startRoomSession(context: RoomSessionContext): () => void {
           new Error(
             message.type === 'error'
               ? message.message
-              : 'The room rejected Keep my version.'
+              : 'The room rejected this browser’s version.'
           )
         );
         pendingDocument = null;
