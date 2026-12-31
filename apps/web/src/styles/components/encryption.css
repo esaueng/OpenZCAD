@@ -11,9 +11,16 @@
 /* "I saved my recovery key": an acknowledgement, so a checkbox (I80). */
 .encryption-acknowledge {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--sp-2);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
+}
+
+/* On the first line of what it agrees to: centred, it stood beside the
+   middle of three lines on a phone. */
+.encryption-acknowledge > input {
+  flex: none;
+  margin-top: calc((1lh - 16px) / 2);
 }
 
 /* Codes people read or compare: never truncated, wrapped in groups. */
@@ -21,7 +28,7 @@
   display: block;
   max-width: 34ch;
   font-family: var(--font-mono);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   line-height: 1.5;
   overflow-wrap: anywhere;
   user-select: all;
@@ -57,7 +64,7 @@
   /* One click selects the whole ID, to compare with Project properties. */
   user-select: all;
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--dialog-fs-small);
   overflow-wrap: anywhere;
 }
 
@@ -97,7 +104,7 @@
   display: grid;
   gap: var(--sp-2);
   padding: var(--sp-2) 0;
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   color: var(--color-text-muted);
 }
 
@@ -136,7 +143,7 @@
   list-style: none;
   display: grid;
   gap: var(--sp-2);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
 }
 
 .encryption-migration-members li,
@@ -154,7 +161,7 @@
 
 .encryption-migration-member-action {
   color: var(--color-text-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
 }
 
 .encryption-migration-followups {
@@ -172,7 +179,7 @@
 
 .encryption-migration-error {
   margin: 0;
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   color: var(--color-warning);
 }
 
@@ -181,7 +188,7 @@
   display: grid;
   gap: var(--sp-2);
   padding: var(--sp-2) 0;
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
 }
 
 .encryption-reverse-confirm p {
@@ -239,14 +246,14 @@
 .encryption-dialog-head > span {
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
-  font-size: var(--fs-xs);
+  font-size: var(--dialog-fs-small);
   white-space: nowrap;
 }
 
 .encryption-dialog-body {
   display: grid;
   gap: var(--sp-3);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   line-height: 1.5;
 }
 
@@ -271,7 +278,7 @@
 
 .encryption-dialog-code > span {
   color: var(--color-text-muted);
-  font-size: var(--fs-xs);
+  font-size: var(--dialog-fs-small);
 }
 
 /* What losing every way in costs (I80): said plainly, not as an error. */
@@ -306,7 +313,7 @@
   border: 0;
   background: none;
   color: var(--color-accent);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   cursor: pointer;
 }
 
@@ -320,7 +327,7 @@
 }
 
 .encryption-key-field label {
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   font-weight: var(--fw-medium);
 }
 
@@ -347,7 +354,7 @@
 
 .encryption-key-field small {
   color: var(--color-text-muted);
-  font-size: var(--fs-xs);
+  font-size: var(--dialog-fs-small);
 }
 
 .encryption-key-field small.settings-field-error {
@@ -388,7 +395,7 @@
   padding-left: var(--sp-4);
   display: grid;
   gap: var(--sp-2);
-  font-size: var(--fs-sm);
+  font-size: var(--dialog-fs);
   color: var(--color-text-muted);
 }
 

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ShortcutsOverlay } from './ShortcutsOverlay';
 import { WORKSPACE_TOUR_STEPS } from '../lib/workspaceTour';
@@ -72,6 +72,30 @@ describe('ShortcutsOverlay', () => {
     } finally {
       window.matchMedia = original;
     }
+  });
+
+  it('opens on its list, with a ring only once focus comes back to it', () => {
+    render(<ShortcutsOverlay onClose={vi.fn()} />);
+    const list = screen.getByRole('region', { name: 'Controls list' });
+    expect(list).toHaveFocus();
+    expect(list).toHaveAttribute('data-opened');
+    act(() => screen.getByRole('button', { name: /close/i }).focus());
+    act(() => list.focus());
+    expect(list).not.toHaveAttribute('data-opened');
+  });
+
+  it('marks that more lies below until only its own padding is left', () => {
+    render(<ShortcutsOverlay onClose={vi.fn()} />);
+    const list = screen.getByRole('region', { name: 'Controls list' });
+    const dialog = screen.getByRole('dialog', { name: 'Help & controls' });
+    list.style.paddingBottom = '16px';
+    Object.defineProperty(list, 'clientHeight', { value: 400 });
+    Object.defineProperty(list, 'scrollHeight', { value: 1000 });
+    fireEvent.scroll(list);
+    expect(dialog).toHaveAttribute('data-more');
+    list.scrollTop = 585;
+    fireEvent.scroll(list);
+    expect(dialog).not.toHaveAttribute('data-more');
   });
 
   it('lets the keyboard reach and scroll the whole list', () => {

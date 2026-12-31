@@ -28,7 +28,6 @@ import { submitOnEnter } from '../lib/submitOnEnter';
 import { readTypedNumber } from '../lib/typedNumber';
 import { useModalFocus } from '../lib/useModalFocus';
 import { NumberInput } from './forms/NumberInput';
-import { StableLabel } from './StableLabel';
 import { describeFailure, type PlainFailure } from '../lib/plainFailure';
 import { FailureDetails } from './FailureDetails';
 import {
@@ -1164,20 +1163,22 @@ export function ExportDialog({
         </h2>
         <p>{scopeSentence}</p>
         {configuration && (
-          <label className="export-dialog-configuration">
-            <span>Configuration</span>
-            <select
-              aria-label="Configuration to export"
-              value={configuration.selectedRowId}
-              onChange={(event) => configuration.onSelect(event.target.value)}
-            >
-              {configuration.rows.map((row) => (
-                <option key={row.id} value={row.id}>
-                  {row.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="dialog-fields">
+            <label>
+              <span>Configuration</span>
+              <select
+                aria-label="Configuration to export"
+                value={configuration.selectedRowId}
+                onChange={(event) => configuration.onSelect(event.target.value)}
+              >
+                {configuration.rows.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {row.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         )}
         <fieldset className="export-dialog-group">
           <legend>Format</legend>
@@ -1235,27 +1236,29 @@ export function ExportDialog({
               Custom
             </button>
           </div>
-          {preset === 'custom' ? (
-            <label className="export-dialog-custom">
-              <span>Max chord deviation (mm)</span>
-              <NumberInput
-                min={CUSTOM_DEFLECTION_MIN}
-                max={CUSTOM_DEFLECTION_MAX}
-                step={0.001}
-                value={customDeflection}
-                onText={setCustomDeflection}
-              />
-            </label>
-          ) : null}
-          {preset === 'custom' && !customValid ? (
-            <p className="export-dialog-error" role="alert">
-              {typedCustom.ok || customDeflection.trim() === ''
-                ? `Enter a deviation between ${CUSTOM_DEFLECTION_MIN} and ${CUSTOM_DEFLECTION_MAX} mm.`
-                : typedCustom.reason}
-            </p>
-          ) : null}
-          <div className="export-dialog-fields">
-            <label className="export-dialog-custom">
+          {/* One column of names and one of fields for every value here, so
+              no field starts where its own name happens to end. */}
+          <div className="dialog-fields">
+            {preset === 'custom' ? (
+              <label>
+                <span>Max chord deviation (mm)</span>
+                <NumberInput
+                  min={CUSTOM_DEFLECTION_MIN}
+                  max={CUSTOM_DEFLECTION_MAX}
+                  step={0.001}
+                  value={customDeflection}
+                  onText={setCustomDeflection}
+                />
+              </label>
+            ) : null}
+            {preset === 'custom' && !customValid ? (
+              <p className="export-dialog-error" role="alert">
+                {typedCustom.ok || customDeflection.trim() === ''
+                  ? `Enter a deviation between ${CUSTOM_DEFLECTION_MIN} and ${CUSTOM_DEFLECTION_MAX} mm.`
+                  : typedCustom.reason}
+              </p>
+            ) : null}
+            <label>
               <span>Max facet angle</span>
               <select
                 value={angle}
@@ -1271,7 +1274,7 @@ export function ExportDialog({
               </select>
             </label>
             {onExportUnitsChange ? (
-              <label className="export-dialog-custom">
+              <label>
                 <span>Units</span>
                 <select
                   value={exportUnits}
@@ -1296,27 +1299,29 @@ export function ExportDialog({
         {!stlOnly && (
           <fieldset className="export-dialog-group">
             <legend>Package</legend>
-            <label className="export-dialog-option">
-              <input
-                type="checkbox"
-                checked={perBody && bodies.length > 1}
-                disabled={bodies.length < 2}
-                onChange={(event) => setPerBody(event.target.checked)}
-              />
-              <span>One file per body</span>
-            </label>
-            <label className="export-dialog-option">
-              <input
-                type="checkbox"
-                checked={
-                  objMaterials &&
-                  (format === 'obj' || extraFormats.includes('obj'))
-                }
-                disabled={format !== 'obj' && !extraFormats.includes('obj')}
-                onChange={(event) => setObjMaterials(event.target.checked)}
-              />
-              <span>OBJ colors (.mtl)</span>
-            </label>
+            <div className="export-dialog-extras">
+              <label className="export-dialog-option">
+                <input
+                  type="checkbox"
+                  checked={perBody && bodies.length > 1}
+                  disabled={bodies.length < 2}
+                  onChange={(event) => setPerBody(event.target.checked)}
+                />
+                <span>One file per body</span>
+              </label>
+              <label className="export-dialog-option">
+                <input
+                  type="checkbox"
+                  checked={
+                    objMaterials &&
+                    (format === 'obj' || extraFormats.includes('obj'))
+                  }
+                  disabled={format !== 'obj' && !extraFormats.includes('obj')}
+                  onChange={(event) => setObjMaterials(event.target.checked)}
+                />
+                <span>OBJ colors (.mtl)</span>
+              </label>
+            </div>
             <p className="export-dialog-hint">Also export as</p>
             <div className="export-dialog-extras">
               {extraChoices.map((option) => (
@@ -1347,7 +1352,24 @@ export function ExportDialog({
 
         <section className="export-dialog-group export-dialog-quality">
           <header>
-            <strong>Printability</strong>
+            <div>
+              <strong>Printability</strong>
+              {stlOnly ? (
+                <p className="export-dialog-hint">
+                  Mesh references can’t be checked; that needs a CAD shell.
+                </p>
+              ) : freshReport || liveSession ? null : (
+                <p
+                  className={`export-dialog-hint${staleReason ? '' : ' is-optional-check'}`}
+                >
+                  {staleReason === 'scope'
+                    ? 'The bodies changed. Check again to update.'
+                    : staleReason === 'quality'
+                      ? 'Quality changed. Check again to update.'
+                      : 'Optional: check every body is watertight first.'}
+                </p>
+              )}
+            </div>
             {/* aria-disabled, not disabled, while checking: disabling the
                 focused button drops focus out of the dialog, and Escape then
                 went to the workspace behind it. */}
@@ -1356,9 +1378,7 @@ export function ExportDialog({
               className="secondary"
               disabled={stlOnly || deflection === null || bodies.length === 0}
               aria-disabled={phase !== 'idle' ? true : undefined}
-              // Named outright: the visible words sit in a width-reserving
-              // grid beside an icon slot, and a reader that did not descend
-              // into it announced the button with no name.
+              // Named outright, whatever the icon slot beside the words holds.
               aria-label={
                 freshReport ? 'Re-check watertightness' : 'Check watertightness'
               }
@@ -1371,18 +1391,9 @@ export function ExportDialog({
                   <ShieldCheck size={13} />
                 )}
               </span>
-              <StableLabel
-                reserve={['Re-check watertightness', 'Check watertightness']}
-              >
-                {freshReport
-                  ? 'Re-check watertightness'
-                  : 'Check watertightness'}
-              </StableLabel>
+              {freshReport ? 'Re-check watertightness' : 'Check watertightness'}
             </button>
           </header>
-          {stlOnly && (
-            <p>Mesh references can’t be checked; that needs a CAD shell.</p>
-          )}
           {freshReport ? (
             <p className="export-dialog-measure" role="status">
               {measureSentence(freshReport, overLimit)}
@@ -1532,17 +1543,6 @@ export function ExportDialog({
               {`Not checked yet: ${uncheckedFiles.map(({ units, formats }) => filesIn(formats, exportUnit, units)).join('; ')}. Re-check to include it.`}
             </p>
           ) : null}
-          {freshReport || liveSession ? null : (
-            <p
-              className={`export-dialog-hint${staleReason ? '' : ' is-optional-check'}`}
-            >
-              {staleReason === 'scope'
-                ? 'The bodies changed. Check again to update.'
-                : staleReason === 'quality'
-                  ? 'Quality changed. Check again to update.'
-                  : 'Optional: check every body is watertight first.'}
-            </p>
-          )}
         </section>
 
         {format === '3mf' && onOpenInSlicer && slicerTarget ? (
@@ -1551,22 +1551,10 @@ export function ExportDialog({
             aria-label="Open in slicer"
           >
             <header>
-              <strong>Open in slicer</strong>
-              {slicerTargets.length > 1 ? (
-                <label className="export-dialog-custom">
-                  <span>Slicer</span>
-                  <select
-                    value={slicerTarget.id}
-                    onChange={(event) => setSlicerId(event.target.value)}
-                  >
-                    {slicerTargets.map((target) => (
-                      <option key={target.id} value={target.id}>
-                        {target.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
+              <div>
+                <strong>Open in slicer</strong>
+                <p className="export-dialog-hint">{slicerTarget.hint}</p>
+              </div>
               <button
                 type="button"
                 className="secondary"
@@ -1584,27 +1572,43 @@ export function ExportDialog({
                   : slicerTarget.label}
               </button>
             </header>
-            <p className="export-dialog-hint">{slicerTarget.hint}</p>
+            {slicerTargets.length > 1 ? (
+              <div className="dialog-fields">
+                <label>
+                  <span>Slicer</span>
+                  <select
+                    value={slicerTarget.id}
+                    onChange={(event) => setSlicerId(event.target.value)}
+                  >
+                    {slicerTargets.map((target) => (
+                      <option key={target.id} value={target.id}>
+                        {target.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            ) : null}
           </section>
         ) : null}
 
-        {/* One slot with a reserved line: a progress or error row that
-            appeared here pushed the buttons down under the pointer. */}
-        <div className="export-dialog-status">
-          {shownError ? (
-            <div className="export-dialog-check-failed" role="alert">
-              <p>{shownError.message}</p>
-              <FailureDetails detail={shownError.detail} />
-            </div>
-          ) : phase !== 'idle' && progress ? (
-            <p className="export-dialog-progress" role="status">
-              <LoaderCircle size={13} className="spin" aria-hidden="true" />
-              {PROGRESS_LABELS[progress]}
-            </p>
-          ) : null}
-        </div>
-
         <div className="oz-dialog-footer">
+          {/* Beside the answers, in room the row already has: a line kept for
+              it above them was blank until something ran, and one that
+              appeared there pushed the buttons down under the pointer. */}
+          <div className="export-dialog-status">
+            {shownError ? (
+              <div className="export-dialog-check-failed" role="alert">
+                <p>{shownError.message}</p>
+                <FailureDetails detail={shownError.detail} />
+              </div>
+            ) : phase !== 'idle' && progress ? (
+              <p className="export-dialog-progress" role="status">
+                <LoaderCircle size={13} className="spin" aria-hidden="true" />
+                {PROGRESS_LABELS[progress]}
+              </p>
+            ) : null}
+          </div>
           <button type="button" className="secondary" onClick={onClose}>
             Cancel
           </button>

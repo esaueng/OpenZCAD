@@ -225,21 +225,23 @@ export function FlatPatternDialog({
           Flat pattern{feature ? ` — ${feature.name}` : ''}
         </h2>
         {features.length > 1 && (
-          <label className="export-dialog-custom">
-            <span>Sheet metal</span>
-            <select
-              value={featureId}
-              onChange={(event) =>
-                setFeatureId(event.target.value as FeatureId)
-              }
-            >
-              {features.map((entry) => (
-                <option key={entry.featureId} value={entry.featureId}>
-                  {entry.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="dialog-fields">
+            <label>
+              <span>Sheet metal</span>
+              <select
+                value={featureId}
+                onChange={(event) =>
+                  setFeatureId(event.target.value as FeatureId)
+                }
+              >
+                {features.map((entry) => (
+                  <option key={entry.featureId} value={entry.featureId}>
+                    {entry.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         )}
         {warning && (
           <p className="flat-pattern-warning" role="note">
