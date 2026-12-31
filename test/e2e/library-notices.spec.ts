@@ -213,6 +213,9 @@ test('a desktop notice clears the Move to menu, and its close holds no room in t
   const notice = page.locator('.toast', { hasText: 'Archived Gearbox.' });
   await expect(notice).toBeVisible();
   const card = await box(page, '.toast');
+  // 12px words in a 28px card went unnoticed under a window of projects.
+  await expect(notice).toHaveCSS('min-height', '40px');
+  await expect(notice).toHaveCSS('font-size', '14px');
   const undo = (await notice
     .getByRole('button', { name: 'Undo' })
     .boundingBox())!;
