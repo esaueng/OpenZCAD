@@ -1095,7 +1095,7 @@ const NO_TOOLS: readonly ToolId[] = [];
  *
  * Measured, since a button's size follows the pointer and the room follows
  * the window, the readout and whatever else the stage carries. Each pass
- * drops what overflows by, before anything is painted; a stage that grew
+ * drops what overflows by, before anything is painted; room that grew
  * since the count was made starts over with every tool, also when it grew
  * while nothing was measured. A drag keeps the rail as it is: the source must
  * not leave the page under the pointer.
@@ -1119,10 +1119,13 @@ function useRailOverflow(
     const scroller = rail?.parentElement;
     if (!rail || !scroller || held || most === 0) return;
     const stage = rail.closest<HTMLElement>('.viewer-area');
-    const stageHeight = () => stage?.clientHeight ?? 0;
-    const startOver = () => setCut({ key, count: 0, height: stageHeight() });
-    // A pick or a drag stops the measuring; the window may have grown since.
-    if (count > 0 && stageHeight() > countedAt) {
+    // As tall as the rail may be (--rail-room, target-size.css): the window
+    // is not all that gives it room, a command's bar under it takes some.
+    const room = scroller.querySelector<HTMLElement>('.rail-room');
+    const roomHeight = () => room?.clientHeight || stage?.clientHeight || 0;
+    const startOver = () => setCut({ key, count: 0, height: roomHeight() });
+    // A pick or a drag stops the measuring; the room may have grown since.
+    if (count > 0 && roomHeight() > countedAt) {
       startOver();
       return;
     }
@@ -1132,19 +1135,20 @@ function useRailOverflow(
       const button = rail.querySelector<HTMLElement>('button.command-rail');
       const step = Math.max(1, (button?.offsetHeight ?? 0) + RAIL_GAP_PX);
       const next = Math.min(most, count + Math.ceil(over / step));
-      setCut({ key, count: next, height: stageHeight() });
+      setCut({ key, count: next, height: roomHeight() });
     };
     trim();
     if (typeof ResizeObserver === 'undefined') return;
-    let height = stageHeight();
+    let height = roomHeight();
     const observer = new ResizeObserver(() => {
-      const now = stageHeight();
+      const now = roomHeight();
       if (now > height && count > 0) startOver();
       else trim();
       height = now;
     });
     observer.observe(scroller);
     if (stage) observer.observe(stage);
+    if (room) observer.observe(room);
     return () => observer.disconnect();
   }, [railRef, key, count, countedAt, most, held]);
   return new Set(spare.slice(most - count));

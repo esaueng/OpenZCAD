@@ -158,10 +158,32 @@
   }
 }
 
+/* A command's bar stands over the search bar and runs the width of a phone,
+   so while one is up both rails end above it: it covered the last tool of
+   each, and cut a 44px button to 37px. */
+@media (max-width: 520px) {
+  .workspace.column-layout .viewer-area:has(.in-place-command) {
+    --rail-under-command: calc(
+      var(--lane-base) + var(--in-place-command-h, 38px) + 8px -
+        var(--island-gap)
+    );
+  }
+
+  .workspace.column-layout
+    .viewer-area:has(.in-place-command)
+    .workspace-column-float {
+    --readout-reserve: max(
+      calc(var(--readout-rows) + var(--scale-rule-reserve)),
+      calc(var(--rail-under-command) - var(--island-gap))
+    );
+  }
+}
+
 .instrument-rail,
 .view-mode-bar {
   --rail-room: calc(
-    var(--rail-stage) - var(--rail-under) - var(--rail-head, 0px)
+    var(--rail-stage) - max(var(--rail-under), var(--rail-under-command, 0px)) -
+      var(--rail-head, 0px)
   );
 }
 

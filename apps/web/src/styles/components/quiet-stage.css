@@ -4188,6 +4188,7 @@ button.command-rail.is-suggested {
   --activity-pill-live-h: initial;
   --assembly-notice-foot: initial;
   --assembly-notice-status: initial;
+  --column-band-room: initial;
   --in-place-command-h: initial;
   --keypad-sheet-h: initial;
   --lane-base: initial;
@@ -4197,6 +4198,11 @@ button.command-rail.is-suggested {
   --panel-lane-bottom: initial;
   --panel-lane-status: initial;
   --rail-room: initial;
+  --rail-under-command: initial;
+  --readout-reserve: initial;
+  --sheet-h: initial;
+  --sheet-top: initial;
+  --sketch-flyout-drop: initial;
   --stage-foot-claim: initial;
   --tour-bottom: initial;
   --tour-cube-room: initial;
