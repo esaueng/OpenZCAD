@@ -182,9 +182,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .row-rollback.is-active,
     .row-rollback.is-active *,
     .row-visibility.is-active,
-    .row-visibility.is-active *,
-    .assembly-row-pin.is-on,
-    .assembly-row-pin.is-on *
+    .row-visibility.is-active *
   ) {
   color: inherit;
 }
@@ -261,7 +259,6 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
   :is(
     .row-rollback.is-active,
     .row-visibility.is-active,
-    .assembly-row-action.assembly-row-pin.is-on,
     .start-tile-select[aria-checked='true']
   ) {
   color: var(--color-accent);
@@ -413,7 +410,6 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .start-tile-copies,
     .row-rollback.is-active,
     .row-visibility.is-active,
-    .assembly-row-action.assembly-row-pin.is-on,
     .feature-row-main,
     .body-row-main,
     .assembly-row-main,
@@ -484,11 +480,7 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
     .assembly-row.is-selected > .assembly-row-line,
     .start-tile-grid.is-list .start-tile-project.is-selected
   )
-  :is(
-    .row-rollback.is-active,
-    .row-visibility.is-active,
-    .assembly-row-action.assembly-row-pin.is-on
-  ):focus-visible {
+  :is(.row-rollback.is-active, .row-visibility.is-active):focus-visible {
   outline-color: var(--color-accent);
   outline-offset: -2px;
 }
@@ -625,8 +617,6 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
    status dot keeps a surface ring. styles/primitivesContracts.test.ts
    holds the list. */
 
-.assembly-pin.is-on,
-.assembly-row-action.assembly-row-pin.is-on,
 .assembly-kind-option.is-active,
 .assistant-head-action.active,
 .sketch-constraint-targets button[aria-pressed='true'],
@@ -636,7 +626,6 @@ button.command-rail.selection-rail-verb[aria-pressed='true'],
 .plane-chip[aria-pressed='true'],
 label.sharing-link-mode-option.is-checked,
 .motion-toggle[aria-pressed='true'],
-.assembly-player-toggle[aria-pressed='true'],
 .settings-nav nav button.active,
 .activity-log-chip[aria-pressed='true'],
 .history-find-toggle[aria-pressed='true'],
@@ -659,8 +648,6 @@ label.sharing-link-mode-option.is-checked,
 }
 
 :is(
-    .assembly-pin.is-on,
-    .assembly-row-action.assembly-row-pin.is-on,
     .assembly-kind-option.is-active,
     .assistant-head-action.active,
     .sketch-constraint-targets button[aria-pressed='true'],
@@ -670,7 +657,6 @@ label.sharing-link-mode-option.is-checked,
     .plane-chip[aria-pressed='true'],
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
-    .assembly-player-toggle[aria-pressed='true'],
     .settings-nav nav button.active,
     .activity-log-chip[aria-pressed='true'],
     .history-find-toggle[aria-pressed='true'],
@@ -706,8 +692,6 @@ label.sharing-link-mode-option.is-checked,
 
 /* Keyboard focus on an on toggle: the on-accent ring, inside it. */
 :is(
-  .assembly-pin.is-on,
-  .assembly-row-action.assembly-row-pin.is-on,
   .assembly-kind-option.is-active,
   .assistant-head-action.active,
   .sketch-constraint-targets button[aria-pressed='true'],
@@ -717,7 +701,6 @@ label.sharing-link-mode-option.is-checked,
   .plane-chip[aria-pressed='true'],
   label.sharing-link-mode-option.is-checked,
   .motion-toggle[aria-pressed='true'],
-  .assembly-player-toggle[aria-pressed='true'],
   .settings-nav nav button.active,
   .activity-log-chip[aria-pressed='true'],
   .history-find-toggle[aria-pressed='true'],
@@ -748,8 +731,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
 /* On and off switch at once, by property (motion.css's default and its
    eased-controls list; reduced motion's forced duration). */
 :is(
-  .assembly-pin,
-  .assembly-row-pin,
   .assembly-kind-option,
   .assistant-head-action,
   .sketch-constraint-targets button,
@@ -759,7 +740,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
   .plane-chip,
   .sharing-link-mode-option,
   .motion-toggle,
-  .assembly-player-toggle,
   .settings-nav nav button,
   .activity-log-chip,
   .history-find-toggle,
@@ -778,8 +758,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
   .analysis-segment
 ),
 :is(
-    .assembly-pin,
-    .assembly-row-pin,
     .assembly-kind-option,
     .assistant-head-action,
     .sketch-constraint-targets button,
@@ -789,7 +767,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .plane-chip,
     .sharing-link-mode-option,
     .motion-toggle,
-    .assembly-player-toggle,
     .settings-nav nav button,
     .activity-log-chip,
     .history-find-toggle,
@@ -809,8 +786,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
   )
   *,
 :is(
-    .assembly-pin,
-    .assembly-row-pin,
     .assembly-kind-option,
     .assistant-head-action,
     .sketch-constraint-targets button,
@@ -820,7 +795,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .plane-chip,
     .sharing-link-mode-option,
     .motion-toggle,
-    .assembly-player-toggle,
     .settings-nav nav button,
     .activity-log-chip,
     .history-find-toggle,
@@ -840,8 +814,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
   )
   *::before,
 :is(
-    .assembly-pin,
-    .assembly-row-pin,
     .assembly-kind-option,
     .assistant-head-action,
     .sketch-constraint-targets button,
@@ -851,7 +823,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .plane-chip,
     .sharing-link-mode-option,
     .motion-toggle,
-    .assembly-player-toggle,
     .settings-nav nav button,
     .activity-log-chip,
     .history-find-toggle,
@@ -935,8 +906,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
     .compact-row.is-selected .compact-row-face,
     .start-tile-grid.is-list .start-tile-project.is-selected,
-    .assembly-pin.is-on,
-    .assembly-row-action.assembly-row-pin.is-on,
     .assembly-kind-option.is-active,
     .assistant-head-action.active,
     .sketch-constraint-targets button[aria-pressed='true'],
@@ -946,7 +915,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .plane-chip[aria-pressed='true'],
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
-    .assembly-player-toggle[aria-pressed='true'],
     .settings-nav nav button.active,
     .activity-log-chip[aria-pressed='true'],
     .history-find-toggle[aria-pressed='true'],
@@ -1029,8 +997,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -1040,7 +1006,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -1108,8 +1073,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -1119,7 +1082,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -1187,8 +1149,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -1198,7 +1158,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -1266,8 +1225,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
     .compact-row.is-selected .compact-row-face,
     .start-tile-grid.is-list .start-tile-project.is-selected,
-    .assembly-pin.is-on,
-    .assembly-row-action.assembly-row-pin.is-on,
     .assembly-kind-option.is-active,
     .assistant-head-action.active,
     .sketch-constraint-targets button[aria-pressed='true'],
@@ -1277,7 +1234,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .plane-chip[aria-pressed='true'],
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
-    .assembly-player-toggle[aria-pressed='true'],
     .settings-nav nav button.active,
     .activity-log-chip[aria-pressed='true'],
     .history-find-toggle[aria-pressed='true'],
@@ -1344,8 +1300,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
     .compact-row.is-selected .compact-row-face,
     .start-tile-grid.is-list .start-tile-project.is-selected,
-    .assembly-pin.is-on,
-    .assembly-row-action.assembly-row-pin.is-on,
     .assembly-kind-option.is-active,
     .assistant-head-action.active,
     .sketch-constraint-targets button[aria-pressed='true'],
@@ -1355,7 +1309,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .plane-chip[aria-pressed='true'],
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
-    .assembly-player-toggle[aria-pressed='true'],
     .settings-nav nav button.active,
     .activity-log-chip[aria-pressed='true'],
     .history-find-toggle[aria-pressed='true'],
@@ -1439,8 +1392,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -1450,7 +1401,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -1507,7 +1457,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     :is(
       .row-rollback.is-active,
       .row-visibility.is-active,
-      .assembly-row-action.assembly-row-pin.is-on,
       .start-tile-select[aria-checked='true']
     ),
   :is(
@@ -1559,8 +1508,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -1570,7 +1517,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -1643,8 +1589,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
     .compact-row.is-selected .compact-row-face,
     .start-tile-grid.is-list .start-tile-project.is-selected,
-    .assembly-pin.is-on,
-    .assembly-row-action.assembly-row-pin.is-on,
     .assembly-kind-option.is-active,
     .assistant-head-action.active,
     .sketch-constraint-targets button[aria-pressed='true'],
@@ -1654,7 +1598,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     .plane-chip[aria-pressed='true'],
     label.sharing-link-mode-option.is-checked,
     .motion-toggle[aria-pressed='true'],
-    .assembly-player-toggle[aria-pressed='true'],
     .settings-nav nav button.active,
     .activity-log-chip[aria-pressed='true'],
     .history-find-toggle[aria-pressed='true'],
@@ -1727,8 +1670,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -1738,7 +1679,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -1779,7 +1719,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .start-folder-rename-field *,
       .row-rollback.is-active,
       .row-visibility.is-active,
-      .assembly-row-action.assembly-row-pin.is-on,
       .start-tile-select[aria-checked='true']
     ) {
     outline-color: HighlightText !important;
@@ -1798,7 +1737,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
     :is(
       .row-rollback.is-active,
       .row-visibility.is-active,
-      .assembly-row-action.assembly-row-pin.is-on,
       .start-tile-select[aria-checked='true']
     ):focus-visible {
     outline-color: Highlight !important;
@@ -1902,8 +1840,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -1913,7 +1849,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -1993,8 +1928,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -2004,7 +1937,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],
@@ -2136,8 +2068,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .context-menu-item.drawing-sheet-list-item[aria-checked='true'],
       .compact-row.is-selected .compact-row-face,
       .start-tile-grid.is-list .start-tile-project.is-selected,
-      .assembly-pin.is-on,
-      .assembly-row-action.assembly-row-pin.is-on,
       .assembly-kind-option.is-active,
       .assistant-head-action.active,
       .sketch-constraint-targets button[aria-pressed='true'],
@@ -2147,7 +2077,6 @@ label.sharing-link-mode-option.is-checked:has(input:focus-visible) {
       .plane-chip[aria-pressed='true'],
       label.sharing-link-mode-option.is-checked,
       .motion-toggle[aria-pressed='true'],
-      .assembly-player-toggle[aria-pressed='true'],
       .settings-nav nav button.active,
       .activity-log-chip[aria-pressed='true'],
       .history-find-toggle[aria-pressed='true'],

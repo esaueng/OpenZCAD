@@ -1979,11 +1979,6 @@
   max-height: 100%;
 }
 
-/* View's notice is one line at this width, as Show all is. */
-.view-flyouts .view-mode-rail-foot {
-  min-height: calc(var(--lh-tight) * var(--fs-xs) + 13px);
-}
-
 /* In Tweak the list stands above the parameter table, which alone gives up
    height in a short window: shared, the squeeze cut the part's name in half
    and a refusal's extra line moved the table. */
@@ -3403,8 +3398,7 @@ button.command-rail.is-suggested {
   scrollbar-width: none;
 }
 
-.tweak-panel-heading,
-.tweak-panel-intro {
+.tweak-panel-heading {
   flex: none;
 }
 
@@ -3506,10 +3500,6 @@ button.command-rail.is-suggested {
   .tweak-flyouts > .view-mode-rail {
     overflow: clip;
     background: transparent;
-  }
-
-  .tweak-panel-intro {
-    flex: none;
   }
 
   .tweak-panel-params {

@@ -781,16 +781,9 @@
   cursor: pointer;
 }
 
-.assembly-player-toggle:not([aria-pressed='true']):hover {
+.assembly-player-toggle:hover {
   background: var(--color-surface-hover);
   color: var(--color-text);
-}
-
-/* No toggle in the player rests on: Loop is quiet (below). The rule states
-   what one would wear, with on-state.css. */
-.assembly-player-toggle[aria-pressed='true'] {
-  color: var(--color-on-accent);
-  background: var(--color-accent);
 }
 
 /* On is where Loop starts, and as a solid accent it stood beside Play as a
