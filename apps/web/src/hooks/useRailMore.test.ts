@@ -113,6 +113,27 @@ describe('fitRail', () => {
     expect(drawn()).toEqual(['Undo', 'c', '…']);
   });
 
+  it('gives an open flyout’s button the last place, and "…" when it closes', () => {
+    const { fit, drawn, element } = rail();
+    const button = element.querySelector('[data-rail-tool="b"]')!;
+    const cell = document.createElement('span');
+    cell.className = 'rail-views-anchor';
+    button.replaceWith(cell);
+    cell.append(button);
+    // Undo and one more: `drawn` counts the rail's own buttons, not b.
+    fit(1, 'b', true);
+    expect(cell).not.toHaveAttribute('data-rail-overflow');
+    expect(drawn()).toEqual(['Undo']);
+    button.setAttribute('aria-expanded', 'true');
+    fit(1, 'b');
+    expect(cell).not.toHaveAttribute('data-rail-overflow');
+    expect(drawn()).toEqual(['Undo']);
+    button.setAttribute('aria-expanded', 'false');
+    fit(1, 'b');
+    expect(cell).toHaveAttribute('data-rail-overflow');
+    expect(drawn()).toEqual(['Undo', '…']);
+  });
+
   it('never puts away a button it was not given: Undo stays', () => {
     const { fit, drawn } = rail(['a']);
     fit(0);

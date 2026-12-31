@@ -167,8 +167,9 @@ function trimDividers(rail: Element) {
  * Lays the rail out whole, then puts buttons away in `order` until it fits:
  * everything that is off, a tool just switched off last of those; then, only
  * where even that does not make the room (a phone on its side with five
- * panels open), what is on, and last of all what was just switched on. `overBy` says how many pixels past its room the rail
- * stands as it is drawn now.
+ * panels open), what is on, and last of all what was just switched on.
+ * `overBy` says how many pixels past its room the rail stands as it is drawn
+ * now.
  */
 export function fitRail(
   rail: Element,
@@ -225,6 +226,22 @@ export function fitRail(
     trimDividers(rail);
     over = overBy();
   }
+  // A flyout hangs from its button and would go with it. With one place left
+  // (a small phone on its side) the button has it, and "…" is back when the
+  // flyout closes.
+  const host = drawn.find(
+    (button) =>
+      away.has(button) &&
+      cellOf(button, rail) !== button &&
+      (button.getAttribute('aria-expanded') === 'true' ||
+        (opening && button.dataset.railTool === held))
+  );
+  if (host) {
+    cellOf(host, rail).removeAttribute(RAIL_OVERFLOW);
+    away.delete(host);
+    more.setAttribute(RAIL_OVERFLOW, '');
+    trimDividers(rail);
+  }
   // Nothing here to put away (a phone's sketch, where the relations are what
   // fills the rail): no button for an empty menu.
   if (away.size === 0) more.hidden = !alwaysShown;
@@ -262,6 +279,27 @@ function sameRows(
       );
     })
   );
+}
+
+/**
+ * Hands the keyboard to the first of these that can take it, as a disabled
+ * button cannot, or to the rail itself: Tab then goes on from there and not
+ * from the top of the page.
+ */
+function focusFirst(
+  candidates: readonly (HTMLElement | undefined)[],
+  rail: HTMLElement
+) {
+  const next = candidates.find(
+    (item) => item && isDrawn(item) && !item.matches(':disabled')
+  );
+  if (!next && !rail.hasAttribute('tabindex')) {
+    rail.tabIndex = -1;
+    rail.addEventListener('blur', () => rail.removeAttribute('tabindex'), {
+      once: true
+    });
+  }
+  (next ?? rail).focus({ preventScroll: true });
 }
 
 /** The state of the rail's buttons, read without a style or layout pass. */
@@ -359,27 +397,32 @@ export function useRailMore(
       // The keyboard goes with its button, to the one that now leads to it.
       // Measured without its "…", the rail let go of a focus that was there.
       const row = (focused as HTMLElement | null)?.dataset?.railRow;
+      const moreShown = !more.hidden && !more.hasAttribute(RAIL_OVERFLOW);
+      // What came back to the rail, then anything that stands on it.
+      const back = () => [
+        ...away.map(({ button }) => button),
+        ...ownParts<HTMLElement>(rail, 'button')
+          .filter((button) => button !== more)
+          .reverse()
+      ];
       if (
         next.some((item) => item.button === focused) ||
-        (focused === more && !more.hidden)
+        (focused === more && moreShown)
       ) {
         if (document.activeElement !== more)
           more.focus({ preventScroll: true });
       } else if (focused === more) {
-        // Everything fits again: on to the first tool that came back.
-        const back =
-          away.find(({ button }) => isDrawn(button))?.button ??
-          railButtons(rail).filter(isDrawn).at(-1);
-        back?.focus({ preventScroll: true });
+        focusFirst(back(), rail);
       } else if (
         row !== undefined &&
         away.some((item) => item.tool === row) &&
         !next.some((item) => item.tool === row)
       ) {
         // A row of the open menu, whose own button is back on the rail.
-        railButtons(rail)
-          .find((button) => button.dataset.railTool === row)
-          ?.focus({ preventScroll: true });
+        const own = railButtons(rail).find(
+          (button) => button.dataset.railTool === row
+        );
+        focusFirst([own, ...back()], rail);
       }
       away = next;
       const fresh = first;

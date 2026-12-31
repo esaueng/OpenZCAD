@@ -431,41 +431,54 @@ test.describe('a tool behind the …', () => {
     await expect(more).toBeFocused();
   });
 
-  test('the point relations open inside the window from the foot of their rail', async ({
-    page
-  }) => {
-    test.setTimeout(120_000);
-    await stubApi(page, { commandFoldClosed: true });
-    await page.goto('/');
-    await page
-      .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
-      .click();
-    await expect(page.locator('.command-more-toggle')).toBeVisible({
-      timeout: 120_000
+  for (const [width, height] of [
+    [844, 390],
+    // Room for one button of the relations, which their "…" has.
+    [568, 340]
+  ] as const) {
+    test(`the point relations open inside a ${width} × ${height} window`, async ({
+      page
+    }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height });
+      await stubApi(page, { commandFoldClosed: true });
+      await page.goto('/');
+      await page
+        .getByRole('button', { name: /^Open demo: Mounting Bracket/ })
+        .click();
+      await expect(page.locator('.command-more-toggle')).toBeVisible({
+        timeout: 120_000
+      });
+      await page.keyboard.press('s');
+      await page
+        .locator('.sketch-plane-prompt .sketch-plane-tile')
+        .first()
+        .click();
+      const rail = page.locator('.sketch-relations');
+      await rail.getByRole('button', { name: 'More relations' }).click();
+      await page
+        .locator('.rail-more-menu')
+        .getByRole('button', { name: 'Point relations' })
+        .click();
+      const menu = page.getByRole('group', { name: 'Point relations' });
+      await expect(menu).toBeVisible();
+      const rows = menu.getByRole('button');
+      await expect(rows).toHaveCount(4);
+      for (const row of await rows.all()) {
+        await expect(row).toBeInViewport({ ratio: 1 });
+      }
+      const bar = (await page.locator('.app-shell > .topbar').boundingBox())!;
+      expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual(
+        bar.y + bar.height
+      );
+      // Closed, the rail names the rest again.
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+      await expect(
+        rail.getByRole('button', { name: 'More relations' })
+      ).toBeVisible();
     });
-    await page.keyboard.press('s');
-    await page
-      .locator('.sketch-plane-prompt .sketch-plane-tile')
-      .first()
-      .click();
-    const rail = page.locator('.sketch-relations');
-    await rail.getByRole('button', { name: 'More relations' }).click();
-    await page
-      .locator('.rail-more-menu')
-      .getByRole('button', { name: 'Point relations' })
-      .click();
-    const menu = page.getByRole('group', { name: 'Point relations' });
-    await expect(menu).toBeVisible();
-    const rows = menu.getByRole('button');
-    await expect(rows).toHaveCount(4);
-    for (const row of await rows.all()) {
-      await expect(row).toBeInViewport({ ratio: 1 });
-    }
-    const bar = (await page.locator('.app-shell > .topbar').boundingBox())!;
-    expect((await menu.boundingBox())!.y).toBeGreaterThanOrEqual(
-      bar.y + bar.height
-    );
-  });
+  }
 
   test('the keyboard stays on the rail when the window grows past the menu', async ({
     page

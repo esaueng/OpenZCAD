@@ -5311,6 +5311,14 @@ button.model-panel-grip[aria-expanded='true'] {
   box-shadow: var(--surface-rim), var(--shadow-2);
 }
 
+/* A phone on its side with little height: two and two, or the first of them
+   stood under the top bar. */
+@media (max-height: 380px) and (min-width: 480px) {
+  .sketch-point-relations {
+    grid-template-columns: repeat(2, auto);
+  }
+}
+
 .sketch-point-relation {
   display: flex;
   align-items: center;

@@ -238,8 +238,13 @@ export function RailMore({
         moreRef.current?.focus();
         return;
       }
-      // A shortcut goes on to its tool; the menu steps aside (I54).
-      if (isWorkspaceShortcutKey(event)) setAsked(false);
+      // A shortcut goes on to its tool; the menu steps aside (I54), and the
+      // keyboard does not go with it.
+      if (isWorkspaceShortcutKey(event)) {
+        setAsked(false);
+        if (menuRef.current?.contains(document.activeElement))
+          moreRef.current?.focus({ preventScroll: true });
+      }
     }
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown, true);
