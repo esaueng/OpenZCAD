@@ -438,7 +438,7 @@ export default function ModelCustomizer({
         >
           {assembly && (
             <div
-              className="model-views"
+              className="model-views oz-segmented"
               role="group"
               aria-label="Assembly view"
             >
@@ -446,6 +446,7 @@ export default function ModelCustomizer({
                 <button
                   key={label}
                   type="button"
+                  className="oz-segment"
                   aria-pressed={
                     !selectedId && exploded === (label === 'Exploded')
                   }
