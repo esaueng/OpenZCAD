@@ -13,8 +13,9 @@ Touch and compact polish, and one column for every rail (owner, 30 December
   stay on the rail. The group lines run edge to edge and a variant's dot sits
   on its icon.
 - **Phone and tablet stage.** Tweak's table and Assemble's card move the model
-  clear of themselves up to 960 px wide, not only on a phone. The scale rule
-  keeps the stage's corner under Assemble's short sidebar. The search bar
+  clear of themselves up to 960 px wide, not only on a phone. A phone's rails
+  end above an armed command's bar, which covered the last tool of each, and
+  Draw's row of tools stands over the notice line. The search bar
   stands at one place in every mode, set in one size, with whole rows in its
   list and no Tools drawer open behind it. Phones 541 to 620 px tall place the
   modeling guide and the hidden panels' pill as taller ones do.

@@ -655,25 +655,12 @@ for (const { width, height } of [
     // A notice spoken during the command, over a card that fills the
     // stage, shows on the stage rather than under the top bar's mode
     // switch (preview review).
-    const box = page.getByRole('group', { name: 'Box command' });
-    // B follows at once: a command started later retires the notice instead.
-    await box.getByRole('button', { name: /^Cancel/ }).evaluate(
-      (cancel: HTMLElement) =>
-        new Promise<void>((resolve) => {
-          cancel.click();
-          requestAnimationFrame(() => {
-            document.body.dispatchEvent(
-              new KeyboardEvent('keydown', { key: 'b', bubbles: true })
-            );
-            resolve();
-          });
-        })
-    );
-    await expect(box).toBeVisible();
+    // ("Box canceled" no longer does: the next command takes it off.)
+    await page.keyboard.press('p');
     const said = page.locator(
       '.workspace-toast:not(.hidden) .workspace-toast-body'
     );
-    await expect(said).toContainText('Box canceled');
+    await expect(said).toContainText('Projection:');
     await expect.poll(() => drawnOnTop(said)).toBe(true);
     const top = (await page.locator('.topbar').boundingBox())!;
     expect((await said.boundingBox())!.y).toBeGreaterThanOrEqual(
