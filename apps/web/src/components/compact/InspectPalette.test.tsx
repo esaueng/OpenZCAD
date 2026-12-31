@@ -250,6 +250,29 @@ describe('the inspection palette', () => {
     );
   });
 
+  it('names the YZ cut Right, as the origin plane and the view are', () => {
+    const inspect = inspectProps({
+      section: {
+        ...inspectProps().section,
+        current: { ...CUT, plane: 'YZ' }
+      }
+    });
+    render(<Palette inspect={inspect} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Section, on: Right' }));
+    const plane = within(
+      screen.getByRole('group', { name: 'Section cut' })
+    ).getByRole<HTMLSelectElement>('combobox', { name: 'Section plane' });
+    // The stored id stays: only its name changed.
+    expect(plane.value).toBe('YZ');
+    expect(
+      Array.from(plane.options, ({ value, text }) => [value, text])
+    ).toEqual([
+      ['XY', 'Top'],
+      ['XZ', 'Front'],
+      ['YZ', 'Right']
+    ]);
+  });
+
   it('folds the bar away with the cut kept, and brings it back', () => {
     const inspect = inspectProps({
       section: { ...inspectProps().section, current: CUT }

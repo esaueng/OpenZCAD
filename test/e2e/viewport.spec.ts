@@ -2161,7 +2161,7 @@ test('section view toggles, picks its plane in the panel, cuts exactly at rest, 
   await expect(
     planes.getByRole('button', { name: 'Front (XZ plane)' })
   ).toHaveAttribute('aria-pressed', 'false');
-  await planes.getByRole('button', { name: 'Side (YZ plane)' }).click();
+  await planes.getByRole('button', { name: 'Right (YZ plane)' }).click();
   await expect(sectionButton).toHaveAttribute('aria-label', /now: YZ plane/);
 
   // The section button puts the controls away and keeps the complete cut.
@@ -2179,7 +2179,7 @@ test('section view toggles, picks its plane in the panel, cuts exactly at rest, 
   await expect(position).toHaveValue('3.125');
   await expect(flip).toHaveAttribute('aria-pressed', 'true');
   await expect(
-    planes.getByRole('button', { name: 'Side (YZ plane)' })
+    planes.getByRole('button', { name: 'Right (YZ plane)' })
   ).toHaveAttribute('aria-pressed', 'true');
   // Escape belongs to the panel while one of its controls has focus.
   await flip.focus();

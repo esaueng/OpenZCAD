@@ -55,12 +55,12 @@ async function armSideFace(canvas: Locator, normal = { x: 1, y: 0, z: 0 }) {
     .not.toBeNull();
 }
 
-/** Puts a Side (YZ) cut at `position`, then puts the controls away. */
+/** Puts a Right (YZ) cut at `position`, then puts the controls away. */
 async function cutSideAt(
   page: Page,
   position: number,
   flipped = false,
-  plane = 'Side (YZ plane)'
+  plane = 'Right (YZ plane)'
 ) {
   const toggle = page.getByRole('button', { name: /^Section view — now:/ });
   const panel = page.getByRole('group', { name: 'Section view', exact: true });
@@ -695,7 +695,7 @@ test.describe('in the compact workspace', () => {
       const span = await boxSpanX(canvas);
       const sheet = page.locator('.compact-sheet');
 
-      // A Side cut through the block, from View's Section view.
+      // A Right cut through the block, from View's Section view.
       await chooseCompactMode(page, 'View', { tap: true });
       await page
         .getByRole('toolbar', { name: 'View tools' })
@@ -704,7 +704,7 @@ test.describe('in the compact workspace', () => {
       const cut = sheet.getByRole('switch', { name: 'Section cut' });
       await cut.tap();
       await expect(cut).toHaveAttribute('aria-checked', 'true');
-      await sheet.getByRole('button', { name: 'Side (YZ plane)' }).tap();
+      await sheet.getByRole('button', { name: 'Right (YZ plane)' }).tap();
       const position = sheet.getByRole('spinbutton', { name: 'Cut position' });
       await position.fill(String((span.min + span.max) / 2));
       await position.press('Enter');

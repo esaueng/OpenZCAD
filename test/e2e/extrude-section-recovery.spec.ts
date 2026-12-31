@@ -179,7 +179,7 @@ test(
       name: 'Section view',
       exact: true
     });
-    const side = panel.getByRole('button', { name: 'Side (YZ plane)' });
+    const side = panel.getByRole('button', { name: 'Right (YZ plane)' });
     const offset = panel.getByRole('spinbutton', { name: 'Cut position' });
     const flip = panel.getByRole('button', { name: 'Flip cut direction' });
     await section.click();
