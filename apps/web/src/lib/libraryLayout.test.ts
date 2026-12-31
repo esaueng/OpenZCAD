@@ -37,12 +37,13 @@ describe('library layout reservation', () => {
       footers: [],
       groups: [{ label: null, count: 1 }]
     };
-    saveLibraryLayout({ ...layout, tiles: 8 });
+    saveLibraryLayout({ ...layout, tiles: 8, active: 0 });
     expect(readLibraryLayout()?.tiles).toBe(8);
-    for (const tiles of [undefined, -1, 1.5, '8']) {
+    expect(readLibraryLayout()?.active).toBe(0);
+    for (const count of [undefined, -1, 1.5, '8']) {
       sessionStorage.setItem(
         'openzcad.library.layout.v1',
-        JSON.stringify({ ...layout, tiles })
+        JSON.stringify({ ...layout, tiles: count, active: count })
       );
       expect(readLibraryLayout()).toEqual(layout);
     }

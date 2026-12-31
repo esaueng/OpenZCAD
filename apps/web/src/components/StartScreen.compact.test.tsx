@@ -682,6 +682,26 @@ describe('the compact library', () => {
     expect(screen.queryByText(/Sign in to see/)).toBeNull();
   });
 
+  it('tints New project only while nothing else on the page creates one', async () => {
+    // Design choice 5, 31 Dec 2026: one accented way to start at a time.
+    const create = () => screen.getByRole('button', { name: 'New project' });
+    const { unmount } = await renderCompact();
+    expect(create()).not.toHaveClass('is-leading');
+    unmount();
+
+    await renderCompact({ projects: [] });
+    expect(
+      screen.getByRole('button', { name: 'Create a project' })
+    ).toHaveClass('primary');
+    expect(create()).not.toHaveClass('is-leading');
+    // The other shelves say they are empty and offer nothing.
+    const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
+    for (const shelf of ['Shared', 'Archive', 'Trash']) {
+      fireEvent.click(shelves.getByRole('button', { name: shelf }));
+      expect(create()).toHaveClass('is-leading');
+    }
+  });
+
   it("says what Shared holds on an empty library, not Projects' first-run prompt", async () => {
     // The phone review: Shared highlighted while the body still read "No
     // projects yet" and offered "Create a project".

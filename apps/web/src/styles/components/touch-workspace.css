@@ -22,7 +22,7 @@
   box-shadow: none;
 }
 
-.compact-library-top .compact-library-new:not(:disabled) {
+.compact-library-top .compact-library-new.is-leading:not(:disabled) {
   background: var(--color-accent-dim);
   color: var(--color-accent);
 }
