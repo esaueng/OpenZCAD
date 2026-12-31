@@ -6,6 +6,7 @@ import {
   expect,
   expectBodyCount,
   finishInPlaceCommand,
+  pressDrawingTool,
   pressTool,
   stubApi,
   test
@@ -116,8 +117,7 @@ test(
     ).toHaveCount(1, { timeout: 30_000 });
 
     // The Image tool, then a click on empty paper near the top left.
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
-    await tools.getByRole('button', { name: 'Image', exact: true }).click();
+    await pressDrawingTool(page, 'Image');
     const paper = (await canvas.locator('.drawing-paper').boundingBox())!;
     await page.mouse.click(
       paper.x + paper.width * 0.15,

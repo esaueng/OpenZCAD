@@ -111,14 +111,16 @@ describe('sketch flyouts', () => {
 });
 
 describe('relations rail', () => {
-  it('hides the inline names once the relations wrap into two columns', () => {
+  it('hides the inline names where a phone’s sketch has no room beside them', () => {
     const css = sheet('quiet-stage.css');
-    const block = css.slice(
-      css.indexOf('@media (max-height: 540px)'),
-      css.length
+    const block = mediaBlocks(css, '(max-width: 600px)').find((candidate) =>
+      candidate.css.includes('.sketch-relation-name {')
     );
     expect(
-      rule(block, '.instrument-rail > .sketch-relations .sketch-relation-name')
+      rule(
+        block!.css,
+        '.viewer-area .instrument-rail > .sketch-relations .sketch-relation-name'
+      )
     ).toMatch(/display:\s*none/);
   });
 });

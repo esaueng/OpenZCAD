@@ -61,82 +61,6 @@
   inset: 0;
 }
 
-/* Larger touch targets need a second column before they run out of height.
-   Keep the toolboxes outside the scrolling surface so their popovers can
-   still extend into the viewport. */
-@media (pointer: coarse) and (max-height: 900px) {
-  .instrument-rail > .viewer-rail {
-    display: grid;
-    grid-template-columns: repeat(2, 44px);
-    justify-content: center;
-    width: calc(var(--rail-w) * 2 - 8px);
-  }
-
-  .instrument-rail .rail-divider {
-    grid-column: 1 / -1;
-    justify-self: center;
-  }
-
-  .workspace.column-layout {
-    --lane-end: calc(
-      var(--rail-w) * 2 + var(--island-gap) * 2 + var(--right-panels-w)
-    );
-  }
-}
-
-/* In a short Stage Manager window, or with a larger text size, an iPad lays
-   out a page 556 to 640 px tall, where those two columns stood on the end of
-   the search bar and ran off the bottom, Panel layout with them. Without the
-   lines between its groups the rail is a hundred pixels shorter (Panel
-   layout takes the place beside Diagnostics) and ends above the bar. A
-   phone's rail folds instead (phone-stage.css). */
-@media (pointer: coarse) and (min-width: 521px) and (min-height: 541px) and (max-height: 640px) {
-  .workspace.column-layout .instrument-rail .rail-divider {
-    display: none;
-  }
-}
-
-@media (pointer: coarse) and (max-height: 540px) {
-  .workspace.column-layout {
-    --lane-end: calc(
-      var(--rail-w) * 4 + var(--island-gap) * 3 + var(--right-panels-w)
-    );
-  }
-}
-
-@media (pointer: fine) and (min-height: 541px) and (max-height: 600px) {
-  .instrument-rail > .viewer-rail {
-    display: grid;
-    grid-template-columns: repeat(2, 30px);
-    justify-content: center;
-    width: calc(var(--rail-w) * 2 - 8px);
-  }
-
-  .workspace.column-layout .instrument-rail .rail-button {
-    height: 30px;
-  }
-
-  /* Sketch flyouts must clear this wider instrument rail as well as the
-     relations beside it. The ordinary single-column lane is too narrow. */
-  .workspace.column-layout .viewer-area:has(.sketch-relations) {
-    --lane-end: calc(
-      (var(--rail-w) * 2 - 8px) * 2 + var(--island-gap) * 3 +
-        var(--right-panels-w)
-    );
-  }
-
-  .instrument-rail .rail-divider {
-    grid-column: 1 / -1;
-    justify-self: center;
-  }
-
-  .workspace.column-layout {
-    --lane-end: calc(
-      var(--rail-w) * 2 + var(--island-gap) * 2 + var(--right-panels-w)
-    );
-  }
-}
-
 :where(
   button.brand,
   button.section-title,
@@ -147,6 +71,419 @@
   position: absolute;
   inset: min(0px, calc((100% - 24px) / 2));
 }
+
+/* ── Every rail is one column (owner, 30 Dec 2026) ──────────
+   A rail that ran out of height used to take a second column, or a third
+   on a phone on its side, and on a tablet the two rails did so together:
+   lines between groups shrank to stubs in mid-air, an odd button stood
+   alone in its row, and half the stage was chrome. Each keeps its one
+   column at its full target size now, at any window size and with any
+   pointer, and puts what does not fit behind its "…" button, by name
+   (hooks/useRailMore.ts; for Build's tools, CommandCard.tsx). Undo and Redo
+   always stay, and so do a tool in use and an open panel's button.
+
+   `--rail-room` is as tall as a rail may be, from the top of the stage to
+   whatever stands under it. The hook reads it off `.rail-room`. */
+[data-rail-overflow],
+.rail-more-toggle[hidden] {
+  display: none !important;
+}
+
+.rail-room {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: var(--rail-room, 0px);
+  visibility: hidden;
+  pointer-events: none;
+  /* Measured, never drawn: it adds nothing to what a column scrolls. */
+  transform: scaleY(0);
+  transform-origin: top;
+}
+
+.workspace.column-layout {
+  /* What stands under the rails on the right. */
+  --rail-under: 0px;
+  --rail-stage: calc(100dvh - var(--stage-top) - var(--island-gap));
+}
+
+/* The search bar runs on under them to the window's edge. */
+@media (max-width: 960px) {
+  .workspace.column-layout {
+    --rail-under: calc(var(--command-bar-h) + var(--island-gap));
+  }
+}
+
+/* On a tablet, and on a phone on its side, it ends at the rail instead, as
+   it does in a wider window, and so do the notices over it: the rail has
+   the height the bar would take from it. */
+@media (pointer: coarse) and (min-width: 521px) and (max-width: 960px) {
+  .workspace.column-layout {
+    --rail-under: 0px;
+    --lane-right: var(--lane-end);
+  }
+
+  /* And at the relations, which stand inside it while sketching. */
+  .workspace.column-layout .viewer-area:has(.sketch-relations) {
+    --lane-right: var(--lane-end);
+    --notice-end: var(--lane-end);
+  }
+}
+
+/* Wider, it ends at the cube, which steps left past the relations: the bar
+   covered it at 1024 × 768 with two panels docked. */
+@media (pointer: coarse) and (min-width: 961px) {
+  .workspace.column-layout .viewer-area:has(.sketch-relations) {
+    --lane-right: calc(var(--lane-end) + var(--cube-size) + 12px);
+  }
+}
+
+/* A phone held upright has its status row over the bar as well. */
+@media (max-width: 520px) {
+  .workspace.column-layout {
+    --rail-under: calc(
+      var(--command-bar-h) + var(--status-row-h) + var(--island-gap) * 2
+    );
+  }
+}
+
+/* And the "Panels hidden" pill, where it stands in the rail's column
+   (phone-stage.css). */
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 700px) and (min-width: 360px) {
+  .viewer-area:has(> .panels-hidden-pill.is-on-stage) {
+    --rail-under: calc(
+      var(--command-bar-h) + var(--island-gap) * 2 + 8px + 86px
+    );
+  }
+}
+
+/* A command's bar stands over the search bar and runs the width of a phone,
+   so while one is up both rails end above it: it covered the last tool of
+   each, and cut a 44px button to 37px. */
+@media (max-width: 520px) {
+  .workspace.column-layout .viewer-area:has(.in-place-command) {
+    --rail-under-command: calc(
+      var(--lane-base) + var(--in-place-command-h, 38px) + 8px -
+        var(--island-gap)
+    );
+  }
+
+  .workspace.column-layout
+    .viewer-area:has(.in-place-command)
+    .workspace-column-float {
+    --readout-reserve: max(
+      calc(var(--readout-rows) + var(--scale-rule-reserve)),
+      calc(var(--rail-under-command) - var(--island-gap))
+    );
+  }
+}
+
+.instrument-rail,
+.view-mode-bar {
+  --rail-room: calc(
+    var(--rail-stage) - max(var(--rail-under), var(--rail-under-command, 0px)) -
+      var(--rail-head, 0px)
+  );
+}
+
+.sketch-relations {
+  --rail-room: calc(
+    var(--rail-stage) - var(--rail-under) - var(--readout-head, 0px) -
+      var(--rail-head, 0px)
+  );
+}
+
+/* View's bar stands at the middle of the stage, and gives way upward where
+   its foot would reach what is under it. */
+.workspace.column-layout .palette-float:has(.view-mode-bar) {
+  transform: translateY(
+    min(-50%, calc(var(--rail-stage) / 2 - var(--rail-under) - 100%))
+  );
+}
+
+/* The rails in the left column: the float's own height (quiet-stage.css),
+   less its border. */
+div.command-rail,
+.sketch-rail,
+.tweak-rail {
+  --rail-room: calc(
+    var(--rail-stage) - var(--island-gap) - var(--readout-reserve) - 2px
+  );
+}
+
+@media (max-width: 600px) {
+  .sketch-rail {
+    --rail-room: calc(
+      var(--rail-stage) - var(--command-bar-h) - var(--island-gap) * 2 - 66px
+    );
+  }
+
+  /* Under Undo and Redo, in the one rail a phone has room for. */
+  .instrument-rail > .sketch-relations {
+    --relations-head: 76px;
+    /* What a phone has under its rail, the "Panels hidden" pill with it. */
+    --rail-room: calc(
+      var(--rail-stage) -
+        max(
+          var(--rail-under),
+          calc(
+            var(--command-bar-h) + var(--status-row-h) + var(--island-gap) * 2
+          )
+        ) -
+        var(--relations-head)
+    );
+  }
+}
+
+@media (pointer: coarse) and (max-width: 600px) {
+  .instrument-rail > .sketch-relations {
+    --relations-head: 108px;
+  }
+}
+
+/* Tweak's sheet takes the foot of a phone's stage, and leaves both rails
+   three buttons over it. */
+@media (max-width: 479px) {
+  .workspace.column-layout .viewer-area {
+    --tweak-sheet-h: min(
+      440px,
+      46dvh,
+      calc(
+        var(--rail-stage) - var(--lane-base) - 36px -
+          var(--tweak-rail-least, 126px)
+      )
+    );
+  }
+
+  .workspace.column-layout .tweak-flyouts {
+    max-height: var(--tweak-sheet-h);
+  }
+
+  .workspace.column-layout:has(.tweak-flyouts.is-open)
+    :is(.view-mode-bar, .tweak-rail) {
+    --rail-room: calc(
+      var(--rail-stage) - var(--lane-base) - 36px - var(--tweak-sheet-h)
+    );
+  }
+}
+
+@media (pointer: coarse) and (max-width: 479px) {
+  .workspace.column-layout {
+    --tweak-rail-least: 168px;
+  }
+}
+
+/* The lines between a rail's groups run edge to edge, whatever size its
+   buttons are. */
+.instrument-rail .rail-group,
+.command-rail-pins,
+.command-rail-group,
+.sketch-relation-slot {
+  align-self: stretch;
+}
+
+.instrument-rail .rail-divider,
+.command-rail-divider,
+.sketch-rail-divider,
+.sketch-relations-divider,
+.tweak-rail-divider,
+.workspace.column-layout .view-mode-divider {
+  align-self: stretch;
+  width: auto;
+}
+
+/* The mark on a suggested tool, on a panel parked at this width and on a
+   solved sketch stand on the icon, not in the corner of a button grown for a
+   finger. */
+button.command-rail.is-suggested {
+  background-image: radial-gradient(
+    circle at calc(50% + 11px) calc(50% - 11px),
+    var(--color-accent) 1.5px,
+    transparent 2px
+  );
+}
+
+.workspace-column .sketch-rail button[data-tone]::after {
+  top: calc(50% - 12px);
+  right: calc(50% - 12px);
+}
+
+.instrument-rail .rail-button.parked::after {
+  right: calc(50% - 11px);
+  bottom: calc(50% - 11px);
+}
+
+.instrument-rail .rail-button > .rail-badge {
+  top: calc(50% - 18px);
+  right: calc(50% - 18px);
+}
+
+/* The model panels' buttons all put away: no strip, no line. */
+.instrument-rail
+  > .rail-panels:not(:has(> .rail-button:not([data-rail-overflow]))) {
+  display: none;
+}
+
+/* The standard views and the section controls hang from the rail's top, not
+   from their button: in a short window they ran past its foot. */
+@media (max-height: 540px), (pointer: coarse) and (max-width: 520px) {
+  .instrument-rail .rail-views-anchor {
+    position: static;
+  }
+
+  .instrument-rail :is(.rail-section-panel, .rail-views-panel) {
+    top: 0;
+    bottom: auto;
+    right: calc(100% + var(--island-gap));
+    max-width: calc(100vw - var(--rail-w) - var(--island-gap) * 3);
+  }
+}
+
+/* A tool in use is in the menu. */
+.rail-more-toggle {
+  position: relative;
+}
+
+.rail-more-toggle[data-has-on]::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 12px);
+  right: calc(50% - 12px);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+}
+
+/* The menu's rail over a floating panel, as its other popovers are. */
+.viewer-area
+  :is(.instrument-rail, .palette-float, .workspace-column-float):has(
+    .rail-more-menu
+  ) {
+  z-index: var(--z-popover);
+}
+
+.rail-more-menu {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  width: max-content;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  animation: oz-fade var(--dur-fast) var(--ease-out);
+}
+
+/* Too tall for the stage in one column of names (a phone on its side). */
+:is(.rail-more-menu, .sketch-modify-flyout)[data-wide] {
+  grid-template-columns: repeat(2, minmax(0, auto));
+}
+
+/* At a phone's width a long name takes a second line there: cut to its
+   column, it ran on under the next one's icon. */
+.rail-more-menu[data-wide] .rail-more-row {
+  min-width: 0;
+  white-space: normal;
+}
+
+.rail-more-menu[data-wide] .rail-more-label {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: var(--lh-tight);
+}
+
+/* There a state stands under its name. */
+.rail-more-menu[data-wide] .rail-more-row:has(> .rail-more-now) {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 0 var(--sp-2);
+  align-content: center;
+}
+
+.rail-more-menu[data-wide] :is(.rail-more-icon, .rail-more-row > svg) {
+  grid-row: span 2;
+}
+
+.rail-more-menu[data-wide] .rail-more-now {
+  grid-area: 2 / 2;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+}
+
+/* The rails style every button inside them as an icon; a row is a name. */
+.rail-more-row.rail-more-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 176px;
+  height: auto;
+  min-height: 30px;
+  padding: 0 8px;
+  color: var(--color-text);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rail-more-row > .rail-more-icon {
+  display: grid;
+  flex: 0 0 18px;
+  place-items: center;
+  color: var(--color-text-muted);
+}
+
+.rail-more-row svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.rail-more-label {
+  flex: 1 0 auto;
+}
+
+.rail-more-now {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rail-more-now,
+.rail-more-row > kbd {
+  color: var(--color-text-subtle);
+}
+
+.rail-more-row > svg {
+  color: var(--color-accent);
+}
+
+.rail-more-row[aria-disabled='true'] {
+  opacity: var(--opacity-disabled);
+  cursor: default;
+}
+
+.rail-more-divider {
+  grid-column: 1 / -1;
+  height: 1px;
+  margin: 3px 0;
+  background: var(--color-border);
+}
+
+@media (hover: hover) {
+  .rail-more-row.rail-more-row:hover:not([aria-disabled='true']) {
+    background: var(--color-surface-hover);
+  }
+}
+
 /* Touch input needs a larger visible target, rather than overlapping
    invisible hit areas. The rails and their columns grow together. 44 px is
    the touch minimum (WCAG 2.5.5, Apple HIG); the rail keeps 4 px either side
@@ -154,6 +491,11 @@
 @media (pointer: coarse) {
   .workspace.column-layout {
     --rail-w: 52px;
+    /* The field is drawn at 16px (touch.css), and what stands in its place
+       with it: its resting line was three sizes smaller than the same words
+       in the next mode, and a completion was set small over the letters
+       typed. */
+    --command-bar-fs: 16px;
   }
 
   button.command-rail,
@@ -176,6 +518,14 @@
     height: 44px;
   }
 
+  .rail-more-row.rail-more-row {
+    min-height: 44px;
+  }
+
+  .rail-more-row > kbd {
+    display: none;
+  }
+
   .in-place-command-cancel,
   .in-place-command-done,
   .in-place-command-options > summary {
@@ -183,14 +533,11 @@
   }
 }
 
-/* The sketch rail kept its desktop 30 px icons on a tablet: Rectangle,
-   Line and the rest were 30 × 30 targets packed 2 px apart on an iPad, in
-   the loop every model starts with. On a tablet they (and Finish, over the
-   stage) are drawn at 44 px like the Build rail's, down to the 556 px page
-   an iPad at its largest text size lays out. A phone (520 px and narrower,
-   or on its side) keeps the 30 px column, which is all its width and
-   height have room for beside the stage. */
-@media (pointer: coarse) and (min-width: 521px) and (min-height: 541px) {
+/* The sketch rail kept its desktop 30 px icons on touch: Rectangle, Line
+   and the rest were 30 × 30 targets packed 2 px apart, in the loop every
+   model starts with. They (and Finish, over the stage) are drawn at 44 px
+   like the Build rail's. */
+@media (pointer: coarse) {
   .workspace-column .sketch-rail button,
   .workspace-column .sketch-rail .sketch-dof-chip {
     width: 44px;
@@ -200,6 +547,22 @@
   .sketch-heading-card > .primary {
     min-height: 44px;
     padding-inline: 14px;
+  }
+
+  /* Finish is wider under a finger, so the name gives way sooner: beside a
+     dock it stood as "N…". */
+  @container (max-width: 236px) {
+    .sketch-heading-card {
+      padding-left: 3px;
+    }
+
+    .sketch-heading-card > :is(svg, .sketch-heading-name) {
+      display: none;
+    }
+
+    .sketch-heading-card > .primary {
+      margin-left: 0;
+    }
   }
 
   .workspace.column-layout:has(.sketch-heading) {
@@ -219,54 +582,5 @@
   /* The type strips beside the rail (Corner, Center, 3-point …). */
   .workspace-column .sketch-rail :is(.sketch-type-tile, .sketch-type-cycle) {
     height: 44px;
-  }
-}
-
-/* One 44 px column of the rail's sixteen tools and Finish is about 810 px
-   tall, more than an iPad held sideways (or zoomed by a larger text size)
-   has between the top islands and the readout, where Finish would scroll
-   out of reach. There the rail takes two columns, as the Build rail does
-   under 900 px. */
-@media (pointer: coarse) and (min-width: 521px) and (min-height: 541px) and (max-height: 1100px) {
-  .workspace.column-layout.has-column:has(.workspace-column .sketch-rail) {
-    --column-w: calc(var(--rail-w) * 2);
-  }
-
-  .workspace-column .sketch-rail {
-    display: grid;
-    grid-template-columns: repeat(2, 44px);
-    justify-content: center;
-    gap: 2px 4px;
-  }
-
-  .workspace-column .sketch-rail-group {
-    display: contents;
-  }
-
-  .workspace-column .sketch-rail-divider {
-    grid-column: 1 / -1;
-    justify-self: center;
-  }
-}
-
-/* A phone on its side (no taller than 540 px) has no room for 44 px rows:
-   the three-column tool rail ran past the bottom of the screen and clipped
-   Tools. It keeps the 40 px targets it had; an iPad is never this short. */
-@media (pointer: coarse) and (max-height: 540px) {
-  .workspace.column-layout {
-    --rail-w: 48px;
-  }
-
-  .instrument-rail > .viewer-rail {
-    grid-template-columns: repeat(2, 40px);
-  }
-
-  button.command-rail,
-  .instrument-rail .rail-button,
-  .drawing-rail-button {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    min-height: 40px;
   }
 }

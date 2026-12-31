@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react';
 import { RefreshCcw } from 'lucide-react';
 import {
   createProjectPreferenceApi,
@@ -11,6 +18,7 @@ import {
   type ProjectPreferenceApi,
   type ProjectPreferenceState
 } from '../lib/e2ee/projectPreferences';
+import { keepShown, lastShown } from '../lib/e2ee/shownEncryption';
 import { unlockedAccount } from '../lib/e2ee/unlockedKeys';
 import {
   encryptionStateChanged,
@@ -20,7 +28,15 @@ import {
   isSupportedProjectFormat,
   PROJECT_STORAGE_FORMAT_E2EE_V1
 } from '@openzcad/shared';
+import { useHoldReveal } from './RevealTogether';
 import { Group, Notice, SettingRow, Toggle } from './settingsControls';
+
+/** What the row showed: kept for the section's next opening. */
+interface ShownPreference {
+  enabled: boolean;
+  required: boolean;
+  state: ProjectPreferenceState | null;
+}
 
 /** This build can write encrypted projects only once it can open them. */
 const CAN_CREATE_ENCRYPTED = isSupportedProjectFormat(
@@ -62,11 +78,28 @@ export function ProjectEncryptionPreference({
     () => injectedPins ?? localStoragePreferencePins(),
     [injectedPins]
   );
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [required, setRequired] = useState(false);
-  const [state, setState] = useState<ProjectPreferenceState | null>(null);
+  const [last] = useState(() =>
+    unlocked ? lastShown<ShownPreference>(userId, 'new-projects') : undefined
+  );
+  const [enabled, setEnabled] = useState<boolean | null>(last?.enabled ?? null);
+  const [required, setRequired] = useState(last?.required ?? false);
+  const [state, setState] = useState<ProjectPreferenceState | null>(
+    last?.state ?? null
+  );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /**
+   * Counts the reads begun and choices saved here: only the newest shows,
+   * so a slow read never replaces a later answer or a choice.
+   */
+  const turn = useRef(0);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const context = useCallback(() => {
     const account = unlockedAccount(userId);
@@ -83,22 +116,41 @@ export function ProjectEncryptionPreference({
 
   const reload = useCallback(async () => {
     setError(null);
+    const mine = ++turn.current;
+    const isCurrent = () => mounted.current && turn.current === mine;
+    const account = unlockedAccount(userId);
+    let open = false;
+    let required = false;
+    const show = (next: ProjectPreferenceState | null) => {
+      setEnabled(open);
+      setRequired(required);
+      if (next) setState(next);
+    };
     try {
       const config = await api.config();
-      const open = config.enabled && config.projectsEnabled === true;
-      setEnabled(open);
-      setRequired(config.defaultOn === true);
+      open = config.enabled && config.projectsEnabled === true;
+      required = config.defaultOn === true;
       const ctx = context();
-      if (!open || !ctx) return;
-      setState(await loadProjectPreference(ctx));
+      // Shown with its value: a row drawn before it read as off, then
+      // switched itself on.
+      const next = open && ctx ? await loadProjectPreference(ctx) : null;
+      if (!isCurrent()) return;
+      show(next);
+      const shown: ShownPreference = { enabled: open, required, state: next };
+      keepShown(account, 'new-projects', shown);
     } catch (caught) {
+      if (!isCurrent()) return;
+      // The row says what failed, once the server is known to offer it.
+      if (open) show(null);
       setError(
         caught instanceof Error
           ? caught.message
           : 'The encryption setting is unavailable right now.'
       );
     }
-  }, [api, context]);
+  }, [api, context, userId]);
+
+  useHoldReveal(unlocked && enabled === null && error === null);
 
   useEffect(() => {
     if (unlocked) void reload();
@@ -121,7 +173,8 @@ export function ProjectEncryptionPreference({
           : state?.kind === 'unset'
             ? false
             : null;
-  useEffect(() => {
+  // Before the paint, so the status line never first says otherwise.
+  useLayoutEffect(() => {
     onEncryptNewChange?.(known);
   }, [known, onEncryptNewChange]);
 
@@ -130,16 +183,19 @@ export function ProjectEncryptionPreference({
   const choose = async (encryptNewProjects: boolean) => {
     const ctx = context();
     if (!ctx || !state || (required && !encryptNewProjects)) return;
+    const account = unlockedAccount(userId);
     setBusy(true);
     setError(null);
     try {
-      setState(
-        await saveProjectPreference(
-          ctx,
-          encryptNewProjects,
-          preferenceFloor(state)
-        )
+      const saved = await saveProjectPreference(
+        ctx,
+        encryptNewProjects,
+        preferenceFloor(state)
       );
+      turn.current++;
+      setState(saved);
+      const shown: ShownPreference = { enabled: true, required, state: saved };
+      keepShown(account, 'new-projects', shown);
       encryptionStateChanged(userId);
     } catch (caught) {
       setError(

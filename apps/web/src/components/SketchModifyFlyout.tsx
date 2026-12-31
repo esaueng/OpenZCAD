@@ -28,26 +28,40 @@ export function SketchModifyFlyout({
   useLayoutEffect(() => {
     let frame = 0;
     let placed = '';
+    let fitted = '';
     const place = () => {
       const anchor = anchorRef.current?.getBoundingClientRect();
-      const panel = ref.current?.getBoundingClientRect();
-      if (anchor && panel) {
+      const flyout = ref.current;
+      if (anchor && flyout) {
+        const narrow = window.innerWidth <= 600;
+        const stage = anchorRef.current?.closest('.viewer-area');
+        const footerTop = narrow
+          ? Math.min(
+              stage
+                ?.querySelector('.workspace-toast:not(.hidden)')
+                ?.getBoundingClientRect().top ?? window.innerHeight,
+              stage?.querySelector('.command-bar-lane')?.getBoundingClientRect()
+                .top ?? window.innerHeight
+            )
+          : window.innerHeight;
+        // With what the rail put away in it too, it can be taller than the
+        // room it has: two columns where the window is wide enough for the
+        // names, and on a phone it scrolls, clear of the search bar.
+        const room = Math.max(120, Math.floor(footerTop) - 16);
+        const fit = `${room},${narrow},${flyout.childElementCount}`;
+        if (fit !== fitted) {
+          fitted = fit;
+          flyout.style.maxHeight = `${room}px`;
+          delete flyout.dataset.wide;
+          if (!narrow && flyout.scrollHeight > flyout.clientHeight + 1) {
+            flyout.dataset.wide = '';
+          }
+        }
+        const panel = flyout.getBoundingClientRect();
         const x = Math.max(
           8,
           Math.min(anchor.right + 10, window.innerWidth - panel.width - 8)
         );
-        const stage = anchorRef.current?.closest('.viewer-area');
-        const footerTop =
-          window.innerWidth <= 600
-            ? Math.min(
-                stage
-                  ?.querySelector('.workspace-toast:not(.hidden)')
-                  ?.getBoundingClientRect().top ?? window.innerHeight,
-                stage
-                  ?.querySelector('.command-bar-lane')
-                  ?.getBoundingClientRect().top ?? window.innerHeight
-              )
-            : window.innerHeight;
         const y = Math.max(
           8,
           Math.min(anchor.top, footerTop - panel.height - 8)

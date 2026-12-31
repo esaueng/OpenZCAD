@@ -189,7 +189,10 @@
    places the card between its rails (phone-stage.css, and below). */
 @media (min-width: 521px) {
   .app-shell:not([data-tablet]) .workspace.column-layout .workspace-tour {
-    max-width: calc(100% - var(--tour-left) - var(--lane-end));
+    /* Beside the open Tools drawer it starts elsewhere (quiet-stage.css). */
+    max-width: calc(
+      100% - var(--tour-drawer-left, var(--tour-left)) - var(--lane-end)
+    );
   }
 }
 

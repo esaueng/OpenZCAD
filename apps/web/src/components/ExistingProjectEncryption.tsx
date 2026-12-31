@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore
+} from 'react';
 import {
   Check,
   Copy,
@@ -26,6 +32,9 @@ import {
   type MigrationMember,
   type MigrationMemberState
 } from '../lib/e2ee/migrationMembers';
+import { keepShown, lastShown } from '../lib/e2ee/shownEncryption';
+import { unlockedAccount } from '../lib/e2ee/unlockedKeys';
+import { useHoldReveal } from './RevealTogether';
 import { Group, Meter, Notice, SettingRow, Status } from './settingsControls';
 import { MoreText } from './MoreText';
 import {
@@ -128,32 +137,55 @@ export function ExistingProjectEncryption({
   controller?: MigrationController;
   isOpen?: () => Promise<boolean>;
 }) {
-  const [open, setOpen] = useState(false);
+  const [last] = useState(() =>
+    unlocked ? lastShown<boolean>(userId, 'existing-projects') : undefined
+  );
+  const [open, setOpen] = useState(last === true);
+  // The page waits for this card's first answer, projects included. Opened
+  // again, it is drawn from the page's controller, which keeps its rows.
+  const [answered, setAnswered] = useState(last !== undefined);
+  const listed = useCallback(() => setAnswered(true), []);
+  useHoldReveal(unlocked && !answered);
   useEffect(() => {
     if (!unlocked) return;
     let cancelled = false;
+    const account = unlockedAccount(userId);
     void isOpen().then((answer) => {
-      if (!cancelled) setOpen(answer);
+      if (cancelled) return;
+      setOpen(answer);
+      if (!answer) setAnswered(true);
+      keepShown(account, 'existing-projects', answer);
     });
     return () => {
       cancelled = true;
     };
-  }, [isOpen, unlocked]);
+  }, [isOpen, unlocked, userId]);
   if (!unlocked || !open) return null;
   return (
-    <MigrationPanel controller={injected ?? pageMigrationController(userId)} />
+    <MigrationPanel
+      controller={injected ?? pageMigrationController(userId)}
+      onListed={listed}
+    />
   );
 }
 
-function MigrationPanel({ controller }: { controller: MigrationController }) {
+function MigrationPanel({
+  controller,
+  onListed
+}: {
+  controller: MigrationController;
+  /** The controller has listed the account's projects, or failed to. */
+  onListed(): void;
+}) {
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.getState,
     controller.getState
   );
   useEffect(() => {
-    if (!controller.getState().running) void controller.refresh();
-  }, [controller]);
+    if (controller.getState().running) onListed();
+    else void controller.refresh().finally(onListed);
+  }, [controller, onListed]);
   const remaining = useMemo(
     () => state.projects.filter((p) => p.phase !== 'done'),
     [state.projects]

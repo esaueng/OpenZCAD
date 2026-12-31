@@ -122,6 +122,8 @@ for (const width of [1440, 1024]) {
           '.instrument-rail button, .viewport-readout button, .command-bar'
         )
       ]
+        // A rail with room for all its tools does not draw its "…".
+        .filter((button) => button.checkVisibility())
         .filter((button) => {
           const r = button.getBoundingClientRect();
           const top = document.elementFromPoint(
@@ -1648,7 +1650,7 @@ for (const [width, height] of [
   [320, 550],
   [320, 621]
 ] as const) {
-  test(`the lifted cube steps past an opened phone rail at ${width} × ${height}`, async ({
+  test(`the lifted cube keeps its place under a phone rail’s menu at ${width} × ${height}`, async ({
     browser
   }) => {
     test.setTimeout(120_000);
@@ -1667,32 +1669,20 @@ for (const [width, height] of [
       page.locator('.activity-pill:is(.ok, .warning, .error)')
     ).toBeVisible({ timeout: 60_000 });
     await closeToolsDrawer(page);
-    const more = page.locator('.rail-more-toggle');
+    await waitForSurfacesToSettle(page, ['.viewer-rail-stack']);
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    const cube = page.locator('.viewer-rail-stack');
+    const place = await cube.boundingBox();
+    // The rail does not grow to a second column that the cube had to step
+    // past: the rest of its tools stand in a menu over the stage, and the
+    // cube is where it was as that closes.
+    const more = page.getByRole('button', { name: 'More view tools' });
     await more.tap();
     await expect(more).toHaveAttribute('aria-expanded', 'true');
-    await waitForSurfacesToSettle(page, ['.viewer-rail-stack']);
-    if (width !== 320 || height !== 550) {
-      await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
-    } else {
-      // 51px between the tool column and the opened rail leave the cube no
-      // place clear of both: it keeps its folded place under the rail's
-      // foot, and never steps into the tool column (re-check on #2624).
-      const intoColumn = await page.evaluate(() => {
-        const cube = document.querySelector('.orientation-cube')!;
-        return [...cube.querySelectorAll('.cube-face, .cube-corner-hit')]
-          .map((facet) => {
-            const box = facet.getBoundingClientRect();
-            return box.width === 0
-              ? null
-              : document.elementFromPoint(
-                  box.x + box.width / 2,
-                  box.y + box.height / 2
-                );
-          })
-          .filter((hit) => hit?.closest('.workspace-column-float')).length;
-      });
-      expect(intoColumn).toBe(0);
-    }
+    expect(await cube.boundingBox()).toEqual(place);
+    await more.tap();
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
     await context.close();
   });
 }

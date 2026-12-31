@@ -4,7 +4,7 @@ import {
   createProjectDocument
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
-import { test, expect, stubApi } from './openzcad-fixtures';
+import { test, expect, stubApi, pressDrawingTool } from './openzcad-fixtures';
 
 /**
  * D03 free section planes (schema v91): a section line dragged at 45°
@@ -83,10 +83,9 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 30_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     // A drag at 45° from the front view's middle, up and to the right.
-    await tools.getByRole('button', { name: 'Section view' }).click();
+    await pressDrawingTool(page, 'Section view');
     const front = await viewBox(canvas, 'front');
     const step = 6 * front.pxPerMm;
     await page.mouse.move(front.centreX, front.centreY);

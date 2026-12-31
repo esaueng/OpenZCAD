@@ -11,11 +11,11 @@ import { sheetSide } from './stageRect';
 /**
  * What covers the stage as well as the panels a selection chip keeps out
  * from under: the flyouts the rails open (the section controls, the views),
- * the View and Tweak flyouts, and the measurement workbench View and Tweak
+ * the View and Tweak flyouts, Assemble's sidebar, and the measurement workbench View and Tweak
  * float over the stage (a phone's sheet across its foot). Build's
  * workbench is a command card, already in the right lane.
  */
-const CLEAR_STAGE_OBSTACLES = `${SELECTION_CALLOUT_OBSTACLES}, .tweak-flyouts, .view-flyouts, [data-rail-flyout], .viewer-shell .measurement-dock`;
+const CLEAR_STAGE_OBSTACLES = `${SELECTION_CALLOUT_OBSTACLES}, .tweak-flyouts, .view-flyouts, .assembly-panel-float > *, [data-rail-flyout], .viewer-shell .measurement-dock`;
 
 /**
  * The least share of the canvas's width a clear-stage request's side band

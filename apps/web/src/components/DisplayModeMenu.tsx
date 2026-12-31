@@ -135,6 +135,7 @@ export function DisplayModeMenu({
           className={buttonClass}
           // The analysis panel stands beside this button (AnalysisPanel).
           data-display-mode-trigger=""
+          data-rail-tool="display"
           onClick={() => setOpen(!open)}
           aria-label={`${labelWithKey('Display mode', displayKey)} — now: ${displayModeLabel}`}
           aria-expanded={open}
