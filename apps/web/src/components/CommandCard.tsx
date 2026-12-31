@@ -431,14 +431,14 @@ export function CommandCard({
       ?.querySelector<HTMLElement>(`[data-pinned-tool="${tool}"]`)
       ?.focus();
   });
-  // A pin that goes behind Tools with the keyboard on it (moved past the
-  // last one there is room for, or the window made shorter) hands it to that
-  // button rather than to the page.
-  const focusedPin = useRef<string | undefined>(undefined);
+  // A tool that goes behind Tools with the keyboard on it (a pin moved past
+  // the last one there is room for, or a pin or a suggestion in a window made
+  // shorter) hands it to that button rather than to the page.
+  const focusedTool = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
-    if (!focusedPin.current || !offRail.has(focusedPin.current as ToolId))
+    if (!focusedTool.current || !offRail.has(focusedTool.current as ToolId))
       return;
-    focusedPin.current = undefined;
+    focusedTool.current = undefined;
     restoreFocusToToggle();
   });
 
@@ -577,6 +577,7 @@ export function CommandCard({
           aria-pressed={active}
           data-applies={applies ? 'true' : 'false'}
           data-pinned-tool={from === 'pin' ? tool : undefined}
+          data-rail-tool={tool}
           draggable={canPin}
           onDragStart={(event) => startDrag(event, tool, from)}
           onDragEnd={endDrag}
@@ -724,10 +725,10 @@ export function CommandCard({
       onPointerEnter={() => setPointerOver(true)}
       onPointerLeave={() => setPointerOver(false)}
       onFocus={(event) => {
-        focusedPin.current = event.target.dataset.pinnedTool;
+        focusedTool.current = event.target.dataset.railTool;
       }}
       onBlur={() => {
-        focusedPin.current = undefined;
+        focusedTool.current = undefined;
       }}
     >
       {pick ? (
@@ -1062,9 +1063,10 @@ const NO_TOOLS: readonly ToolId[] = [];
  *
  * Measured, since a button's size follows the pointer and the room follows
  * the window, the readout and whatever else the stage carries. Each pass
- * drops what overflows by, before anything is painted; a stage that changes
- * height starts over with every tool. A drag keeps the rail as it is: the
- * source must not leave the page under the pointer.
+ * drops what overflows by, before anything is painted; a stage that grew
+ * since the count was made starts over with every tool, also when it grew
+ * while nothing was measured. A drag keeps the rail as it is: the source must
+ * not leave the page under the pointer.
  */
 function useRailOverflow(
   railRef: { readonly current: HTMLDivElement | null },
@@ -1073,37 +1075,46 @@ function useRailOverflow(
   held: boolean
 ): ReadonlySet<ToolId> {
   const key = tools.join();
-  const [cut, setCut] = useState({ key, count: 0 });
-  // Counted for another set of tools, it says nothing about this one.
-  const count = cut.key === key ? cut.count : 0;
+  const [cut, setCut] = useState({ key, count: 0, height: 0 });
   const spare = tools.filter((tool) => tool !== activeTool);
   const most = spare.length;
+  // Counted for another set of tools, it says nothing about this one. Arming
+  // a tool takes it out of the spare ones, so the count may now pass them.
+  const count = cut.key === key ? Math.min(cut.count, most) : 0;
+  const countedAt = cut.height;
   useLayoutEffect(() => {
     const rail = railRef.current;
     const scroller = rail?.parentElement;
     if (!rail || !scroller || held || most === 0) return;
+    const stage = rail.closest<HTMLElement>('.viewer-area');
+    const stageHeight = () => stage?.clientHeight ?? 0;
+    const startOver = () => setCut({ key, count: 0, height: stageHeight() });
+    // A pick or a drag stops the measuring; the window may have grown since.
+    if (count > 0 && stageHeight() > countedAt) {
+      startOver();
+      return;
+    }
     const trim = () => {
       const over = scroller.scrollHeight - scroller.clientHeight;
       if (over <= 1 || count >= most) return;
       const button = rail.querySelector<HTMLElement>('button.command-rail');
       const step = Math.max(1, (button?.offsetHeight ?? 0) + RAIL_GAP_PX);
       const next = Math.min(most, count + Math.ceil(over / step));
-      setCut({ key, count: next });
+      setCut({ key, count: next, height: stageHeight() });
     };
     trim();
     if (typeof ResizeObserver === 'undefined') return;
-    const stage = rail.closest<HTMLElement>('.viewer-area');
-    let height = stage?.clientHeight ?? 0;
+    let height = stageHeight();
     const observer = new ResizeObserver(() => {
-      const now = stage?.clientHeight ?? 0;
-      if (now > height && count > 0) setCut({ key, count: 0 });
+      const now = stageHeight();
+      if (now > height && count > 0) startOver();
       else trim();
       height = now;
     });
     observer.observe(scroller);
     if (stage) observer.observe(stage);
     return () => observer.disconnect();
-  }, [railRef, key, count, most, held]);
+  }, [railRef, key, count, countedAt, most, held]);
   return new Set(spare.slice(most - count));
 }
 

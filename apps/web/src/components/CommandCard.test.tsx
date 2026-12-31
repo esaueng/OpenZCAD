@@ -1145,6 +1145,7 @@ describe('CommandCard', () => {
   describe('in a window too short for the whole rail', () => {
     // A rail of 32px places in a stage with room for `places` of them.
     let places = 0;
+    let stage = 0;
     const railOf = (element: Element) =>
       element.querySelectorAll(':scope > [role="toolbar"] button.command-rail')
         .length;
@@ -1156,7 +1157,9 @@ describe('CommandCard', () => {
       );
       vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(
         function (this: HTMLElement) {
-          return Math.min(railOf(this), places) * 32;
+          return this.classList.contains('viewer-area')
+            ? stage
+            : Math.min(railOf(this), places) * 32;
         }
       );
       vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(
@@ -1205,6 +1208,83 @@ describe('CommandCard', () => {
         ...DEFAULT_PINNED_TOOLS.slice(0, 2),
         last
       ]);
+    });
+
+    it('hides the rest when an overflowed tool is armed with room for none', () => {
+      places = 1;
+      const { container, rerender, onLaunchTool } = renderCard();
+      expect(railTools(container)).toEqual([]);
+      const last = DEFAULT_PINNED_TOOLS.at(-1)!;
+      rerender(
+        <Harness
+          selection={NOTHING}
+          onLaunchTool={onLaunchTool}
+          activeTool={last}
+        />
+      );
+      expect(railTools(container)).toEqual([last]);
+      expect(suggestedRail(container)).toEqual([]);
+    });
+
+    it('brings the pins back when the window grew while a pick had the rail', () => {
+      places = 4;
+      stage = 400;
+      const onLaunchTool = vi.fn();
+      const card = (pick?: ReturnType<typeof offsetPick>) => (
+        <div className="viewer-area">
+          <div>
+            <Harness
+              selection={
+                pick
+                  ? { ...NOTHING, faceSelected: true, bodyCount: 1 }
+                  : NOTHING
+              }
+              onLaunchTool={onLaunchTool}
+              {...(pick ? { pick, pickSummary: '1 face' } : {})}
+            />
+          </div>
+        </div>
+      );
+      const { container, rerender } = render(card());
+      expect(railTools(container)).toHaveLength(3);
+      rerender(card(offsetPick('armed')));
+      places = 40;
+      stage = 900;
+      rerender(card());
+      expect(railTools(container)).toEqual([...DEFAULT_PINNED_TOOLS]);
+      expect(suggestedRail(container)).toEqual(IDLE_SUGGESTIONS);
+    });
+
+    it('hands the keyboard to Tools when a suggestion it is on leaves the rail', () => {
+      const resized: (() => void)[] = [];
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized.push(callback);
+          }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        }
+      );
+      try {
+        places = 40;
+        const { container } = renderCard();
+        const suggestion = container.querySelector<HTMLElement>(
+          'button.command-rail.is-suggested'
+        )!;
+        suggestion.focus();
+        expect(suggestion).toHaveFocus();
+        places = 4;
+        act(() => resized.forEach((callback) => callback()));
+        expect(suggestedRail(container)).toEqual([]);
+        expect(
+          screen.getByRole('button', { name: /^More tools/ })
+        ).toHaveFocus();
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
 
     it('keeps the pins it has no room for when another is dropped', () => {
