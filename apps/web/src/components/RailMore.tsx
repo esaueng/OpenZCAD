@@ -7,7 +7,12 @@ import {
   useState
 } from 'react';
 import { Check, Ellipsis } from 'lucide-react';
-import { isFlatRail, useRailMore, type RailRow } from '../hooks/useRailMore';
+import {
+  isFlatRail,
+  isViewSetting,
+  useRailMore,
+  type RailRow
+} from '../hooks/useRailMore';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 import { isWorkspaceShortcutKey } from './DisplayModeMenu';
 import { Tooltip } from './Tooltip';
@@ -15,21 +20,21 @@ import { Tooltip } from './Tooltip';
 /**
  * What Build's instrument rail and the View, Tweak and Assemble bar put
  * behind "More view tools" when the window is too short for all of them, the
- * least used first. Undo, Redo and whatever is on are never on this list's
- * account hidden (useRailMore).
+ * least used first. Undo and Redo always stay, and a tool that is on goes only
+ * where nothing else makes the room (useRailMore).
  */
 export const VIEW_TOOL_ORDER = [
   'orbit',
   'projection',
   'free-values',
   'panel-layout',
-  'grid',
   'views',
+  'grid',
   'display',
   'section',
   'measure',
-  'fit',
   'multi-select',
+  'fit',
   'diagnostics',
   'revisions',
   'parameters',
@@ -259,8 +264,11 @@ export function RailMore({
           aria-label={label}
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
-          // Something on that no rail this short has room to show.
-          data-has-on={rows.some((row) => row.pressed) || undefined}
+          // A tool in use that no rail this short has room to show.
+          data-has-on={
+            rows.some((row) => row.pressed && !isViewSetting(row.tool)) ||
+            undefined
+          }
           onClick={() => setAsked(!open)}
         >
           <Ellipsis size={16} aria-hidden="true" />

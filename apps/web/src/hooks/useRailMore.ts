@@ -56,6 +56,21 @@ export interface RailOverflowOptions {
   alwaysShown?: boolean;
 }
 
+/**
+ * Settings of the view, which show in the view itself. One that is on is no
+ * tool in use, so it goes in its turn: the grid is on by default, and kept
+ * for that it stood where a phone has Fit view.
+ */
+const VIEW_SETTINGS: ReadonlySet<string> = new Set([
+  'grid',
+  'projection',
+  'orbit'
+]);
+
+export function isViewSetting(tool: string | undefined): boolean {
+  return tool !== undefined && VIEW_SETTINGS.has(tool);
+}
+
 function isOn(button: HTMLElement): boolean {
   return (
     button.getAttribute('aria-pressed') === 'true' ||
@@ -152,8 +167,8 @@ function trimDividers(rail: Element) {
  * Lays the rail out whole, then puts buttons away in `order` until it fits:
  * everything that is off, then, only where even those do not make the room
  * (a phone on its side with five panels open), what is on, and last of all
- * what was used last. `overBy` says how
- * many pixels past its room the rail stands as it is drawn now.
+ * what was used last. `overBy` says how many pixels past its room the rail
+ * stands as it is drawn now.
  */
 export function fitRail(
   rail: Element,
@@ -179,7 +194,11 @@ export function fitRail(
   const drawn = railButtons(rail).filter(isDrawn);
   const rank = new Map(order.map((tool, index) => [tool, index]));
   const stays = (button: HTMLElement) =>
-    button.dataset.railTool === held ? 2 : isOn(button) ? 1 : 0;
+    button.dataset.railTool === held
+      ? 2
+      : isOn(button) && !isViewSetting(button.dataset.railTool)
+        ? 1
+        : 0;
   const going = drawn
     .filter((button) => rank.has(button.dataset.railTool!))
     .sort(
@@ -260,9 +279,10 @@ function railState(rail: Element, order: readonly string[]): string {
 
 /**
  * Keeps a rail one column wide at any height (owner, 30 Dec 2026), and one
- * that lies flat in one row at any width: what does not fit is put behind the rail's "…" button, least used first, and the
- * rows this returns name it there. Undo and Redo, and any button that is on
- * or has its panel open, keep their place.
+ * that lies flat in one row at any width: what does not fit is put behind the
+ * rail's "…" button, least used first, and the rows this returns name it
+ * there. Undo and Redo, and a tool that is on or has its panel open, keep
+ * their place; a view setting that is on does not.
  *
  * The rails' buttons come from several components (the viewer bar, the panel
  * buttons, the menus' own), so this reads and marks them in the document, as
@@ -300,8 +320,9 @@ export function useRailMore(
     // rail before it does, so what it opens has a button to stand by.
     const press = (button: HTMLButtonElement) => {
       if (
-        button.hasAttribute('aria-pressed') ||
-        button.hasAttribute('aria-expanded')
+        !isViewSetting(button.dataset.railTool) &&
+        (button.hasAttribute('aria-pressed') ||
+          button.hasAttribute('aria-expanded'))
       ) {
         held = button.dataset.railTool ?? null;
         fit();

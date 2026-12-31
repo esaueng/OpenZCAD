@@ -1381,15 +1381,36 @@ describe('the short rail’s More view tools', () => {
   });
 
   it('keeps a tool that is on, and lets one that is off go', () => {
-    const rail = renderWithRoomFor(5, {
-      settings: { showGrid: true, displayMode: 'shaded-edges' }
+    const rail = renderWithRoomFor(4, {
+      measuring: true,
+      onMeasure: () => undefined
     });
-    expect(names(onRail(rail))).toContainEqual(
-      expect.stringMatching(/^Toggle grid/)
-    );
+    expect(names(onRail(rail))).toContain('Measure');
     expect(names(onRail(rail))).not.toContainEqual(
-      expect.stringMatching(/^Orthographic/)
+      expect.stringMatching(/^Fit view/)
     );
+  });
+
+  it('gives no place to the grid for being on, which it is by default', () => {
+    const onToggleGrid = vi.fn();
+    const rail = renderWithRoomFor(5, {
+      settings: { showGrid: true, displayMode: 'shaded-edges' },
+      onToggleGrid
+    });
+    const more = screen.getByRole('button', { name: 'More view tools' });
+    const shown = names(onRail(rail));
+    expect(shown).toContainEqual(expect.stringMatching(/^Fit view/));
+    expect(shown).not.toContainEqual(expect.stringMatching(/^Toggle grid/));
+    // Nor is it a tool in use, which marks the "…".
+    expect(more).not.toHaveAttribute('data-has-on');
+    fireEvent.click(more);
+    const row = within(
+      screen.getByRole('group', { name: 'More view tools' })
+    ).getByRole('button', { name: /^Toggle grid/ });
+    expect(row).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(row);
+    expect(onToggleGrid).toHaveBeenCalledTimes(1);
+    expect(names(onRail(rail))).toEqual(shown);
   });
 
   it('presses the tool its row names, and closes', () => {

@@ -80,7 +80,7 @@
    column at its full target size now, at any window size and with any
    pointer, and puts what does not fit behind its "…" button, by name
    (hooks/useRailMore.ts; for Build's tools, CommandCard.tsx). Undo and Redo
-   always stay, and so does what is on.
+   always stay, and so do a tool in use and an open panel's button.
 
    `--rail-room` is as tall as a rail may be, from the top of the stage to
    whatever stands under it. The hook reads it off `.rail-room`. */
@@ -340,7 +340,7 @@ button.command-rail.is-suggested {
   }
 }
 
-/* Something in the menu is on. */
+/* A tool in use is in the menu. */
 .rail-more-toggle {
   position: relative;
 }

@@ -355,13 +355,14 @@ test.describe('the workspace on an upright phone', () => {
         expect(opened.railWidths.tools).toBeLessThanOrEqual(56);
         expect(opened.railWidths.instruments).toBeLessThanOrEqual(56);
         expect(opened.toolsReachable).toBe(true);
-        // As many as fit, the least used first behind one button; the grid,
-        // which is on, keeps its place.
+        // As many as fit, the least used first behind one button. The grid
+        // is on, and goes in its turn: Fit view keeps its place before it.
         expect(opened.instruments).toEqual([
           'Undo',
           'Redo',
-          ...(fit ? ['Multi-select', 'Measure', 'Fit view'] : []),
-          'Toggle grid',
+          ...(fit
+            ? ['Multi-select', 'Measure', 'Fit view', 'Section view']
+            : ['Fit view']),
           'More view tools',
           'Objects panel',
           'History panel',
@@ -376,8 +377,8 @@ test.describe('the workspace on an upright phone', () => {
         await expect(more).toHaveAttribute('aria-expanded', 'true');
         for (const name of [
           /^Free values/,
-          ...(fit ? [] : [/^Multi-select/, /^Measure/, /^Fit view/]),
-          /^Section view/,
+          /^Toggle grid/,
+          ...(fit ? [] : [/^Multi-select/, /^Measure/, /^Section view/]),
           /^Standard views/,
           'Panel layout'
         ]) {

@@ -9,9 +9,10 @@ Touch and compact polish, and one column for every rail (owner, 30 December
   longer fold into two or three columns, scroll, or shrink their targets on a
   short window; Draw's keeps one row where it lies under the sheet. What does
   not fit is named behind the rail's "…", least used first
-  (`apps/web/src/hooks/useRailMore.ts`). Undo, Redo and any button that is on
-  stay on the rail. The group lines run edge to edge and a variant's dot sits
-  on its icon.
+  (`apps/web/src/hooks/useRailMore.ts`). Undo, Redo, a tool in use and an open
+  panel's button stay on the rail; a view setting that is on, as the grid is
+  by default, goes in its turn, so a phone keeps Fit view. The group lines run
+  edge to edge and a variant's dot sits on its icon.
 - **Phone and tablet stage.** Tweak's table and Assemble's card move the model
   clear of themselves up to 960 px wide, not only on a phone. A phone's rails
   end above an armed command's bar, which covered the last tool of each, and
