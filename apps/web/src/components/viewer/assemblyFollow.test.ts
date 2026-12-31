@@ -15,7 +15,7 @@ import {
 } from '../../lib/assembly/assemblyView';
 import type { AutoCameraVerdict } from '../../lib/autoCamera';
 import { PIVOT, scissorsManager } from '../../test/assemblyFixture';
-import { AssemblyFollow, followedMotion } from './assemblyFollow';
+import { AssemblyFollow, followedMotion, studyTimes } from './assemblyFollow';
 
 /** Blade B slides along Z off Blade A; 10 × 2 × 100 blades. */
 function slide(limits: { min: number; max: number } | null = null) {
@@ -195,6 +195,32 @@ describe('what Assemble’s sheet keeps in view', () => {
     expect(many.length).toBeLessThanOrEqual(64);
     expect(Math.max(...many)).toBe(150);
     expect(Math.min(...many)).toBe(-90);
+  });
+
+  it('looks where each of many tracks turns back before anywhere between', () => {
+    // 65 times keyed, a track to each of the first 32 out at that one alone.
+    const at = (i: number) => (2 * i) / 64;
+    const study = (count: number) => ({
+      durationS: 2,
+      tracks: Array.from({ length: count }, (_, track) => ({
+        jointId: `joint_${track}`,
+        dof: 0,
+        keys: Array.from({ length: 65 }, (_, i) => ({
+          t: at(i),
+          value: i === track + 1 ? 100 : 0,
+          easing: 'linear' as const
+        }))
+      }))
+    });
+    const times = studyTimes(study(32));
+    expect(times.length).toBeLessThanOrEqual(64);
+    for (let i = 0; i <= 32; i += 1) expect(times).toContain(at(i));
+    // As many turning points as there are poses, and one more.
+    for (const count of [63, 64]) {
+      const most = studyTimes(study(count));
+      expect(most.length).toBeLessThanOrEqual(64);
+      expect(most.every(Number.isFinite)).toBe(true);
+    }
   });
 
   it('is the part where it stands while its preview is off', () => {

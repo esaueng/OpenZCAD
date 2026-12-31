@@ -59,6 +59,7 @@ const MOST_POSES = 64;
 /** At most `most` of `items`, spread evenly from the first to the last. */
 function spread<T>(items: readonly T[], most: number): readonly T[] {
   if (items.length <= most) return items;
+  if (most < 2) return items.slice(0, most);
   return Array.from(
     { length: most },
     (_, i) => items[Math.round((i * (items.length - 1)) / (most - 1))]!
@@ -71,7 +72,10 @@ function spread<T>(items: readonly T[], most: number): readonly T[] {
  * more keys than poses to spend, first where each track is lowest and
  * highest, then evenly among the rest.
  */
-function studyTimes({ durationS, tracks }: AssemblyMotionStudy): number[] {
+export function studyTimes({
+  durationS,
+  tracks
+}: Pick<AssemblyMotionStudy, 'durationS' | 'tracks'>): number[] {
   const inOrder = (times: readonly number[]) =>
     [...new Set(times)].sort((a, b) => a - b);
   const keyed = inOrder([
@@ -103,7 +107,7 @@ function studyTimes({ durationS, tracks }: AssemblyMotionStudy): number[] {
       return [low.t, high.t];
     })
   );
-  const kept = spread(furthest, MOST_POSES / 2);
+  const kept = spread(furthest, MOST_POSES);
   return inOrder([...kept, ...spread(keyed, MOST_POSES - kept.length)]);
 }
 
