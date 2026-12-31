@@ -48,6 +48,7 @@ import {
   type FacePick,
   type InPlaceContext,
   type InPlaceSlots,
+  type InPlaceToolSpec,
   type ProfilePick,
   profileOutline
 } from './tools';
@@ -2071,6 +2072,186 @@ describe('patterns', () => {
     expect(
       spec.handles(slots, {}, CTX, { axis: 'y' }).map((h) => h.kind)
     ).toEqual(['linear', 'chip', 'instance', 'instance']);
+  });
+
+  describe('the spacing a new one starts from', () => {
+    const BLOCK: BodyPick = {
+      bodyId: 'body_a' as BodyId,
+      min: { x: 0, y: 0, z: 0 },
+      max: { x: 30, y: 10, z: 60 }
+    };
+    const linear = IN_PLACE_TOOL_SPECS['linear-pattern'];
+    const grid = IN_PLACE_TOOL_SPECS['grid-pattern'];
+    const slots = { ...EMPTY, bodies: [BLOCK] };
+    const mm = { ...CTX, units: 'mm' as const };
+    const start = (spec: InPlaceToolSpec) => ({
+      numbers: Object.fromEntries(spec.values.map((v) => [v.id, v.initial])),
+      options: Object.fromEntries(
+        (spec.options ?? []).map((option) => [option.id, option.initial])
+      )
+    });
+    const of = (
+      spec: InPlaceToolSpec,
+      options: Record<string, string> = {},
+      numbers: Record<string, number> = {},
+      ctx: InPlaceContext = mm,
+      picks: InPlaceSlots = slots
+    ) => {
+      const first = start(spec);
+      return spec.defaults!(
+        picks,
+        ctx,
+        { ...first.numbers, ...numbers },
+        { ...first.options, ...options }
+      );
+    };
+
+    it('linear: clears the body along the axis, or a custom direction', () => {
+      expect(of(linear)).toEqual({ spacing: 40, total: 80 });
+      expect(of(linear, { axis: 'y' })).toEqual({ spacing: 20, total: 40 });
+      expect(of(linear, { axis: 'z' })).toEqual({ spacing: 75, total: 150 });
+      // (30 + 60) / √2 = 63.64, and a quarter again: 79.55.
+      expect(
+        of(linear, { axis: 'custom' }, { dirX: 1, dirY: 0, dirZ: -1 })
+      ).toEqual({ spacing: 80, total: 160 });
+      // No direction typed yet runs along X, as its handles do.
+      expect(
+        of(linear, { axis: 'custom' }, { dirX: 0, dirY: 0, dirZ: 0 })
+      ).toEqual({ spacing: 40, total: 80 });
+    });
+
+    it('linear: a count makes the total longer, not the step shorter', () => {
+      expect(of(linear, { extent: 'total' }, { count: 5 })).toEqual({
+        spacing: 40,
+        total: 160
+      });
+      const request = linear.request(
+        slots,
+        { count: 5, total: 160 },
+        { axis: 'x', extent: 'total' },
+        mm
+      );
+      expect(request).toMatchObject({ spacing: 160, spacingMode: 'total' });
+    });
+
+    it('grid: each direction clears the body its own way', () => {
+      expect(of(grid)).toEqual({ spacing: 40, spacing2: 20 });
+      expect(of(grid, { axis: 'z', axis2: 'x' })).toEqual({
+        spacing: 75,
+        spacing2: 40
+      });
+      expect(of(grid, { axis3: 'z' })).toEqual({
+        spacing: 40,
+        spacing2: 20,
+        spacing3: 75,
+        total3: 75
+      });
+      expect(of(grid, { axis3: 'z' }, { count3: 4 })).toMatchObject({
+        total3: 225
+      });
+    });
+
+    it('reads tidy in the unit shown', () => {
+      expect(of(linear, {}, {}, { ...mm, displayUnits: 'inch' })).toEqual({
+        spacing: 38.1,
+        total: 76.2
+      });
+    });
+
+    it('stands as it was with nothing picked', () => {
+      expect(of(linear, {}, {}, mm, EMPTY)).toEqual({});
+      expect(of(grid, {}, {}, mm, EMPTY)).toEqual({});
+      expect(of(linear, { repeat: 'features' }, {}, mm, EMPTY)).toEqual({});
+      expect(start(linear).numbers).toMatchObject({ spacing: 20, total: 40 });
+    });
+
+    it('never touches an edited pattern', () => {
+      const saved = {
+        featureKind: 'pattern' as const,
+        targetBodyId: 'body_a' as BodyId,
+        patternKind: 'linear' as const,
+        count: 3,
+        axis: 'x' as const,
+        spacing: 20,
+        angleDeg: 360
+      };
+      expect(of(linear, {}, {}, { ...mm, saved })).toEqual({});
+      expect(of(linear, { extent: 'total' }, {}, { ...mm, saved })).toEqual({});
+      expect(
+        of(
+          grid,
+          { axis3: 'z' },
+          {},
+          {
+            ...mm,
+            saved: { ...saved, patternKind: 'grid', spacing2: 20, count2: 3 }
+          }
+        )
+      ).toEqual({});
+    });
+
+    it('measures a repeated feature by its own size, and keeps it on the part', () => {
+      const bore = (x: number, size: number): FacePick => ({
+        bodyId: 'body_a' as BodyId,
+        hash: x,
+        topologyId: `f${x}`,
+        centroid: { x, y: 20, z: 5 },
+        feature: {
+          featureId: `feature_${x}` as FeatureId,
+          name: `Hole ${x}`,
+          bounds: {
+            min: { x: x - size / 2, y: 20 - size / 2, z: 0 },
+            max: { x: x + size / 2, y: 20 + size / 2, z: 10 }
+          }
+        }
+      });
+      const features = { repeat: 'features' };
+      const on = (width: number, ...faces: FacePick[]) =>
+        of(
+          linear,
+          features,
+          {},
+          {
+            ...mm,
+            bodyBounds: () => ({
+              min: { x: 0, y: 0, z: 0 },
+              max: { x: width, y: 40, z: 10 }
+            })
+          },
+          { ...EMPTY, faces }
+        );
+      // A 300 mm plate does not space a 6 mm hole 375 mm apart.
+      expect(on(300, bore(50, 6))).toEqual({ spacing: 20, total: 40 });
+      expect(on(300, bore(50, 40))).toEqual({ spacing: 50, total: 100 });
+      // Three on a 60 mm plate, from its middle.
+      expect(on(60, bore(30, 6))).toEqual({ spacing: 10, total: 20 });
+      // Two holes repeat as a pair: 26 mm of them, and a quarter again.
+      expect(on(300, bore(50, 6), bore(70, 6))).toEqual({
+        spacing: 35,
+        total: 70
+      });
+      // A mesh that cannot size it leaves the box its handles stand on.
+      const { bounds: _bounds, ...unsized } = bore(50, 6).feature!;
+      expect(on(300, { ...bore(50, 6), feature: unsized })).toEqual({
+        spacing: 20,
+        total: 40
+      });
+    });
+  });
+
+  it('linear: the count stands off the arrow when the copies run up', () => {
+    const spec = IN_PLACE_TOOL_SPECS['linear-pattern'];
+    const slots = { ...EMPTY, bodies: [BODY] };
+    const height = (options: Record<string, string>, dirZ = 0) => {
+      const chip = spec
+        .handles(slots, { spacing: 4, count: 3, dirX: 0, dirZ }, CTX, options)
+        .find((handle) => handle.valueId === 'count');
+      return chip?.kind === 'chip' ? chip.params.anchor.z : null;
+    };
+    expect(height({ axis: 'x' })).toBe(BODY.max.z);
+    expect(height({ axis: 'z' })).toBe(BODY.min.z);
+    expect(height({ axis: 'custom' }, 1)).toBe(BODY.min.z);
+    expect(height({ axis: 'custom' }, -1)).toBe(BODY.max.z);
   });
 
   it('circular: a world axis or a datum axis', () => {

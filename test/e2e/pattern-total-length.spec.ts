@@ -174,14 +174,15 @@ test(
     await bar.locator('summary').click();
     await expect(bar).toContainText('Drag the last copy');
 
-    // The arrow is the last copy: from 40 out to about 70 along X. Fitted
-    // again with the copies shown, so its far end stands on screen.
+    // The arrow is the last copy: from 50 out to about 70 along X (a 20 mm
+    // block's copies start 25 apart). Fitted again with the copies shown, so
+    // its far end stands on screen.
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.keyboard.press('f');
     await waitForStillViewport(page);
     const grip = (await commandHandle(canvas, 'total'))!;
-    expect(grip.value).toBe(40);
+    expect(grip.value).toBe(50);
     const target = await projected(canvas, [
       PLATE.x / 2 + 70,
       PLATE.y / 2,
