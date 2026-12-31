@@ -5,8 +5,16 @@
  * (`projectInsertWorker.ts`); see `projectInsert.ts` for how the result
  * lands in the open project.
  */
-import { BODY_OPACITY_METADATA_KEY, type UserId } from '@openzcad/shared';
-import { assemblyExportRowIds, listNodesByKind } from '@openzcad/document-core';
+import {
+  BODY_OPACITY_METADATA_KEY,
+  type MassDensitySelection,
+  type UserId
+} from '@openzcad/shared';
+import {
+  assemblyExportRowIds,
+  listNodesByKind,
+  writtenBodyMaterial
+} from '@openzcad/document-core';
 import type {
   ExactKernelAdapter,
   StepBodySkipReason
@@ -30,6 +38,8 @@ export interface ProjectInsertBody {
   /** A colour someone chose for it; null when it is drawn in the default. */
   color: string | null;
   opacity: number | null;
+  /** F02: what it is made of there; absent for nothing chosen. */
+  material?: MassDensitySelection;
 }
 
 /** The other project, reduced to what inserting it needs. */
@@ -108,12 +118,18 @@ export async function prepareProjectInsert(
       bodies: exported.bodies.map(({ bodyId, solidCount }, index) => {
         const node = bodyNodes.get(bodyId);
         const opacity = node?.metadata?.[BODY_OPACITY_METADATA_KEY];
+        const material = writtenBodyMaterial(
+          document,
+          bodyId,
+          exported.rows?.[index]
+        );
         return {
           name: node?.name ?? 'Body',
           solidCount,
           // As the file colours it: a part pinned to a row in that row.
           color: exported.colors?.[index] ?? null,
-          opacity: typeof opacity === 'number' ? opacity : null
+          opacity: typeof opacity === 'number' ? opacity : null,
+          ...(material ? { material } : {})
         };
       }),
       skipped: exported.skipped.map(({ bodyId, reason }) => ({

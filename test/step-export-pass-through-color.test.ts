@@ -192,14 +192,19 @@ describe(
         expect(stepColours(step.text)).toEqual(['#75a8c9']);
         // What frozen share reads for the body (`bodyColors`).
         expect(step.bodyColors).toEqual(['#75a8c9']);
+        // F02: and the row it is read from, for the body's material there.
+        const [row] = step.bodyRows;
+        expect(row?.rowId).toBe('recovered');
         const bodies = await adapter.exportStepBodies(document);
         expect(bodies.bodies.map((body) => body.bodyId)).toEqual([offset]);
         expect(bodies.colors).toEqual(['#75a8c9']);
+        expect(bodies.rows).toEqual([row]);
         expect(stepColours(bodies.text)).toEqual(['#75a8c9']);
 
         // Unpinned, the active row's running offset inherits the same colour.
         const unpinned = await adapter.exportStepBodies(base);
         expect(unpinned.colors).toEqual(['#75a8c9']);
+        expect(unpinned.rows).toEqual([null]);
         expect(stepColours(unpinned.text)).toEqual(['#75a8c9']);
       } finally {
         adapter.dispose();

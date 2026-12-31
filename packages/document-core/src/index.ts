@@ -122,6 +122,7 @@ export * from './units-convert';
 export * from './units-reference-map';
 export * from './units-convert-command';
 export * from './configurations';
+export * from './body-materials';
 export * from './configuration-row-build';
 export * from './affected-feature-targets';
 export * from './sketch-read-provenance';

@@ -44,6 +44,7 @@ const DIFFERENCE_LABELS: Record<ProjectWorkDifference, string> = {
   objectFolders: 'the object folders',
   assembly: 'the assembly',
   pmi: 'the model’s tolerancing (PMI)',
+  bodyMaterials: 'the body materials',
   edits: 'the edit history',
   savePoints: 'the save points',
   undoHistory: 'the undo history',

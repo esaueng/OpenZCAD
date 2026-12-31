@@ -46,6 +46,7 @@ import {
   formatDocumentLength
 } from './lib/displayUnits';
 import { formatBodySize, roundShownLength } from './lib/liveLabels';
+import { forgetMassDensitySelection } from './lib/massDensityPreference';
 import type { ConfigurationActions } from './components/ConfigurationTable';
 import {
   freshnessPullAuthorization,
@@ -437,6 +438,7 @@ import type {
   ParamValue,
   ConfigurationSet,
   FaceTopology,
+  MassDensitySelection,
   ProjectAccessRole,
   ProjectCheckpoint,
   ProjectComment,
@@ -19062,6 +19064,21 @@ export function App() {
         `Set ${bodyNode.name} appearance`
       )
     );
+  }
+
+  /**
+   * F02: stores what a body is made of. The choice this browser remembered
+   * for the project goes with the first one: its materials are the
+   * document's from then on.
+   */
+  function commitBodyMaterial(bodyId: BodyId, material: MassDensitySelection) {
+    if (!doc || !ensureCanEdit('change the material')) return;
+    if (
+      requestCommand(
+        commandFactories.setBodyMaterial({ bodyIds: [bodyId], material })
+      )
+    )
+      forgetMassDensitySelection(doc.projectId);
   }
 
   function showAllBodies() {
@@ -48821,6 +48838,12 @@ export function App() {
                 recognitionWorker={geometry}
                 massPropertiesDocument={previewDoc ?? doc}
                 massPropertiesWorker={geometry}
+                onSetBodyMaterial={commitBodyMaterial}
+                materialDisabledReason={
+                  previewDoc
+                    ? 'This is a preview. The material can be changed in the project.'
+                    : editDisabledReason
+                }
                 onLaunchTool={launchTool}
                 onCancel={cancelPanel}
                 onClose={() => {

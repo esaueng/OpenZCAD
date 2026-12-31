@@ -1,5 +1,9 @@
 import {
+  massDensityKey,
+  massKg,
+  materialPresetById,
   ownEntry,
+  resolveDensityKgPerM3,
   isFeatureSuppressed,
   millimetresPerUnit,
   standardPartDesignation,
@@ -7,9 +11,11 @@ import {
   type BodyId,
   type FeatureData,
   type FeatureNode,
+  type MassDensitySelection,
   type ProjectDocument
 } from '@openzcad/shared';
 import { assemblyComponentBodies } from './assembly';
+import { bodyMaterialReader } from './body-materials';
 
 /**
  * AS03 bill of materials, derived from the assembly alone: no stored state,
@@ -24,10 +30,15 @@ import { assemblyComponentBodies } from './assembly';
  * locale. The same document gives the same rows on every machine and after
  * every save and reopen.
  *
- * The model carries no material or mass of its own (density is a per-browser
- * display preference, never document content), so the BOM has no such
- * columns. An unresolved component stays in the table and export as Missing;
- * a broken reference must never silently reduce the quantities.
+ * F02: a part has the material the document gives its body, or its
+ * configuration row's (`bodyMaterialReader`), so two copies of one shape in
+ * different materials are two parts. Material and mass are listed once any
+ * part has a material; without one the BOM is as it was before schema v176.
+ * A mass needs the body's exact volume: a mesh, or a body still being
+ * analysed, has none.
+ *
+ * An unresolved component stays in the table and export as Missing; a broken
+ * reference must never silently reduce the quantities.
  *
  * F06 (#2390): a part whose own Configuration names another row is listed
  * as that row shows it (`AssemblyBomRowPart`), never as the active row does,
@@ -49,6 +60,10 @@ export interface AssemblyBomRow {
   bodyId: BodyId;
   /** Components showing this part, in display order. */
   instances: AssemblyBomInstance[];
+  /** F02: what the part is made of; absent when nothing says. */
+  material?: MassDensitySelection;
+  /** The mass of every part the row counts; null while one is not known. */
+  totalMassKg?: number | null;
 }
 
 /**
@@ -235,6 +250,23 @@ export function deriveAssemblyBom(
     }
     return found;
   };
+  // Read from this document, never from a pinned row's build: that build is
+  // kept across a material change, which rebuilds nothing.
+  const materials = new Map<
+    string | undefined,
+    ReturnType<typeof bodyMaterialReader>
+  >();
+  const materialOf = (bodyId: BodyId, rowId: string | undefined) => {
+    let read = materials.get(rowId);
+    if (!read) {
+      read = bodyMaterialReader(document, rowId);
+      materials.set(rowId, read);
+    }
+    const material = read(bodyId);
+    return material && resolveDensityKgPerM3(material) !== null
+      ? material
+      : null;
+  };
   const rows = new Map<string, AssemblyBomRow>();
   for (const component of components) {
     const pinned = rowParts.get(component.id);
@@ -254,14 +286,17 @@ export function deriveAssemblyBom(
     const identity = identities.get(bodyId) ?? `body:${bodyId}`;
     // M17: a standard part is listed by its designation, once per part.
     const part = status === 'ready' ? standard.get(bodyId) : undefined;
+    const material =
+      status === 'ready' ? materialOf(bodyId, pinned?.rowId) : null;
+    const made = material ? `:made of ${massDensityKey(material)}` : '';
     // A pinned part's shape is its row's: it shares a row only with parts
     // of that row, except a standard part, which its designation names.
     const key =
       status === 'missing'
         ? `missing:${bodyId}`
         : pinned && !part
-          ? `ready:row:${pinned.rowId}:${identity}`
-          : `ready:${identity}`;
+          ? `ready:row:${pinned.rowId}:${identity}${made}`
+          : `ready:${identity}${made}`;
     let row = rows.get(key);
     if (!row) {
       const name =
@@ -276,18 +311,48 @@ export function deriveAssemblyBom(
         // Two rows' parts of one body differ: the row names which it is.
         name: pinned && !part ? `${name} (${pinned.rowName})` : name,
         bodyId,
-        instances: []
+        instances: [],
+        ...(material ? { material, totalMassKg: 0 } : {})
       };
       rows.set(key, row);
     }
     row.quantity += part?.count ?? 1;
     row.instances.push({ componentId: component.id, name: component.name });
+    if (material && typeof row.totalMassKg === 'number') {
+      // The whole body's volume: a standard part's holds every part counted.
+      const body = ownEntry(built.derived.bodyRepresentations, bodyId);
+      row.totalMassKg =
+        !body || body.meshReference || body.analysis === 'pending'
+          ? null
+          : row.totalMassKg +
+            massKg(body.volume, built.units, resolveDensityKgPerM3(material)!);
+    }
   }
   const list = [...rows.values()];
+  // Rows that read alike but for their material say which each is.
+  const byName = new Map<string, AssemblyBomRow[]>();
+  for (const row of list)
+    if (row.status === 'ready')
+      byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
+  for (const alike of byName.values())
+    if (
+      new Set(alike.map((row) => row.material && massDensityKey(row.material)))
+        .size > 1
+    )
+      for (const row of alike)
+        if (row.material)
+          row.name = `${row.name} (${materialName(row.material)})`;
   return {
     rows: list,
     totalQuantity: list.reduce((sum, row) => sum + row.quantity, 0)
   };
+}
+
+/** "Steel", or "1200 kg/m³" for a typed density. */
+function materialName(material: MassDensitySelection): string {
+  if (material.kind === 'preset')
+    return materialPresetById(material.presetId)?.label ?? '';
+  return material.kind === 'custom' ? `${material.densityKgPerM3} kg/m³` : '';
 }
 
 interface BuildReading {
@@ -311,8 +376,13 @@ interface BuildReading {
 export type AssemblyBomColumnKey =
   'item' | 'quantity' | 'part' | 'instances' | 'source_body' | 'status';
 
-export interface AssemblyBomColumn {
-  key: AssemblyBomColumnKey;
+/** F02: listed after the others, once any part has a material. */
+export type AssemblyBomMaterialColumnKey = 'material' | 'total_mass_kg';
+
+export interface AssemblyBomColumn<
+  Key = AssemblyBomColumnKey | AssemblyBomMaterialColumnKey
+> {
+  key: Key;
   label: string;
   numeric: boolean;
 }
@@ -322,7 +392,8 @@ export interface AssemblyBomTableRow {
   status: AssemblyBomRow['status'];
   /** Components this row counts, in display order. */
   componentIds: string[];
-  cells: Record<AssemblyBomColumnKey, string>;
+  cells: Record<AssemblyBomColumnKey, string> &
+    Partial<Record<AssemblyBomMaterialColumnKey, string>>;
 }
 
 export interface AssemblyBomTable {
@@ -333,21 +404,30 @@ export interface AssemblyBomTable {
   itemByComponent: ReadonlyMap<string, number>;
 }
 
-export const ASSEMBLY_BOM_COLUMNS: readonly AssemblyBomColumn[] = [
-  { key: 'item', label: 'Item', numeric: true },
-  { key: 'quantity', label: 'Qty', numeric: true },
-  { key: 'part', label: 'Part', numeric: false },
-  { key: 'instances', label: 'Instances', numeric: false },
-  { key: 'source_body', label: 'Source body', numeric: false },
-  { key: 'status', label: 'Status', numeric: false }
-];
+export const ASSEMBLY_BOM_COLUMNS: readonly AssemblyBomColumn<AssemblyBomColumnKey>[] =
+  [
+    { key: 'item', label: 'Item', numeric: true },
+    { key: 'quantity', label: 'Qty', numeric: true },
+    { key: 'part', label: 'Part', numeric: false },
+    { key: 'instances', label: 'Instances', numeric: false },
+    { key: 'source_body', label: 'Source body', numeric: false },
+    { key: 'status', label: 'Status', numeric: false }
+  ];
 
+export const ASSEMBLY_BOM_MATERIAL_COLUMNS: readonly AssemblyBomColumn<AssemblyBomMaterialColumnKey>[] =
+  [
+    { key: 'material', label: 'Material', numeric: false },
+    { key: 'total_mass_kg', label: 'Total mass (kg)', numeric: true }
+  ];
+
+/** The header of a BOM no part of which has a material. */
 export const ASSEMBLY_BOM_CSV_HEADER = ASSEMBLY_BOM_COLUMNS.map(
   (column) => column.key
 ).join(',');
 
 export function assemblyBomTable(bom: AssemblyBom): AssemblyBomTable {
   const itemByComponent = new Map<string, number>();
+  const withMaterial = bom.rows.some((row) => row.material !== undefined);
   const rows = bom.rows.map((row) => {
     for (const instance of row.instances)
       itemByComponent.set(instance.componentId, row.item);
@@ -361,12 +441,23 @@ export function assemblyBomTable(bom: AssemblyBom): AssemblyBomTable {
         part: row.name,
         instances: row.instances.map((instance) => instance.name).join('; '),
         source_body: row.bodyId,
-        status: row.status
+        status: row.status,
+        ...(withMaterial
+          ? {
+              material: row.material ? materialName(row.material) : '',
+              total_mass_kg:
+                typeof row.totalMassKg === 'number'
+                  ? String(Number(row.totalMassKg.toPrecision(6)))
+                  : ''
+            }
+          : {})
       }
     };
   });
   return {
-    columns: ASSEMBLY_BOM_COLUMNS,
+    columns: withMaterial
+      ? [...ASSEMBLY_BOM_COLUMNS, ...ASSEMBLY_BOM_MATERIAL_COLUMNS]
+      : ASSEMBLY_BOM_COLUMNS,
     rows,
     totalQuantity: bom.totalQuantity,
     itemByComponent
@@ -398,13 +489,13 @@ export function assemblyBomRowChecking(
 export function assemblyBomToCsv(bom: AssemblyBom | AssemblyBomTable): string {
   const table = 'itemByComponent' in bom ? bom : assemblyBomTable(bom);
   return [
-    ASSEMBLY_BOM_CSV_HEADER,
+    table.columns.map((column) => column.key).join(','),
     ...table.rows.map((row) =>
       table.columns
         .map((column) =>
           column.numeric || column.key === 'status'
-            ? row.cells[column.key]
-            : csvCell(row.cells[column.key])
+            ? (row.cells[column.key] ?? '')
+            : csvCell(row.cells[column.key] ?? '')
         )
         .join(',')
     )

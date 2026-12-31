@@ -1,55 +1,67 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   MASS_DENSITY_STORAGE_KEY,
-  loadMassDensitySelection,
-  saveMassDensitySelection
+  forgetMassDensitySelection,
+  loadMassDensitySelection
 } from './massDensityPreference';
 
 afterEach(() => {
   window.localStorage.removeItem(MASS_DENSITY_STORAGE_KEY);
 });
 
+/** What a build before schema v176 left in this browser. */
+function remember(selections: Record<string, unknown>): void {
+  window.localStorage.setItem(
+    MASS_DENSITY_STORAGE_KEY,
+    JSON.stringify({ version: 1, selections })
+  );
+}
+
 describe('mass density preference', () => {
-  it('opens at unit density and round-trips a preset per project', () => {
-    expect(loadMassDensitySelection('proj-a')).toEqual({ kind: 'unit' });
-    expect(
-      saveMassDensitySelection('proj-a', { kind: 'preset', presetId: 'steel' })
-    ).toBe(true);
+  it('reads the choice a project was left with, and unit density for others', () => {
+    remember({
+      'proj-a': { kind: 'preset', presetId: 'steel' },
+      'proj-c': { kind: 'custom', densityKgPerM3: 1200 }
+    });
     expect(loadMassDensitySelection('proj-a')).toEqual({
       kind: 'preset',
       presetId: 'steel'
     });
-    // Keyed by project: a second project still opens at unit density.
     expect(loadMassDensitySelection('proj-b')).toEqual({ kind: 'unit' });
+    expect(loadMassDensitySelection('proj-c')).toEqual({
+      kind: 'custom',
+      densityKgPerM3: 1200
+    });
   });
 
-  it('round-trips a custom density and clears back to unit', () => {
-    saveMassDensitySelection('proj-a', {
-      kind: 'custom',
-      densityKgPerM3: 1200
+  it('drops one project and keeps the others', () => {
+    remember({
+      'proj-a': { kind: 'preset', presetId: 'steel' },
+      'proj-b': { kind: 'preset', presetId: 'brass' }
     });
-    expect(loadMassDensitySelection('proj-a')).toEqual({
-      kind: 'custom',
-      densityKgPerM3: 1200
-    });
-    saveMassDensitySelection('proj-a', { kind: 'unit' });
+    forgetMassDensitySelection('proj-a');
     expect(loadMassDensitySelection('proj-a')).toEqual({ kind: 'unit' });
-    // Clearing removes the entry rather than storing a unit marker.
-    const raw = window.localStorage.getItem(MASS_DENSITY_STORAGE_KEY);
-    expect(raw === null || !raw.includes('proj-a')).toBe(true);
+    expect(loadMassDensitySelection('proj-b')).toEqual({
+      kind: 'preset',
+      presetId: 'brass'
+    });
+    expect(window.localStorage.getItem(MASS_DENSITY_STORAGE_KEY)).not.toContain(
+      'proj-a'
+    );
+  });
+
+  it('writes nothing for a project it holds nothing for', () => {
+    forgetMassDensitySelection('proj-a');
+    expect(window.localStorage.getItem(MASS_DENSITY_STORAGE_KEY)).toBeNull();
   });
 
   it('normalizes unknown presets and out-of-range customs to unit', () => {
-    saveMassDensitySelection('proj-a', {
-      kind: 'preset',
-      presetId: 'unobtainium'
+    remember({
+      'proj-a': { kind: 'preset', presetId: 'unobtainium' },
+      'proj-b': { kind: 'custom', densityKgPerM3: -5 }
     });
     expect(loadMassDensitySelection('proj-a')).toEqual({ kind: 'unit' });
-    saveMassDensitySelection('proj-a', {
-      kind: 'custom',
-      densityKgPerM3: -5
-    });
-    expect(loadMassDensitySelection('proj-a')).toEqual({ kind: 'unit' });
+    expect(loadMassDensitySelection('proj-b')).toEqual({ kind: 'unit' });
   });
 
   it('survives corrupt storage and version drift', () => {

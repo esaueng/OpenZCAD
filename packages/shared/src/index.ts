@@ -20,6 +20,7 @@ export * from './object-folders';
 export * from './print-clearance';
 export * from './display-units';
 export * from './configurations';
+export * from './body-materials';
 export * from './assembly';
 export * from './assembly-forest';
 export * from './assembly-loop-solver';
@@ -59,6 +60,7 @@ import type { SketchPromotion } from './sketch-promotions';
 import type { ObjectFolderSet } from './object-folders';
 import type { AssemblySet } from './assembly';
 import type { ConfigurationSet } from './configurations';
+import type { BodyMaterials } from './body-materials';
 import type { PipeThreadSize } from './pipe-threads';
 import type {
   StandardPartBuild,
@@ -695,7 +697,12 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // faces' vertex means and so the hashes later features find them by, so it
 // must refuse the document. Additive: absent is one per ring, for good, and
 // earlier documents open unchanged. Builds on v174.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 175 as const;
+// v176 adds F02 body materials (`bodyMaterials` and its `bodyMaterial.set`
+// command): what each body is made of, which its mass, inertia and BOM line
+// are read with. An older client would drop the section on save and cannot
+// replay the command, so it must refuse the document. Additive: absent is
+// unit density, and earlier documents open unchanged. Builds on v175.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 176 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -6282,6 +6289,11 @@ export interface ProjectDocument {
    * `configurations.ts`. Absent means the document has no configurations.
    */
   configurations?: ConfigurationSet;
+  /**
+   * F02 (schema v176): what each body is made of. Never read by a rebuild.
+   * Absent means no body has a material. See `body-materials.ts`.
+   */
+  bodyMaterials?: BodyMaterials;
   /**
    * L08: the drawing sheets this project's share links show, by sheet id.
    * Absent shows none, as before. Not a schema change: an older client keeps

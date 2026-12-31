@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { commandFactories, composeCommands } from '@openzcad/command-system';
+import {
+  CommandManager,
+  commandFactories,
+  composeCommands,
+  type AnyCommand
+} from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   booleanBodies,
@@ -9,6 +14,7 @@ import {
   importStepBody,
   listNodesByKind,
   listObjectFolders,
+  setBodyMaterial,
   setNodeMetadata
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
@@ -199,6 +205,81 @@ describe('insert project', { timeout: 120_000 }, () => {
     } finally {
       exact.dispose();
     }
+  });
+
+  it('brings along what each body is made of', async () => {
+    const steel = { kind: 'preset', presetId: 'steel' } as const;
+    const made = gearbox();
+    // On the plate alone; the union says nothing and stays unset.
+    const source = setBodyMaterial(made, {
+      bodyIds: [made.bodyOrder[0]!],
+      material: steel
+    });
+    const prepared = await prepareProjectInsert(backupOf(source), user);
+    expect(prepared.bodies.map((body) => body.material)).toEqual([
+      steel,
+      undefined
+    ]);
+    const target = createProjectDocument('Target', user);
+    const layout = projectInsertLayout(
+      prepared,
+      { solidIndices: [0, 1], document: target },
+      () => 'folder_gearbox'
+    );
+    const added = insertInto(target, prepared.stepText, layout);
+    expect(added.document.bodyMaterials).toEqual({
+      [added.bodyIds[0]!]: steel
+    });
+  });
+
+  it('gives a pinned part its row’s material, and its copy the active one', async () => {
+    const steel = { kind: 'preset', presetId: 'steel' } as const;
+    const custom = { kind: 'custom', densityKgPerM3: 1200 } as const;
+    const manager = new CommandManager(
+      addPrimitiveFeature(createProjectDocument('Pinned', user), {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      })
+    );
+    const box = manager.document.bodyOrder[0]!;
+    for (const command of [
+      commandFactories.transformBody({
+        name: 'Copy',
+        targetBodyId: box,
+        translation: { x: 20, y: 0, z: 0 },
+        copy: true
+      }),
+      commandFactories.createConfigurations({ rowId: 'a', name: 'A' }),
+      commandFactories.addConfigurationColumn({
+        column: { kind: 'material' },
+        material: steel
+      }),
+      commandFactories.addConfigurationRow({ rowId: 'b', name: 'B' }),
+      commandFactories.setConfigurationCell({
+        rowId: 'b',
+        column: { kind: 'material' },
+        value: custom
+      }),
+      commandFactories.addAssemblyComponents({
+        components: [
+          { componentId: 'c', name: 'C', bodyId: box, grounded: true }
+        ]
+      }),
+      commandFactories.updateAssemblyComponent({
+        componentId: 'c',
+        configurationId: 'b'
+      })
+    ] as AnyCommand[])
+      manager.execute(command);
+    const prepared = await prepareProjectInsert(
+      backupOf(manager.document),
+      user
+    );
+    expect(prepared.bodies.map((body) => body.material)).toEqual([
+      custom,
+      steel
+    ]);
   });
 
   it('numbers a name already taken and names a body that did not read back', async () => {

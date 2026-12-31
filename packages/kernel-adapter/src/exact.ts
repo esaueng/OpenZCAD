@@ -101,6 +101,7 @@ export type {
 } from './sketch-2d-ops';
 import {
   assemblyComponentBodies,
+  type WrittenBodyRow,
   passThroughChosenBodyColor,
   sharedAssemblySourceNames,
   staleAssemblyComponents,
@@ -2756,6 +2757,18 @@ function exportChosenColors(
   });
 }
 
+/**
+ * F02: the row each written body comes from, or null for the active one.
+ * The row and not its material: a row's build is kept across a material
+ * change, which rebuilds nothing, so the caller reads its own document.
+ */
+function exportBodyRows(
+  bodies: readonly { bodyId: BodyId }[],
+  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+): (WrittenBodyRow | null)[] {
+  return bodies.map(({ bodyId }) => rowSolids.get(bodyId)?.row ?? null);
+}
+
 /** `passThroughChosenBodyColor` by body id, over one document's nodes. */
 function chosenColorResolver(
   document: ProjectDocument
@@ -3016,6 +3029,8 @@ interface AssemblyExportRows {
 interface RowWrittenBody {
   solids: Uint8Array;
   componentId: string;
+  /** The row, and the body it draws the part as there. */
+  row: WrittenBodyRow;
   /**
    * #2206: the body's chosen colour as its row resolves it (that row's
    * suppressions included), or null for the default.
@@ -3091,6 +3106,7 @@ function rowWrittenParts(
     solids.set(part.liveBodyId, {
       solids: bytes,
       componentId: part.componentId,
+      row: { rowId: part.rowId, bodyId: part.rowBodyId! },
       chosenColor: resolve(part.rowBodyId!)
     });
     for (const id of ids) writtenAs.set(id, part.liveBodyId);
@@ -4066,6 +4082,8 @@ export interface StepExportReport {
    * them: a part pinned to a row in that row.
    */
   bodyColors: (string | null)[];
+  /** F02: the row each of those bodies is written from; null: the active. */
+  bodyRows: (WrittenBodyRow | null)[];
 }
 
 /** An IGES file and what is said of the shells it holds. */
@@ -4417,7 +4435,8 @@ function writeStepBodies(
     warnings,
     shellWarnings,
     bodyCount: distinct.length,
-    bodyColors: exportChosenColors(document, distinct, rowSolids)
+    bodyColors: exportChosenColors(document, distinct, rowSolids),
+    bodyRows: exportBodyRows(distinct, rowSolids)
   };
 }
 
@@ -10876,6 +10895,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           solidCount: solids.length
         })),
         colors: exportChosenColors(document, bodies, written.rowSolids),
+        rows: exportBodyRows(bodies, written.rowSolids),
         skipped,
         shellWarnings: report.shellWarnings
       };
@@ -10932,6 +10952,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             solidCount: solids.length
           })),
           colors: exportChosenColors(written, bodies, selection.rowSolids),
+          rows: exportBodyRows(bodies, selection.rowSolids),
           skipped: plannedSkips(
             shownExportBodies(written, build).skipped,
             selection,

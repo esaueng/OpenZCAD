@@ -3270,7 +3270,7 @@ export function resolveDrawingAnnotation(
         header: columns.map((column) => column.label),
         numeric: columns.map((column) => column.numeric),
         rows: bom.rows.map((row) =>
-          columns.map((column) => row.cells[column.key])
+          columns.map((column) => row.cells[column.key] ?? '')
         )
       }
     };

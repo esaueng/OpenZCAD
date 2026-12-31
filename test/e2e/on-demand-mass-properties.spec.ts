@@ -1,6 +1,10 @@
 import { revealModelPanel } from './openzcad-fixtures';
 import {
+  blendEdgesInPlace,
+  bodyCardFromHistory,
   createPrimitiveInPlace,
+  createProject,
+  selectBodyFromObjects,
   expect,
   test,
   stubApi
@@ -123,4 +127,51 @@ test('queries mass only on disclosure and refreshes it after edit, undo and expo
     .toBeGreaterThan(count);
   expect((await observed()).centers.at(-1)).toBe(originalCenter);
   expect(errors).toEqual([]);
+});
+
+test('keeps a body’s material in the project through a fillet, undo and a reload', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await stubApi(page);
+  await createProject(page, 'Steel block');
+  await createPrimitiveInPlace(page, 'box');
+  const material = page.getByLabel('Material density');
+  const openMass = async () => {
+    const card = await bodyCardFromHistory(page);
+    const mass = card.locator('details.panel-section').filter({
+      has: page.locator('summary', { hasText: 'Mass properties' })
+    });
+    if ((await mass.getAttribute('open')) === null)
+      await mass.locator(':scope > summary').click();
+    return mass;
+  };
+  const mass = await openMass();
+  await expect(material).toHaveValue('unit');
+  await material.selectOption('preset:steel');
+  await expect(mass.locator(':scope > summary')).toContainText(
+    'Steel · 7850 kg/m³'
+  );
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await openMass();
+  await expect(material).toHaveValue('unit');
+  await page.getByRole('button', { name: 'Redo', exact: true }).click();
+  await openMass();
+  await expect(material).toHaveValue('preset:steel');
+  await page.keyboard.press('Escape');
+
+  // The fillet makes a new body of the same part.
+  await selectBodyFromObjects(page);
+  await blendEdgesInPlace(page, { tool: 'Fillet', size: '1', allEdges: 12 });
+  await openMass();
+  await expect(material).toHaveValue('preset:steel');
+  await page.keyboard.press('Escape');
+
+  await expect(page.locator('.save-state')).not.toHaveClass(/is-saving/);
+  await page.reload();
+  await expect(page.locator('.feature-row')).toHaveCount(2, {
+    timeout: 60_000
+  });
+  await openMass();
+  await expect(material).toHaveValue('preset:steel');
 });

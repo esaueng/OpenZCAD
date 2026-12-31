@@ -1,7 +1,7 @@
 import type { BodyId, FeatureId, ParameterId } from './index';
 import { MAX_EXPRESSION_LENGTH } from './document-validation';
 import {
-  normalizeMassDensitySelection,
+  massDensitySelectionError,
   type MassDensitySelection
 } from './mass-density';
 
@@ -142,16 +142,6 @@ function columnError(value: unknown): string | null {
   }
 }
 
-function materialError(value: unknown): string | null {
-  if (!isRecord(value)) return 'has no material.';
-  const normalized = normalizeMassDensitySelection(value);
-  // A preset this client does not know, or a bad density, would read back as
-  // unit density: refuse it rather than quietly change the row's mass.
-  return JSON.stringify(normalized) === JSON.stringify(value)
-    ? null
-    : 'has a material this version does not know.';
-}
-
 /** Why a stored configuration section cannot be kept, or null. */
 export function configurationSetError(value: unknown): string | null {
   if (
@@ -265,7 +255,7 @@ export function configurationSetError(value: unknown): string | null {
         ? `Configuration "${row.name}" has no material.`
         : `Configuration "${row.name}" has a material but the table has no material column.`;
     if (row.material !== undefined) {
-      const error = materialError(row.material);
+      const error = massDensitySelectionError(row.material);
       if (error) return `Configuration "${row.name}" ${error}`;
     }
   }

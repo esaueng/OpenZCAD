@@ -1,4 +1,5 @@
 import {
+  bodyMaterialPayloadProblem,
   COMMAND_FEATURE_KINDS,
   documentCommandUpdateKinds,
   documentFeatureKinds,
@@ -509,6 +510,20 @@ export function assertPrintClearanceSchema(version: unknown): void {
  */
 export function assertDisplayUnitsSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 148, 'Display units');
+}
+
+/**
+ * F02 body materials (schema v176): `bodyMaterials` and its command. An
+ * older reader would drop the section on save and cannot replay the command.
+ */
+export const BODY_MATERIAL_SCHEMA_VERSION = 176;
+
+export function assertBodyMaterialSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    BODY_MATERIAL_SCHEMA_VERSION,
+    'Body materials'
+  );
 }
 
 /**
@@ -1935,6 +1950,15 @@ export function assertDocumentContentCommandSchema(
       assertPrintClearanceSchema(document.schemaVersion);
     if (command.kind === 'displayUnits.set')
       assertDisplayUnitsSchema(document.schemaVersion);
+    if (command.kind === 'bodyMaterial.set') {
+      assertBodyMaterialSchema(document.schemaVersion);
+      // The shape replay reads, so a log that opens is one that replays.
+      const problem = bodyMaterialPayloadProblem(command.payload);
+      if (problem)
+        throw new Error(
+          `The project's stored bodyMaterial.set command is malformed: ${problem}`
+        );
+    }
     if (command.kind === 'units.convert') {
       assertUnitsConvertSchema(document.schemaVersion);
       // The shape replay reads, so a log that opens is one that replays
@@ -2524,6 +2548,15 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
         (change.before !== undefined || change.after !== undefined)
       )
         assertDisplayUnitsSchema(document.schemaVersion);
+  if (document.bodyMaterials !== undefined)
+    assertBodyMaterialSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'bodyMaterials' &&
+        (change.before !== undefined || change.after !== undefined)
+      )
+        assertBodyMaterialSchema(document.schemaVersion);
   if (document.configurations !== undefined)
     assertConfigurationSchema(document.schemaVersion);
   // D03 (v47): a section view, held now or restored by undo or redo.
