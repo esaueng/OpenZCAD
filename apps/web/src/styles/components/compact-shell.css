@@ -2656,10 +2656,13 @@
   pointer-events: none;
 }
 
-/* The plane chooser: its heading the sheet's, its Cancel a finger's width
-   as well as height. */
+/* The plane chooser, composed as a sheet and not as the card it is on a
+   desktop. Its heading is the sheet's, Cancel a quiet word at the end of
+   it, the three planes three equal tiles, and Offset a row on their
+   columns: its name under the first, its field under the last. */
 .app-shell[data-shell='compact'] .compact-sheet .sketch-plane-prompt {
-  padding: 0 var(--sp-2);
+  gap: var(--sp-3);
+  padding: 0 var(--sp-2) var(--sp-2);
 }
 
 .app-shell[data-shell='compact'] .compact-sheet .sketch-plane-head strong {
@@ -2667,17 +2670,93 @@
   font-weight: var(--fw-semibold);
 }
 
+/* A finger's room around the word, and no box: outlined, the way out was
+   the heaviest thing on the sheet. Its word ends where the tiles do. */
 .app-shell[data-shell='compact'] .compact-sheet .sketch-plane-dismiss {
   min-width: var(--compact-target);
   justify-content: center;
+  margin-right: calc(-1 * var(--sp-3));
+  color: var(--color-text-muted);
+  border-color: transparent;
+}
+
+/* One line with the heading, so it stands closer to that than to the
+   planes. */
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-hint {
+  margin-top: calc(-1 * var(--sp-3));
+  font-size: var(--fs-sm);
+}
+
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-buttons {
+  gap: var(--sp-2);
+}
+
+/* Every plane is a tile at rest. Bare until the keyboard or a pointer
+   reached it, the first plane's focus drew the only tile in the row and
+   read as a choice already made. */
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-tile {
+  min-height: 56px;
+  column-gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+}
+
+/* The ring stands on the tile's own edge: two pixels clear of it, the ring
+   and the tinted border were two outlines round one plane. */
+.app-shell[data-shell='compact']
+  .compact-sheet
+  .sketch-plane-tile:focus-visible {
+  border-color: transparent;
+  outline-offset: -2px;
+}
+
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-name {
+  font-size: var(--fs-sm);
+}
+
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-datums {
+  gap: var(--sp-2);
+}
+
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-datum {
+  padding: 0 var(--sp-3);
+  font-size: var(--fs-sm);
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+}
+
+/* The unit says itself in the field, as every form's does here. */
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-offset {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+  color: var(--color-text);
+  font-size: var(--fs-sm);
+}
+
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-offset input {
+  grid-area: 1 / 3;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--compact-target);
+  padding: 0 40px 0 var(--sp-2);
+}
+
+.app-shell[data-shell='compact'] .compact-sheet .sketch-plane-offset-units {
+  grid-area: 1 / 3;
+  justify-self: end;
+  padding-right: var(--sp-3);
+  pointer-events: none;
 }
 
 /* On an iPad it is one row, and the model stays where it is: a full-height
    panel opened for three planes and an offset (the iPad review). */
-.compact-sheet.is-row .sketch-plane-prompt {
+.app-shell[data-shell='compact'] .compact-sheet.is-row .sketch-plane-prompt {
   flex-direction: row;
   align-items: center;
   gap: var(--sp-3);
+  padding: 0 var(--sp-2);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -2702,14 +2781,33 @@
   flex: 1 0 auto;
 }
 
+/* 48px, the row's own height for a button. */
+.app-shell[data-shell='compact'] .compact-sheet.is-row .sketch-plane-tile {
+  min-height: 48px;
+  padding: 0 var(--sp-2);
+  align-content: center;
+}
+
+.app-shell[data-shell='compact'] .compact-sheet.is-row .sketch-plane-offset {
+  grid-template-columns: auto 96px;
+}
+
+.app-shell[data-shell='compact']
+  .compact-sheet.is-row
+  .sketch-plane-offset
+  :is(input, .sketch-plane-offset-units) {
+  grid-area: 1 / 2;
+}
+
 .compact-sheet.is-row .sketch-plane-datums {
   flex-wrap: nowrap;
 }
 
 /* Last in the row, where a running tool's Cancel stands. */
-.compact-sheet.is-row .sketch-plane-dismiss {
+.app-shell[data-shell='compact'] .compact-sheet.is-row .sketch-plane-dismiss {
   order: 1;
   flex: none;
+  margin-right: 0;
 }
 
 /* ── All tools ── */
