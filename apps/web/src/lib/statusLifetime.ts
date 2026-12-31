@@ -41,6 +41,9 @@ export function advanceStatusClock(elapsed: number, gap: number): number {
  */
 export const STATUS_SETTLE_MS = 300;
 
+/** The cards that take Assemble's panel, one at a time. */
+export type AssemblyCard = 'joint' | 'motion' | 'gears';
+
 export interface StatusEntry {
   text: string;
   /** A tool-state transition must not wait behind an obsolete message. */
@@ -102,10 +105,10 @@ export interface StatusEntry {
    */
   selectionCount?: boolean;
   /**
-   * The first step of the assembly card on screen ("Joint · click the part
-   * that moves."): it goes with the card, not eight seconds later.
+   * The assembly card this is the first step of ("Joint · click the part
+   * that moves."): it goes with that card, not eight seconds later.
    */
-  cardStep?: boolean;
+  cardStep?: AssemblyCard;
 }
 
 /** The mark for a message that only says a command was put away. */
@@ -113,9 +116,6 @@ export const COMMAND_END = { commandEnd: true } as const;
 
 /** The mark for a message that only counts what is selected. */
 export const SELECTION_COUNT = { selectionCount: true } as const;
-
-/** The mark for an assembly card's first step. */
-export const CARD_STEP = { cardStep: true } as const;
 
 /** What reads as a refusal or a failure in a status with no tone of its own. */
 const WARNING_STATUS_PATTERN =
@@ -152,9 +152,18 @@ export function clearCommandEnd(entry: StatusEntry): StatusEntry {
   return entry.commandEnd && entry.at !== 0 ? { ...entry, at: 0 } : entry;
 }
 
-/** What closing an assembly card does: its first step goes with it. */
-export function clearCardStep(entry: StatusEntry): StatusEntry {
-  return entry.cardStep && entry.at !== 0 ? { ...entry, at: 0 } : entry;
+/**
+ * What closing an assembly card does, or another taking its place (Make it
+ * move's "Pick on the model" opens the joint card): its first step goes with
+ * it. `open` is the card now on screen.
+ */
+export function clearCardStep(
+  entry: StatusEntry,
+  open: AssemblyCard | null
+): StatusEntry {
+  return entry.cardStep && entry.cardStep !== open && entry.at !== 0
+    ? { ...entry, at: 0 }
+    : entry;
 }
 
 /**

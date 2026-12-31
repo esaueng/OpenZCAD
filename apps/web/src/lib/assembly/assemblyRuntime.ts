@@ -12,6 +12,7 @@ import type {
   BodyId,
   Vector3
 } from '@openzcad/shared';
+import type { AssemblyCard } from '../statusLifetime';
 import type { GearMeshDraft } from './gearMesh';
 import type { LoopDriveMode, LoopDriveOutcome } from './loopDrive';
 import type { MotionSetupDraft } from './motionSetup';
@@ -314,9 +315,13 @@ export function subscribeAssemblyRuntime(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Whether the joint, motion or gear card has the panel. */
-export function assemblyCardOpen(state: AssemblyRuntimeState): boolean {
-  return Boolean(state.jointTool ?? state.motionSetup ?? state.gearMesh);
+/** Which card has the panel, if one does. */
+export function openAssemblyCard(
+  state: AssemblyRuntimeState
+): AssemblyCard | null {
+  if (state.jointTool) return 'joint';
+  if (state.motionSetup) return 'motion';
+  return state.gearMesh ? 'gears' : null;
 }
 
 /** React binding; pass a selector that returns a stable value. */

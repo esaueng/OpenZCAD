@@ -1234,7 +1234,6 @@ import {
 } from './lib/platformShortcut';
 import { askedCommand, askedTransaction } from './lib/userRequest';
 import {
-  CARD_STEP,
   clearCardStep,
   clearCommandEnd,
   COMMAND_END,
@@ -1244,6 +1243,7 @@ import {
   statusMuted,
   withdrawStatus,
   statusEntryTone,
+  type AssemblyCard,
   type StatusEntry
 } from './lib/statusLifetime';
 import { LIBRARY_MODE_STATUS } from './lib/libraryStatus';
@@ -2992,7 +2992,7 @@ function preloadWorkspaceMode(mode: WorkspaceMode) {
 }
 import { AssemblyPanelPending } from './components/assembly/AssemblyPanelPending';
 import {
-  assemblyCardOpen,
+  openAssemblyCard,
   useAssemblyRuntime
 } from './lib/assembly/assemblyRuntime';
 import { meshBoundsLookup } from './lib/assembly/motionSetup';
@@ -4940,8 +4940,8 @@ export function App() {
         commandEnd?: boolean;
         /** Only counts what is selected (StatusEntry). */
         selectionCount?: boolean;
-        /** An assembly card's first step (StatusEntry). */
-        cardStep?: boolean;
+        /** The assembly card this is the first step of (StatusEntry). */
+        cardStep?: AssemblyCard;
       }
     ) => {
       const at = Date.now();
@@ -4958,7 +4958,7 @@ export function App() {
         ...(options?.onCard ? { onCard: true } : {}),
         ...(options?.commandEnd ? COMMAND_END : {}),
         ...(options?.selectionCount ? SELECTION_COUNT : {}),
-        ...(options?.cardStep ? CARD_STEP : {}),
+        ...(options?.cardStep ? { cardStep: options.cardStep } : {}),
         at,
         sticky: options?.sticky ?? false,
         ...(options?.immediate || options?.sticky ? { immediate: true } : {})
@@ -9677,16 +9677,16 @@ export function App() {
     execute: (command: AnyCommand) => requestCommand(command),
     onStatus: (
       message: string,
-      options?: { refusal?: boolean; cardStep?: boolean }
+      options?: { refusal?: boolean; cardStep?: AssemblyCard }
     ) => setStatus(message, options)
   };
   useAssembleWorkspace(assembleMode, assembleApp);
   // "Joint · click the part that moves." stood over the model for seconds
-  // after the tool had been put away.
-  const assemblyCardShown = useAssemblyRuntime(assemblyCardOpen);
+  // after the tool had been put away, and Make it move's over the joint card.
+  const assemblyCard = useAssemblyRuntime(openAssemblyCard);
   useEffect(() => {
-    if (!assemblyCardShown) setStatusEntry(clearCardStep);
-  }, [assemblyCardShown]);
+    setStatusEntry((current) => clearCardStep(current, assemblyCard));
+  }, [assemblyCard]);
   // The activity log is a Settings page; every "details" link opens it there.
   const openActivityLog = () => openSettingsAt('activity');
   workspaceModeRef.current = resolvedWorkspaceMode;
@@ -27940,7 +27940,8 @@ export function App() {
           byBody.size > 1
             ? ' Edges on other bodies were left out: an edge selection stays on one body.'
             : ''
-        }`
+        }`,
+        byBody.size > 1 ? undefined : SELECTION_COUNT
       );
       return;
     }

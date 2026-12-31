@@ -768,6 +768,39 @@ test(
   }
 );
 
+// Make it move's first step stood on over the joint card it opened.
+test('a card opened from another takes the place of its first step', async ({
+  page
+}) => {
+  let loose = createProjectDocument('Card steps', toUserId('user_e2e'));
+  for (const bodyName of ['Base', 'Slider'])
+    loose = addPrimitiveFeature(loose, {
+      name: bodyName,
+      bodyName,
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 10, depth: 20 }
+    });
+  const [a, b] = loose.bodyOrder as [BodyId, BodyId];
+  await openDocument(
+    page,
+    addAssemblyComponents(loose, {
+      components: [
+        { componentId: 'comp_a', name: 'Base', bodyId: a, grounded: true },
+        { componentId: 'comp_b', name: 'Slider', bodyId: b, grounded: false }
+      ]
+    })
+  );
+  await assemble(page);
+  const line = page.locator('.workspace-toast-body');
+  await panel(page)
+    .getByRole('region', { name: 'Joints' })
+    .getByRole('button', { name: 'Make it move' })
+    .click();
+  await expect(line).toContainText('Make it move · choose what moves and how.');
+  await panel(page).getByRole('button', { name: 'Pick on the model' }).click();
+  await expect(line).not.toContainText('Make it move ·', { timeout: 2_000 });
+});
+
 // Review I55/I56: a slide's values are model coordinates, so an inch
 // project's "5" is 5 in — the card and the joint row said "mm". And once
 // every part is fixed or already moving, the header's Motion opened a card

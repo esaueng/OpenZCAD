@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CARD_STEP,
   clearCardStep,
   clearCommandEnd,
   COMMAND_END,
@@ -252,15 +251,21 @@ describe('clearCommandEnd', () => {
 });
 
 describe('clearCardStep', () => {
+  const step = {
+    text: 'Make it move · choose what moves and how.',
+    at: 1000,
+    sticky: false,
+    cardStep: 'motion' as const
+  };
+
   it('takes off a card’s first step and nothing said since', () => {
-    const step = {
-      text: 'Joint · click the part that moves.',
-      at: 1000,
-      sticky: false,
-      ...CARD_STEP
-    };
-    expect(clearCardStep(step).at).toBe(0);
+    expect(clearCardStep(step, null).at).toBe(0);
     const added = { text: 'Added Joint 1.', at: 1000, sticky: false };
-    expect(clearCardStep(added)).toBe(added);
+    expect(clearCardStep(added, null)).toBe(added);
+  });
+
+  it('takes it off when another card takes the place of its own', () => {
+    expect(clearCardStep(step, 'joint').at).toBe(0);
+    expect(clearCardStep(step, 'motion')).toBe(step);
   });
 });

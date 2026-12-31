@@ -3,7 +3,7 @@ import {
   createProjectDocument,
   extrudeSketch
 } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
+import { DEFAULT_APP_SETTINGS, toUserId } from '@openzcad/shared';
 import type { Page } from '@playwright/test';
 import {
   createPrimitiveInPlace,
@@ -212,6 +212,32 @@ test('a box takes edges by its direction, and through faces in X-ray', async ({
   await page.keyboard.press('Escape');
   await sweep(page, outerLeft, middleBelow);
   await expect(status).toContainText('4 edges selected.');
+});
+
+// With direct manipulation off no fillet card opens, so nothing else hides
+// the notice.
+test('a box of edges is counted on its pick card, not in a notice as well', async ({
+  page
+}) => {
+  await page.addInitScript((defaults) => {
+    localStorage.setItem(
+      'openzcad-app-settings:v1',
+      JSON.stringify({
+        ...defaults,
+        experiments: { ...defaults.experiments, directManipulation: false }
+      })
+    );
+  }, DEFAULT_APP_SETTINGS);
+  await createBox(page, 'Edge Count Part');
+  await topView(page);
+  await setSelectionFilter(page, 'Edge');
+  const { minX, minY, maxY, maxZ, pad, midX } = await boxExtent(page);
+  await sweep(page, [minX - pad, maxY + pad, maxZ], [midX, minY - pad, maxZ]);
+  await expect(page.getByRole('contentinfo')).toContainText(
+    '3 edges selected.'
+  );
+  await expect(page.locator('.workspace-hint.is-selection')).toBeVisible();
+  await expect(page.locator('.workspace-toast')).toHaveClass(/hidden/);
 });
 
 test('wireframe edge sweeps select the rear edges drawn without X-ray', async ({

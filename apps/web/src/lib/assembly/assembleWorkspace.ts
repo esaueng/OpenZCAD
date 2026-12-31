@@ -12,7 +12,7 @@ import {
   type AssemblySet,
   type ProjectDocument
 } from '@openzcad/shared';
-import { CARD_STEP } from '../statusLifetime';
+import type { AssemblyCard } from '../statusLifetime';
 import { useAssemblyPlaybackDriver } from './assemblyPlayback';
 import {
   assemblyRuntime,
@@ -73,12 +73,12 @@ export interface AssembleWorkspaceApp {
   initialPlayback?: InitialPlayback;
   execute: AssemblyExecute;
   /**
-   * `refusal`: the source refused what was asked. `cardStep`: a card's first
-   * step, which goes with the card (StatusEntry).
+   * `refusal`: the source refused what was asked. `cardStep`: the card
+   * this is the first step of, which it goes with (StatusEntry).
    */
   onStatus(
     message: string,
-    options?: { refusal?: boolean; cardStep?: boolean }
+    options?: { refusal?: boolean; cardStep?: AssemblyCard }
   ): void;
 }
 
@@ -388,7 +388,7 @@ export function runAssembleKey(
         return true;
       }
       assemblyRuntime.openJointTool();
-      app.onStatus('Joint · pick the part that moves.', CARD_STEP);
+      app.onStatus('Joint · pick the part that moves.', { cardStep: 'joint' });
       return true;
     case 'ground':
       if (!runtime.selectedComponentId) {
