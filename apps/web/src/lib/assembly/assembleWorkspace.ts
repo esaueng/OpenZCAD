@@ -12,6 +12,7 @@ import {
   type AssemblySet,
   type ProjectDocument
 } from '@openzcad/shared';
+import type { AssemblyCard } from '../statusLifetime';
 import { useAssemblyPlaybackDriver } from './assemblyPlayback';
 import {
   assemblyRuntime,
@@ -71,8 +72,14 @@ export interface AssembleWorkspaceApp {
    */
   initialPlayback?: InitialPlayback;
   execute: AssemblyExecute;
-  /** `refusal`: the source refused what was asked (StatusEntry.refusal). */
-  onStatus(message: string, options?: { refusal?: boolean }): void;
+  /**
+   * `refusal`: the source refused what was asked. `cardStep`: the card
+   * this is the first step of, which it goes with (StatusEntry).
+   */
+  onStatus(
+    message: string,
+    options?: { refusal?: boolean; cardStep?: AssemblyCard }
+  ): void;
 }
 
 /** The joint the tool's Create makes, or why it cannot. */
@@ -381,7 +388,7 @@ export function runAssembleKey(
         return true;
       }
       assemblyRuntime.openJointTool();
-      app.onStatus('Joint · pick the part that moves.');
+      app.onStatus('Joint · pick the part that moves.', { cardStep: 'joint' });
       return true;
     case 'ground':
       if (!runtime.selectedComponentId) {

@@ -63,6 +63,7 @@ import {
   unsolvedReasonText
 } from '../../lib/assembly/assemblyUi';
 import { downloadText, exportFileStem } from '../../lib/model';
+import type { AssemblyCard } from '../../lib/statusLifetime';
 import { ContextMenu, type ContextMenuState } from '../ContextMenu';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
 import {
@@ -123,7 +124,10 @@ export interface AssemblyPanelProps {
   bomRowParts?: ReadonlyMap<string, AssemblyBomRowPart>;
   execute: AssemblyExecute;
   /** `refusal` marks a refused request (a position that opens a loop). */
-  onStatus(message: string, options?: { refusal?: boolean }): void;
+  onStatus(
+    message: string,
+    options?: { refusal?: boolean; cardStep?: AssemblyCard }
+  ): void;
   /**
    * A toast: after parts are first made, and after a delete, which offers
    * Undo when `undo` is set.
@@ -443,17 +447,21 @@ function AssemblyLists({
         reducedMotion: reducedMotion ?? false
       })
     )
-      onStatus('Make it move · choose what moves and how.');
+      onStatus('Make it move · choose what moves and how.', {
+        cardStep: 'motion'
+      });
   };
 
   const startGearMesh = () => {
     if (openGearMesh(document, selectedComponentIds))
-      onStatus('Place gears · choose the gear that stays put and its mate.');
+      onStatus('Place gears · choose the gear that stays put and its mate.', {
+        cardStep: 'gears'
+      });
   };
 
   const openJointTool = () => {
     assemblyRuntime.openJointTool();
-    onStatus('Joint · click the part that moves.');
+    onStatus('Joint · click the part that moves.', { cardStep: 'joint' });
   };
 
   const openMenu = (event: MouseEvent, target: MenuTarget, heading: string) => {

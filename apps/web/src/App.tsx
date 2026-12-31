@@ -1234,13 +1234,16 @@ import {
 } from './lib/platformShortcut';
 import { askedCommand, askedTransaction } from './lib/userRequest';
 import {
+  clearCardStep,
   clearCommandEnd,
   COMMAND_END,
   nextStatusEntry,
   retireStatus,
+  SELECTION_COUNT,
   statusMuted,
   withdrawStatus,
   statusEntryTone,
+  type AssemblyCard,
   type StatusEntry
 } from './lib/statusLifetime';
 import { LIBRARY_MODE_STATUS } from './lib/libraryStatus';
@@ -2989,6 +2992,10 @@ import {
   AssemblyPanelShown
 } from './components/assembly/AssemblyFloat';
 import { AssemblyPanelPending } from './components/assembly/AssemblyPanelPending';
+import {
+  openAssemblyCard,
+  useAssemblyRuntime
+} from './lib/assembly/assemblyRuntime';
 import { meshBoundsLookup } from './lib/assembly/motionSetup';
 import { rowDrawnViewerBodies } from './lib/assembly/componentRows';
 // The View-mode playback bar draws only for an assembly with something to
@@ -4932,6 +4939,10 @@ export function App() {
         onCard?: boolean;
         /** A command put away with nothing done (StatusEntry). */
         commandEnd?: boolean;
+        /** Only counts what is selected (StatusEntry). */
+        selectionCount?: boolean;
+        /** The assembly card this is the first step of (StatusEntry). */
+        cardStep?: AssemblyCard;
       }
     ) => {
       const at = Date.now();
@@ -4947,6 +4958,8 @@ export function App() {
         ...(options?.refusal ? { refusal: true } : {}),
         ...(options?.onCard ? { onCard: true } : {}),
         ...(options?.commandEnd ? COMMAND_END : {}),
+        ...(options?.selectionCount ? SELECTION_COUNT : {}),
+        ...(options?.cardStep ? { cardStep: options.cardStep } : {}),
         at,
         sticky: options?.sticky ?? false,
         ...(options?.immediate || options?.sticky ? { immediate: true } : {})
@@ -9663,10 +9676,18 @@ export function App() {
       ? undefined
       : activeDemo?.initialPlayback,
     execute: (command: AnyCommand) => requestCommand(command),
-    onStatus: (message: string, options?: { refusal?: boolean }) =>
-      setStatus(message, options)
+    onStatus: (
+      message: string,
+      options?: { refusal?: boolean; cardStep?: AssemblyCard }
+    ) => setStatus(message, options)
   };
   useAssembleWorkspace(assembleMode, assembleApp);
+  // "Joint · click the part that moves." stood over the model for seconds
+  // after the tool had been put away, and Make it move's over the joint card.
+  const assemblyCard = useAssemblyRuntime(openAssemblyCard);
+  useEffect(() => {
+    setStatusEntry((current) => clearCardStep(current, assemblyCard));
+  }, [assemblyCard]);
   // The activity log is a Settings page; every "details" link opens it there.
   const openActivityLog = () => openSettingsAt('activity');
   workspaceModeRef.current = resolvedWorkspaceMode;
@@ -27332,11 +27353,11 @@ export function App() {
         setSelectedBodyIds(bodyIds);
         setBoxFaces({ bodyIds, faces: next });
         inferFeatureNodeFor(selection.bodyId);
-        setStatus(
-          next.length === 1
-            ? '1 face selected.'
-            : `${next.length} faces selected · Delete removes them and closes the gap.`
-        );
+        if (next.length === 1) setStatus('1 face selected.', SELECTION_COUNT);
+        else
+          setStatus(
+            `${next.length} faces selected · Delete removes them and closes the gap.`
+          );
         return;
       }
     }
@@ -27622,10 +27643,15 @@ export function App() {
           : detail?.pointerType === 'mouse'
             ? 'Click'
             : null;
+      const nextStep =
+        pickVerb && appSettings.experiments.directManipulation
+          ? ` ${pickVerb} more edges to round them together.`
+          : '';
       setStatus(
         nextEdges.length > 0
-          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.${pickVerb && appSettings.experiments.directManipulation ? ` ${pickVerb} more edges to round them together.` : ''}`
-          : 'Edge selection cleared.'
+          ? `${nextEdges.length} edge${nextEdges.length === 1 ? '' : 's'} selected.${nextStep}`
+          : 'Edge selection cleared.',
+        nextEdges.length > 0 && !nextStep ? SELECTION_COUNT : undefined
       );
       return;
     }
@@ -27830,7 +27856,8 @@ export function App() {
     inferFeatureNodeFor(bodyIds.length === 1 ? (bodyIds[0] as BodyId) : null);
     if (bodyIds.length > 0) {
       setStatus(
-        `${bodyIds.length} ${bodyIds.length === 1 ? 'body' : 'bodies'} selected.`
+        `${bodyIds.length} ${bodyIds.length === 1 ? 'body' : 'bodies'} selected.`,
+        SELECTION_COUNT
       );
       return;
     }
@@ -27927,7 +27954,8 @@ export function App() {
           byBody.size > 1
             ? ' Edges on other bodies were left out: an edge selection stays on one body.'
             : ''
-        }`
+        }`,
+        byBody.size > 1 ? undefined : SELECTION_COUNT
       );
       return;
     }
@@ -27959,7 +27987,8 @@ export function App() {
     setBoxFaces({ bodyIds, faces: selections });
     inferFeatureNodeFor(bodyIds.length === 1 ? bodyIds[0]! : null);
     setStatus(
-      `${selections.length} ${selections.length === 1 ? 'face' : 'faces'} selected.`
+      `${selections.length} ${selections.length === 1 ? 'face' : 'faces'} selected.`,
+      SELECTION_COUNT
     );
   }
 
@@ -40018,7 +40047,8 @@ export function App() {
     setStatus(
       nextIds.length > 0
         ? `${nextIds.length} ${nextIds.length === 1 ? 'body' : 'bodies'} selected.`
-        : 'Body selection cleared.'
+        : 'Body selection cleared.',
+      nextIds.length > 0 ? SELECTION_COUNT : undefined
     );
   }
 
@@ -40544,7 +40574,8 @@ export function App() {
       setStatus(
         nextIds.length > 0
           ? `${nextIds.length} ${nextIds.length === 1 ? 'body' : 'bodies'} selected.`
-          : 'Body selection cleared.'
+          : 'Body selection cleared.',
+        nextIds.length > 0 ? SELECTION_COUNT : undefined
       );
     }
   };
@@ -49347,6 +49378,10 @@ export function App() {
                   interaction.mode !== 'sketch') ||
                 sketchPlaneCardShown,
               cardShowsError: Boolean(contextualToolCard?.error),
+              // The compact sheet names the pick only on a page of its own.
+              pickUp: railPick !== null && !compactShell,
+              stateUp:
+                geometryStatus !== null || Boolean(viewerSettings.sectionView),
               entry: statusEntry
             })}
             onOpenLog={openActivityLog}

@@ -41,6 +41,9 @@ export function advanceStatusClock(elapsed: number, gap: number): number {
  */
 export const STATUS_SETTLE_MS = 300;
 
+/** The cards that take Assemble's panel, one at a time. */
+export type AssemblyCard = 'joint' | 'motion' | 'gears';
+
 export interface StatusEntry {
   text: string;
   /** A tool-state transition must not wait behind an obsolete message. */
@@ -95,10 +98,24 @@ export interface StatusEntry {
    * rest of its lifetime.
    */
   commandEnd?: boolean;
+  /**
+   * Only counts what is selected ("2 bodies selected."), with nothing to do
+   * next: the toast stays muted while the pick's own heading is up, which
+   * names the pick and its number. A line that says more is a notice.
+   */
+  selectionCount?: boolean;
+  /**
+   * The assembly card this is the first step of ("Joint · click the part
+   * that moves."): it goes with that card, not eight seconds later.
+   */
+  cardStep?: AssemblyCard;
 }
 
 /** The mark for a message that only says a command was put away. */
 export const COMMAND_END = { commandEnd: true } as const;
+
+/** The mark for a message that only counts what is selected. */
+export const SELECTION_COUNT = { selectionCount: true } as const;
 
 /** What reads as a refusal or a failure in a status with no tone of its own. */
 const WARNING_STATUS_PATTERN =
@@ -133,6 +150,20 @@ export function statusExpiresAt(entry: {
  */
 export function clearCommandEnd(entry: StatusEntry): StatusEntry {
   return entry.commandEnd && entry.at !== 0 ? { ...entry, at: 0 } : entry;
+}
+
+/**
+ * What closing an assembly card does, or another taking its place (Make it
+ * move's "Pick on the model" opens the joint card): its first step goes with
+ * it. `open` is the card now on screen.
+ */
+export function clearCardStep(
+  entry: StatusEntry,
+  open: AssemblyCard | null
+): StatusEntry {
+  return entry.cardStep && entry.cardStep !== open && entry.at !== 0
+    ? { ...entry, at: 0 }
+    : entry;
 }
 
 /**
@@ -175,13 +206,23 @@ export function nextStatusEntry(
  * plane chooser) that says the step itself. A refusal never does, unless
  * it is the very refusal the card shows: a card left holding a failed
  * offset muted a duplicate-name refusal from Parameters, and its Why?
- * (re-check of #2546).
+ * (re-check of #2546). A bare count of the selection steps aside for the
+ * pick's heading too, which says it.
  */
 export function statusMuted(input: {
   cardUp: boolean;
   cardShowsError: boolean;
-  entry: Pick<StatusEntry, 'refusal' | 'onCard'>;
+  /** The pick's heading is up: what is selected, and how many. */
+  pickUp: boolean;
+  /**
+   * The toast has lasting state to show too, a section cut's line or a
+   * rebuild's phase. Muting takes those with it, or the count's words from
+   * assistive tech, so the count then takes its turn as any message does.
+   */
+  stateUp: boolean;
+  entry: Pick<StatusEntry, 'refusal' | 'onCard' | 'selectionCount'>;
 }): boolean {
+  if (input.pickUp && !input.stateUp && input.entry.selectionCount) return true;
   if (!input.cardUp) return false;
   if (!input.entry.refusal) return true;
   return Boolean(input.entry.onCard) && input.cardShowsError;
