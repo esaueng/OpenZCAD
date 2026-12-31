@@ -307,6 +307,15 @@ describe('EncryptedProjectRecovery', () => {
     expect(
       screen.getByText(/^Resetting starts a new encryption group/).textContent
     ).toContain('for Encrypted project (project ID proj_aaaa).');
+    // The dangerous answer stands last, after the way out.
+    expect(
+      [
+        ...screen
+          .getByText('Reset encryption group')
+          .closest('.settings-button-row')!
+          .querySelectorAll('button')
+      ].map((button) => button.textContent)
+    ).toEqual(['Cancel', 'Confirm with passkey', 'Reset encryption group']);
 
     // After its record is restored the row still carries its id.
     fireEvent.click(
