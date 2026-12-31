@@ -1311,6 +1311,49 @@ export function modelPanel(page: Page, title: PanelTitle) {
 }
 
 /**
+ * Presses one of the instrument rail's tools where it stands: on the rail,
+ * or, with no height for it there, by name behind the rail's "…".
+ */
+export async function pressInstrument(page: Page, name: string | RegExp) {
+  const tool = page
+    .locator('.instrument-rail')
+    .getByRole('button', { name })
+    .first();
+  const more = page.getByRole('button', { name: 'More view tools' });
+  await expect(tool.or(more).first()).toBeVisible();
+  if (await tool.isVisible()) {
+    await tool.click();
+    return;
+  }
+  await more.click();
+  await page
+    .getByRole('group', { name: 'More view tools' })
+    .getByRole('button', { name })
+    .click();
+}
+
+/**
+ * Presses one of Draw's annotation tools where it stands: on the rail, or,
+ * with no room for it there, by name behind the rail's "…".
+ */
+export async function pressDrawingTool(page: Page, name: string) {
+  const tool = page
+    .getByRole('toolbar', { name: 'Annotation tools' })
+    .getByRole('button', { name, exact: true });
+  const more = page.getByRole('button', { name: 'More annotation tools' });
+  await expect(tool.or(more).first()).toBeVisible();
+  if (await tool.isVisible()) {
+    await tool.click();
+    return;
+  }
+  await more.click();
+  await page
+    .getByRole('group', { name: 'More annotation tools' })
+    .getByRole('button', { name, exact: true })
+    .click();
+}
+
+/**
  * Requests a panel through its rail button if it is closed, parked or hidden.
  * Tool sessions preserve panel visibility, so an already shown panel is a no-op.
  */
@@ -1322,8 +1365,17 @@ export async function revealModelPanel(
   // The rail button says whether the panel shows; the panel's own region can
   // lag behind while its lazy body loads, and a press then would close it.
   const button = railPanelButton(page, title);
-  await expect(button).toBeVisible();
-  if ((await button.getAttribute('aria-pressed')) !== 'true') {
+  // A rail with no height for it names it behind its "…", and takes it back
+  // for as long as its panel shows.
+  const more = page.getByRole('button', { name: 'More view tools' });
+  await expect(button.or(more).first()).toBeVisible();
+  if (!(await button.isVisible())) {
+    await more.click();
+    await page
+      .getByRole('group', { name: 'More view tools' })
+      .getByRole('button', { name: `${title} panel` })
+      .click();
+  } else if ((await button.getAttribute('aria-pressed')) !== 'true') {
     await button.click();
   }
   await expect(button).toHaveAttribute('aria-pressed', 'true');

@@ -127,18 +127,20 @@ for (const colorScheme of ['light', 'dark'] as const) {
         { width: 1440, height: 900 }
       ]) {
         await page.setViewportSize(size);
+        // A phone's rail puts tools of its own away over the modify tools.
+        const short = size.width === 320;
+        await expect(
+          rail.getByRole('button', { name: 'Construction', exact: true })
+        ).toBeVisible({ visible: !short });
         await fold.press('Enter');
-        await expect(
-          menu.getByRole('button', { name: 'Offset', exact: true })
-        ).toBeFocused();
+        const items = menu.locator('button:enabled');
+        const count = await items.count();
+        expect(count).toBeGreaterThanOrEqual(short ? 7 : 6);
+        await expect(items.first()).toBeFocused();
         await page.keyboard.press('Tab');
-        await expect(
-          menu.getByRole('button', { name: 'Trim', exact: true })
-        ).toBeFocused();
+        await expect(items.nth(1)).toBeFocused();
         await page.keyboard.press('Shift+Tab');
-        await expect(
-          menu.getByRole('button', { name: 'Offset', exact: true })
-        ).toBeFocused();
+        await expect(items.first()).toBeFocused();
         await page.keyboard.press('Shift+Tab');
         await expect(fold).toBeFocused();
         await expect(menu).toHaveCount(0);
@@ -147,14 +149,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
         await expect(fold).toBeFocused();
         await expect(menu).toHaveCount(0);
         await fold.press('Enter');
-        for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
+        for (let i = 1; i < count; i++) await page.keyboard.press('Tab');
         await expect(
           menu.getByRole('button', { name: 'Circular pattern', exact: true })
         ).toBeFocused();
         await page.keyboard.press('Tab');
         await expect(menu).toHaveCount(0);
         await expect(
-          rail.getByRole('button', { name: 'Construction', exact: true })
+          rail.getByRole('button', {
+            name: short ? /^Sketch palette/ : /^Construction$/
+          })
         ).toBeFocused();
       }
     });

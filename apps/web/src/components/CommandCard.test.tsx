@@ -1146,6 +1146,7 @@ describe('CommandCard', () => {
     // A rail of 32px places in a stage with room for `places` of them.
     let places = 0;
     let stage = 0;
+    let room = 0;
     const railOf = (element: Element) =>
       element.querySelectorAll(':scope > [role="toolbar"] button.command-rail')
         .length;
@@ -1159,7 +1160,9 @@ describe('CommandCard', () => {
         function (this: HTMLElement) {
           return this.classList.contains('viewer-area')
             ? stage
-            : Math.min(railOf(this), places) * 32;
+            : this.classList.contains('rail-room')
+              ? room
+              : Math.min(railOf(this), places) * 32;
         }
       );
       vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(
@@ -1188,6 +1191,23 @@ describe('CommandCard', () => {
           `.command-tile[aria-label^="${waiting}"]:not([aria-label^="On rail"])`
         )
       ).not.toBeNull();
+    });
+
+    it('lists a pin it has no room for in the simple drawer, fitting or not', () => {
+      places = 3;
+      const { container } = renderCard(NOTHING, { initialView: 'simple' });
+      const shown = railTools(container);
+      const away = DEFAULT_PINNED_TOOLS.filter((tool) => !shown.includes(tool));
+      expect(away.length).toBeGreaterThan(3);
+      openDrawer();
+      for (const tool of away) {
+        expect(
+          container.querySelector(
+            `.command-tile[aria-label^="${TOOL_META[tool].label}"]:not([aria-label^="On rail"])`
+          ),
+          tool
+        ).not.toBeNull();
+      }
     });
 
     it('hands the keyboard to Tools when the pin it is on leaves the rail', () => {
@@ -1253,6 +1273,36 @@ describe('CommandCard', () => {
       rerender(card());
       expect(railTools(container)).toEqual([...DEFAULT_PINNED_TOOLS]);
       expect(suggestedRail(container)).toEqual(IDLE_SUGGESTIONS);
+    });
+
+    it('brings the tools back when the bar under the rail closes', () => {
+      const resized: (() => void)[] = [];
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            resized.push(callback);
+          }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        }
+      );
+      try {
+        // An armed command's bar takes room the window still has.
+        places = 4;
+        room = 128;
+        const { container } = renderCard();
+        expect(railTools(container)).toHaveLength(3);
+        places = 40;
+        room = 1280;
+        act(() => resized.forEach((callback) => callback()));
+        expect(railTools(container)).toEqual([...DEFAULT_PINNED_TOOLS]);
+        expect(suggestedRail(container)).toEqual(IDLE_SUGGESTIONS);
+      } finally {
+        room = 0;
+        vi.unstubAllGlobals();
+      }
     });
 
     it('hands the keyboard to Tools when a suggestion it is on leaves the rail', () => {

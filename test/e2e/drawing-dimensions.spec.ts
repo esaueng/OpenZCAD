@@ -20,7 +20,8 @@ import {
   createPrimitiveInPlace,
   test,
   expect,
-  stubApi
+  stubApi,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -265,11 +266,10 @@ test('dimensions a drawing view from the model and follows its Update', async ({
   await expect(
     canvas.locator('[data-view="front"]:not(.is-placeholder)')
   ).toHaveCount(1, { timeout: 20_000 });
-  const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
   // Horizontal: the front view's top edge picked away from its ends is
   // dimensioned whole; the next click places the text above it.
-  await tools.getByRole('button', { name: 'Horizontal' }).click();
+  await pressDrawingTool(page, 'Horizontal');
   // Arming a tool adds its hint row and relays out the sheet.
   let front = await frontViewBox(canvas);
   await page.mouse.click(front.centreX, front.top);
@@ -280,7 +280,7 @@ test('dimensions a drawing view from the model and follows its Update', async ({
   await expect(canvas.locator('.drawing-texts')).toContainText('30');
 
   // Vertical, on the right edge, placed to its right.
-  await tools.getByRole('button', { name: 'Vertical' }).click();
+  await pressDrawingTool(page, 'Vertical');
   front = await frontViewBox(canvas);
   await page.mouse.click(front.right, front.centreY);
   await page.mouse.click(front.right + 12 * front.pxPerMm, front.centreY);
@@ -289,7 +289,7 @@ test('dimensions a drawing view from the model and follows its Update', async ({
   ).toBeVisible();
 
   // A note with a leader to the left edge, then its text typed.
-  await tools.getByRole('button', { name: 'Note' }).click();
+  await pressDrawingTool(page, 'Note');
   front = await frontViewBox(canvas);
   await page.mouse.click(front.left, front.centreY);
   await page.mouse.click(
@@ -405,12 +405,11 @@ test("dimensions a cylinder's height and Ø off its rims' silhouettes", async ({
   await expect(
     canvas.locator('[data-view="front"]:not(.is-placeholder)')
   ).toHaveCount(1, { timeout: 20_000 });
-  const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
   // Arming a tool leaves the paper where it is: on a laptop its hint took a
   // row of the stage, and the paper shrank under the pointer going to it.
   const paper = drawings.locator('.drawing-paper');
   const atRest = await paper.boundingBox();
-  await tools.getByRole('button', { name: 'Vertical' }).click();
+  await pressDrawingTool(page, 'Vertical');
   await expect(drawings.locator('.drawing-tool-hint')).toBeVisible();
   expect(await paper.boundingBox()).toEqual(atRest);
   let front = await frontViewBox(canvas);
@@ -429,7 +428,7 @@ test("dimensions a cylinder's height and Ø off its rims' silhouettes", async ({
 
   // Across the top rim from its left end to its right: the diameter, then
   // marked Ø and as a reference dimension from the panel.
-  await tools.getByRole('button', { name: 'Horizontal' }).click();
+  await pressDrawingTool(page, 'Horizontal');
   front = await frontViewBox(canvas);
   await page.mouse.click(front.left + inset, front.top);
   await page.mouse.click(front.right - inset, front.top);

@@ -6,7 +6,7 @@ import {
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
-import { test, expect, stubApi } from './openzcad-fixtures';
+import { test, expect, stubApi, pressDrawingTool } from './openzcad-fixtures';
 
 /**
  * D02 arc and three-point angles (schema v82): on a block whose top right
@@ -98,7 +98,6 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 30_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
 
     const hit = canvas.locator('[data-view="front"] .drawing-view-hit');
     const frame = async () => {
@@ -118,7 +117,7 @@ test(
     };
 
     // The quarter arc at the top right corner, picked at its middle.
-    await tools.getByRole('button', { name: 'Arc angle', exact: true }).click();
+    await pressDrawingTool(page, 'Arc angle');
     let front = await frame();
     const inset = 5 * (1 - Math.SQRT1_2) * front.paperPerModel * front.pxPerMm;
     await page.mouse.click(front.right - inset, front.top + inset);
@@ -138,9 +137,7 @@ test(
     ).toBeVisible();
 
     // The bottom left corner, then the bottom right and top left corners.
-    await tools
-      .getByRole('button', { name: '3-point angle', exact: true })
-      .click();
+    await pressDrawingTool(page, '3-point angle');
     front = await frame();
     await page.mouse.click(front.left, front.bottom);
     await page.mouse.click(front.right, front.bottom);

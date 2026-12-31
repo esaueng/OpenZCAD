@@ -3,7 +3,8 @@ import {
   createPrimitiveInPlace,
   test,
   expect,
-  stubApi
+  stubApi,
+  pressDrawingTool
 } from './openzcad-fixtures';
 
 /**
@@ -68,8 +69,7 @@ test(
     await expect(
       canvas.locator('[data-view="front"]:not(.is-placeholder)')
     ).toHaveCount(1, { timeout: 20_000 });
-    const tools = drawings.getByRole('toolbar', { name: 'Annotation tools' });
-    await tools.getByRole('button', { name: 'Horizontal' }).click();
+    await pressDrawingTool(page, 'Horizontal');
     const front = await frontViewBox(canvas);
     await page.mouse.click(front.centreX, front.top);
     await page.mouse.click(front.centreX, front.top - 12 * front.pxPerMm);

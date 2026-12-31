@@ -2,9 +2,11 @@ import { Copy, FileAxis3d, FileBox, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { ParameterNode, UnitSystem } from '@openzcad/shared';
 import { ParameterRow, parameterTable } from './ParameterRows';
+import { RailMore, TWEAK_TOOL_ORDER } from './RailMore';
 import { Tooltip } from './Tooltip';
 import { PartsListCloseProvider, PartsListIdProvider } from './ViewModeRail';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { SIDEBAR_OVER_MODEL_MEDIA } from '../lib/panelLayout';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
 import type { ExactExportControls } from '../lib/exactExportScope';
 
@@ -13,9 +15,10 @@ const MESH_FORMATS = '3MF, STL, OBJ, glTF or PLY';
 
 interface TweakPanelProps {
   /**
-   * A phone's sheet (the parameters or the parts list) has just come up
-   * over the stage, on its own or with a mode change. Nothing else here
-   * asks the camera to move: a wider stage keeps the view where it was.
+   * The parameters or the parts list have just come up over the model, on
+   * their own or with a mode change: as a phone's sheet, or as the card that
+   * takes a third of an upright tablet or a phone on its side. Nothing else
+   * here asks the camera to move: a wider stage keeps the view where it was.
    */
   onPhoneSheetShown?(): void;
   units?: UnitSystem;
@@ -118,6 +121,11 @@ export function TweakPanel({
   parts
 }: TweakPanelProps) {
   const phone = useMediaQuery('(max-width: 479px)');
+  // A phone on its side has the height for one of the two lists: with both
+  // up, Parameters showed its hint and not one value.
+  const short = useMediaQuery('(max-height: 540px)');
+  const oneList = phone || short;
+  const overModel = useMediaQuery(SIDEBAR_OVER_MODEL_MEDIA);
   // F06: the row last picked while its switch is still pending. The picker
   // shows it instead of the model's row, so picking the model's row again
   // (to cancel a slower switch) is a real change that reaches onActivate.
@@ -167,9 +175,9 @@ export function TweakPanel({
         ? 'parts'
         : 'parameters';
   const showParameters =
-    panelOpen && (!phone || selectedPhonePanel === 'parameters');
-  const showParts = partsOpen && (!phone || selectedPhonePanel === 'parts');
-  const phoneSheetShown = phone && (showParameters || showParts);
+    panelOpen && (!oneList || selectedPhonePanel === 'parameters');
+  const showParts = partsOpen && (!oneList || selectedPhonePanel === 'parts');
+  const phoneSheetShown = overModel && (showParameters || showParts);
   const phoneSheetCallback = useRef(onPhoneSheetShown);
   phoneSheetCallback.current = onPhoneSheetShown;
   useEffect(() => {
@@ -202,7 +210,7 @@ export function TweakPanel({
         {parts && (
           <>
             {parts.buttons(showParts, (open) => {
-              if (phone && open) setPhonePanel('parts');
+              if (oneList && open) setPhonePanel('parts');
               parts.onOpenChange?.(open);
             })}
             <span className="tweak-rail-divider" aria-hidden="true" />
@@ -222,7 +230,7 @@ export function TweakPanel({
             aria-expanded={showParameters}
             aria-controls={showParameters ? parametersPanelId : undefined}
             onClick={() => {
-              if (phone && !showParameters) {
+              if (oneList && !showParameters) {
                 setPhonePanel('parameters');
                 if (!panelOpen) onTogglePanel();
               } else onTogglePanel();
@@ -235,6 +243,7 @@ export function TweakPanel({
         <Tooltip label="Export STEP" description={stepTitle}>
           <button
             type="button"
+            data-rail-tool="export-step"
             aria-label={`Export STEP — ${stepScope ?? 'all bodies'}`}
             disabled={!canExportStep}
             onClick={onExportStep}
@@ -248,6 +257,7 @@ export function TweakPanel({
         >
           <button
             type="button"
+            data-rail-tool="export-mesh"
             aria-label={`Export mesh… — ${MESH_FORMATS}`}
             disabled={!canExport}
             onClick={onOpenMeshExport}
@@ -262,6 +272,7 @@ export function TweakPanel({
           >
             <button
               type="button"
+              data-rail-tool="copy"
               aria-label="Make a copy"
               onClick={share.onMakeCopy}
             >
@@ -269,6 +280,11 @@ export function TweakPanel({
             </button>
           </Tooltip>
         )}
+        <RailMore
+          rail=".tweak-rail"
+          order={TWEAK_TOOL_ORDER}
+          label="More Tweak tools"
+        />
       </div>
       <div
         className={`tweak-flyouts${panelOpen || partsOpen ? ' is-open' : ''}`}

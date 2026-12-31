@@ -113,6 +113,13 @@ export const PANEL_PHONE_MAX_WIDTH = 720;
  */
 export const PANEL_LANE_REST_MAX_WIDTH = 520;
 
+/**
+ * No wider than this (an upright tablet, a phone either way up), a mode's
+ * own sidebar stands on the model rather than beside it, so the model moves
+ * clear of it once, as it comes up: Tweak's table and Assemble's sidebar.
+ */
+export const SIDEBAR_OVER_MODEL_MEDIA = '(max-width: 960px)';
+
 const WEIGHT_MIN = 0.01;
 const WEIGHT_MAX = 100;
 /** Stored float coordinates are clamped to this before any stage is known. */

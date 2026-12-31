@@ -1107,7 +1107,7 @@
 
 .compact-sheet-group-title {
   margin: 0;
-  padding: 0 var(--sp-3);
+  padding: 0 var(--compact-text-inset);
   color: var(--color-text-muted);
   font-size: var(--fs-xs);
   font-weight: var(--fw-semibold);

@@ -937,6 +937,14 @@ describe('WorkspaceReadout', () => {
     const hint = container.querySelector('.workspace-hint')!;
     expect(hint).toHaveTextContent('Search commands · ? shortcuts');
     expect(hint.querySelector('.oz-step-chip')).toBeNull();
+    // In parts, so a short bar spares words or the key without cutting one
+    // (quiet-stage.css; touch-targets.css keeps "commands" over the key).
+    expect(
+      [...hint.querySelectorAll('.workspace-hint-spare')].map(
+        (part) => part.textContent
+      )
+    ).toEqual([' commands', ' shortcuts']);
+    expect(hint.querySelector('.workspace-hint-key')).toHaveTextContent('· ?');
   });
 
   it('offers the ⓘ only where it says more than the bar does', () => {
