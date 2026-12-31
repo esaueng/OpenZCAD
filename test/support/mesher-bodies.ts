@@ -352,6 +352,26 @@ export function outputDirectory(directory: string): string {
   return real;
 }
 
+/**
+ * Creates the empty index of a folder that `outputDirectory` accepted, and
+ * with it claims the folder: of two runs that both found it empty, only one
+ * gets past this.
+ */
+export function claimIndex(directory: string): string {
+  mkdirSync(directory, { recursive: true });
+  const index = join(directory, 'bodies.json');
+  try {
+    writeFileSync(index, '', { flag: 'wx' });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new Error(
+      `${directory} is in use by another run; choose another folder.`,
+      { cause: error }
+    );
+  }
+  return index;
+}
+
 function isCheckout(directory: string): boolean {
   try {
     const manifest = JSON.parse(
@@ -383,7 +403,7 @@ export async function writeMesherBodies(
       `No such body: ${unknown.join(', ')}. Known: ${Object.keys(recipes).join(', ')}.`
     );
   const directory = outputDirectory(options.directory);
-  mkdirSync(directory, { recursive: true });
+  const index = claimIndex(directory);
 
   const report: MesherBodiesReport = { written: [], failed: [] };
   const entries: BodyEntry[] = [];
@@ -402,7 +422,9 @@ export async function writeMesherBodies(
         continue;
       }
       for (const { entry, arena, volumeError } of bodies) {
-        writeFileSync(join(directory, `${entry.name}.arena.json`), arena);
+        writeFileSync(join(directory, `${entry.name}.arena.json`), arena, {
+          flag: 'wx'
+        });
         entries.push(entry);
         report.written.push({
           name: entry.name,
@@ -416,6 +438,6 @@ export async function writeMesherBodies(
   } finally {
     setTextFontProvider(null);
   }
-  writeFileSync(join(directory, 'bodies.json'), bodiesJson(entries));
+  writeFileSync(index, bodiesJson(entries));
   return report;
 }

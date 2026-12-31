@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import {
+  claimIndex,
   outputDirectory,
   writeMesherBodies,
   type BodyEntry,
@@ -206,6 +207,15 @@ describe('mesher bodies', { timeout: 60_000 }, () => {
       'good.arena.json'
     ]);
     expect(readBodies(directory).map(({ name }) => name)).toEqual(['good']);
+  });
+
+  it('lets only one of two runs at once have a folder', () => {
+    // Both runs look before either writes.
+    const [first, second] = [1, 2].map(() =>
+      outputDirectory(join(scratch, 'shared'))
+    ) as [string, string];
+    expect(claimIndex(first)).toBe(join(first, 'bodies.json'));
+    expect(() => claimIndex(second)).toThrow(/in use by another run/);
   });
 
   it('refuses a folder in the repository, a used one and an unknown name', async () => {

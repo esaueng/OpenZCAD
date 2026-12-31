@@ -503,6 +503,36 @@ const DEMO_BODIES: Record<string, string[]> = {
   scissors: ['demo-scissors', 'demo-scissors-1', 'demo-scissors-2']
 };
 
+/** What a 45° chamfer of size `d` takes off an outer rim of radius `r`. */
+const rimChamfer = (r: number, d: number) =>
+  ((d * d) / 2) * 2 * PI * (r - d / 3);
+
+const DEMO_VOLUMES: Record<string, KnownVolume> = {
+  // Base, wall, the boss in front of the wall, its bore, two mounting holes
+  // and two rounds along the wall.
+  bracket: {
+    value:
+      80 * 40 * 8 +
+      80 * 8 * 31.5 +
+      PI * (10 ** 2 * 10 - 4 ** 2 * 18 - 2 * 3 ** 2 * 8) -
+      2 * roundSection(3) * 80
+  },
+  // Rim, hub above it, six bolt holes and three chamfered edges.
+  flange: {
+    value:
+      PI *
+        ((45 ** 2 - 12 ** 2) * 10 +
+          (24 ** 2 - 12 ** 2) * 16 -
+          6 * 3 ** 2 * 10) -
+      2 * rimChamfer(45, 1.5) -
+      rimChamfer(24, 1.5)
+  },
+  // Base with four round corners, and eight fins above it.
+  heatsink: {
+    value: (90 * 60 - 4 * roundSection(2.5)) * 6 + 8 * 3 * 60 * 21.5
+  }
+};
+
 const M10_PITCH = 1.5;
 const M10_ROOT = 5 - (5 / 8) * (Math.sqrt(3) / 2) * M10_PITCH;
 
@@ -585,6 +615,14 @@ const FIRST_SET: Record<string, BodyRecipe> = {
   },
   'lofted-duct': {
     purpose: 'A thin wall between slanted faces, open at both ends',
+    // 60 × 40 to 40 × 20 over a height of 40, one side upright. At any height
+    // the 2 mm wall takes `x` off the width and `y` off the depth, which are
+    // 50 and 30 on average.
+    volume: () => {
+      const x = 2 + Math.sqrt(5);
+      const y = Math.sqrt(17);
+      return { value: 40 * (50 * y + 30 * x - x * y) };
+    },
     build: async (adapter) => (await loftedHollowDuct(adapter)).document
   },
   'loft-ruled': {
@@ -676,6 +714,7 @@ const FIRST_SET: Record<string, BodyRecipe> = {
       {
         purpose: `${demo.name}: ${demo.tagline}`,
         ...(DEMO_BODIES[demo.key] ? { names: DEMO_BODIES[demo.key]! } : {}),
+        ...(DEMO_VOLUMES[demo.key] ? { volume: DEMO_VOLUMES[demo.key]! } : {}),
         build: (adapter) =>
           buildDemoDocument(demo, user, (document) =>
             adapter.syncDocument(document)
