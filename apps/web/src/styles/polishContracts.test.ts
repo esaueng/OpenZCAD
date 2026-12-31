@@ -92,10 +92,21 @@ describe('the top bar and its File menu', () => {
 describe('the Tools drawer', () => {
   const css = sheet('quiet-stage.css');
 
-  it('gives the pin its room only on the row under the pointer', () => {
+  it('gives the pin its room on the name’s line, never the hint’s', () => {
     expect(css).toMatch(
-      /@media \(hover: hover\) \{\s*\.command-tile-row:not\(\.is-pinned\):is\(:hover, :focus-within\) \.command-tile \{\s*padding-right:\s*30px/
+      /@media \(hover: hover\) \{\s*\.command-tile-row:is\(\.is-pinned, :hover, :focus-within\) \.command-tile-name \{\s*padding-right:\s*22px/
     );
+    // Out of the row's flow, so no row of either kind narrows its hint.
+    expect(rule(css, '.command-tile-row .command-tile-pin')).toMatch(
+      /position:\s*absolute/
+    );
+  });
+
+  it('keeps the command rail in one column in every window', () => {
+    // A short window once folded it into two and three; what does not fit
+    // waits behind Tools now (useRailOverflow in CommandCard).
+    expect(css).not.toContain('--tool-rail-columns');
+    expect(css).not.toMatch(/div\.command-rail \{[^}]*grid-template-columns/);
   });
 });
 

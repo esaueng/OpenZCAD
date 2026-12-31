@@ -549,6 +549,94 @@ test('headers carry the Move grip, Pin, Pop out and Close, and no fold', async (
   ).toBeVisible();
 });
 
+test(
+  'the parameter fields keep one column, and a computed value stands under its own',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await openWorkspace(page, 'Field column', {
+      right: [['parameters']]
+    });
+    const panel = modelPanel(page, 'Parameters');
+    for (const [name, expression] of [
+      ['width', '80'],
+      ['depth', 'width / 2 + 8 - 4']
+    ] as const) {
+      const add = panel.getByRole('button', {
+        name: 'Add parameter',
+        exact: true
+      });
+      if (await panel.getByLabel('Expression for width').count())
+        await add.first().click();
+      await panel.getByLabel('Parameter name').fill(name);
+      await panel.getByLabel('Parameter expression').fill(expression);
+      await panel.getByLabel('Parameter expression').press('Enter');
+      await expect(panel.getByLabel(`Expression for ${name}`)).toBeVisible();
+    }
+    const width = await box(panel.getByLabel('Expression for width'));
+    const depth = await box(panel.getByLabel('Expression for depth'));
+    expect(depth.x).toBeCloseTo(width.x, 0);
+    expect(depth.width).toBeCloseTo(width.width, 0);
+    const computed = panel.locator('.param-computed');
+    await expect(computed).toHaveText('44');
+    const value = await box(computed);
+    expect(value.y).toBeGreaterThanOrEqual(depth.y + depth.height - 1);
+    expect(value.x).toBeGreaterThanOrEqual(depth.x);
+  }
+);
+
+test(
+  'a temporary panel ends above the view cube in a short window',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await openWorkspace(page, 'Cube check', MODEL_ONLY, {
+      width: 1100,
+      height: 400
+    });
+    await railPanelButton(page, 'Parameters').click();
+    const panel = modelPanel(page, 'Parameters');
+    await expect(panel).toBeVisible();
+    const cube = page.locator('.viewer-rail-stack');
+    await expect.poll(() => boxesOverlap(panel, cube)).toBe(false);
+    // What it has no room for scrolls into view inside it.
+    const last = panel.getByRole('button').last();
+    await last.scrollIntoViewIfNeeded();
+    expect(await ownsItsCentre(last)).toBe(true);
+  }
+);
+
+test(
+  'a step picked in a short History stands clear of its Latest footer',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await openWorkspace(page, 'Short history', ALL_PANELS_DOCKED);
+    for (let index = 0; index < 4; index += 1)
+      await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 4);
+    const history = modelPanel(page, 'History');
+    const body = history.locator('.model-panel-body');
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await body.evaluate((element) => (element.scrollTop = 0));
+    await expect(history.locator('.history-latest')).toBeVisible();
+    // The third of four: with the last, the footer goes.
+    await page
+      .getByRole('list', { name: 'Objects' })
+      .locator('.body-row-main')
+      .nth(2)
+      .evaluate((row) => (row as HTMLElement).click());
+    const row = history.locator('.feature-row.selected');
+    await expect(row).toHaveCount(1);
+    await expect
+      .poll(async () => {
+        const [picked, frame] = [await box(row), await box(body)];
+        return (
+          picked.y >= frame.y - 1 &&
+          picked.y + picked.height <= frame.y + frame.height + 1
+        );
+      })
+      .toBe(true);
+  }
+);
+
 test('the inspector and the right lane stay clear of the dock, inside the rail', async ({
   page
 }) => {

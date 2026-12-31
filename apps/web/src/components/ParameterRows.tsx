@@ -752,7 +752,12 @@ export function ParameterRow({
           ref={renameButtonRef}
           type="button"
           className={`param-name param-name-button${readableName ? '' : ' mono'}`}
-          title={`Rename parameter ${parameter.name}`}
+          // The whole name first: a long one is cut to two lines.
+          title={
+            useIdentifier
+              ? `Rename parameter ${parameter.name}`
+              : `${displayName}\nRename parameter ${parameter.name}`
+          }
           aria-label={`Rename parameter ${parameter.name}`}
           onClick={startRename}
         >
@@ -860,7 +865,7 @@ export function ParameterRow({
             // The unit is the picker's own label here, so a value in another
             // one goes after it.
             showValue && !converted ? (
-              formattedValue
+              <span className="param-computed">{formattedValue}</span>
             ) : (
               ''
             )
@@ -932,9 +937,13 @@ export function ParameterRow({
             </span>
           )}
           {/* On one line: this narrow cell broke the value from its unit. */}
-          {onSetQuantity && !Frame && showValue && converted
-            ? formattedValue.replaceAll(' ', '\u00a0')
-            : ''}
+          {onSetQuantity && !Frame && showValue && converted ? (
+            <span className="param-computed">
+              {formattedValue.replaceAll(' ', '\u00a0')}
+            </span>
+          ) : (
+            ''
+          )}
         </span>
       )}
       {onExpose && !Frame && !inMenu && (

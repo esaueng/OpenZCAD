@@ -214,6 +214,7 @@
   white-space: nowrap;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
+  font-variant-numeric: tabular-nums;
 }
 
 .revision-time:has(~ .revision-meta)::after {

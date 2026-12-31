@@ -32,7 +32,7 @@ function mediaBlock(query: string): string {
 describe('the phone stage', () => {
   it('puts no tool away itself, and leaves every rail one column', () => {
     // What a short stage has no height for goes behind the rail's "…" by
-    // name (useRailOverflow, target-size.css). A rule here that hid a tool
+    // name (useRailMore, target-size.css). A rule here that hid a tool
     // or gave a rail columns would leave it with no way back.
     for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
       if (!/-rail\b|\.view-mode-bar|\.sketch-relations/.test(selector!))

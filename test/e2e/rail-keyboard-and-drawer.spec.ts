@@ -374,6 +374,58 @@ test(
 );
 
 test(
+  'a short window keeps the Build rail in one column and the rest in Tools',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page, { commandFoldClosed: true });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await createProject(page, 'One column');
+    const rail = page.getByRole('toolbar', { name: 'Feature tools' });
+    const buttons = rail.locator('button.command-rail');
+    const names = () =>
+      rail
+        .locator('button.command-rail:not(.command-more-toggle)')
+        .evaluateAll((all) =>
+          all.map((one) => one.getAttribute('aria-label')!.split(/[ (.—:]/)[0]!)
+        );
+    const tall = await names();
+    for (const height of [600, 540, 460, 400]) {
+      await page.setViewportSize({ width: 1280, height });
+      // One left edge, and nothing cut or scrolled past at the rail's ends.
+      await expect
+        .poll(() =>
+          buttons.evaluateAll((all) => {
+            const scroller = all[0]!.closest('.workspace-column-tools')!;
+            const lefts = new Set(
+              all.map((one) => Math.round(one.getBoundingClientRect().left))
+            );
+            return (
+              lefts.size === 1 &&
+              scroller.scrollHeight <= scroller.clientHeight + 1
+            );
+          })
+        )
+        .toBe(true);
+      await expect(
+        page.getByRole('button', { name: /^More tools/ })
+      ).toBeInViewport();
+    }
+    const short = await names();
+    expect(short.length).toBeLessThan(tall.length);
+    // Every tool that left the rail is in the drawer under its own name.
+    await page.getByRole('button', { name: /^More tools/ }).click();
+    const drawer = page.getByRole('group', { name: 'Tools drawer' });
+    for (const name of tall.filter((one) => !short.includes(one)))
+      await expect(
+        drawer.locator(`.command-tile[aria-label^="${name}"]`).first()
+      ).toBeAttached();
+    // They come back with the room.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect.poll(names).toEqual(tall);
+  }
+);
+
+test(
   'the Tools drawer keeps its Ready now / All filter, after a reload too',
   { tag: '@ci-smoke' },
   async ({ page }) => {

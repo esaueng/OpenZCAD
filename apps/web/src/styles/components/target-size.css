@@ -79,8 +79,8 @@
    alone in its row, and half the stage was chrome. Each keeps its one
    column at its full target size now, at any window size and with any
    pointer, and puts what does not fit behind its "…" button, by name
-   (hooks/useRailOverflow.ts). Undo and Redo always stay, and so does what
-   is on.
+   (hooks/useRailMore.ts; for Build's tools, CommandCard.tsx). Undo and Redo
+   always stay, and so does what is on.
 
    `--rail-room` is as tall as a rail may be, from the top of the stage to
    whatever stands under it. The hook reads it off `.rail-room`. */
@@ -182,7 +182,6 @@
 
 /* The rails in the left column: the float's own height (quiet-stage.css),
    less its border. */
-div.command-rail,
 .sketch-rail,
 .tweak-rail {
   --rail-room: calc(
@@ -288,11 +287,6 @@ button.command-rail.is-suggested {
 .instrument-rail .rail-button > .rail-badge {
   top: calc(50% - 18px);
   right: calc(50% - 18px);
-}
-
-/* With a suggestion put away the rail keeps no room for it. */
-.command-rail-suggested:has(> [data-rail-overflow]) {
-  min-height: 0;
 }
 
 /* The model panels' buttons all put away: no strip, no line. */

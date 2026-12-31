@@ -83,8 +83,10 @@ export interface PanelControls {
 
 /**
  * Every panel's frame: a header with the grip (the Move menu), the icon, the
- * title and count as a heading, any panel controls, Pin, Pop out and Close;
- * and the body, which scrolls. An unpinned panel says it is temporary once,
+ * title and count as a heading, Pop out, any panel controls, Pin and Close;
+ * and the body, which scrolls. With a mouse the grip and Pop out show while
+ * the header is in use: five panels each carried five or more marks of one
+ * weight, and the titles did not lead. An unpinned panel says it is temporary once,
  * on its Pin button: a footer repeating that, with a second Pin, stood
  * taller than a one-row History. The phone lane, where nothing pins, keeps
  * a footer for Hide panels. There is no fold: an open panel is fully open.
@@ -301,6 +303,24 @@ export function PanelFrame({
             </>
           )}
         </h2>
+        {/* First of the buttons: with a mouse it shows while the header is in
+            use, and the room it keeps at rest joins the title's instead of
+            standing between two others. */}
+        {dock?.onPopOut && !popOutInMenu && (
+          <Tooltip
+            label={`Pop out ${title}`}
+            description="Float it over the model"
+          >
+            <button
+              type="button"
+              className="model-panel-action model-panel-pop-out"
+              aria-label={`Pop out ${title}`}
+              onClick={dock.onPopOut}
+            >
+              <ExternalLink size={14} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
         {actions}
         {controls.placement !== 'phone' && (
           // The one place a temporary panel says so, and the one Pin: the
@@ -329,21 +349,6 @@ export function PanelFrame({
                 fill={pinned ? 'currentColor' : 'none'}
                 aria-hidden="true"
               />
-            </button>
-          </Tooltip>
-        )}
-        {dock?.onPopOut && !popOutInMenu && (
-          <Tooltip
-            label={`Pop out ${title}`}
-            description="Float it over the model"
-          >
-            <button
-              type="button"
-              className="model-panel-action"
-              aria-label={`Pop out ${title}`}
-              onClick={dock.onPopOut}
-            >
-              <ExternalLink size={14} aria-hidden="true" />
             </button>
           </Tooltip>
         )}

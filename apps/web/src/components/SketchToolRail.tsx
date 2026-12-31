@@ -90,7 +90,7 @@ import {
   SKETCH_TOOL_ORDER
 } from './RailMore';
 import { Tooltip } from './Tooltip';
-import { useRailOverflow } from '../hooks/useRailOverflow';
+import { useRailMore } from '../hooks/useRailMore';
 import { SketchModifyFlyout } from './SketchModifyFlyout';
 import { RelationGlyphFilter } from './RelationGlyphFilter';
 import { useKeymap } from '../lib/keymap';
@@ -873,7 +873,7 @@ export function SketchToolRail({
   // A window too short for every tool puts the rest in the same list, by
   // name, over the modify tools it always holds.
   const roomRef = useRef<HTMLSpanElement>(null);
-  const overflow = useRailOverflow(modifyTriggerRef, roomRef, {
+  const overflow = useRailMore(modifyTriggerRef, roomRef, {
     rail: '.sketch-rail',
     order: SKETCH_TOOL_ORDER,
     alwaysShown: true

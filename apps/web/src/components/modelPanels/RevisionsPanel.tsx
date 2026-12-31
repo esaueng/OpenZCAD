@@ -444,7 +444,7 @@ export function RevisionsPanel({
                 {label}
               </button>
             )}
-            <small className="revision-time mono">
+            <small className="revision-time">
               {revisionTime(checkpoint.createdAt)}
             </small>
             {actionsInMenu && menuItems.length > 0 && (

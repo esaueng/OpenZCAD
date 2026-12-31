@@ -246,16 +246,17 @@ function railState(rail: Element, order: readonly string[]): string {
  * or has its panel open, keep their place.
  *
  * The rails' buttons come from several components (the viewer bar, the panel
- * buttons, a pick's verbs), so this reads and marks them in the document, as
+ * buttons, the menus' own), so this reads and marks them in the document, as
  * useRovingToolbar does, rather than asking each to know about the rest. A
  * button put away is still mounted: its row presses it, so a control has one
- * implementation wherever it is drawn.
+ * implementation wherever it is drawn. Build's tool rail draws one list of
+ * its own and leaves out what does not fit (useRailOverflow in CommandCard).
  *
  * `roomRef` is an element as tall as the rail may be (`--rail-room`, set in
  * the stylesheet beside the rail's place), so the room is known in one read
  * and its every change is seen.
  */
-export function useRailOverflow(
+export function useRailMore(
   moreRef: RefObject<HTMLButtonElement | null>,
   roomRef: RefObject<HTMLElement | null>,
   { rail: railSelector, order, alwaysShown = false }: RailOverflowOptions

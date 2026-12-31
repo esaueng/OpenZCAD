@@ -7,7 +7,7 @@ import {
   useState
 } from 'react';
 import { Check, Ellipsis } from 'lucide-react';
-import { useRailOverflow, type RailRow } from '../hooks/useRailOverflow';
+import { useRailMore, type RailRow } from '../hooks/useRailMore';
 import { platformShortcutLabel } from '../lib/platformShortcut';
 import { isWorkspaceShortcutKey } from './DisplayModeMenu';
 import { Tooltip } from './Tooltip';
@@ -16,7 +16,7 @@ import { Tooltip } from './Tooltip';
  * What Build's instrument rail and the View, Tweak and Assemble bar put
  * behind "More view tools" when the window is too short for all of them, the
  * least used first. Undo, Redo and whatever is on are never on this list's
- * account hidden (useRailOverflow).
+ * account hidden (useRailMore).
  */
 export const VIEW_TOOL_ORDER = [
   'orbit',
@@ -165,7 +165,7 @@ export function RailMore({
   const menuRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const [asked, setAsked] = useState(false);
-  const rows = useRailOverflow(moreRef, roomRef, { rail, order });
+  const rows = useRailMore(moreRef, roomRef, { rail, order });
   const open = asked && rows.length > 0;
   // A rail that came to fit forgets that its menu was open.
   if (asked && rows.length === 0) setAsked(false);

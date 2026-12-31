@@ -1142,32 +1142,94 @@ describe('CommandCard', () => {
     expect(suggestedRail(container)).toContain('hole');
   });
 
-  it('places a dragged tool between columns in a compact rail', () => {
-    const { container } = renderCard();
-    openDrawer();
-    container
-      .querySelectorAll<HTMLElement>('[data-pinned-tool]')
-      .forEach((button, index) => {
-        vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(
-          new DOMRect((index % 2) * 40, Math.floor(index / 2) * 32, 30, 30)
-        );
+  describe('in a window too short for the whole rail', () => {
+    // A rail of 32px places in a stage with room for `places` of them.
+    let places = 0;
+    const railOf = (element: Element) =>
+      element.querySelectorAll(':scope > [role="toolbar"] button.command-rail')
+        .length;
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(
+        function (this: HTMLElement) {
+          return railOf(this) * 32;
+        }
+      );
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(
+        function (this: HTMLElement) {
+          return Math.min(railOf(this), places) * 32;
+        }
+      );
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(
+        30
+      );
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('drops the suggestions, then the last pins, and Tools lists them', () => {
+      places = DEFAULT_PINNED_TOOLS.length;
+      const { container } = renderCard();
+      // One place is Tools' own.
+      const shown = DEFAULT_PINNED_TOOLS.slice(0, -1);
+      expect(railTools(container)).toEqual(shown);
+      expect(suggestedRail(container)).toEqual([]);
+      openDrawer();
+      expect(
+        screen.getByRole('button', {
+          name: `More tools (${TOOL_COUNT - shown.length})`
+        })
+      ).toBeInTheDocument();
+      // Off the rail, its row is the one button of its name again.
+      const waiting = TOOL_META[DEFAULT_PINNED_TOOLS.at(-1)!].label;
+      expect(
+        container.querySelector(
+          `.command-tile[aria-label^="${waiting}"]:not([aria-label^="On rail"])`
+        )
+      ).not.toBeNull();
+    });
+
+    it('hands the keyboard to Tools when the pin it is on leaves the rail', () => {
+      places = 5;
+      renderCard();
+      const last = TOOL_META[DEFAULT_PINNED_TOOLS[3]!].label;
+      const pin = screen.getByRole('button', { name: new RegExp(`^${last}`) });
+      pin.focus();
+      fireEvent.keyDown(pin, { key: 'ArrowDown', altKey: true });
+      expect(screen.getByRole('button', { name: /^More tools/ })).toHaveFocus();
+    });
+
+    it('keeps the armed tool on the rail', () => {
+      places = 4;
+      const last = DEFAULT_PINNED_TOOLS.at(-1)!;
+      const { container } = renderCard(NOTHING, { activeTool: last });
+      expect(railTools(container)).toEqual([
+        ...DEFAULT_PINNED_TOOLS.slice(0, 2),
+        last
+      ]);
+    });
+
+    it('keeps the pins it has no room for when another is dropped', () => {
+      places = 4;
+      const onPins = vi.fn();
+      const { container } = renderCard(NOTHING, { onPins });
+      openDrawer();
+      const transfer = dataTransfer();
+      fireEvent.dragStart(screen.getByRole('button', { name: /^Sphere/ }), {
+        dataTransfer: transfer
       });
-    const transfer = dataTransfer();
-    fireEvent.dragStart(screen.getByRole('button', { name: /^Sphere/ }), {
-      dataTransfer: transfer
+      const pins = container.querySelector('.command-rail-pins')!;
+      const drop = createEvent.drop(pins, { dataTransfer: transfer });
+      Object.defineProperties(drop, {
+        clientX: { value: 15 },
+        clientY: { value: 9999 }
+      });
+      fireEvent(pins, drop);
+      // After the last pin in sight, ahead of those behind Tools.
+      expect(onPins).toHaveBeenLastCalledWith([
+        ...DEFAULT_PINNED_TOOLS.slice(0, 3),
+        'sphere',
+        ...DEFAULT_PINNED_TOOLS.slice(3)
+      ]);
     });
-    const pins = container.querySelector('.command-rail-pins')!;
-    const drop = createEvent.drop(pins, { dataTransfer: transfer });
-    Object.defineProperties(drop, {
-      clientX: { value: 39 },
-      clientY: { value: 16 }
-    });
-    fireEvent(pins, drop);
-    expect(railTools(container).slice(0, 3)).toEqual([
-      'sketch',
-      'sphere',
-      'extrude'
-    ]);
   });
 
   it('moves a focused pin with Alt+arrow keys and keeps it focused', () => {

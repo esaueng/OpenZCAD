@@ -58,10 +58,8 @@ import {
 import { toolCommandId, useKeymap } from '../lib/keymap';
 import { selectionRailHeld } from '../lib/selectionRailHold';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { useRailOverflow } from '../hooks/useRailOverflow';
 import { useRovingToolbar } from '../hooks/useRovingToolbar';
 import { SelectionRail, useHeldPick } from './SelectionRail';
-import { pressRailRow, RailOverflowRows } from './RailMore';
 import { Tooltip } from './Tooltip';
 
 const TOOL_COUNT = Object.keys(TOOL_META).length;
@@ -273,22 +271,22 @@ export function CommandCard({
   useLayoutEffect(() => {
     if (!pick) shownSuggestions.current = settled;
   });
-  const suggested = pick ? [] : settled;
-  const moreToggleRef = useRef<HTMLButtonElement>(null);
-  const roomRef = useRef<HTMLSpanElement>(null);
-  // A window too short for the rail puts its last tools away: the drawer
-  // names every tool, and a pick's own verbs lead it while they are there.
-  const overflow = useRailOverflow(moreToggleRef, roomRef, {
-    rail: 'div.command-rail',
-    order: pick
-      ? pick.verbs.map((verb) => verb.id).reverse()
-      : [...suggested].reverse().concat([...pins].reverse()),
-    alwaysShown: true
-  });
-  const putAway = new Set(overflow.map((row) => row.tool));
-  const onRail = new Set<ToolId>(
-    [...pins, ...suggested].filter((tool) => !putAway.has(tool))
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{
+    tool: ToolId;
+    from: DragSource;
+  } | null>(null);
+  // One column at every size: what a short window has no room for waits
+  // behind Tools, which lists it and counts it.
+  const offRail = useRailOverflow(
+    toolbarRef,
+    pick ? NO_TOOLS : [...pins, ...settled],
+    activeTool,
+    drag !== null
   );
+  const shownPins = pins.filter((tool) => !offRail.has(tool));
+  const suggested = pick ? [] : settled.filter((tool) => !offRail.has(tool));
+  const onRail = new Set<ToolId>([...shownPins, ...suggested]);
   // What the rail draws while a pick owns it: the pick's verbs that are
   // tools. The simple list skips them as it skips pins, so Shell is not
   // offered twice side by side.
@@ -305,10 +303,6 @@ export function CommandCard({
   const [ownQuery, setOwnQuery] = useState('');
   const query = onDrawerQueryChange ? drawerQuery : ownQuery;
   const setQuery = onDrawerQueryChange ?? setOwnQuery;
-  const [drag, setDrag] = useState<{
-    tool: ToolId;
-    from: DragSource;
-  } | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   // The pin being moved, once it has left its place. Hidden a tick after
   // the drag starts: Chromium cancels a drag whose source disappears inside
@@ -326,23 +320,15 @@ export function CommandCard({
     activeTool
   );
   // The simple list is what the rail does not already show: the advanced
-  // sheet lists everything, so pins can be managed from it. A pin the rail
-  // had no height for is listed whether it fits or not, as the rail draws it.
-  const fitting = new Set(listed.flatMap((group) => group.tools));
-  const pinsAway = pins.filter((tool) => !pick && putAway.has(tool));
+  // sheet lists everything, so pins can be managed from it.
   const groups = advanced
     ? listed
-    : (pinsAway.length > 0
-        ? drawerGroups(context, availability, 'all', '', activeTool)
-        : listed
-      )
+    : listed
         .map((group) => ({
           ...group,
           tools: group.tools.filter(
             (tool) =>
-              tool === activeTool ||
-              pinsAway.includes(tool) ||
-              (fitting.has(tool) && !onRail.has(tool) && !pickTools.has(tool))
+              tool === activeTool || (!onRail.has(tool) && !pickTools.has(tool))
           )
         }))
         .filter((group) => group.tools.length > 0);
@@ -363,8 +349,8 @@ export function CommandCard({
     searching ? undefined : onDrawerSectionChange
   );
   const canPin = onPinnedToolsChange !== undefined;
+  const moreToggleRef = useRef<HTMLButtonElement>(null);
   const flyoutRef = useRef<HTMLDivElement>(null);
-  const toolbarRef = useRef<HTMLDivElement>(null);
   useRovingToolbar(toolbarRef, {
     items: RAIL_STOPS,
     except: RAIL_STOPS_EXCEPT,
@@ -445,6 +431,16 @@ export function CommandCard({
       ?.querySelector<HTMLElement>(`[data-pinned-tool="${tool}"]`)
       ?.focus();
   });
+  // A pin that goes behind Tools with the keyboard on it (moved past the
+  // last one there is room for, or the window made shorter) hands it to that
+  // button rather than to the page.
+  const focusedPin = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!focusedPin.current || !offRail.has(focusedPin.current as ToolId))
+      return;
+    focusedPin.current = undefined;
+    restoreFocusToToggle();
+  });
 
   const setPins = (next: ToolId[]) => onPinnedToolsChange?.(next);
 
@@ -474,21 +470,15 @@ export function CommandCard({
     setLifted(null);
   };
 
-  /** Where a drop lands among the pins. */
-  const dropIndexAt = (clientY: number, tool: ToolId) => {
-    const buttons = Array.from(
+  /** Where a drop lands among the pins the rail draws. */
+  const dropIndexAt = (clientY: number, tool: ToolId) =>
+    Array.from(
       railRef.current?.querySelectorAll<HTMLElement>('[data-pinned-tool]') ?? []
-    ).filter((button) => button.dataset.pinnedTool !== tool);
-    // After the last one above the pointer: a pin the rail has put away
-    // (useRailOverflow) has no place to be above.
-    let index = 0;
-    buttons.forEach((button, at) => {
-      const rect = button.getBoundingClientRect();
-      if (rect.height > 0 && clientY > rect.top + rect.height / 2)
-        index = at + 1;
-    });
-    return index;
-  };
+    ).filter((button) => {
+      if (button.dataset.pinnedTool === tool) return false;
+      const box = button.getBoundingClientRect();
+      return clientY > box.top + box.height / 2;
+    }).length;
 
   const onRailDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (!drag) return;
@@ -500,8 +490,18 @@ export function CommandCard({
   const onRailDrop = (event: DragEvent<HTMLDivElement>) => {
     if (!drag) return;
     event.preventDefault();
+    // Counted among the pins the rail draws; those it has no room for keep
+    // their places after them.
+    const index = dropIndexAt(event.clientY, drag.tool);
+    const rest = pinnedTools.filter((tool) => tool !== drag.tool);
+    const before = others[index];
+    const last = others.at(-1);
     setPins(
-      pinTool(pinnedTools, drag.tool, dropIndexAt(event.clientY, drag.tool))
+      pinTool(
+        pinnedTools,
+        drag.tool,
+        before ? rest.indexOf(before) : last ? rest.indexOf(last) + 1 : 0
+      )
     );
     endDrag();
   };
@@ -526,7 +526,9 @@ export function CommandCard({
   // sits before the pin at the drop index, counted without the tool being
   // dragged, or after the last pin. A pin being dragged leaves its place,
   // so off the rail the rail reads as it will once it is unpinned.
-  const others = drag ? pins.filter((tool) => tool !== drag.tool) : pins;
+  const others = drag
+    ? shownPins.filter((tool) => tool !== drag.tool)
+    : shownPins;
   const dropBefore =
     dropIndex !== null && dropIndex < others.length ? others[dropIndex] : null;
   const dropAfter =
@@ -574,7 +576,6 @@ export function CommandCard({
           }
           aria-pressed={active}
           data-applies={applies ? 'true' : 'false'}
-          data-rail-tool={tool}
           data-pinned-tool={from === 'pin' ? tool : undefined}
           draggable={canPin}
           onDragStart={(event) => startDrag(event, tool, from)}
@@ -657,17 +658,22 @@ export function CommandCard({
           }}
         >
           {meta.icon}
+          {/* The key stands on the name's line, as the pin does: beside
+              both lines, each took its width from the hint as well, and cut
+              the one line that says what the tool is for. */}
           <span className="command-tile-description">
-            <span>{meta.label}</span>
+            <span className="command-tile-name">
+              <span>{meta.label}</span>
+              {advanced && shortcut && <kbd>{shortcut}</kbd>}
+            </span>
             {advanced && (
-              // A reason a tool is off is read in full; a hint keeps to a
-              // line, so the drawer shows the tools and not their notes.
+              // A reason a tool is off is read in full; a hint keeps to two
+              // lines, so the drawer shows the tools and not their notes.
               <small className={disabledReason === null ? 'is-hint' : ''}>
                 {toolDescription(tool, availability, meta.hint)}
               </small>
             )}
           </span>
-          {advanced && shortcut && <kbd>{shortcut}</kbd>}
         </button>
         {canPin && advanced && (
           <button
@@ -700,7 +706,7 @@ export function CommandCard({
     return pickLabel ? `For ${pickLabel}` : 'Ready now';
   })();
   const unpinTarget = drag?.from === 'pin';
-  const sections = railSections(pins);
+  const sections = railSections(shownPins);
 
   return (
     // A vertical toolbar: one tab stop, the arrow keys inside it. Marked as
@@ -717,8 +723,13 @@ export function CommandCard({
       data-tooltip-rail=""
       onPointerEnter={() => setPointerOver(true)}
       onPointerLeave={() => setPointerOver(false)}
+      onFocus={(event) => {
+        focusedPin.current = event.target.dataset.pinnedTool;
+      }}
+      onBlur={() => {
+        focusedPin.current = undefined;
+      }}
     >
-      <span className="rail-room" ref={roomRef} aria-hidden="true" />
       {pick ? (
         <SelectionRail
           content={pick}
@@ -905,20 +916,6 @@ export function CommandCard({
               className="command-flyout-list"
               data-tooltip-rail="vertical"
             >
-              {pick && overflow.length > 0 && (
-                <>
-                  <span className="command-flyout-heading">
-                    {PICK_KINDS[context.kind] ?? 'Pick'}
-                  </span>
-                  <RailOverflowRows
-                    rows={overflow}
-                    onChoose={(row) => {
-                      onToggleMore();
-                      pressRailRow(row, moreToggleRef.current);
-                    }}
-                  />
-                </>
-              )}
               {groups.map((group) => (
                 <Fragment key={group.label}>
                   <span
@@ -1043,16 +1040,75 @@ function pickCount(
   }
 }
 
-/** A drawer row's hint, cut to its line, is given whole on hover and focus. */
+/** A drawer row's hint, cut to its two lines, is given whole on hover and
+ *  focus. */
 function showCutHint(event: SyntheticEvent<HTMLButtonElement>) {
   const row = event.currentTarget;
   const hint = row.querySelector('small');
-  if (hint && hint.scrollWidth > hint.clientWidth) {
+  if (hint && hint.scrollHeight > hint.clientHeight + 1) {
     row.title = hint.textContent ?? '';
   } else {
     row.removeAttribute('title');
   }
 }
+
+/** What a pick's rail, which draws its verbs instead, has to fit. */
+const NO_TOOLS: readonly ToolId[] = [];
+
+/**
+ * The tools a rail in one column has no room for, last first: the
+ * suggestions, then the pins from the end. The armed tool always stays.
+ * Tools is drawn after them, so the rail always ends in the way to the rest.
+ *
+ * Measured, since a button's size follows the pointer and the room follows
+ * the window, the readout and whatever else the stage carries. Each pass
+ * drops what overflows by, before anything is painted; a stage that changes
+ * height starts over with every tool. A drag keeps the rail as it is: the
+ * source must not leave the page under the pointer.
+ */
+function useRailOverflow(
+  railRef: { readonly current: HTMLDivElement | null },
+  tools: readonly ToolId[],
+  activeTool: ToolId | null,
+  held: boolean
+): ReadonlySet<ToolId> {
+  const key = tools.join();
+  const [cut, setCut] = useState({ key, count: 0 });
+  // Counted for another set of tools, it says nothing about this one.
+  const count = cut.key === key ? cut.count : 0;
+  const spare = tools.filter((tool) => tool !== activeTool);
+  const most = spare.length;
+  useLayoutEffect(() => {
+    const rail = railRef.current;
+    const scroller = rail?.parentElement;
+    if (!rail || !scroller || held || most === 0) return;
+    const trim = () => {
+      const over = scroller.scrollHeight - scroller.clientHeight;
+      if (over <= 1 || count >= most) return;
+      const button = rail.querySelector<HTMLElement>('button.command-rail');
+      const step = Math.max(1, (button?.offsetHeight ?? 0) + RAIL_GAP_PX);
+      const next = Math.min(most, count + Math.ceil(over / step));
+      setCut({ key, count: next });
+    };
+    trim();
+    if (typeof ResizeObserver === 'undefined') return;
+    const stage = rail.closest<HTMLElement>('.viewer-area');
+    let height = stage?.clientHeight ?? 0;
+    const observer = new ResizeObserver(() => {
+      const now = stage?.clientHeight ?? 0;
+      if (now > height && count > 0) setCut({ key, count: 0 });
+      else trim();
+      height = now;
+    });
+    observer.observe(scroller);
+    if (stage) observer.observe(stage);
+    return () => observer.disconnect();
+  }, [railRef, key, count, most, held]);
+  return new Set(spare.slice(most - count));
+}
+
+/** Between two of the rail's buttons (.command-rail-group's gap). */
+const RAIL_GAP_PX = 2;
 
 /**
  * A rail-sized copy of a tool's icon to drag by, gone once the browser has
