@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyId } from '@openzcad/shared';
+import { DisplayUnitsProvider } from '../../lib/displayUnits';
 import { MoveOverlay } from '../MoveOverlay';
 import { TransformForm } from './FeatureForms';
 
@@ -8,7 +9,8 @@ const zero = { x: 0, y: 0, z: 0 };
 
 /**
  * Visible row and label, and accessible name, of every input with a label, in
- * order. A row is named by its legend, or by the name beside its fields.
+ * order. A row is named by its legend, or by the name beside its fields; the
+ * unit is on the edit form's legend and in the Move card's fields.
  */
 function fieldNames(root: HTMLElement) {
   return Array.from(root.querySelectorAll('input')).flatMap((input) => {
@@ -25,7 +27,7 @@ function fieldNames(root: HTMLElement) {
     return label
       ? [
           {
-            label: `${row?.textContent ?? ''} ${label.textContent}`,
+            label: `${row?.textContent.replace(/ \([^)]*\)$/, '') ?? ''} ${label.textContent}`,
             name: input.getAttribute('aria-label')
           }
         ]
@@ -262,5 +264,39 @@ describe('Move edit card field types (F05)', () => {
       target: { value: '30 deg' }
     });
     expect(apply).toBeDisabled();
+  });
+});
+
+describe('TransformForm units', () => {
+  const form = (
+    <TransformForm
+      scope={{}}
+      bodies={[{ bodyId: 'body-1' as BodyId, name: 'Box', consumed: false }]}
+      units="mm"
+      initial={{
+        name: 'Move',
+        targetBodyId: 'body-1' as BodyId,
+        translation: { x: 25.4, y: 0, z: 0 },
+        rotationDeg: { x: 0, y: 0, z: 0 }
+      }}
+      submitLabel="Apply"
+      onSubmit={vi.fn()}
+    />
+  );
+  const legends = () =>
+    [...document.querySelectorAll('legend')].map((row) => row.textContent);
+
+  it('names the unit of each row', () => {
+    render(form);
+    expect(legends()).toEqual(['Move (mm)', 'Rotate (°)', 'Pivot (mm)']);
+  });
+
+  // The value was converted but its name still said "in mm".
+  it('reads a field out in the unit it is shown in', () => {
+    render(<DisplayUnitsProvider units="inch">{form}</DisplayUnitsProvider>);
+    expect(screen.getByRole('textbox', { name: 'Move X in inch' })).toHaveValue(
+      '1'
+    );
+    expect(legends()).toEqual(['Move', 'Rotate (°)', 'Pivot']);
   });
 });

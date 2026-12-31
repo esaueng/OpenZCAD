@@ -90,10 +90,14 @@ export function ExprInput({
   // the display unit in its place, not both.
   const storedSuffix =
     stored === undefined ? '' : ` (${displayLengthName(stored)})`;
-  const shownLabel =
-    converting && storedSuffix && label.endsWith(storedSuffix)
-      ? label.slice(0, -storedSuffix.length)
-      : label;
+  const namesStoredUnit =
+    converting && storedSuffix !== '' && label.endsWith(storedSuffix);
+  const shownLabel = namesStoredUnit
+    ? label.slice(0, -storedSuffix.length)
+    : label;
+  // Its plain spoken name leaves the unit out, so one that is not the
+  // document's own is read as the field's description.
+  const describesUnit = ariaLabel !== undefined && namesStoredUnit;
   // Drawn in the field's end where the touch layouts have the room and no
   // desktop habit to say it (compact-shell.css), unless the label has it.
   const unit =
@@ -173,7 +177,10 @@ export function ExprInput({
       <label id={`${id}-label`} htmlFor={id}>
         {shownLabel}
         {converting && (
-          <span className="expr-unit"> ({displayLengthName(shown)})</span>
+          <span className="expr-unit" id={`${id}-unit`}>
+            {' '}
+            ({displayLengthName(shown)})
+          </span>
         )}
       </label>
       <div className="expr-input-row" data-unit={unit}>
@@ -192,7 +199,11 @@ export function ExprInput({
           // description that announces itself when it changes.
           aria-label={ariaLabel}
           aria-labelledby={ariaLabel ? undefined : `${id}-label`}
-          aria-describedby={showPreview ? `${id}-preview` : undefined}
+          aria-describedby={
+            [describesUnit && `${id}-unit`, showPreview && `${id}-preview`]
+              .filter(Boolean)
+              .join(' ') || undefined
+          }
           aria-invalid={showError || undefined}
           onFocus={(event) => event.currentTarget.select()}
           onBlur={() => setTyped(null)}

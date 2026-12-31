@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { DisplayUnitsProvider } from '../../lib/displayUnits';
 import { PrimitiveForm } from './FeatureForms';
 import {
   ParameterDefinitionProvider,
@@ -351,5 +352,53 @@ describe('PrimitiveForm defines a parameter from a field (G5)', () => {
       { width: 'width', height: 18, depth: 24 },
       { x: 0, y: 0, z: 0 }
     );
+  });
+});
+
+describe('PrimitiveForm units', () => {
+  const form = (
+    <PrimitiveForm
+      kind="box"
+      scope={{}}
+      documentUnits="mm"
+      initialName="Box"
+      submitLabel="Create"
+      onSubmit={vi.fn()}
+    />
+  );
+  const labels = () =>
+    [...document.querySelectorAll('.expr-field > label, legend')].map(
+      (label) => label.textContent
+    );
+
+  it('names the unit on each size and once for the position row', () => {
+    render(form);
+    expect(labels()).toEqual([
+      'Width X (mm)',
+      'Depth Y (mm)',
+      'Height Z (mm)',
+      'Position (mm)',
+      'Corner X',
+      'Corner Y',
+      'Corner Z'
+    ]);
+    expect(screen.getByRole('textbox', { name: 'Width (X)' })).toBeVisible();
+  });
+
+  it('names the shown unit, and never the stored one beside it', () => {
+    render(<DisplayUnitsProvider units="inch">{form}</DisplayUnitsProvider>);
+    expect(labels()).toEqual([
+      'Width X (in)',
+      'Depth Y (in)',
+      'Height Z (in)',
+      'Position',
+      'Corner X (in)',
+      'Corner Y (in)',
+      'Corner Z (in)'
+    ]);
+    // Said as well as drawn: these are not the document's own units.
+    expect(
+      screen.getByRole('textbox', { name: 'Width (X)' })
+    ).toHaveAccessibleDescription('(in)');
   });
 });

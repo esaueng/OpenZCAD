@@ -26,7 +26,12 @@ import {
   paramValueText,
   previewExpression
 } from '../../lib/model';
-import { lengthFieldLabel } from '../../lib/displayUnits';
+import {
+  lengthFieldLabel,
+  RowLengthUnit,
+  RowUnit,
+  useDisplayUnits
+} from '../../lib/displayUnits';
 
 export interface BodyOption {
   bodyId: BodyId;
@@ -376,7 +381,8 @@ export function PrimitiveForm({
       {fields.map((field, index) => (
         <ExprInput
           key={field.key}
-          label={field.label}
+          label={lengthFieldLabel(field.label, documentUnits)}
+          ariaLabel={field.label}
           value={values[field.key] ?? ''}
           scope={scope}
           quantity={length}
@@ -393,7 +399,10 @@ export function PrimitiveForm({
         than leaving two primitives at 0, 0, 0 to land on different points.
       */}
       <fieldset className="primitive-position">
-        <legend>Position</legend>
+        <legend>
+          Position
+          <RowLengthUnit stored={documentUnits} />
+        </legend>
         <div className="field-triple">
           {POSITION_AXES.map((axis) => (
             <ExprInput
@@ -563,7 +572,8 @@ export function TextSketchForm({
           onChange={setValue('size')}
         />
         <ExprInput
-          label="Rotation"
+          label="Rotation (°)"
+          ariaLabel="Rotation"
           value={values.rotation ?? ''}
           scope={scope}
           quantity={angle}
@@ -925,6 +935,10 @@ export function TransformForm({
   const number = units
     ? ({ documentUnits: units, dimension: 'number' } as const)
     : undefined;
+  // The unit the fields take, which is not the stored one where the document
+  // is shown in another.
+  const shownUnits = useDisplayUnits(units ?? 'mm');
+  const inUnits = units ? ` in ${shownUnits}` : '';
   const pick = (prefix: string) =>
     TRANSFORM_AXES.map((axis) => values[`${prefix}${axis}`] ?? '');
   const scaleError = positiveError(values.scale ?? '', scope, number);
@@ -1043,13 +1057,16 @@ export function TransformForm({
       {/* Named as the Move gizmo's Options are (F19), a row to each: a Move
       is created there and edited here. */}
       <fieldset className="primitive-position">
-        <legend>Move</legend>
+        <legend>
+          Move
+          {units && <RowLengthUnit stored={units} />}
+        </legend>
         <div className="field-triple">
           {TRANSFORM_AXES.map((axis, index) => (
             <ExprInput
               key={`t${axis}`}
               label={axis.toUpperCase()}
-              ariaLabel={`Move ${axis.toUpperCase()}${units ? ` in ${units}` : ''}`}
+              ariaLabel={`Move ${axis.toUpperCase()}${inUnits}`}
               value={values[`t${axis}`] ?? ''}
               scope={scope}
               quantity={length}
@@ -1060,7 +1077,10 @@ export function TransformForm({
         </div>
       </fieldset>
       <fieldset className="primitive-position">
-        <legend>Rotate</legend>
+        <legend>
+          Rotate
+          <RowUnit>°</RowUnit>
+        </legend>
         <div className="field-triple">
           {TRANSFORM_AXES.map((axis) => (
             <ExprInput
@@ -1086,13 +1106,16 @@ export function TransformForm({
       {/* Rotation and scale turn about this point; the gizmo fills it with
       the body's centre, and 0, 0, 0 is the world origin. */}
       <fieldset className="primitive-position">
-        <legend>Pivot</legend>
+        <legend>
+          Pivot
+          {units && <RowLengthUnit stored={units} />}
+        </legend>
         <div className="field-triple">
           {TRANSFORM_AXES.map((axis) => (
             <ExprInput
               key={`p${axis}`}
               label={axis.toUpperCase()}
-              ariaLabel={`Pivot ${axis.toUpperCase()}${units ? ` in ${units}` : ''}`}
+              ariaLabel={`Pivot ${axis.toUpperCase()}${inUnits}`}
               value={values[`p${axis}`] ?? ''}
               scope={scope}
               quantity={length}

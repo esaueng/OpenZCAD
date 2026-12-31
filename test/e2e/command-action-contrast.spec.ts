@@ -9,10 +9,23 @@ import {
 
 /** Read the painted text, including opacity, against what is painted behind it. */
 async function expectReadableActions(bar: Locator, caps: boolean) {
-  // Enabling the action animates its opacity; measure the settled paint.
-  for (const button of await bar.locator('button[aria-keyshortcuts]').all()) {
-    await expect(button).toHaveCSS('opacity', '1');
-  }
+  // Enabling the action moves its colours, and the key's a frame after the
+  // button's own; measure the settled paint.
+  await expect
+    .poll(() =>
+      bar
+        .locator('button[aria-keyshortcuts]')
+        .evaluateAll((buttons) =>
+          buttons.every(
+            (button) =>
+              getComputedStyle(button).opacity === '1' &&
+              button.getAnimations({ subtree: true }).length === 0 &&
+              getComputedStyle(button).color ===
+                getComputedStyle(button.querySelector('kbd')!).color
+          )
+        )
+    )
+    .toBe(true);
   const readings = await bar
     .locator('button[aria-keyshortcuts]')
     .evaluateAll((buttons) => {

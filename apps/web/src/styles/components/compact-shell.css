@@ -2639,6 +2639,11 @@
   position: relative;
 }
 
+/* So the row they are in does not. */
+.app-shell[data-shell='compact'] .row-unit {
+  display: none;
+}
+
 .app-shell[data-shell='compact'] .expr-input-row[data-unit] > input {
   padding-right: 44px;
 }
