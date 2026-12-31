@@ -178,12 +178,15 @@ describe('defaultPatternSpacing', () => {
       for (const [units, shown, scale] of [
         ['mm', 'mm', 1],
         ['mm', 'inch', 1],
+        ['cm', 'cm', 0.1],
         ['inch', 'inch', 1 / 25.4],
         ['m', 'm', 1e-3]
       ] as const) {
-        for (const size of [0.0005, 0.3, 2, 6, 8, 8.002, 16, 20.0035, 31.7]) {
+        for (const size of [
+          0.0005, 0.3, 2, 4.804, 6, 8, 8.002, 16, 20.0035, 31.7
+        ]) {
           for (const from of [0, 9.2, 10, 38]) {
-            for (const width of [40, 41, 60, 133.3, 900]) {
+            for (const width of [18.205, 40, 41, 60, 133.3, 900]) {
               const at = `${size} from ${from} on ${width} mm, ${units}/${shown}`;
               let last = Infinity;
               for (let count = 1; count <= 30; count += 1) {
@@ -204,6 +207,16 @@ describe('defaultPatternSpacing', () => {
           }
         }
       }
+    });
+
+    it('counts one boundary one way in decimal centimetres', () => {
+      const on = (count: number) =>
+        spacing(box(0.4804, 0.4, 1), {
+          units: 'cm',
+          count,
+          part: box(1.8205, 4, 1)
+        });
+      expect([3, 4, 5].map(on)).toEqual([0.6, 0.6, 0.6]);
     });
 
     it('starts a feature of no known size 20 mm apart, in any unit', () => {

@@ -32,10 +32,12 @@ const TIDY_STEPS: Readonly<Record<UnitSystem, readonly [number, number]>> = {
 /**
  * The share of a coarse step a size may miss a tidy number by and still be on
  * it: display meshes hold single-precision positions, so a 16 mm body is
- * 16.0000002. One tolerance for every comparison, or a finer step would refuse
- * what the coarse one took, and a pattern's spacing would grow with its count.
+ * 16.0000002.
  */
 const STEP_SLACK = 1e-3;
+
+/** The share of a step that is arithmetic's own: 0.6 / 0.1 is not quite 6. */
+const ROUNDING = 1e-9;
 
 /** A direction's part this small runs along the other axes. */
 const ALONG = 1e-9;
@@ -125,10 +127,6 @@ export function defaultPatternSpacing({
     z: direction.z / length
   };
   const inShown = (value: number) => convertLength(value, units, shown);
-  /** `steps` whole steps in `units`, without the noise of 9 × 0.005. */
-  const stored = (steps: number, step: number) =>
-    Number(convertLength(steps * step, shown, units).toPrecision(12));
-
   // The box's shadow on the direction: copies this far apart never meet,
   // whatever the direction and the shape inside the box.
   const extent = inShown(
@@ -140,31 +138,32 @@ export function defaultPatternSpacing({
   );
   const apart = extent * (1 + GAP);
   const [coarse, fine] = TIDY_STEPS[shown];
+  // Counted in whole fine steps from here on, so that no two comparisons can
+  // round one length two ways and let the spacing grow with the count.
+  const toCoarse = Math.round(coarse / fine);
   const slack = coarse * STEP_SLACK;
-  const wanted = Math.ceil(
-    (Math.max(apart, convertLength(SMALL_BODY_MM, 'mm', shown)) - slack) /
-      coarse
-  );
+  const reaching = (length: number, step: number) =>
+    Math.ceil((length - slack) / step - ROUNDING);
+  const stored = (steps: number) =>
+    Number(convertLength(steps * fine, shown, units).toPrecision(12));
+
+  const least = Math.max(1, reaching(apart, fine));
+  const smallBody = convertLength(SMALL_BODY_MM, 'mm', shown);
+  const wanted = reaching(Math.max(apart, smallBody), coarse) * toCoarse;
 
   // A feature with no size along the direction (one the mesh cannot measure)
   // says nothing of how close its copies may come.
   const onPart = part && extent > 0 && boxAround([part]);
-  if (onPart) {
-    // The last copy keeps the same gap to the part's edge.
-    const most =
-      (inShown(roomAlong(box, onPart, way)) - extent * GAP) /
-      Math.max(count - 1, 1);
-    if (wanted * coarse > most) {
-      for (const step of [coarse, fine]) {
-        const steps = Math.floor((most + slack) / step);
-        if (steps > 0 && steps * step >= apart - slack) {
-          return stored(steps, step);
-        }
-      }
-      // No spacing keeps the copies both apart and on the part: apart wins,
-      // as close as that allows, so one more copy never spreads the others.
-      return stored(Math.max(1, Math.ceil((apart - slack) / fine)), fine);
-    }
-  }
-  return stored(wanted, coarse);
+  if (!onPart) return stored(wanted);
+  // The last copy keeps the same gap to the part's edge.
+  const most =
+    (inShown(roomAlong(box, onPart, way)) - extent * GAP) /
+    Math.max(count - 1, 1);
+  const fits = Math.floor((most + slack) / fine + ROUNDING);
+  if (wanted <= fits) return stored(wanted);
+  const tidy = Math.floor(fits / toCoarse) * toCoarse;
+  if (tidy >= least) return stored(tidy);
+  // Where no spacing keeps the copies both apart and on the part, apart wins,
+  // as close as that allows: one more copy never spreads the others.
+  return stored(Math.max(fits, least));
 }
