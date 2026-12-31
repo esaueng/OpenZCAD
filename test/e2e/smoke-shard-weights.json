@@ -164,6 +164,7 @@
   "mirror-pattern.spec.ts": 14,
   "mirror-several-bodies.spec.ts": 7,
   "mixed-seam-fillet.spec.ts": 17,
+  "mode-panel-alignment.spec.ts": 25,
   "model-pmi.spec.ts": 25,
   "modeling.spec.ts": 189,
   "motion-study-add-track.spec.ts": 5,

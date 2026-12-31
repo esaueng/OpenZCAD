@@ -119,7 +119,10 @@ async function trayButton(name: string) {
   return within(toolbar).getByRole('button', { name });
 }
 
-const sheetTitle = (name: string) => screen.getByRole('heading', { name });
+/** The sheet's own title: a section of the page may carry the same name, which
+    compact-shell.css hides where it does. */
+const sheetTitle = (name: string) =>
+  screen.getByRole('heading', { level: 2, name });
 
 describe('Assemble’s compact tray', () => {
   it('rests at peek with its five verbs, each opening its page of the sidebar', async () => {

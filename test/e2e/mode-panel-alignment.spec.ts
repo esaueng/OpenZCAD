@@ -189,3 +189,30 @@ test.describe('phone, Tweak', () => {
     await expect(rows).toHaveCSS('margin-top', '0px');
   });
 });
+
+test.describe('phone, Draw', () => {
+  test.use({
+    hasTouch: true,
+    isMobile: true,
+    viewport: { width: 390, height: 844 }
+  });
+
+  test('Export stands before the zoom, and the focus takes the same order', async ({
+    page
+  }) => {
+    await openDemo(page, /^Open demo: Mounting Bracket/, 'Draw');
+    const drawings = page.getByRole('region', { name: 'Drawings' });
+    await drawings.getByRole('button', { name: 'New drawing sheet' }).click();
+    await expect(drawings.locator('.drawing-sync.is-current')).toBeHidden();
+    const actions = drawings.locator('.drawing-stage-actions button');
+    const lefts = await actions.evaluateAll((buttons) =>
+      buttons.map((button) => button.getBoundingClientRect().left)
+    );
+    expect(lefts.length).toBeGreaterThan(5);
+    expect(lefts).toEqual([...lefts].sort((a, b) => a - b));
+    const pdf = await drawings
+      .getByRole('button', { name: 'Export PDF' })
+      .boundingBox();
+    expect(pdf!.x + pdf!.width).toBeLessThanOrEqual(390);
+  });
+});
