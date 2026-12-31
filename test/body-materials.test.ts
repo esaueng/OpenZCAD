@@ -401,7 +401,7 @@ describe('a material follows its part', () => {
         name: 'Split',
         targetBodyId: box,
         plane: { origin: { x: 5, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } }
-      } as Parameters<typeof commandFactories.splitBody>[0])
+      })
     );
     const pieces = part.document.bodyOrder.filter((id) => id !== box);
     expect(pieces).toHaveLength(2);

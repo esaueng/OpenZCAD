@@ -246,7 +246,7 @@ export function setBodyMaterial(
     revisions: [...document.revisions],
     checkpoints: [...document.checkpoints],
     ...(entries.length > 0
-      ? { bodyMaterials: Object.fromEntries(entries) as BodyMaterials }
+      ? { bodyMaterials: Object.fromEntries(entries) }
       : {}),
     version: document.version + 1
   };
