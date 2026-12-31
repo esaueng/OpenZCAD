@@ -347,16 +347,16 @@ function MotionSetupForm({
         </p>
       ) : null}
 
+      <button
+        type="button"
+        className="assembly-link-button assembly-setup-pick"
+        title="Join on picked holes, faces or edges (J)"
+        onClick={() => assemblyRuntime.openJointTool()}
+      >
+        <Link2 size={12} aria-hidden="true" />
+        Pick on the model
+      </button>
       <div className="assembly-actions">
-        <button
-          type="button"
-          className="assembly-link-button assembly-setup-pick"
-          title="Join on picked holes, faces or edges (J)"
-          onClick={() => assemblyRuntime.openJointTool()}
-        >
-          <Link2 size={12} aria-hidden="true" />
-          Pick on the model
-        </button>
         <button
           type="button"
           className="secondary"

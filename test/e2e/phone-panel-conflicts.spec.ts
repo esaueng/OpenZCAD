@@ -776,10 +776,9 @@ test('the animation timeline keeps its own band under the Assemble sidebar (UX-0
   await shot(page, 'ux-003-timeline-play');
   await expect.poll(() => reachable(play)).toBe(true);
   // The sidebar ends above the timeline rather than over it.
-  const float = page.locator('.assembly-panel-float');
   await expect
     .poll(async () => {
-      const side = (await float.boundingBox())!;
+      const side = (await sidebar.boundingBox())!;
       const band = (await timeline.boundingBox())!;
       return side.y + side.height <= band.y + 0.5;
     })

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ASSEMBLY_SHEET_MEDIA } from '../components/assembly/AssemblyFloat';
 
 /**
  * A touch phone held upright (phone-stage.css). happy-dom computes no
@@ -53,6 +54,8 @@ describe('the phone stage', () => {
       // Its width, held upright; its height, on its side.
       if (query === '(max-width: 520px)') continue;
       if (query === '(max-height: 540px)') continue;
+      // Assemble's sheet, whatever points at it.
+      if (query === ASSEMBLY_SHEET_MEDIA) continue;
       // The same phone under a finger, from 541px tall or a taller band.
       const height =
         /^\(pointer: coarse\) and \(max-width: 520px\) and \(min-height: (\d+)px\)/.exec(
@@ -130,5 +133,23 @@ describe('the phone stage', () => {
     expect(block).toMatch(
       /--lane-start:\s*calc\(\s*max\(var\(--rail-w\), var\(--readout-min-w\)\) \+ var\(--island-gap\) \* 2\s*\)/
     );
+  });
+
+  it('gives Assemble’s sheet the place Tweak’s has', () => {
+    // The class is the component's, the place this file's: one query.
+    const block = mediaBlock(ASSEMBLY_SHEET_MEDIA);
+    expect(block).toMatch(
+      /--assembly-sheet-h:\s*min\(\s*440px,\s*46dvh,\s*calc\(\s*var\(--rail-stage\) - var\(--assembly-sheet-foot\) -\s*var\(--assembly-rail-least, 126px\)/
+    );
+    const tweak = readFileSync(
+      join(stylesDir, 'components', 'target-size.css'),
+      'utf8'
+    );
+    expect(tweak).toMatch(
+      /--tweak-sheet-h:\s*min\(\s*440px,\s*46dvh,\s*calc\(\s*var\(--rail-stage\) - var\(--lane-base\) - 36px -\s*var\(--tweak-rail-least, 126px\)/
+    );
+    // A finger's three buttons of the rail, over either.
+    expect(tweak).toMatch(/--tweak-rail-least:\s*168px/);
+    expect(css).toMatch(/--assembly-rail-least:\s*168px/);
   });
 });

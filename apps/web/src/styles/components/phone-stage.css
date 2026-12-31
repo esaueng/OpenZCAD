@@ -27,7 +27,8 @@
     visibility: hidden;
   }
 
-  /* Assemble's sidebar stands beside the view tools, not over them. */
+  /* Assemble's sidebar stands beside the view tools, not over them (upright
+     it is a sheet under them, at the end of this file). */
   .assembly-panel-float {
     width: min(
       var(--assembly-sidebar-w),
@@ -349,4 +350,233 @@
 
   /* 44 px controls either side of the label leave it one line, which
      gives way rather than wrapping (tour.css). */
+}
+
+/* ── Assemble's sheet (decision 20) ──────────────────────────
+   The panel stood down most of a phone's stage, over the very parts it
+   moves. It is a sheet over the foot of the stage instead, half of it, as
+   Tweak's is (quiet-stage.css): the same edges, header and close, the same
+   44px over the search bar, where a one-line notice stands, and the model
+   framed above it. AssemblyFloat says where the panel is a sheet
+   (`is-sheet`: a phone held upright, whatever points at it) and whether it
+   has been put away (`is-closed`).
+
+   The float is the sheet's whole place, whatever is in it: the camera keeps
+   the model clear of that place (fitFrame.ts), so nothing the panel shows
+   can cover the model, or move it. The panel stands at its foot, and its
+   content scrolls inside it. */
+@media (max-width: 520px) and (min-height: 541px) {
+  .workspace.column-layout {
+    /* From the window's foot to the sheet's: the search bar, 8px and the
+       notice row. */
+    --assembly-sheet-foot: calc(
+      var(--island-gap) + var(--command-bar-h) + 44px
+    );
+    /* The view tools keep three buttons over it. */
+    --assembly-sheet-h: min(
+      440px,
+      46dvh,
+      calc(
+        var(--rail-stage) - var(--assembly-sheet-foot) -
+          var(--assembly-rail-least, 126px)
+      )
+    );
+  }
+
+  .assembly-panel-float.is-sheet {
+    /* The header and one row, which nothing at the foot takes. */
+    --assembly-sheet-least: 84px;
+    /* With the keyboard up for one of its fields the sheet stands on that,
+       the header and the field over it. */
+    --assembly-sheet-typing: calc(
+      var(--keyboard-inset, 0px) + var(--island-gap)
+    );
+
+    box-sizing: border-box;
+    top: auto;
+    right: var(--island-gap);
+    bottom: 0;
+    left: var(--island-gap);
+    justify-content: flex-end;
+    width: auto;
+    height: max(
+      calc(var(--assembly-sheet-foot) + var(--assembly-sheet-h)),
+      calc(var(--assembly-sheet-typing) + 144px)
+    );
+    /* What stands under the panel: the notice row, a taller notice, or the
+       animation's timeline with the notices on it. */
+    padding-bottom: max(
+      clamp(
+        var(--assembly-sheet-foot),
+        max(
+          calc(var(--lane-base) + 4px),
+          calc(
+            var(--lane-base) + var(--assembly-notice-status, 0px) +
+              var(--assembly-notice-undo, 0px) - 4px
+          )
+        ),
+        calc(
+          var(--assembly-sheet-foot) + var(--assembly-sheet-h) -
+            var(--assembly-sheet-least)
+        )
+      ),
+      var(--assembly-sheet-typing)
+    );
+  }
+
+  .assembly-panel-float.is-closed {
+    display: none;
+  }
+
+  /* The toast's 28px row and its gap, as the status row's: the sheet stands
+     where it stood when one takes the place of the other. */
+  .viewer-area:has(.toast:not(.closing)) > .assembly-panel-float.is-sheet {
+    --assembly-notice-undo: 40px;
+  }
+
+  /* A settled status steps aside for the toast that takes its row
+     (quiet-stage.css), so the sheet makes room for one of them. */
+  .viewer-area:has(.toast:not(.closing)):has(
+      .workspace-toast.ready:not(.hidden)
+    ):not(:has(.activity-pill))
+    > .assembly-panel-float.is-sheet {
+    --assembly-notice-status: 0px;
+  }
+
+  /* One header, whatever the sheet shows, and it stays put: Tweak's 48px,
+     the title on the content's edge, a finger's way out at the end. */
+  .assembly-panel-float.is-sheet
+    :is(
+      .assembly-panel-header,
+      .assembly-first-run-head,
+      .assembly-joint-tool-header
+    ) {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    flex: none;
+    box-sizing: border-box;
+    align-items: center;
+    min-height: 49px;
+    padding: 2px 4px 2px var(--sp-3);
+    background: var(--color-surface);
+    border-bottom: var(--border-thin);
+  }
+
+  .assembly-panel-float.is-sheet
+    :is(
+      .assembly-sheet-close,
+      .assembly-joint-tool-header > .assembly-icon-button
+    ) {
+    flex: none;
+    width: 44px;
+    height: 44px;
+  }
+
+  .assembly-panel-float.is-sheet .assembly-first-run-title {
+    font-size: var(--fs-base);
+  }
+
+  /* The cards scroll as one under their header, and over the buttons that
+     end them: with half the height for Add joint's steps, types and limits,
+     Create was a scroll away. */
+  .assembly-panel-float.is-sheet
+    :is(.assembly-first-run, .assembly-joint-tool) {
+    gap: var(--sp-3);
+    padding: 0 var(--sp-3);
+    scroll-padding-block: 57px 69px;
+    /* It clips already. Without this Chromium paints the stuck foot's ground
+       over the top of the WebGL stage as well, a dark band across it. */
+    contain: paint;
+  }
+
+  .assembly-panel-float.is-sheet
+    :is(.assembly-first-run-head, .assembly-joint-tool-header) {
+    margin-inline: calc(-1 * var(--sp-3));
+  }
+
+  .assembly-panel-float.is-sheet
+    :is(
+      .assembly-first-run > .assembly-first-run-foot,
+      .assembly-joint-tool > .assembly-actions
+    ) {
+    position: sticky;
+    z-index: 1;
+    bottom: 0;
+    flex: none;
+    margin: 0 calc(-1 * var(--sp-3));
+    padding: var(--sp-2) var(--sp-3);
+    background: var(--color-surface);
+    border-top: var(--border-thin);
+  }
+
+  /* The search bar and the notices are as wide as the sheet, as under
+     Tweak's: the scale rule has given up its corner beside them. */
+  .workspace.column-layout:has(.assembly-panel-float.is-sheet:not(.is-closed)) {
+    --lane-start: var(--island-gap);
+    --lane-right: var(--island-gap);
+    --notice-start: var(--island-gap);
+    --notice-end: var(--island-gap);
+  }
+
+  /* The view tools stand over the sheet, as Tweak's do. */
+  .workspace.column-layout:has(.assembly-panel-float.is-sheet:not(.is-closed))
+    .palette-float:has(.view-mode-bar) {
+    top: var(--stage-top);
+    transform: none;
+  }
+
+  .workspace.column-layout:has(.assembly-panel-float.is-sheet:not(.is-closed))
+    .view-mode-bar {
+    --rail-room: calc(
+      var(--rail-stage) - var(--assembly-sheet-foot) - var(--assembly-sheet-h)
+    );
+  }
+
+  /* The cube's corner is under the sheet, and its axes stuck out over it.
+     The viewer paints it wherever its box is, so it has none. */
+  .workspace.column-layout
+    .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+    .orientation-widget {
+    display: none;
+  }
+
+  /* The timeline has the stage's width under the sheet: the view tools end
+     over it. */
+  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+    .motion-timeline-floating {
+    right: var(--island-gap);
+  }
+
+  /* What the sheet leaves when it is put away: the way back, where Tweak's
+     has its rail. */
+  .assembly-sheet-open {
+    position: absolute;
+    z-index: var(--z-inspector-float);
+    top: var(--stage-top);
+    left: var(--island-gap);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 44px;
+    padding: 0 var(--sp-3);
+    color: var(--color-text);
+    background: var(--color-surface);
+    border: var(--border-thin);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--surface-rim), var(--shadow-2);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+  }
+
+  .assembly-sheet-open:hover {
+    background: var(--color-surface-hover);
+  }
+}
+
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) {
+  .workspace.column-layout {
+    --assembly-rail-least: 168px;
+  }
 }

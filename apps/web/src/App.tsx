@@ -2968,19 +2968,15 @@ const LazyAssemblyPanel = preloadableLazy(() =>
     default: module.AssemblyPanel
   }))
 );
-/** Says that the lazy panel beside it is on screen. */
-function PanelShown({ onShown }: { onShown: () => void }) {
-  useEffect(() => onShown(), [onShown]);
-  return null;
-}
 function AssemblyPanel({
   onShown,
   ...props
-}: ComponentProps<typeof LazyAssemblyPanel> & { onShown?: () => void }) {
+}: ComponentProps<typeof LazyAssemblyPanel> &
+  Partial<ComponentProps<typeof AssemblyPanelShown>>) {
   return (
     <Suspense fallback={<AssemblyPanelPending />}>
       <LazyAssemblyPanel {...props} />
-      {onShown && <PanelShown onShown={onShown} />}
+      {onShown && <AssemblyPanelShown onShown={onShown} />}
     </Suspense>
   );
 }
@@ -2988,6 +2984,10 @@ function AssemblyPanel({
 function preloadWorkspaceMode(mode: WorkspaceMode) {
   if (mode === 'assemble') LazyAssemblyPanel.preload().catch(() => undefined);
 }
+import {
+  AssemblyFloat,
+  AssemblyPanelShown
+} from './components/assembly/AssemblyFloat';
 import { AssemblyPanelPending } from './components/assembly/AssemblyPanelPending';
 import { meshBoundsLookup } from './lib/assembly/motionSetup';
 import { rowDrawnViewerBodies } from './lib/assembly/componentRows';
@@ -48675,9 +48675,9 @@ export function App() {
         // slice 8).
         assembleMode && compactModeTray ? null : assembleMode ? (
           <ErrorBoundary label="Assembly" resetKey={doc.projectId}>
-            {/* One sidebar on the left: parts, joints, motion, the joint
-                tool and the first run all live here (AS01). */}
-            <div className="assembly-panel-float">
+            {/* One sidebar on the left, a phone's sheet: parts, joints,
+                motion, the joint tool and the first run live here (AS01). */}
+            <AssemblyFloat>
               <AssemblyPanel
                 // Over the model, which moves clear once, as for Tweak's.
                 {...(sidebarOverModel ? { onShown: requestClearStage } : {})}
@@ -48710,7 +48710,7 @@ export function App() {
                   : {})}
                 onInterferenceCheckStart={noteInterferenceCheck}
               />
-            </div>
+            </AssemblyFloat>
           </ErrorBoundary>
         ) : !modelingLocked ? (
           <PanelDock

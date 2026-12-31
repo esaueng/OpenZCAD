@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import {
   keyboardInset,
   useKeyboardInset,
+  watchSheetKeyboard,
   watchShellKeyboard
 } from './keyboardInset';
 
@@ -99,6 +100,45 @@ describe('the shell above the keyboard', () => {
     stop();
     expect(inset()).toBe('');
     shell.remove();
+    vi.restoreAllMocks();
+  });
+});
+
+describe('a sheet over the stage', () => {
+  it('stands on the keyboard only while its own field has it up', () => {
+    vi.useFakeTimers();
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(844);
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockReturnValue(undefined);
+    const viewport = Object.assign(fakeVisualViewport(844), { scale: 1 });
+    const sheet = document.body.appendChild(document.createElement('div'));
+    const field = sheet.appendChild(document.createElement('input'));
+    const search = document.body.appendChild(document.createElement('input'));
+    field.scrollIntoView = vi.fn();
+    const stop = watchSheetKeyboard(sheet);
+    const inset = () => sheet.style.getPropertyValue('--keyboard-inset');
+
+    // The search bar's keyboard: the browser's own pan stands.
+    search.focus();
+    viewport.height = 508;
+    viewport.offsetTop = 200;
+    viewport.dispatchEvent(new Event('resize'));
+    expect(inset()).toBe('');
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    // From one field to the other the keyboard stays, and says nothing.
+    field.focus();
+    expect(inset()).toBe('336px');
+    expect(field.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    search.focus();
+    vi.runAllTimers();
+    expect(inset()).toBe('0px');
+
+    stop();
+    field.focus();
+    expect(inset()).toBe('');
+    sheet.remove();
+    search.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 });
