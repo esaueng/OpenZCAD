@@ -315,8 +315,12 @@ export function ParameterRow({
   const readableLabel = (
     <span className="param-readable-name">
       <span>{exactSpelling ? parameter.name : displayName}</span>
-      {/* A touch row names it in its menu instead: one line a row. */}
-      {!useIdentifier && !Frame && <code>{parameter.name}</code>}
+      {/* The name an expression uses, where the parameters are written. Tweak
+          only sets values: its rows keep to one line, with the name in the
+          row's title. A touch row names it in its menu. */}
+      {!useIdentifier && !Frame && (onRename || onDelete) && (
+        <code>{parameter.name}</code>
+      )}
     </span>
   );
   const [expression, setExpression] = useState(parameter.expression);

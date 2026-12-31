@@ -113,17 +113,11 @@
   gap: 0;
 }
 
-.tweak-panel-intro {
-  margin: 10px 12px 2px;
-  font-size: var(--fs-xs);
-  line-height: 1.5;
-}
-
 /* F06: the row picker, above the knobs it sets. */
 .tweak-configuration {
   display: grid;
   gap: 4px;
-  margin: 10px 12px 2px;
+  margin: 10px 10px 2px;
   font-size: var(--fs-xs);
   color: var(--color-text-muted);
 }
@@ -139,24 +133,42 @@
   margin: 8px 12px 12px;
 }
 
+/* Name, field, unit: the rows share the list's tracks, so the fields keep one
+   edge however wide one row's worked-out value is. Tweak shows neither the
+   curation toggle nor delete, and the unit stands by its field. */
 .tweak-panel-params {
-  padding: 10px;
-  padding-bottom: 20px;
-}
-
-.parameter-feedback.error {
-  scroll-margin-block: 8px;
-}
-
-/* Tweak shows neither the curation toggle nor delete: the row gives both
-   slots back to the name and the expression. */
-.tweak-panel .param-row {
   grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr) minmax(
       0,
       max-content
     );
-  min-height: 48px;
-  gap: 10px;
+  column-gap: 6px;
+  padding: 10px;
+  padding-bottom: 20px;
+}
+
+/* No unit and no value beside any field: no track for them. */
+.tweak-panel-params:not(:has(.param-value:not(:empty))) {
+  grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr);
+}
+
+.tweak-panel-params:not(:has(.param-value:not(:empty))) .param-value {
+  display: none;
+}
+
+.tweak-panel-params
+  :is(.param-entry, [data-param-entry], .param-entry .param-row) {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  column-gap: normal;
+}
+
+.tweak-panel-params :is(.parameter-feedback, .param-description-text) {
+  grid-column: 1 / -1;
+}
+
+.parameter-feedback.error {
+  scroll-margin-block: 8px;
 }
 
 .param-readable-name {
@@ -182,25 +194,6 @@
   line-height: var(--lh-normal);
 }
 
-/* Units or worked-out values beside the fields take one column down the
-   whole list, so every field ends in one line; with none, no column. */
-.tweak-panel .param-list:has(.param-value:not(:empty)) .param-row {
-  grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr) minmax(
-      3ch,
-      max-content
-    );
-}
-
-.tweak-panel .param-list:not(:has(.param-value:not(:empty))) .param-row {
-  grid-template-columns: minmax(0, 1fr) minmax(100px, 1fr);
-}
-
-.tweak-panel
-  .param-list:not(:has(.param-value:not(:empty)))
-  .param-value:empty {
-  display: none;
-}
-
 .tweak-panel .param-value {
   min-width: 3ch;
   justify-content: flex-start;
@@ -223,14 +216,14 @@
 /* Read, not edited: in Tweak the gloss is prose under the control, and it is
    what a share-link visitor has instead of the feature that consumes it. */
 .param-description-text {
-  margin: 0 0 2px 2px;
+  margin: 0 0 2px;
   color: var(--color-text-subtle);
   font-size: var(--fs-mini);
   line-height: 1.4;
 }
 
 .tweak-panel-params .param-entry {
-  gap: 2px;
+  row-gap: 2px;
 }
 
 /* ── Workspace without a sidebar ─────────────────────────── */
@@ -547,9 +540,6 @@
 }
 
 .view-mode-rail-foot {
-  /* Room for the two-line lock notice, so swapping it for the one-line
-     "Show all" button does not resize the scrolling list above. */
-  min-height: calc(2 * var(--lh-tight) * var(--fs-mini) + 13px);
   padding: 6px 10px 7px;
   border-top: var(--border-thin);
   color: var(--color-text-subtle);
