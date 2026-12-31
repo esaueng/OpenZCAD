@@ -1,15 +1,17 @@
 import {
   normalizeMassDensitySelection,
   UNIT_MASS_DENSITY_SELECTION,
-  type MassDensitySelection
+  type MassDensitySelection,
+  type ProjectDocument
 } from '@openzcad/shared';
 
 /**
  * The one material a project was read with before schema v176, remembered in
  * this browser. A body's material is document content now (F02,
- * `bodyMaterials`), so nothing here is written any more: a body the document
- * says nothing about still shows the remembered choice, and the first
- * material chosen in the project drops it (`forgetMassDensitySelection`).
+ * `bodyMaterials`), so nothing here is written any more: the remembered
+ * choice still shows while the document holds no body's material at all
+ * (`unrecordedBodyMaterial`), and the first material chosen in the project
+ * drops it (`forgetMassDensitySelection`).
  */
 
 export const MASS_DENSITY_STORAGE_KEY = 'openzcad-mass-density:v1';
@@ -83,6 +85,20 @@ export function loadMassDensitySelection(
   return (
     readStored(storage).selections[projectId] ?? UNIT_MASS_DENSITY_SELECTION
   );
+}
+
+/**
+ * What a body the document says nothing about is read with: the remembered
+ * choice while the document holds no body's material at all, and unit
+ * density once it holds any. Set on another device, that one may not have
+ * dropped the choice here.
+ */
+export function unrecordedBodyMaterial(
+  document: Pick<ProjectDocument, 'projectId' | 'bodyMaterials'>
+): MassDensitySelection {
+  return document.bodyMaterials
+    ? UNIT_MASS_DENSITY_SELECTION
+    : loadMassDensitySelection(document.projectId);
 }
 
 /** Drops the remembered choice: the project's materials are its document's. */

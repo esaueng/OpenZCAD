@@ -18,17 +18,28 @@ export type BodyMaterials = Partial<Record<BodyId, MassDensitySelection>>;
 
 const MAX_BODY_ID_LENGTH = 128;
 
+/** The most bodies the section, and so one change, can name. */
+export const MAX_BODY_MATERIALS = 10_000;
+
+/** Whether the section can hold an entry for `value`; a change asks it too. */
+function namesBody(value: unknown): value is BodyId {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_BODY_ID_LENGTH &&
+    !isReservedRecordKey(value)
+  );
+}
+
 /** Why a stored `bodyMaterials` section cannot be kept, or null. */
 export function bodyMaterialsError(value: unknown): string | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     return 'The body materials are not a list by body.';
-  for (const [bodyId, material] of Object.entries(value)) {
-    if (
-      !bodyId ||
-      bodyId.length > MAX_BODY_ID_LENGTH ||
-      isReservedRecordKey(bodyId)
-    )
-      return 'A body material names no body.';
+  const entries = Object.entries(value);
+  if (entries.length > MAX_BODY_MATERIALS)
+    return `A project holds the material of at most ${MAX_BODY_MATERIALS} bodies.`;
+  for (const [bodyId, material] of entries) {
+    if (!namesBody(bodyId)) return 'A body material names no body.';
     const error = massDensitySelectionError(material);
     if (error) return `Body ${bodyId} ${error}`;
   }
@@ -42,8 +53,6 @@ export interface BodyMaterialSetInput {
   material: MassDensitySelection;
 }
 
-export const MAX_BODY_MATERIAL_TARGETS = 10_000;
-
 /** Why a `bodyMaterial.set` payload cannot be applied, or null. */
 export function bodyMaterialPayloadProblem(value: unknown): string | null {
   const payload = value as Partial<BodyMaterialSetInput> | null | undefined;
@@ -52,8 +61,8 @@ export function bodyMaterialPayloadProblem(value: unknown): string | null {
   if (
     !Array.isArray(payload.bodyIds) ||
     payload.bodyIds.length === 0 ||
-    payload.bodyIds.length > MAX_BODY_MATERIAL_TARGETS ||
-    payload.bodyIds.some((bodyId) => typeof bodyId !== 'string' || !bodyId)
+    payload.bodyIds.length > MAX_BODY_MATERIALS ||
+    !payload.bodyIds.every(namesBody)
   )
     return 'A body material change names no body.';
   const error = massDensitySelectionError(payload.material);

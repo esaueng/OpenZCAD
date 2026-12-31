@@ -59,7 +59,7 @@ export async function freezeModelForSharing(
       throw new Error(`${name} could not be written for sharing.`);
     const node = nodes.get(bodyId);
     const opacity = node?.metadata?.[BODY_OPACITY_METADATA_KEY];
-    const material = writtenBodyMaterial(source, bodyId);
+    const material = writtenBodyMaterial(source, bodyId, written.bodyRows?.[0]);
     bodies.push({
       name,
       stepText: written.text,

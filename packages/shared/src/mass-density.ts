@@ -125,6 +125,18 @@ export function massDensitySelectionError(value: unknown): string | null {
     : 'has a material this version does not know.';
 }
 
+/** One text per material, whatever order its fields were stored in. */
+export function massDensityKey(selection: MassDensitySelection): string {
+  switch (selection.kind) {
+    case 'unit':
+      return 'unit';
+    case 'preset':
+      return `preset:${selection.presetId}`;
+    case 'custom':
+      return `custom:${selection.densityKgPerM3}`;
+  }
+}
+
 /**
  * Resolves a selection to an SI density, or `null` for unit density.
  * `null` is not zero — it means "geometric moments, no material" — so

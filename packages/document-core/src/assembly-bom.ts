@@ -1,4 +1,5 @@
 import {
+  massDensityKey,
   massKg,
   materialPresetById,
   ownEntry,
@@ -287,7 +288,7 @@ export function deriveAssemblyBom(
     const part = status === 'ready' ? standard.get(bodyId) : undefined;
     const material =
       status === 'ready' ? materialOf(bodyId, pinned?.rowId) : null;
-    const made = material ? `:made of ${JSON.stringify(material)}` : '';
+    const made = material ? `:made of ${massDensityKey(material)}` : '';
     // A pinned part's shape is its row's: it shares a row only with parts
     // of that row, except a standard part, which its designation names.
     const key =
@@ -334,7 +335,10 @@ export function deriveAssemblyBom(
     if (row.status === 'ready')
       byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
   for (const alike of byName.values())
-    if (new Set(alike.map((row) => JSON.stringify(row.material))).size > 1)
+    if (
+      new Set(alike.map((row) => row.material && massDensityKey(row.material)))
+        .size > 1
+    )
       for (const row of alike)
         if (row.material)
           row.name = `${row.name} (${materialName(row.material)})`;

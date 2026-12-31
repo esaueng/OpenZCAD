@@ -118,7 +118,11 @@ export async function prepareProjectInsert(
       bodies: exported.bodies.map(({ bodyId, solidCount }, index) => {
         const node = bodyNodes.get(bodyId);
         const opacity = node?.metadata?.[BODY_OPACITY_METADATA_KEY];
-        const material = writtenBodyMaterial(document, bodyId);
+        const material = writtenBodyMaterial(
+          document,
+          bodyId,
+          exported.rows?.[index]
+        );
         return {
           name: node?.name ?? 'Body',
           solidCount,

@@ -1,7 +1,8 @@
 import {
-  activeConfigurationRow,
   bodyMaterialPayloadProblem,
+  bodyMaterialsError,
   configurationMaterial,
+  massDensityKey,
   UNIT_MASS_DENSITY_SELECTION,
   type BodyId,
   type BodyMaterials,
@@ -129,37 +130,31 @@ export function bodyMaterialReader(
   return (bodyId) => recordedMaterial(sources, materials, bodyId);
 }
 
+/** The configuration row a body was written from, and its body there. */
+export interface WrittenBodyRow {
+  rowId: string;
+  bodyId: BodyId;
+}
+
 /**
  * What a body is made of where it is written into another project or a share
  * without history: a part pinned to a configuration row is written as that
- * row shows it, so it has that row's material.
+ * row shows it, so it has that row's material. The writer says which row, if
+ * any, it took each body from: a copy of a pinned part is not pinned.
  */
 export function writtenBodyMaterial(
   document: ProjectDocument,
-  bodyId: BodyId
+  bodyId: BodyId,
+  row: WrittenBodyRow | null | undefined
 ): MassDensitySelection | null {
-  const activeRowId = activeConfigurationRow(document.configurations)?.id;
-  if (activeRowId === undefined) return bodyMaterialReader(document)(bodyId);
-  const sources = bodySources(document);
-  const lineage = new Set<BodyId>();
-  for (
-    let at: BodyId | undefined = bodyId;
-    at !== undefined && !lineage.has(at);
-    at = sources.get(at)?.bodyId
-  )
-    lineage.add(at);
-  const pinned = document.assembly?.components.find(
-    (component) =>
-      component.configurationId !== undefined && lineage.has(component.bodyId)
-  );
-  return bodyMaterialReader(document, pinned?.configurationId)(bodyId);
+  return bodyMaterialReader(document, row?.rowId)(row?.bodyId ?? bodyId);
 }
 
 function sameMaterial(
   a: MassDensitySelection | null,
   b: MassDensitySelection | null
 ): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
+  return (a && massDensityKey(a)) === (b && massDensityKey(b));
 }
 
 /** `materials` with one part's material set; see the contract above. */
@@ -236,6 +231,10 @@ export function setBodyMaterial(
   const entries = Object.entries(materials).filter(([bodyId]) =>
     sources.has(bodyId as BodyId)
   );
+  // The entry can go on another body than the one named (a part's first, a
+  // copy's), so what would be stored is held to the section's own limits.
+  const refused = bodyMaterialsError(Object.fromEntries(entries));
+  if (refused) throw new Error(refused);
   const { bodyMaterials: _previous, ...rest } = document;
   return {
     ...rest,

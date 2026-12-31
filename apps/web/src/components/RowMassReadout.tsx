@@ -11,7 +11,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { useLengthReadout } from '../lib/displayUnits';
-import { loadMassDensitySelection } from '../lib/massDensityPreference';
+import { unrecordedBodyMaterial } from '../lib/massDensityPreference';
 import { unitLabel } from '../lib/measurements';
 import { formatMeasuredQuantity, formatNumber } from '../lib/model';
 import type { DrawRowEntry } from '../lib/drawing/drawRows';
@@ -68,8 +68,8 @@ export function RowMassReadout({
   const read = entry?.state === 'ready' ? entry.read : null;
   // The row's own material decides, as the active row's does in Build;
   // without a material column, each body's own. Read from this document: the
-  // row's build is kept across a material change, which rebuilds nothing. A
-  // body the document says nothing about shows what this browser remembers.
+  // row's build is kept across a material change, which rebuilds nothing.
+  // What this browser remembers shows while the document holds no material.
   const rowId = read?.row.configurations?.activeRowId;
   const materialOf = useMemo(
     () => bodyMaterialReader(document, rowId),
@@ -114,8 +114,7 @@ export function RowMassReadout({
             const mass: DocumentMassRead | undefined =
               entry.read.built.mass[bodyId];
             const selection =
-              materialOf(bodyId) ??
-              loadMassDensitySelection(document.projectId);
+              materialOf(bodyId) ?? unrecordedBodyMaterial(document);
             const density = resolveDensityKgPerM3(selection);
             return (
               <div key={bodyId} className="drawing-row-mass-body">

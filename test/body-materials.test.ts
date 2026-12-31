@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createBodyFeatureIds,
   addAssemblyComponents,
   assemblyBomToCsv,
   assertStorableDocument,
@@ -28,7 +29,10 @@ import {
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
   PROJECT_DOCUMENT_SCHEMA_VERSION,
+  MAX_BODY_MATERIALS,
+  bodyMaterialPayloadProblem,
   bodyMaterialsError,
+  toBodyId,
   isDocumentHistory,
   toUserId,
   type BodyId,
@@ -502,24 +506,70 @@ describe('a configuration row with a material', () => {
     expect(part.of(box)).toEqual(BRASS);
   });
 
-  it('gives a part pinned to a row that row’s material where it is written out', () => {
+  it('gives a body written from a row that row’s material, and only that body', () => {
     const { part, box } = configured();
     const rounded = part.fillet(box);
-    part.manager.execute(
-      commandFactories.addAssemblyComponents({
-        components: [
-          { componentId: 'c', name: 'C', bodyId: box, grounded: true }
-        ]
+    const row = { rowId: 'b', bodyId: rounded };
+    expect(writtenBodyMaterial(part.document, rounded, row)).toEqual(CUSTOM);
+    expect(writtenBodyMaterial(part.document, rounded, null)).toEqual(STEEL);
+  });
+});
+
+describe('what a change may store', () => {
+  /** One body under a chosen id, as a replayed command can name it. */
+  function bodyNamed(bodyId: string): ProjectDocument {
+    const manager = new CommandManager(blank());
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 },
+        ids: { ...createBodyFeatureIds(), bodyId: toBodyId(bodyId) }
       })
     );
-    expect(writtenBodyMaterial(part.document, rounded)).toEqual(STEEL);
-    part.manager.execute(
-      commandFactories.updateAssemblyComponent({
-        componentId: 'c',
-        configurationId: 'b'
+    return manager.document;
+  }
+
+  it('is held to the limits of the stored section', () => {
+    for (const length of [128, 129]) {
+      const bodyId = 'b'.repeat(length) as BodyId;
+      const storable = bodyMaterialsError({ [bodyId]: STEEL }) === null;
+      expect(storable).toBe(length === 128);
+      const input = { bodyIds: [bodyId], material: STEEL };
+      expect(bodyMaterialPayloadProblem(input) === null).toBe(storable);
+      const set = () => setBodyMaterial(bodyNamed(bodyId), input);
+      if (storable) expect(() => assertStorableDocument(set())).not.toThrow();
+      else expect(set).toThrow(/names no body/);
+    }
+    for (const count of [MAX_BODY_MATERIALS, MAX_BODY_MATERIALS + 1]) {
+      const bodyIds = Array.from(
+        { length: count },
+        (_, i) => `b${i}` as BodyId
+      );
+      const stored = Object.fromEntries(bodyIds.map((id) => [id, STEEL]));
+      const storable = bodyMaterialsError(stored) === null;
+      expect(storable).toBe(count === MAX_BODY_MATERIALS);
+      expect(
+        bodyMaterialPayloadProblem({ bodyIds, material: STEEL }) === null
+      ).toBe(storable);
+    }
+  });
+
+  it('is refused where the entry would go on a body the section cannot name', () => {
+    const manager = new CommandManager(bodyNamed('b'.repeat(129)));
+    const first = manager.document.bodyOrder[0]!;
+    manager.execute(
+      commandFactories.filletEdges({
+        name: 'Round',
+        targetBodyId: first,
+        edgeHashes: [123],
+        size: 1
       })
     );
-    expect(writtenBodyMaterial(part.document, rounded)).toEqual(CUSTOM);
+    const rounded = manager.document.bodyOrder.at(-1)!;
+    expect(() =>
+      setBodyMaterial(manager.document, { bodyIds: [rounded], material: STEEL })
+    ).toThrow(/names no body/);
   });
 });
 
@@ -603,6 +653,24 @@ describe('the bill of materials', () => {
     const [row] = deriveAssemblyBom(next).rows;
     expect(row!.totalMassKg).toBeNull();
     expect(assemblyBomToCsv(deriveAssemblyBom(next))).toMatch(/,Steel,\n/);
+  });
+
+  it('lists one material on one line however its fields are ordered', () => {
+    const { part, box, copy, document } = assembled();
+    part.set(box, STEEL);
+    part.set(copy, STEEL);
+    const next = document();
+    next.bodyMaterials = {
+      [box]: { kind: 'preset', presetId: 'steel' },
+      [copy]: { presetId: 'steel', kind: 'preset' }
+    };
+    const { rows } = deriveAssemblyBom(next);
+    expect(rows.map((row) => row.quantity)).toEqual([2]);
+    expect(rows[0]!.name).not.toContain('Steel');
+    // Setting what is already set stays no change at all.
+    expect(setBodyMaterial(next, { bodyIds: [copy], material: STEEL })).toBe(
+      next
+    );
   });
 
   it('takes a pinned part’s material from its row, not from its kept build', () => {

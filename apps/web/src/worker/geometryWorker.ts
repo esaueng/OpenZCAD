@@ -1,3 +1,4 @@
+import type { WrittenBodyRow } from '@openzcad/document-core';
 import type { PreparedBody } from '../../../../packages/viewport/src/render/preparedBody';
 import { denseBodyNeedsPreparation } from '../components/viewer/bodyPreparationPolicy';
 import { BODY_PREPARATION_TRIANGLES } from '../components/viewer/bodyPreparationPolicy';
@@ -737,6 +738,11 @@ export type GeometryExportResult =
        * for the default), in the order it writes them.
        */
       bodyColors?: (string | null)[];
+      /**
+       * F02, 'step': the configuration row each of those bodies is written
+       * from, and its body there; null for the active row.
+       */
+      bodyRows?: (WrittenBodyRow | null)[];
       /**
        * STEP and IGES: one sentence per body written with an outer shell in
        * separate parts that share no edge, naming the body. Kept apart from
@@ -2693,7 +2699,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           // #2102: the bodies the file holds, as the kernel wrote them.
           bodyCount: report.bodyCount,
           ...(written.format === 'step'
-            ? { bodyColors: written.report.bodyColors }
+            ? {
+                bodyColors: written.report.bodyColors,
+                bodyRows: written.report.bodyRows
+              }
             : {}),
           ...(plan.meshReferences.length > 0
             ? { omittedMeshReferences: plan.meshReferences }

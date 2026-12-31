@@ -1409,6 +1409,30 @@ describe('mass properties tensor, axes and density', () => {
     expect(screen.queryByText(/Remembered in this browser/)).toBeNull();
   });
 
+  it('shows no remembered choice once the project holds any material', () => {
+    // Another device gave the first body a material; this browser remembers
+    // steel for the whole project.
+    const manager = project();
+    const first = manager.document.bodyOrder[0]!;
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Second',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      })
+    );
+    manager.execute(
+      commandFactories.setBodyMaterial({
+        bodyIds: [first],
+        material: { kind: 'preset', presetId: 'brass' }
+      })
+    );
+    remember(manager.document.projectId, 'steel');
+    render(<EditedInspector manager={manager} />);
+    expect(materialControl()).toHaveValue('unit');
+    expect(screen.queryByText(/Remembered in this browser/)).toBeNull();
+  });
+
   it('saves a remembered choice to the project as it stands', () => {
     const manager = project();
     remember(manager.document.projectId, 'steel');

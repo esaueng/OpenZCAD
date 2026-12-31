@@ -14,6 +14,7 @@
  * writer fails an export loudly instead of shipping a half-converted file.
  */
 
+import type { WrittenBodyRow } from '@openzcad/document-core';
 import type { BodyId, StepProtocol } from '@openzcad/shared';
 
 import type { ExportUnitOptions } from './export-units';
@@ -62,6 +63,8 @@ export interface StepBodiesExport {
    * body's own row for a part pinned to one. Absent from older producers.
    */
   colors?: (string | null)[];
+  /** F02: the row each is written from, in the same order; null: the active. */
+  rows?: (WrittenBodyRow | null)[];
   /** Shown bodies that had nothing to write. */
   skipped: { bodyId: BodyId; reason: StepBodySkipReason }[];
   /**

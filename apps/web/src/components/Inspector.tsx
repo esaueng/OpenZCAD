@@ -15,7 +15,7 @@ import {
 import { unitLabel } from '../lib/measurements';
 import { useLengthReadout, type LengthReadout } from '../lib/displayUnits';
 import { importedMeshUnitsReadout } from '../lib/importUnits';
-import { loadMassDensitySelection } from '../lib/massDensityPreference';
+import { unrecordedBodyMaterial } from '../lib/massDensityPreference';
 import { Trash2 } from 'lucide-react';
 import { bodyMaterialReader, coerceParamValue } from '@openzcad/document-core';
 import { findFontFace } from '@openzcad/geometry';
@@ -472,8 +472,8 @@ export function BodyStats({
   const [customError, setCustomError] = useState<string | null>(null);
   // F02: the document says what the body is made of: the active
   // configuration row's material when the table has that column, else the
-  // body's own. A body it says nothing about shows the choice this browser
-  // remembers from before materials were stored in the project.
+  // body's own. While it holds no body's material at all, the choice this
+  // browser remembers from before materials were stored in the project shows.
   const configuredMaterial = configurationMaterial(document?.configurations);
   const recordedMaterial = useMemo(
     () => (document ? bodyMaterialReader(document)(body.bodyId) : null),
@@ -484,9 +484,7 @@ export function BodyStats({
   const [, setChoices] = useState(0);
   const shownSelection =
     recordedMaterial ??
-    (projectId
-      ? loadMassDensitySelection(projectId)
-      : UNIT_MASS_DENSITY_SELECTION);
+    (document ? unrecordedBodyMaterial(document) : UNIT_MASS_DENSITY_SELECTION);
   const shownCustomDensity =
     shownSelection.kind === 'custom' ? shownSelection.densityKgPerM3 : null;
   // The field follows the stored density: another body, an undo or someone
