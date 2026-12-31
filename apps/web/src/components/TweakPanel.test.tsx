@@ -92,6 +92,49 @@ describe('TweakPanel', () => {
       media.mockRestore();
     }
   });
+  it('shows one list at a time in a short window, and both in a tall one', () => {
+    const shown = (short: boolean) => {
+      const media = vi.spyOn(window, 'matchMedia').mockImplementation(
+        (query) =>
+          ({
+            matches: short && query.includes('max-height: 540px'),
+            addEventListener: () => undefined,
+            removeEventListener: () => undefined
+          }) as unknown as MediaQueryList
+      );
+      const { unmount } = render(
+        <TweakPanel
+          parameters={[width]}
+          parameterValues={{ width: 80 }}
+          canExport
+          exportScope={null}
+          onSetParameter={vi.fn()}
+          onViewActivityLog={vi.fn()}
+          onExportStep={vi.fn()}
+          onOpenMeshExport={vi.fn()}
+          share={null}
+          panelOpen
+          onTogglePanel={vi.fn()}
+          parts={{
+            open: true,
+            buttons: () => null,
+            list: <p>Every part</p>
+          }}
+        />
+      );
+      const lists = [
+        screen.queryByRole('complementary', { name: 'Parameters' }),
+        screen.queryByText('Every part')
+      ].map((list) => list !== null);
+      unmount();
+      media.mockRestore();
+      return lists;
+    };
+    // On a phone on its side Parameters had room for its hint and no value.
+    expect(shown(true)).toEqual([true, false]);
+    expect(shown(false)).toEqual([true, true]);
+  });
+
   /*
     A model with no parameters used to get the how-to intro ("Change a value
     and press Enter…") over an empty table and a two-sentence empty state:
