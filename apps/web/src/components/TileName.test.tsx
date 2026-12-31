@@ -54,6 +54,26 @@ describe('TileName', () => {
     expect(name?.getAttribute('title')).toBe(full);
   });
 
+  it('measures the card to its fraction, not to a rounded width', () => {
+    // 20 characters fill two 100px lines, and a third at the 99.66px the card
+    // really has: `clientWidth` rounds, and the end was then clamped away.
+    const real = getComputedStyle;
+    vi.spyOn(globalThis, 'getComputedStyle').mockImplementation((element) => {
+      const style = real(element);
+      if (!element.classList.contains('start-tile-name')) return style;
+      return new Proxy(style, {
+        get: (target, key): unknown =>
+          key === 'width' ? '99.66px' : Reflect.get(target, key, target)
+      });
+    });
+    const { container } = render(<TileName name="Mounting bracket (2)" />);
+    const short = container
+      .querySelector('.start-tile-name')
+      ?.getAttribute('data-short');
+    expect(short).toContain('…');
+    expect(short).toMatch(/\(2\)$/);
+  });
+
   it('refits when the name changes', () => {
     const { container, rerender } = render(
       <TileName name="PiKVM v3.3 Enclosure V6 - Hardware fit" />

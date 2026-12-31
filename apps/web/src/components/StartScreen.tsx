@@ -1298,6 +1298,23 @@ export function StartScreen({
     observer.observe(body);
     return () => observer.disconnect();
   }, []);
+  // A shelf or folder opens at its top. The page kept its place, so a folder
+  // opened from far down the shelf showed its last cards and not its name.
+  const shownRef = useRef(`${shelf}/${openFolderId}`);
+  useLayoutEffect(() => {
+    const shown = `${shelf}/${openFolderId}`;
+    if (shownRef.current === shown) return;
+    shownRef.current = shown;
+    const screen = screenRef.current;
+    const body = screen?.querySelector<HTMLElement>('.start-body');
+    const section = body?.closest<HTMLElement>('.start-section');
+    if (!screen || !body || !section) return;
+    body.scrollTop = 0;
+    // Below 900px the whole screen scrolls, with the launch row above.
+    const above =
+      section.getBoundingClientRect().top - screen.getBoundingClientRect().top;
+    if (above < 0) screen.scrollTop += above;
+  }, [shelf, openFolderId]);
   // Once the shelf scrolls, its line fades the cards out beneath it. A flag,
   // not React state: a scroll must not re-render the whole library.
   useEffect(() => {
@@ -5307,6 +5324,18 @@ export function StartScreen({
                           </span>
                         );
                       })}
+                    </span>
+                  )}
+                  {demo.components && (
+                    <span className="demo-card-parts">
+                      {demo.components.map((component) => (
+                        <span key={component} className="demo-rev">
+                          <span className="demo-rev-letter">
+                            <Box size={11} aria-hidden="true" />
+                          </span>
+                          <span className="demo-rev-label">{component}</span>
+                        </span>
+                      ))}
                     </span>
                   )}
                   <span className="demo-card-cta">

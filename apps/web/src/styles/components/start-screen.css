@@ -1161,6 +1161,10 @@
   container: start-section / inline-size;
   position: relative;
   display: grid;
+  /* minmax(0, …): an auto column took a long folder name's unwrapped width,
+     which pushed the search, the layout switch and the last cards off the
+     window. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 0;
   gap: var(--sp-3);
@@ -1603,6 +1607,12 @@
 
 .start-tile-open:focus-visible {
   outline: none;
+}
+
+/* A trashed card is a div, which inherits the page's 1.5 where a button has
+   its own: the same card stood taller and looser in Trash. */
+.start-tile-open.is-static {
+  line-height: normal;
 }
 
 /* A card being dragged rides above the rest under the pointer; the pointer
@@ -2303,6 +2313,13 @@
     text-overflow: ellipsis;
   }
 
+  /* A folder's own name is as long as it was typed, so there the title gives
+     way too: the tools beside it stay on the line. */
+  .start-toolbar-title:has(.start-folder-title) {
+    flex: 0 1 auto;
+  }
+
+  .start-crumb,
   .start-section-note {
     flex: none;
     white-space: nowrap;
@@ -2357,11 +2374,15 @@
     }
 
     :where(.start-toolbar.is-crowded) .start-toolbar-tools {
+      /* Folded as far as they go: a shrunken box let them out over the
+         title's own note. */
+      flex-shrink: 0;
       gap: var(--sp-1);
     }
 
     :where(.start-toolbar.is-crowded) .start-toolbar-tools .start-search {
       --start-search-open: min(240px, 70cqw);
+      --start-search-folded: 30px;
       flex: none;
       width: 30px;
       min-width: 30px;
@@ -2406,7 +2427,7 @@
     :where(.start-toolbar.is-crowded)
       .start-search:has(input:not(:placeholder-shown))
       > svg {
-      left: calc(30px - var(--start-search-open) + 9px);
+      left: calc(var(--start-search-folded) - var(--start-search-open) + 9px);
     }
 
     :where(.start-toolbar.is-crowded) .start-sort {
@@ -2439,6 +2460,28 @@
       mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21 16-4 4-4-4M17 20V4M3 8l4-4 4 4M7 4v16'/%3E%3C/svg%3E")
         center / contain no-repeat;
       pointer-events: none;
+    }
+  }
+}
+
+/* A finger gets both at 44px high (touch-targets.css), so they are as wide:
+   at 30px they stood as two slivers beside the layout switch's squares. */
+@container start-section (max-width: 760px) {
+  @media (min-width: 561px) and (pointer: coarse) {
+    :where(.start-toolbar.is-crowded) .start-toolbar-tools .start-search {
+      --start-search-folded: 44px;
+      width: 44px;
+      min-width: 44px;
+      height: 44px;
+    }
+
+    :where(.start-toolbar.is-crowded) .start-search input,
+    :where(.start-toolbar.is-crowded) .start-sort select {
+      width: 44px;
+    }
+
+    :where(.start-toolbar.is-crowded) .start-search > svg {
+      left: 15px;
     }
   }
 }
@@ -2492,6 +2535,22 @@
 
 /* A phone wraps: the tabs take a row of their own above the tools. */
 @media (max-width: 560px) {
+  /* The fields beside these are 16px, or iOS zooms into them. */
+  .start-screen:not([data-shell='compact'])
+    :is(.start-shelf-tabs button, .start-filter, .start-launch-create) {
+    font-size: var(--fs-md);
+  }
+
+  /* With no line to share, a folder's name takes two before it ends early. */
+  .start-toolbar .start-toolbar-title h2.start-folder-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
   .start-filters {
     flex-basis: 100%;
   }
@@ -2778,6 +2837,12 @@
   padding: 0 var(--sp-3) var(--sp-3);
 }
 
+/* On the card's foot, so Restore keeps one line across a row whose names
+   take one line or two. */
+.start-tile-project:has(> .start-tile-footer) {
+  grid-template-rows: 1fr auto;
+}
+
 .start-tile-footer button {
   flex: 1;
   justify-content: center;
@@ -2910,6 +2975,14 @@
 .start-screen.is-fresh .start-empty {
   align-content: center;
   min-height: 220px;
+}
+
+/* Beside the column it takes a share of a tall window, so the examples do not
+   end halfway down it. Below 900px they need the room themselves. */
+@media (min-width: 901px) {
+  .start-screen.is-fresh .start-empty {
+    min-height: clamp(220px, 100dvh - 590px, 360px);
+  }
 }
 
 /* The first visit before the library has answered: the box alone. */
@@ -3077,6 +3150,16 @@
   background: color-mix(in srgb, var(--color-accent) 10%, var(--color-bg));
 }
 
+/* The ring stays whole under the pointer: the hover lift (motion.css) brings
+   its own shadow, which replaced the ring's outer pixel. */
+.start-screen
+  .start-tile-grid:not(.is-list)
+  .start-tile-project.is-selected:hover {
+  box-shadow:
+    0 0 0 1px var(--color-accent),
+    var(--shadow-2);
+}
+
 .start-tile-select {
   position: relative;
   z-index: 1;
@@ -3131,7 +3214,10 @@
    the shelf like the workspace's islands. */
 /* Room to scroll the last row clear of the floating selection bar. */
 .start-screen.is-selecting .start-body {
-  padding-bottom: calc(env(safe-area-inset-bottom) + var(--sp-4) + 56px);
+  padding-bottom: calc(
+    env(safe-area-inset-bottom) + var(--sp-4) * 2 +
+      var(--start-selection-bar-h, 40px)
+  );
 }
 
 .start-selection-bar {
@@ -3219,6 +3305,66 @@
 .start-selection-clear:hover {
   color: var(--color-text);
   background: var(--color-surface-hover);
+}
+
+/* A phone has two rows for them: how many are picked, Select all and the way
+   out, over the actions side by side, glyph above word. Wrapped as they came,
+   Pin ended the first row and the × hung in the middle of the second. The
+   compact shell lays out its own (compact-surfaces.css). */
+@media (max-width: 560px) {
+  .start-screen:not([data-shell='compact']) .start-selection-bar {
+    gap: 0;
+    width: calc(100vw - 16px);
+    padding: var(--sp-1);
+  }
+
+  .start-screen:not([data-shell='compact']) .start-selection-count {
+    flex: 1;
+    padding-left: var(--sp-2);
+  }
+
+  .start-screen:not([data-shell='compact']) .start-selection-link,
+  .start-screen:not([data-shell='compact']) .start-selection-clear {
+    min-width: 40px;
+    height: 40px;
+  }
+
+  .start-screen:not([data-shell='compact']) .start-selection-divider {
+    order: 1;
+    flex: 0 0 100%;
+    height: 0;
+    margin: 0;
+  }
+
+  .start-screen:not([data-shell='compact']) .start-selection-move,
+  .start-screen:not([data-shell='compact'])
+    .start-selection-bar
+    > .start-selection-action {
+    order: 2;
+    flex: 1 1 auto;
+  }
+
+  .start-screen:not([data-shell='compact']) .start-selection-action {
+    flex-direction: column;
+    justify-content: center;
+    gap: var(--sp-1);
+    min-height: 48px;
+    padding: 0 var(--sp-1);
+    font-size: var(--fs-xs);
+  }
+
+  .start-screen:not([data-shell='compact'])
+    .start-selection-move
+    > .start-selection-action {
+    width: 100%;
+  }
+
+  /* Move to's arrow, which would be a third line of its own. */
+  .start-screen:not([data-shell='compact'])
+    .start-selection-action
+    > svg:nth-of-type(2) {
+    display: none;
+  }
 }
 
 /* The Move menu opens upward from its button, over the shelf. */
@@ -3532,10 +3678,21 @@
   color: var(--color-text-subtle);
 }
 
+/* The cover picker's name row holds a tick as well, and an ellipsis needs a
+   box of its own: a long name was cut mid-letter. */
+.folder-cover-name > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* The column's folder list, under the shelves: a drop target as well as a
    way in. */
 .start-folders {
   display: grid;
+  /* The column's width, not the longest name's: that name ran past the edge
+     with no ellipsis and took every row's count with it. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin-top: var(--sp-3);
 }
@@ -3544,6 +3701,11 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+/* Beside a button, so it centres on it instead of standing over a list. */
+.start-folders-head > .start-eyebrow {
+  padding-block: 0;
 }
 
 .start-folders-new {
@@ -3569,6 +3731,7 @@
 
 .start-folders-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   max-height: 240px;
   margin: 0;
@@ -3623,6 +3786,11 @@
   background: var(--color-surface-2);
   border-color: var(--color-accent-border);
   box-shadow: var(--shadow-popover);
+}
+
+/* A long name shortens itself, not its icon. */
+.start-folder-link > svg {
+  flex: none;
 }
 
 .start-folder-link-name {
@@ -3737,6 +3905,13 @@
   .start-tile-grid.is-small,
   .start-tile-grid.is-medium {
     --start-tile-min: 140px;
+  }
+
+  /* Two columns whatever the shelf holds, and no window to drag wider: held
+     to their row, Trash's two cards stopped 18px short of the tools above. */
+  .start-screen:not([data-shell='compact'])
+    .start-tile-grid:not(.is-list, :has(> .start-drop-zone)) {
+    padding-inline-end: 0;
   }
 }
 

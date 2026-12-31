@@ -105,7 +105,7 @@ export function FolderCoverDialog({
                   </span>
                   <span className="folder-cover-name" title={project.name}>
                     {chosen && <Check size={12} aria-hidden="true" />}
-                    {project.name}
+                    <span>{project.name}</span>
                   </span>
                 </button>
               );

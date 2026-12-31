@@ -38,9 +38,12 @@ function measuringProbe(): HTMLDivElement {
  * line of the same font, so a `line-height: normal` needs no arithmetic.
  */
 function fitToElement(element: HTMLElement, name: string): string {
-  const width = element.clientWidth;
-  if (width <= 0) return name;
+  if (element.clientWidth <= 0) return name;
   const style = getComputedStyle(element);
+  // The laid-out width to its fraction. `clientWidth` rounds, and a card a
+  // third of a pixel narrower than measured wrapped to a third line: the
+  // clamp then cut the very end this form exists to keep ("…ual inlet (2)").
+  const width = Number.parseFloat(style.width) || element.clientWidth;
   const box = measuringProbe();
   Object.assign(box.style, {
     width: `${width}px`,
