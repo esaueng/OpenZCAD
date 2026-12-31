@@ -783,7 +783,7 @@ describe('a cut on a picked face', () => {
       name: 'Pick a face or plane to cut on'
     });
     expect(pick.textContent).toBe('Pick');
-    // After Side, outside the plane choice.
+    // After Right, outside the plane choice.
     expect(planes.contains(pick)).toBe(false);
     expect(
       planes.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING
@@ -830,7 +830,7 @@ describe('a cut on a picked face', () => {
     for (const name of [
       'Top (XY plane)',
       'Front (XZ plane)',
-      'Side (YZ plane)'
+      'Right (YZ plane)'
     ]) {
       expect(
         screen.getByRole('button', { name }).getAttribute('aria-pressed')
@@ -854,7 +854,7 @@ describe('a cut on a picked face', () => {
     // and clicking it did nothing.
     fireEvent.click(screen.getByRole('button', { name: 'Top (XY plane)' }));
     expect(onPlane).toHaveBeenLastCalledWith('XY');
-    fireEvent.click(screen.getByRole('button', { name: 'Side (YZ plane)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Right (YZ plane)' }));
     expect(onPlane).toHaveBeenLastCalledWith('YZ');
     expect(onSwitch).not.toHaveBeenCalled();
   });

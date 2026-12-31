@@ -229,12 +229,13 @@ test(
     await expect.poll(() => pickGusset(canvas), { timeout: 30_000 }).toBe(true);
     await expect(bar).toContainText('click a copy to skip it');
 
-    // The arrow drags the spacing from 20 back toward the gusset.
+    // It starts 4 apart, which keeps all three on the bracket's 20 of depth,
+    // and the arrow drags it back toward the gusset.
     await page.mouse.move(0, 0);
     await page.keyboard.press('f');
     await waitForStillViewport(page);
     const grip = (await commandHandle(canvas, 'spacing'))!;
-    expect(grip.value).toBe(20);
+    expect(grip.value).toBe(4);
     const target = await projected(canvas, [17, 12, 16]);
     await page.mouse.move(grip.x, grip.y);
     await page.mouse.down();
@@ -243,8 +244,8 @@ test(
     // Two copies (the count's three) past the original at z = 10 stay
     // inside the bracket's 20 of depth, clear of each other's 2 of rib.
     await expect
-      .poll(async () => (await commandHandle(canvas, 'spacing'))?.value ?? 20)
-      .toBeLessThan(4.5);
+      .poll(async () => (await commandHandle(canvas, 'spacing'))?.value ?? 4)
+      .toBeLessThan(4);
     expect((await commandHandle(canvas, 'spacing'))!.value).toBeGreaterThan(2);
     const done = bar.getByRole('button', { name: /Done/ });
     await expect(done).toBeEnabled({ timeout: 60_000 });
@@ -264,7 +265,7 @@ test(
     });
     const spacing =
       pattern?.data.featureKind === 'pattern' ? pattern.data.spacing : null;
-    expect(typeof spacing === 'number' && spacing > 2 && spacing < 4.5).toBe(
+    expect(typeof spacing === 'number' && spacing > 2 && spacing < 4).toBe(
       true
     );
   }

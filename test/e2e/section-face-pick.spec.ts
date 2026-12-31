@@ -107,7 +107,7 @@ test('cuts one step inside a picked top face and exports its exact section', asy
   for (const name of [
     'Top (XY plane)',
     'Front (XZ plane)',
-    'Side (YZ plane)'
+    'Right (YZ plane)'
   ]) {
     await expect(page.getByRole('button', { name })).toHaveAttribute(
       'aria-pressed',

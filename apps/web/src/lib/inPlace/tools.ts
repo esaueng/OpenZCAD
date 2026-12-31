@@ -102,6 +102,7 @@ import {
   type ThreadRequest
 } from './thread';
 import { referenceImage, type ImageSlot } from './image';
+import { defaultPatternSpacing } from './patternSpacing';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
 import { chamferSetbackLabels, chamferSetbackSummary } from './chamferSetbacks';
@@ -293,7 +294,12 @@ export interface FacePick {
    * M02: the hole, boss or cut that made the face, for a feature pattern's
    * pick, which repeats that feature rather than the face.
    */
-  feature?: { featureId: FeatureId; name: string };
+  feature?: {
+    featureId: FeatureId;
+    name: string;
+    /** The box of every face it made there, off the display mesh. */
+    bounds?: { min: Vector3; max: Vector3 };
+  };
   /**
    * The lineage reference an edit found a stored face by, so a later
    * re-check finds it the same way when its hash moves.
@@ -6988,6 +6994,50 @@ function patternSeed(
 }
 
 /**
+ * The spacing a new pattern starts from along `direction`, or null while
+ * nothing measured is picked. Read again as the picks and the direction
+ * change, until the user sets the value; never for an edit, which keeps what
+ * its pattern stores.
+ */
+function newPatternSpacing(
+  slots: InPlaceSlots,
+  options: Readonly<Record<string, string>>,
+  ctx: InPlaceContext,
+  direction: Vector3,
+  count: number
+): number | null {
+  if (ctx.saved) return null;
+  const units = ctx.units ?? 'mm';
+  const measure = { direction, units, shown: ctx.displayUnits ?? units, count };
+  if (!repeatsFeatures(options)) {
+    return defaultPatternSpacing({ ...measure, boxes: slots.bodies });
+  }
+  // A feature is measured by its own faces, never by the part it is on. One
+  // the mesh cannot size stands as the point picked, or as wide as its bore:
+  // the box its handles stand on is at least 2 units either way, 4 m of a
+  // part in metres.
+  const faces = slots.faces.filter((face) => face.feature);
+  const boxes = faces.flatMap((face) => {
+    if (face.feature?.bounds) return [face.feature.bounds];
+    const at = face.centroid ?? face.center ?? face.point;
+    if (!at) return [];
+    const reach = face.cylinder?.radius ?? 0;
+    const corner = (by: number) => ({
+      x: at.x + by,
+      y: at.y + by,
+      z: at.z + by
+    });
+    return [{ min: corner(-reach), max: corner(reach) }];
+  });
+  if (boxes.length === 0) return null;
+  return defaultPatternSpacing({
+    ...measure,
+    boxes,
+    part: ctx.bodyBounds?.(faces[0]!.bodyId) ?? null
+  });
+}
+
+/**
  * The repeated features an edit keeps although the model shows none of
  * their faces to pick (a boss a later cut removed): they cannot be clicked
  * out, so they are written back as stored rather than silently dropped.
@@ -7229,6 +7279,35 @@ function linearCopies(
   return rowCopies(count, (index) => offset(origin, vector, spacing * index));
 }
 
+/** The counts a new pattern starts with. */
+const PATTERN_COUNT = 3;
+const PATTERN_LAYERS = 2;
+
+/** The way a linear pattern runs: its axis, or a custom vector. */
+function linearDirection(
+  options: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, number | undefined>>
+): Vector3 {
+  const typed = {
+    x: values.dirX ?? 1,
+    y: values.dirY ?? 0,
+    z: values.dirZ ?? 0
+  };
+  return options.axis === 'custom' && Math.hypot(typed.x, typed.y, typed.z) > 0
+    ? unit(typed)
+    : AXIS_VECTORS[axisOf(options.axis)]!;
+}
+
+/** The length `count` copies cover, `spacing` apart, original to last. */
+function totalOver(
+  spacing: number,
+  count: number | undefined,
+  fallback: number
+): number {
+  const gaps = Math.max(wholeCount(count, fallback) - 1, 1);
+  return Number((spacing * gaps).toPrecision(12));
+}
+
 /** M02 (schema v120): how a linear pattern's length is given. */
 const LINEAR_EXTENT_OPTION: OptionSpec = {
   id: 'extent',
@@ -7324,6 +7403,22 @@ const linearPattern: InPlaceToolSpec = {
     },
     LINEAR_EXTENT_OPTION
   ],
+  // Spacing starts wide enough that the copies stay apart, and Total at the
+  // same step over the count, so choosing it moves no copy. A body's count
+  // changes the total, not the step; a feature's copies close up where one
+  // more would leave the part.
+  defaults(slots, ctx, numbers, options = {}): Record<string, number> {
+    const spacing = newPatternSpacing(
+      slots,
+      options,
+      ctx,
+      linearDirection(options, numbers),
+      wholeCount(numbers.count, PATTERN_COUNT)
+    );
+    return spacing === null
+      ? {}
+      : { spacing, total: totalOver(spacing, numbers.count, PATTERN_COUNT) };
+  },
   hint: (slots, options) =>
     patternHint(slots, options) ??
     (options?.extent === 'total'
@@ -7369,15 +7464,7 @@ const linearPattern: InPlaceToolSpec = {
     const body = patternSeed(slots, options, ctx);
     if (!body) return [];
     const custom = options.axis === 'custom';
-    const typed = {
-      x: values.dirX ?? 1,
-      y: values.dirY ?? 0,
-      z: values.dirZ ?? 0
-    };
-    const vector =
-      custom && Math.hypot(typed.x, typed.y, typed.z) > 0
-        ? unit(typed)
-        : AXIS_VECTORS[axisOf(options.axis)]!;
+    const vector = linearDirection(options, values);
     const origin = centre(body);
     const width = Math.max(body.max.x - body.min.x, 1e-3);
     // M02 (schema v120): over a total length the arrow is the last copy.
@@ -7397,7 +7484,15 @@ const linearPattern: InPlaceToolSpec = {
         valueId: 'count',
         kind: 'chip',
         key: `${bodyKey(body)}:count`,
-        params: { anchor: { x: origin.x, y: origin.y, z: body.max.z } }
+        // Above the body, or under it when the copies run up: a short step
+        // there put the arrow under this chip.
+        params: {
+          anchor: {
+            x: origin.x,
+            y: origin.y,
+            z: vector.z > Math.SQRT1_2 ? body.min.z : body.max.z
+          }
+        }
       },
       // The vector's parts under the body, side by side.
       ...(custom
@@ -8265,11 +8360,42 @@ const gridPattern: InPlaceToolSpec = {
     (options && gridThirdAxisClashes(options, ctx?.saved)
       ? 'Choose a third direction off the other two'
       : 'Drag the spacings · click a copy to skip it'),
-  // An edited grid whose second spacing or count is absent took the first's:
-  // until the user sets it, it still follows the first.
-  defaults(_slots, ctx, numbers) {
+  // A new grid's spacings start wide enough that its copies stay apart in
+  // each direction. An edited grid whose second spacing or count is absent
+  // took the first's: until the user sets it, it still follows the first.
+  defaults(slots, ctx, numbers, options = {}): Record<string, number> {
     const saved = ctx.saved;
-    if (saved?.featureKind !== 'pattern' || saved.patternKind !== 'grid') {
+    if (!saved) {
+      const along = (axis: string, count: number | undefined, first: number) =>
+        newPatternSpacing(
+          slots,
+          options,
+          ctx,
+          AXIS_VECTORS[axis]!,
+          wholeCount(count, first)
+        );
+      const third = gridThirdAxis(options);
+      const spacing = along(axisOf(options.axis), numbers.count, PATTERN_COUNT);
+      const spacing2 = along(
+        axisOf(options.axis2 ?? 'y'),
+        numbers.count2,
+        PATTERN_COUNT
+      );
+      const spacing3 = third
+        ? along(third, numbers.count3, PATTERN_LAYERS)
+        : null;
+      return {
+        ...(spacing === null ? {} : { spacing }),
+        ...(spacing2 === null ? {} : { spacing2 }),
+        ...(spacing3 === null
+          ? {}
+          : {
+              spacing3,
+              total3: totalOver(spacing3, numbers.count3, PATTERN_LAYERS)
+            })
+      };
+    }
+    if (saved.featureKind !== 'pattern' || saved.patternKind !== 'grid') {
       return {};
     }
     return {

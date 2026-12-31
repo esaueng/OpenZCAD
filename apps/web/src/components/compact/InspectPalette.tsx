@@ -70,7 +70,7 @@ const KEY_STEP = 0.05;
 const PLANES: readonly { id: SectionPlaneId; name: string }[] = [
   { id: 'XY', name: 'Top' },
   { id: 'XZ', name: 'Front' },
-  { id: 'YZ', name: 'Side' }
+  { id: 'YZ', name: 'Right' }
 ];
 const PICKED_PLANE = 'picked';
 
@@ -755,7 +755,7 @@ export function InspectPalette({
   );
 }
 
-/** "Front", "Top", "Side", or a picked face's own label. */
+/** "Front", "Top", "Right", or a picked face's own label. */
 function sectionPlaneName(section: CompactSectionControls): string {
   const current = section.current;
   if (!current) return '';

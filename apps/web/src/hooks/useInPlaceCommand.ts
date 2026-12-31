@@ -1038,15 +1038,43 @@ export function useInPlaceCommand(
   const axisCandidatesRef = useRef(axisCandidates);
   axisCandidatesRef.current = axisCandidates;
 
-  const heldValues = useMemo(() => session?.values ?? {}, [session?.values]);
+  const sessionValues = useMemo(() => session?.values ?? {}, [session?.values]);
+  // Defaults the picks suggest (a helix radius through the profile), or
+  // another value does (a hole step from its bore), land on every value the
+  // user has not set, each time they change.
+  const defaultsKey = spec?.defaults
+    ? JSON.stringify(
+        spec.defaults(
+          slots,
+          ctx,
+          valuesAsNumbers(spec, sessionValues),
+          session?.options ?? {}
+        )
+      )
+    : '';
+  // Read over the session's values at once, not a render later, so the first
+  // request of a pick already has them: a pattern would otherwise build its
+  // copies at the tool's own spacing first, and again at the body's.
+  const heldValues = useMemo(() => {
+    if (!defaultsKey) return sessionValues;
+    const pending = Object.entries(
+      JSON.parse(defaultsKey) as Record<string, number>
+    ).filter(
+      ([id, value]) =>
+        !sessionTouched.includes(id) &&
+        // One the session let go of (a corner no longer picked) stays gone.
+        sessionValues[id] !== undefined &&
+        sessionValues[id] !== value
+    );
+    return pending.length > 0
+      ? { ...sessionValues, ...Object.fromEntries(pending) }
+      : sessionValues;
+  }, [defaultsKey, sessionValues, sessionTouched]);
   /** Every value as a number, its initial one where none is set. */
-  const numbers = useMemo(() => {
-    const out: Record<string, number> = {};
-    for (const valueSpec of spec?.values ?? []) {
-      out[valueSpec.id] = heldValues[valueSpec.id] ?? valueSpec.initial;
-    }
-    return out;
-  }, [spec, heldValues]);
+  const numbers = useMemo(
+    () => (spec ? valuesAsNumbers(spec, heldValues) : {}),
+    [spec, heldValues]
+  );
   // A linked value is read from the others each time, never held.
   const values = useMemo(() => {
     if (!spec?.linked) return heldValues;
@@ -1058,12 +1086,6 @@ export function useInPlaceCommand(
     return out;
   }, [spec, heldValues, slots, numbers]);
 
-  // Defaults the picks suggest (a helix radius through the profile), or
-  // another value does (a hole step from its bore), land on every value the
-  // user has not set, each time they change.
-  const defaultsKey = spec?.defaults
-    ? JSON.stringify(spec.defaults(slots, ctx, numbers, session?.options ?? {}))
-    : '';
   /** The defaults as they stand now, for a value put back unset. */
   const defaultsRef = useRef<Record<string, number>>({});
   defaultsRef.current = defaultsKey
@@ -3588,9 +3610,16 @@ function slotsOf(session: Session): InPlaceSlots {
 
 /** A session's values as numbers, its initial one where none is set. */
 function numbersFor(session: Session): Record<string, number> {
+  return valuesAsNumbers(IN_PLACE_TOOL_SPECS[session.tool], session.values);
+}
+
+function valuesAsNumbers(
+  spec: InPlaceToolSpec,
+  values: Readonly<Record<string, number>>
+): Record<string, number> {
   const out: Record<string, number> = {};
-  for (const valueSpec of IN_PLACE_TOOL_SPECS[session.tool].values) {
-    out[valueSpec.id] = session.values[valueSpec.id] ?? valueSpec.initial;
+  for (const valueSpec of spec.values) {
+    out[valueSpec.id] = values[valueSpec.id] ?? valueSpec.initial;
   }
   return out;
 }

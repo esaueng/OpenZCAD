@@ -185,6 +185,7 @@
   "parts-list-scroll.spec.ts": 15,
   "path-pattern.spec.ts": 14,
   "pattern-blends.spec.ts": 15,
+  "pattern-default-spacing.spec.ts": 10,
   "pattern-orientation-third-axis.spec.ts": 29,
   "pattern-ribs.spec.ts": 12,
   "pattern-total-length.spec.ts": 10,

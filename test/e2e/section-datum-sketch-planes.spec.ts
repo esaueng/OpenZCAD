@@ -182,7 +182,7 @@ test('Pick cuts on a clicked datum plane and on a clicked origin plane', async (
   for (const name of [
     'Top (XY plane)',
     'Front (XZ plane)',
-    'Side (YZ plane)'
+    'Right (YZ plane)'
   ]) {
     await expect(page.getByRole('button', { name })).toHaveAttribute(
       'aria-pressed',

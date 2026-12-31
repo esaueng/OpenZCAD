@@ -122,6 +122,16 @@ export function storedLengthText(
   return String(convertLength(Number(typed), shown, stored));
 }
 
+/**
+ * The label of a field that holds a length, with its unit: `Radius (mm)`.
+ * `stored` is the unit its value is in; `ExprInput` puts the display unit in
+ * its place where the document is shown in another. The field keeps its plain
+ * name (`ariaLabel`) for assistive tech and the keyboard.
+ */
+export function lengthFieldLabel(label: string, stored: UnitSystem): string {
+  return `${label} (${displayLengthName(stored)})`;
+}
+
 /** A stored-unit length written in `shown`, with its unit: `0.787 in`. */
 export function formatShownLength(
   value: number,

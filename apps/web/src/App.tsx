@@ -1406,6 +1406,7 @@ import {
   hasImportedStepFaceSource,
   isCarriedStepBlend
 } from './lib/faceProducerName';
+import { featureMeshBounds } from './lib/inPlace/featureBounds';
 import { persistsKernelSession } from './lib/kernelSessionPolicy';
 import {
   folderClickSelection,
@@ -16677,10 +16678,23 @@ export function App() {
       );
       return null;
     }
-    const named = { featureId: feature.featureId, name: feature.name };
+    // With its size on the body it is repeated on, which a new pattern's
+    // spacing starts from.
+    const named = (on: BodyId) => {
+      const bounds = featureMeshBounds(
+        committed,
+        representations[on],
+        feature.featureId
+      );
+      return {
+        featureId: feature.featureId,
+        name: feature.name,
+        ...(bounds ? { bounds } : {})
+      };
+    };
     if (own) {
       const pick = inPlaceFacePick(bodyId, topologyId, hash, point);
-      return pick ? { ...pick, feature: named } : null;
+      return pick ? { ...pick, feature: named(pick.bodyId) } : null;
     }
     const target = inPlaceRef.current.slots.faces[0]?.bodyId;
     const stand = target
@@ -16698,7 +16712,7 @@ export function App() {
       undefined,
       true
     );
-    return pick ? { ...pick, feature: named } : null;
+    return pick ? { ...pick, feature: named(target) } : null;
   }
 
   /**

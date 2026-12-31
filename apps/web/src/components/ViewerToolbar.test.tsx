@@ -633,9 +633,9 @@ describe('the section button and its panel', () => {
     ).toEqual([
       ['TopXY', 'true'],
       ['FrontXZ', 'false'],
-      ['SideYZ', 'false']
+      ['RightYZ', 'false']
     ]);
-    fireEvent.click(screen.getByRole('button', { name: 'Side (YZ plane)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Right (YZ plane)' }));
     expect(onSectionPlane).toHaveBeenCalledWith('YZ');
     // The plane already cutting is not re-requested (it would re-centre).
     fireEvent.click(screen.getByRole('button', { name: 'Top (XY plane)' }));
@@ -698,7 +698,7 @@ describe('the section button and its panel', () => {
       'aria-pressed',
       'true'
     );
-    expect(screen.getByLabelText('Side (YZ plane)')).toHaveAttribute(
+    expect(screen.getByLabelText('Right (YZ plane)')).toHaveAttribute(
       'aria-pressed',
       'true'
     );
@@ -727,7 +727,7 @@ describe('the section button and its panel', () => {
     expect(onToggleSection).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('button', { name: 'Front (XZ plane)' }));
     expect(onToggleSection).toHaveBeenCalledTimes(3);
-    fireEvent.click(screen.getByRole('button', { name: 'Side (YZ plane)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Right (YZ plane)' }));
     expect(onSectionPlane).toHaveBeenCalledWith('YZ');
     // The section button puts the panel away without switching anything.
     fireEvent.click(sectionButton());
