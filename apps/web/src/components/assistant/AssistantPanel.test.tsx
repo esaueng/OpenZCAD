@@ -24,7 +24,7 @@ import {
   sendAssistantPromptFiles,
   sendAssistantPromptKey
 } from '../../lib/assistant/promptKeys';
-import { ASSISTANT_TABLET_QUERY } from '../../lib/assistant/tabletStage';
+import { ASSISTANT_BAR_WIDTH_QUERY } from '../../lib/assistant/barWidthStage';
 import { AssistantPanel, type AssistantActivity } from './AssistantPanel';
 
 const doc = createProjectDocument('Bracket', toUserId('user_a'));
@@ -1313,18 +1313,18 @@ describe('prompt keys on the open proposal', () => {
     }
   });
 
-  // The cube stands clear of a tablet's stream to be used beside it. Tucking
-  // the stream away moved the cube back from under the finger.
-  it('stays open on a press on a tablet’s view cube, and only there', async () => {
+  // The cube stands clear of the stream to be used beside it. Tucking the
+  // stream away moved the cube back from under the pointer.
+  it('stays open on a press on the view cube where it steps clear, and only there', async () => {
     const onCollapsedChange = vi.fn();
     const shell = window.document.createElement('div');
     shell.className = 'app-shell';
     shell.innerHTML = '<div class="viewer-rail-stack"><button></button></div>';
     window.document.body.append(shell);
     const face = shell.querySelector('button')!;
-    let tablet = true;
+    let inRange = true;
     vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: tablet && query === ASSISTANT_TABLET_QUERY,
+      matches: inRange && query === ASSISTANT_BAR_WIDTH_QUERY,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn()
     }));
@@ -1345,7 +1345,7 @@ describe('prompt keys on the open proposal', () => {
       await user.click(face);
       expect(onCollapsedChange).not.toHaveBeenCalled();
 
-      tablet = false;
+      inRange = false;
       await user.click(face);
       expect(onCollapsedChange).toHaveBeenCalledWith(true);
     } finally {
@@ -2132,5 +2132,87 @@ describe('a verified recipe whose offer drops out before Enter', () => {
         .length
     ).toBeGreaterThan(0);
     expect(asked()).toBe(0);
+  });
+});
+
+describe('a reply with a table that is still arriving', () => {
+  it('shows the table as it grows, never its pipes', async () => {
+    window.localStorage.clear();
+    let wire: ReadableStreamDefaultController<Uint8Array>;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method !== 'POST') throw new Error('offline');
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              wire = controller;
+            }
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      })
+    );
+    const props: ComponentProps<typeof AssistantPanel> = {
+      document: doc,
+      selection: { bodyIds: [], featureIds: [], topologies: [] },
+      onApply: vi.fn().mockResolvedValue(true),
+      onPreview: vi.fn().mockResolvedValue({ ok: true }),
+      collapsed: false,
+      onCollapsedChange: vi.fn(),
+      confirmDestructive: false,
+      effectiveAssistant: {
+        configured: true,
+        provider: 'openai',
+        model: 'test-model',
+        reasoningEffort: 'high'
+      }
+    };
+    const view = render(<AssistantPanel {...props} />);
+    await act(async () => {
+      view.rerender(
+        <AssistantPanel {...props} request={{ id: 1, text: 'What sizes?' }} />
+      );
+    });
+    await screen.findByRole('button', { name: 'Stop the assistant' });
+    const working = () =>
+      view.container.querySelector<HTMLElement>('.assistant-working')!;
+    const arrives = (text: string) =>
+      act(async () => {
+        const delta = JSON.stringify(text).slice(1, -1);
+        wire.enqueue(
+          new TextEncoder().encode(
+            `data: ${JSON.stringify({
+              type: 'response.output_text.delta',
+              delta
+            })}\n\n`
+          )
+        );
+      });
+
+    await act(async () => {
+      wire.enqueue(
+        new TextEncoder().encode(
+          `data: ${JSON.stringify({
+            type: 'response.output_text.delta',
+            delta: '{"replyKind":"message","message":"'
+          })}\n\n`
+        )
+      );
+    });
+    await arrives('The sizes:\n| Part | Width |\n');
+    await waitFor(() => expect(working()).toHaveTextContent('The sizes:'));
+    expect(working()).not.toHaveTextContent('|');
+
+    await arrives('|---|---|\n| Plate | 80');
+    expect(await within(working()).findByRole('table')).toBeInTheDocument();
+    expect(within(working()).getAllByRole('columnheader')).toHaveLength(2);
+    expect(within(working()).getByRole('cell', { name: '80' })).toBeVisible();
+    expect(working()).not.toHaveTextContent('|');
+
+    await arrives(' mm |\n| Boss | 12 mm |\n');
+    await waitFor(() =>
+      expect(within(working()).getAllByRole('row')).toHaveLength(3)
+    );
   });
 });

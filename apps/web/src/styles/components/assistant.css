@@ -493,6 +493,13 @@
   font-style: normal;
 }
 
+/* A reply whose table is arriving, under the line that says so. */
+.assistant-working-reply {
+  flex: 1 0 100%;
+  order: 1;
+  color: var(--color-text-muted);
+}
+
 .assistant-jump {
   grid-area: 2 / 1;
   align-self: end;
@@ -739,6 +746,54 @@
   padding: 0;
   color: var(--color-text-muted);
   background: none;
+}
+
+/* A table is as wide as the reply, and past what its cells need it scrolls
+   sideways inside itself: a value ("32 mm") stays on its line, and prose
+   wraps at a width that still reads. No fill, for the reason above. */
+.assistant-table {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.assistant-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+}
+
+.assistant-table :is(th, td) {
+  padding: 4px 12px 4px 0;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+  border-top: var(--border-thin);
+}
+
+.assistant-table :is(th, td)[data-prose] {
+  min-width: min(140px, 45cqi);
+  max-width: min(260px, 65cqi);
+  white-space: normal;
+  /* One long name breaks rather than pushing the rest out of reach. */
+  overflow-wrap: break-word;
+}
+
+/* On the column's edge, as the code's own fill does not show here. */
+.assistant-table code {
+  padding: 0;
+  background: none;
+}
+
+.assistant-table tr > :last-child {
+  padding-right: 0;
+}
+
+.assistant-table th {
+  color: var(--color-text-subtle);
+  font-weight: var(--fw-medium);
+  border-top: 0;
 }
 
 .assistant-card-copy {
@@ -1378,7 +1433,7 @@
   color: var(--color-text);
 }
 
-/* ── On a tablet ────────────────────────────────────────────
+/* ── On a tablet, and in a desktop window ───────────────────
    The stream and the bar it stands on are one width, all the time it is
    open: the bar's in-use width (520px, or the lane where that is less).
    Docked panels leave the bar a narrow rest width, which the stream kept
@@ -1390,10 +1445,13 @@
    the stream opens and not again as the conversation grows. Where the two
    are clear of each other it keeps its place.
 
-   The range is ASSISTANT_TABLET_QUERY (lib/assistant/tabletStage.ts). A
-   phone, on its side too, and a window with a mouse keep the rules above;
-   the compact workspace has its own (compact-surfaces.css). */
-@media (pointer: coarse) and (min-width: 601px) and (min-height: 501px) {
+   The range is ASSISTANT_BAR_WIDTH_QUERY (lib/assistant/barWidthStage.ts).
+   With a mouse it starts where the bar has a rest width narrower than its
+   lane (quiet-stage.css): in a smaller window the two are one width by the
+   rules above. A phone, on its side too, keeps those rules; the compact
+   workspace has its own (compact-surfaces.css). */
+@media (pointer: coarse) and (min-width: 601px) and (min-height: 501px),
+  (min-width: 1012px) and (min-height: 501px) {
   .app-shell:not([data-shell='compact']) .workspace.with-assistant,
   .app-shell:not([data-shell='compact'])
     .workspace.with-assistant
@@ -1593,6 +1651,68 @@
       0px,
       calc(var(--cube-beside) * -9999),
       var(--cube-stand)
+    );
+  }
+}
+
+/* Under 800px tall the stream and the cube over it leave a card on the right
+   less than the 180px it needs: at 800 × 600 with panels docked Measure had
+   72px. Where the cube has no room beside the card either, it is put away
+   until the card or the stream closes, as an inspector puts it away in a
+   narrow window (responsive.css). Its stack is as wide as that room, up to
+   the cube's own size, so the docks and the window decide; a cube the stream
+   is clear of stays. */
+@media (pointer: coarse) and (min-width: 601px) and (min-height: 501px) and (max-height: 799px),
+  (min-width: 1012px) and (min-height: 501px) and (max-height: 799px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .viewer-area:is(.has-command, .has-inspector)
+    .viewer-rail-stack {
+    container: cube-room / inline-size;
+    width: clamp(
+      0px,
+      calc(max(var(--cube-beside), var(--cube-in-way) * -1) * 9999),
+      var(--cube-size)
+    );
+  }
+
+  @container cube-room (max-width: 0px) {
+    .app-shell:not([data-shell='compact'])
+      .workspace.with-assistant
+      .orientation-widget {
+      display: none;
+    }
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    .viewer-area:is(.has-command, .has-inspector)
+    .stage-right {
+    --lane-cube-stand: 0px;
+  }
+}
+
+/* Sketching, the relations stand beside the rail and the cube steps left of
+   them, and of the readout where that is over them (quiet-stage.css). The
+   stream stands outside the area that says so. */
+@media (min-width: 1012px) and (min-height: 501px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.sketch-relations)
+    ~ .assistant-panel {
+    --lane-end: calc(
+      var(--rail-w) * 2 + var(--island-gap) * 3 + var(--right-panels-w)
+    );
+  }
+}
+
+@media (min-width: 1012px) and (min-height: 601px) and (max-height: 719px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.with-assistant
+    > .viewer-area:has(.viewport-readout .viewport-dock-snap)
+    ~ .assistant-panel {
+    --lane-end: calc(
+      var(--rail-w) * 3 + var(--island-gap) * 4 + var(--right-panels-w)
     );
   }
 }

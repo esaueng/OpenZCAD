@@ -18,12 +18,21 @@ import {
  * On a tablet the assistant is as wide as the command bar it stands on, and
  * the view cube steps clear of it (owner decision 14, 31 Dec 2026). With
  * panels docked at 1024 × 768 it was 280px on a 492px bar; upright it covered
- * the cube. No unit test lays CSS out, so this measures.
+ * the cube. A desktop window has the same rule: there it was 292px on the
+ * same bar. No unit test lays CSS out, so this measures.
  */
 const TABLETS = [
   { width: 1024, height: 768 },
   { width: 768, height: 1024 }
 ];
+
+/** The tablets, and a desktop window docked panels leave as little room. */
+const STAGES = [
+  ...TABLETS.map((viewport) => ({ viewport, hasTouch: true })),
+  { viewport: { width: 1024, height: 768 }, hasTouch: false }
+];
+
+const pointerName = (hasTouch: boolean) => (hasTouch ? 'touch' : 'a mouse');
 
 /** What the cube may not stand on, or under. */
 const AROUND_THE_CUBE = {
@@ -51,13 +60,19 @@ const USABLE_HEIGHT = 180;
 
 async function openBracket(
   page: Page,
-  docked: boolean,
+  docked: boolean | SeedPanelLayout,
   options: SeedPanelLayout['options'] = {}
 ) {
+  const layout =
+    typeof docked === 'object'
+      ? docked
+      : docked
+        ? ALL_PANELS_DOCKED
+        : MODEL_ONLY;
   await stubApi(page, {
     assistantEnabled: true,
     commandFoldClosed: true,
-    panelLayout: { ...(docked ? ALL_PANELS_DOCKED : MODEL_ONLY), options }
+    panelLayout: { ...layout, options }
   });
   await stubAssistant(page);
   await page.goto('/');
@@ -103,11 +118,14 @@ function faults(page: Page) {
           `the assistant runs ${stream.left} to ${stream.right}, the bar ${bar.left} to ${bar.right}`
         );
       }
-      // A narrow stage puts the cube away while an inspector is open.
+      // A narrow stage puts the cube away while an inspector is open, and one
+      // that is short as well does while any card stands on the right.
       if (!cube) {
-        return shown('.inspector-float').length > 0
-          ? found
-          : [...found, 'no cube'];
+        const away =
+          innerWidth < 900 && innerHeight < 800
+            ? '.stage-right > .inspector-float, .command-float > *'
+            : '.inspector-float';
+        return shown(away).length > 0 ? found : [...found, 'no cube'];
       }
       if (
         cube.left < 0 ||
@@ -270,9 +288,9 @@ const streamHeight = (page: Page) =>
     .locator('.assistant-panel')
     .evaluate((panel) => panel.getBoundingClientRect().height);
 
-for (const viewport of TABLETS) {
-  test.describe(`${viewport.width} × ${viewport.height}, touch`, () => {
-    test.use({ viewport, hasTouch: true });
+for (const { viewport, hasTouch } of STAGES) {
+  test.describe(`${viewport.width} × ${viewport.height}, ${pointerName(hasTouch)}`, () => {
+    test.use({ viewport, hasTouch });
 
     for (const docked of [true, false]) {
       test(
@@ -337,9 +355,10 @@ for (const viewport of TABLETS) {
       await framesAreRight('opening by key', { shown: true });
       await hide();
       await framesAreRight('closing');
-      await promptField(page).tap();
+      if (hasTouch) await promptField(page).tap();
+      else await promptField(page).click();
       await expect(page.locator('.assistant-panel')).toBeVisible();
-      await framesAreRight('opening by tap', { shown: true });
+      await framesAreRight('opening by a press', { shown: true });
       await hide();
       await framesAreRight('closing again');
     });
@@ -397,10 +416,12 @@ for (const viewport of TABLETS) {
       await expectClear(page, 'open');
       const box = (await page.locator(CUBE).boundingBox())!;
       const before = await drawn();
-      await page.touchscreen.tap(
-        box.x + box.width / 2 - 14,
-        box.y + box.height / 2 + 12
-      );
+      const face = {
+        x: box.x + box.width / 2 - 14,
+        y: box.y + box.height / 2 + 12
+      };
+      if (hasTouch) await page.touchscreen.tap(face.x, face.y);
+      else await page.mouse.click(face.x, face.y);
       await expect.poll(async () => before.equals(await drawn())).toBe(false);
       await expect(page.locator('.assistant-panel')).toBeVisible();
       await expectClear(page, 'after a turn');
@@ -446,16 +467,24 @@ const CARDS_TO_OPEN = [
   }
 ];
 
-for (const viewport of [...TABLETS, { width: 1366, height: 1024 }]) {
-  test.describe(`a card at ${viewport.width} × ${viewport.height}, touch`, () => {
-    test.use({ viewport, hasTouch: true });
+/** Too short for a card, the cube and the assistant one over another. */
+const SHORT = { width: 800, height: 600 };
+
+for (const { viewport, hasTouch } of [
+  ...STAGES,
+  { viewport: { width: 1366, height: 1024 }, hasTouch: true },
+  { viewport: SHORT, hasTouch: true }
+]) {
+  test.describe(`a card at ${viewport.width} × ${viewport.height}, ${pointerName(hasTouch)}`, () => {
+    test.use({ viewport, hasTouch });
 
     // Upright, History took all of the stage over the prompt and the cube,
     // and left the inspector no height at all.
     for (const { name, docked, card, open } of CARDS_TO_OPEN) {
       test(
         `${name} keeps a height to work in beside the assistant`,
-        docked && viewport.width === 768 && name.endsWith('inspector')
+        (viewport.width === 768 && name.endsWith('inspector')) ||
+          (viewport === SHORT && name === 'Measure')
           ? { tag: '@ci-smoke' }
           : {},
         async ({ page }) => {
@@ -488,6 +517,40 @@ for (const viewport of [...TABLETS, { width: 1366, height: 1024 }]) {
   });
 }
 
+test.describe('the cube put away at 800 × 600, touch', () => {
+  test.use({ viewport: SHORT, hasTouch: true });
+
+  test('it is back once the assistant or Measure closes', async ({ page }) => {
+    test.setTimeout(90_000);
+    const cube = page.locator('.orientation-widget');
+    const measure = page.locator('.command-float > .measurement-dock');
+    const toggleMeasure = async () => {
+      await promptField(page).fill('/measure');
+      await page.keyboard.press('Enter');
+    };
+    await openBracket(page, true);
+    await openAssistant(page);
+    await expect(cube).toBeVisible();
+    await toggleMeasure();
+    await expect(measure).toBeVisible();
+    await openAssistant(page);
+    await expect(cube).toBeHidden();
+
+    await page.keyboard.press('Control+j');
+    await expect(page.locator('.assistant-panel')).toBeHidden();
+    await expect(measure).toBeVisible();
+    await expect(cube).toBeVisible();
+
+    await openAssistant(page);
+    await expect(cube).toBeHidden();
+    await toggleMeasure();
+    await expect(measure).toHaveCount(0);
+    await openAssistant(page);
+    await expect(cube).toBeVisible();
+    await expectClear(page, 'with Measure closed again');
+  });
+});
+
 // Panels can be set to 256, 296 or 360px (View options, Column width). At the
 // widest, History ran over the panel's left edge from a guess of 300px.
 test.describe('the widest panel at 1280 × 800, touch', () => {
@@ -515,10 +578,63 @@ test.describe('the widest panel at 1280 × 800, touch', () => {
   });
 });
 
+/** Panels on one side, on neither, on both, and two columns on one. */
+const DESKTOP_LAYOUTS: Record<string, SeedPanelLayout> = {
+  'panels docked': ALL_PANELS_DOCKED,
+  'no panel open': MODEL_ONLY,
+  'panels docked on both sides': {
+    left: [['bodies']],
+    right: [['parameters', 'history']]
+  },
+  'two columns docked': { right: [['bodies'], ['parameters', 'history']] }
+};
+
+/** Laptop and desktop windows, across the widths the bar gives way in. */
+const WINDOWS = [
+  { width: 1024, height: 768 },
+  { width: 1100, height: 700 },
+  { width: 1200, height: 800 },
+  { width: 1280, height: 720 },
+  { width: 1440, height: 900 },
+  { width: 1600, height: 900 }
+];
+
+test.describe('a desktop window', () => {
+  test.use({ viewport: WINDOWS[0], hasTouch: false });
+
+  for (const [name, layout] of Object.entries(DESKTOP_LAYOUTS)) {
+    test(`the assistant is the bar's width at every size, ${name}`, async ({
+      page
+    }) => {
+      test.setTimeout(90_000);
+      await openBracket(page, layout);
+      await openAssistant(page);
+      const everySize = async (state: string) => {
+        for (const size of WINDOWS) {
+          await page.setViewportSize(size);
+          await expectClear(page, `${state} at ${size.width}`);
+        }
+      };
+      await everySize('open');
+      await page.setViewportSize(WINDOWS[0]!);
+      await page.keyboard.press('Control+j');
+      await promptField(page).evaluate((field) => field.blur());
+      await page.keyboard.press('s');
+      await page
+        .locator('.sketch-plane-prompt .sketch-plane-tile')
+        .first()
+        .click();
+      await expect(page.locator('.sketch-relations')).toBeVisible();
+      await openAssistant(page);
+      await everySize('in a sketch');
+    });
+  }
+});
+
 for (const { name, viewport, hasTouch } of [
   {
-    name: 'a window with a mouse',
-    viewport: { width: 1024, height: 768 },
+    name: 'a desktop window with the room',
+    viewport: { width: 1280, height: 800 },
     hasTouch: false
   },
   { name: 'a phone', viewport: { width: 390, height: 844 }, hasTouch: true }

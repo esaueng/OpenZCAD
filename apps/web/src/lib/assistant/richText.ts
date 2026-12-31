@@ -6,9 +6,9 @@
  * token tree the panel renders as real elements — never as HTML, so a reply can
  * never inject markup into the workspace.
  *
- * Deliberately not a Markdown implementation: no links, no images, no tables,
- * no nesting. Anything it does not recognise stays visible as plain text rather
- * than disappearing.
+ * Deliberately not a Markdown implementation: no links, no images, no nesting.
+ * Anything it does not recognise stays visible as plain text rather than
+ * disappearing.
  */
 
 export interface RichTextSpan {
@@ -27,11 +27,22 @@ export type RichTextBlock =
       /** The source number of a numbered list's first item, when not 1. */
       start?: number;
     }
-  | { kind: 'code'; text: string };
+  | { kind: 'code'; text: string }
+  | {
+      kind: 'table';
+      /** One for each column; null where the reply does not say. */
+      align: RichTextAlign[];
+      header: RichTextSpan[][];
+      /** A row may have fewer cells than the header, never more. */
+      rows: RichTextSpan[][][];
+    };
+
+export type RichTextAlign = 'left' | 'center' | 'right' | null;
 
 const BULLET = /^\s*([-*•])\s+(.*)$/;
 const ORDERED = /^\s*(\d{1,3})[.)]\s+(.*)$/;
 const FENCE = /^\s*```/;
+const RULE_CELL = /^:?-+:?$/;
 
 /**
  * Inline spans for one line.
@@ -94,6 +105,60 @@ export function parseInlineSpans(line: string): RichTextSpan[] {
   return spans.length > 0 ? spans : [{ text: '' }];
 }
 
+/**
+ * A table line's cells, or null for a line with no pipe to split at.
+ *
+ * `\|` is a pipe in the text, in a code span too, as GitHub reads it. One
+ * pass: the text is a model's, and may be long and odd.
+ */
+function tableCells(line: string): string[] | null {
+  const text = line.trim();
+  const cells: string[] = [];
+  let cell = '';
+  let from = 0;
+  let split = false;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '\\') {
+      if (text[index + 1] === '|') {
+        cell += text.slice(from, index);
+        from = index + 1;
+      }
+      index += 1;
+    } else if (text[index] === '|') {
+      // The line's opening pipe closes no cell.
+      if (index > 0) cells.push((cell + text.slice(from, index)).trim());
+      cell = '';
+      from = index + 1;
+      split = true;
+    }
+  }
+  if (!split) return null;
+  // Nor does anything follow its closing one.
+  if (from < text.length) cells.push((cell + text.slice(from)).trim());
+  return cells;
+}
+
+/** The columns a header and the rule under it make, or null for plain text. */
+function tableHead(line: string, rule: string | undefined) {
+  if (rule === undefined || !rule.includes('-')) return null;
+  const marks = tableCells(rule);
+  if (!marks?.length || !marks.every((mark) => RULE_CELL.test(mark))) {
+    return null;
+  }
+  const header = tableCells(line);
+  if (header?.length !== marks.length) return null;
+  const align = marks.map((mark): RichTextAlign => {
+    if (mark.endsWith(':')) return mark.startsWith(':') ? 'center' : 'right';
+    return mark.startsWith(':') ? 'left' : null;
+  });
+  return { header, align };
+}
+
+/** Whether a line opens a block of its own, which ends a table above it. */
+function opensBlock(line: string): boolean {
+  return FENCE.test(line) || BULLET.test(line) || ORDERED.test(line);
+}
+
 /** Reply text as blocks, in order. Blank lines separate paragraphs. */
 export function parseRichText(source: string): RichTextBlock[] {
   const blocks: RichTextBlock[] = [];
@@ -124,7 +189,8 @@ export function parseRichText(source: string): RichTextBlock[] {
     list = null;
   };
 
-  for (const line of lines) {
+  for (let at = 0; at < lines.length; at += 1) {
+    const line = lines[at]!;
     if (FENCE.test(line)) {
       if (fence) {
         blocks.push({ kind: 'code', text: fence.join('\n') });
@@ -168,6 +234,35 @@ export function parseRichText(source: string): RichTextBlock[] {
     }
 
     flushList();
+
+    const head = tableHead(line, lines[at + 1]);
+    if (head) {
+      flushParagraph();
+      const columns = head.header.length;
+      const rows: RichTextSpan[][][] = [];
+      at += 1;
+      while (at + 1 < lines.length && !opensBlock(lines[at + 1]!)) {
+        const cells = tableCells(lines[at + 1]!);
+        if (!cells) break;
+        at += 1;
+        // Cells past the last column stay in it, pipes and all: dropped, as
+        // GitHub drops them, a reply would lose words. A short row stays
+        // short: filled in, wide headers over many bare rows would multiply.
+        if (cells.length > columns) {
+          cells.push(cells.splice(columns - 1).join(' | '));
+        }
+        // A bare pipe is a row that is still being written.
+        if (cells.length > 0) rows.push(cells.map(parseInlineSpans));
+      }
+      blocks.push({
+        kind: 'table',
+        align: head.align,
+        header: head.header.map(parseInlineSpans),
+        rows
+      });
+      continue;
+    }
+
     paragraph.push(line.trim());
   }
 
@@ -178,4 +273,30 @@ export function parseRichText(source: string): RichTextBlock[] {
   flushParagraph();
   flushList();
   return blocks;
+}
+
+/**
+ * A reply still being written, without the pipes at its end that may yet be
+ * a table: until the rule under it arrives, a header is a line of text.
+ *
+ * A header with no opening pipe stays, as it may be a sentence that has one;
+ * only the rule being written under it is held.
+ */
+export function withoutTableStart(source: string): string {
+  const lines = source.split('\n');
+  // A line break alone: the next line has not begun.
+  let last = lines.length - 1;
+  if (last > 0 && !lines[last]!.trim()) last -= 1;
+  const opensWithPipe = (at: number) =>
+    at >= 0 && lines[at]!.trimStart().startsWith('|');
+  const rule =
+    last > 0 &&
+    /^[\s|:-]+$/.test(lines[last]!) &&
+    tableCells(lines[last - 1]!) !== null;
+  if (!rule && !opensWithPipe(last)) return source;
+  const block = parseRichText(source).at(-1)?.kind;
+  if (block === 'table' || block === 'code') return source;
+  return lines
+    .slice(0, rule && opensWithPipe(last - 1) ? last - 1 : last)
+    .join('\n');
 }
