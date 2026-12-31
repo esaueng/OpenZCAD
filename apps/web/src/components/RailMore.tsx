@@ -108,6 +108,8 @@ export function RailOverflowRows({
       aria-label={row.name}
       aria-pressed={row.pressed ?? undefined}
       aria-disabled={row.disabled || undefined}
+      // Why it is off, where the rail's button says so.
+      title={(row.disabled && row.button.title) || undefined}
       onClick={() => {
         if (!row.disabled) onChoose(row);
       }}
@@ -157,8 +159,8 @@ export function RailMore({
   order: readonly string[];
   /** The button's name, and the menu's. */
   label: string;
-  /** The rail's own button class. */
-  className: string;
+  /** The rail's own button class, where it has one. */
+  className?: string;
 }) {
   const moreRef = useRef<HTMLButtonElement>(null);
   const roomRef = useRef<HTMLSpanElement>(null);
@@ -222,7 +224,7 @@ export function RailMore({
         <button
           type="button"
           ref={moreRef}
-          className={`${className} rail-more-toggle${open ? ' open' : ''}`}
+          className={`rail-more-toggle${className ? ` ${className}` : ''}${open ? ' open' : ''}`}
           hidden={rows.length === 0}
           aria-label={label}
           aria-expanded={open}

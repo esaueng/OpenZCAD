@@ -245,6 +245,32 @@ describe('touch browser behaviour', () => {
     );
   });
 
+  it("sets the search bar's resting line and completion at its field's 16 px", () => {
+    // At 13px over a 16px field, "fillet" was completed in smaller letters
+    // than it was typed in.
+    const target = read(join(componentsDir, 'target-size.css'));
+    expect(target).toMatch(
+      /@media \(pointer: coarse\) \{\s*\.workspace\.column-layout \{\s*--rail-w: 52px;\s*--command-bar-fs: 16px;/
+    );
+  });
+
+  it("gives the hidden search key's room back to the words, and rests on whole rows", () => {
+    const targets = read(join(componentsDir, 'touch-targets.css'));
+    const touchOnly = mediaBlock(
+      targets,
+      '(hover: none) and (pointer: coarse)'
+    );
+    expect(touchOnly).toMatch(
+      /\.command-bar > kbd,\s*\.command-bar-lane\.command-bar-lane \.command-bar:not\(\.open\) > kbd,/
+    );
+    expect(touchOnly).toMatch(
+      /\.workspace-hint-text\.workspace-hint-text \{\s*margin-right: 0;/
+    );
+    expect(targets).toMatch(
+      /\.command-bar-float \.palette-list \{\s*max-height: calc\(round\(down, min\(322px, 55vh - 38px\), 45px\) \+ 7px\);/
+    );
+  });
+
   const fieldClasses = [...fieldClassNames()];
   const fieldRule = (selector: string) =>
     /(?:^|[\s,>+~(])(?:input|select|textarea)\b/.test(selector) ||

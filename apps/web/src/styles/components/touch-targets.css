@@ -300,6 +300,11 @@
     height: auto;
   }
 
+  /* Whole rows at rest here too: 45px each with the gap (quiet-stage.css). */
+  .command-bar-float .palette-list {
+    max-height: calc(round(down, min(322px, 55vh - 38px), 45px) + 7px);
+  }
+
   /* A trashed card's Restore and its Delete forever icon, side by side:
      drawn at 44 px rather than reaching over each other. */
   .start-tile-footer button {
@@ -908,15 +913,20 @@
   .palette-row kbd,
   .command-tile kbd,
   .command-bar > kbd,
+  .command-bar-lane.command-bar-lane .command-bar:not(.open) > kbd,
   .form-actions kbd,
-  .in-place-command kbd,
-  .command-bar-lane:has(.workspace-hint-spare) .command-bar:not(.open) > kbd {
+  .in-place-command kbd {
     display: none;
+  }
+
+  /* The key's room goes back to the line, which was cut at "? shor…". */
+  .workspace-hint > .workspace-hint-text.workspace-hint-text {
+    margin-right: 0;
   }
 
   /* Nor does a short bar spare the word "commands" to keep the key: a phone
      read "Search · ?". */
-  @container workspace-hint (max-width: 208px) {
+  @container workspace-hint (max-width: 240px) {
     .workspace-hint-spare {
       display: inline;
     }

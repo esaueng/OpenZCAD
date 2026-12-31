@@ -545,8 +545,7 @@ test('the expanded guide leaves an open panel room over an in-place bar (#1953)'
   }
 });
 
-// A phone 541–620 px tall keeps two-column rails, 138 px apart at 360 px,
-// and the 296 px guide kept the desktop corner there, 60 px off the screen
+// On a phone 541–620 px tall the 296 px guide kept the desktop corner there, 60 px off the screen
 // with Next cut (#1957). Then it sat on the search bar's lane, across the
 // cube's corner, and lifted the notices over itself (review on #2605,
 // 390 × 600). The notices keep their row over the bar, centred on it; the
@@ -612,12 +611,10 @@ for (const { width, height } of [
       'folded guide clear of the instrument rail'
     ).toBe(true);
     const card = (await tour.boundingBox())!;
-    // Folded between the rails it is its Expand alone; Close comes with
-    // the open card.
-    await expect(
-      tour.getByRole('button', { name: 'Close modeling guide' })
-    ).toBeHidden();
-    for (const control of [expand]) {
+    // One-column rails leave it the room for Close as well as Expand, as on
+    // a taller phone.
+    const close = tour.getByRole('button', { name: 'Close modeling guide' });
+    for (const control of [expand, close]) {
       // Inside the card, not past its edge: the title gives way.
       const box = (await control.boundingBox())!;
       expect(box.x).toBeGreaterThanOrEqual(card.x - 0.5);
@@ -921,6 +918,10 @@ for (const { width, height } of [
     await expect(more).toHaveAttribute('aria-expanded', 'true');
     await expect.poll(() => reachable(more)).toBe(true);
     await shot(page, `review-objects-measure-rail-${width}`);
+    // Its tools stand over the workbench as a menu, not beside it as a
+    // second column: closed, they leave it as it was.
+    await more.tap();
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
     await expectActionsFit(workbench, row);
     // And the rest of the workbench, across its whole width. The first tap
     // inside it may only fold the view tools away; the settings open on the
@@ -1566,13 +1567,10 @@ test(
 async function panelLayoutMenu(page: Page) {
   const menu = page.getByRole('menu', { name: 'Panel layout' });
   if (!(await menu.isVisible())) {
-    // A phone keeps the layout menu behind the viewer bar's toggle.
-    const more = page.getByRole('button', { name: 'More view tools' });
-    if ((await more.getAttribute('aria-expanded')) !== 'true') {
-      await more.click();
-    }
+    // A phone's rail names the layout menu behind its "…".
+    await page.getByRole('button', { name: 'More view tools' }).click();
     await page
-      .getByRole('toolbar', { name: 'Model panels' })
+      .getByRole('group', { name: 'More view tools' })
       .getByRole('button', { name: 'Panel layout' })
       .click();
   }

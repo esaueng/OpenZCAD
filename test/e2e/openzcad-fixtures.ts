@@ -1322,8 +1322,17 @@ export async function revealModelPanel(
   // The rail button says whether the panel shows; the panel's own region can
   // lag behind while its lazy body loads, and a press then would close it.
   const button = railPanelButton(page, title);
-  await expect(button).toBeVisible();
-  if ((await button.getAttribute('aria-pressed')) !== 'true') {
+  // A rail with no height for it names it behind its "…", and takes it back
+  // for as long as its panel shows.
+  const more = page.getByRole('button', { name: 'More view tools' });
+  await expect(button.or(more).first()).toBeVisible();
+  if (!(await button.isVisible())) {
+    await more.click();
+    await page
+      .getByRole('group', { name: 'More view tools' })
+      .getByRole('button', { name: `${title} panel` })
+      .click();
+  } else if ((await button.getAttribute('aria-pressed')) !== 'true') {
     await button.click();
   }
   await expect(button).toHaveAttribute('aria-pressed', 'true');

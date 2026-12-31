@@ -186,14 +186,6 @@ const ALLOWED = new Map<string, string>([
   [
     'quiet-stage.css @media (max-width: 600px): .workspace.column-layout .viewer-area .instrument-rail:has(> .sketch-relations) .rail-group[aria-label="Edit"] > :not([aria-label="Undo"], [aria-label="Redo"])',
     'The sketch rail below 600px wide.'
-  ],
-  [
-    'phone-stage.css @media (pointer: coarse) and (max-width: 520px) and (min-height: 541px): .instrument-rail:not(:has(.rail-more-toggle[aria-expanded="true"])) .rail-group[aria-label="View"] > :not([aria-label^="Fit view"])',
-    'The short viewer bar on a phone.'
-  ],
-  [
-    'phone-stage.css @media (pointer: coarse) and (max-width: 520px) and (min-height: 541px): .instrument-rail:not(:has(.rail-more-toggle[aria-expanded="true"])) .rail-panels > .rail-divider ~ *',
-    'The short viewer bar on a phone.'
   ]
 ]);
 

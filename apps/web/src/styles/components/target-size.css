@@ -200,9 +200,16 @@ div.command-rail,
   /* Under Undo and Redo, in the one rail a phone has room for. */
   .instrument-rail > .sketch-relations {
     --relations-head: 76px;
+    /* What a phone has under its rail, the "Panels hidden" pill with it. */
     --rail-room: calc(
-      var(--rail-stage) - var(--command-bar-h) - var(--status-row-h) -
-        var(--island-gap) * 2 - var(--relations-head)
+      var(--rail-stage) -
+        max(
+          var(--rail-under),
+          calc(
+            var(--command-bar-h) + var(--status-row-h) + var(--island-gap) * 2
+          )
+        ) -
+        var(--relations-head)
     );
   }
 }
@@ -353,8 +360,17 @@ button.command-rail.is-suggested {
   grid-template-columns: repeat(2, minmax(0, auto));
 }
 
+/* At a phone's width a long name takes a second line there: cut to its
+   column, it ran on under the next one's icon. */
 .rail-more-menu[data-wide] .rail-more-row {
   min-width: 0;
+  white-space: normal;
+}
+
+.rail-more-menu[data-wide] .rail-more-label {
+  flex: 1 1 0;
+  min-width: 0;
+  line-height: var(--lh-tight);
 }
 
 /* There a state stands under its name. */
@@ -452,6 +468,11 @@ button.command-rail.is-suggested {
 @media (pointer: coarse) {
   .workspace.column-layout {
     --rail-w: 52px;
+    /* The field is drawn at 16px (touch.css), and what stands in its place
+       with it: its resting line was three sizes smaller than the same words
+       in the next mode, and a completion was set small over the letters
+       typed. */
+    --command-bar-fs: 16px;
   }
 
   button.command-rail,
@@ -503,6 +524,22 @@ button.command-rail.is-suggested {
   .sketch-heading-card > .primary {
     min-height: 44px;
     padding-inline: 14px;
+  }
+
+  /* Finish is wider under a finger, so the name gives way sooner: beside a
+     dock it stood as "N…". */
+  @container (max-width: 236px) {
+    .sketch-heading-card {
+      padding-left: 3px;
+    }
+
+    .sketch-heading-card > :is(svg, .sketch-heading-name) {
+      display: none;
+    }
+
+    .sketch-heading-card > .primary {
+      margin-left: 0;
+    }
   }
 
   .workspace.column-layout:has(.sketch-heading) {

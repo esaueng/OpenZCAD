@@ -82,11 +82,11 @@ describe('the phone stage', () => {
     // copy has no place but the one these rules give it.
     const app = readFileSync(resolve(stylesDir, '..', 'App.tsx'), 'utf8');
     expect(app).toContain(
-      'ONE_COLUMN_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 621px)`'
+      'ONE_COLUMN_PHONE_STAGE_MEDIA = `(pointer: coarse) and (max-width: ${PANEL_LANE_REST_MAX_WIDTH}px) and (min-height: 541px)`'
     );
     // One of the one-column blocks (the first is the rail's own).
     expect(css).toMatch(
-      /@media \(pointer: coarse\) and \(max-width: 520px\) and \(min-height: 621px\) \{\s*\.viewer-area > \.panels-hidden-pill\.is-on-stage \{[^}]*position:\s*absolute/
+      /@media \(pointer: coarse\) and \(max-width: 520px\) and \(min-height: 541px\) \{\s*\.viewer-area > \.panels-hidden-pill\.is-on-stage \{[^}]*position:\s*absolute/
     );
   });
 
@@ -113,6 +113,12 @@ describe('the phone stage', () => {
     );
     expect(block).toMatch(
       /\.viewer-area:has\(\.instrument-rail\) \.workspace-hint-help > p \{\s*--help-end:\s*calc\(var\(--rail-w\) \+ 8px\)/
+    );
+  });
+
+  it("shows one list at a time: the search bar's, not the drawer under it", () => {
+    expect(mediaBlock('(max-width: 520px)')).toMatch(
+      /\.workspace:has\(\.command-bar\.open\) \.command-flyout \{\s*visibility: hidden;/
     );
   });
 

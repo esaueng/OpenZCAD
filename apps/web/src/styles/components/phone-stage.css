@@ -21,6 +21,12 @@
     );
   }
 
+  /* One list at a time: the search bar's opened over the Tools drawer, two
+     boxes of rows on each other. The drawer is back as the search closes. */
+  .workspace:has(.command-bar.open) .command-flyout {
+    visibility: hidden;
+  }
+
   /* Assemble's sidebar stands beside the view tools, not over them. */
   .assembly-panel-float {
     width: min(
@@ -155,7 +161,7 @@
    foot. The card, which stands on the bar, keeps its foot for the pill
    instead. An in-place command takes the whole row (Box's bar painted over
    Show), so the pill gives way to it until it ends. */
-@media (pointer: coarse) and (max-width: 520px) and (min-height: 621px) {
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) {
   .viewer-area > .panels-hidden-pill.is-on-stage {
     position: absolute;
     right: calc(var(--island-gap) + var(--right-dock-w, 0px));
@@ -273,7 +279,7 @@
    ends there. A running or finished card keeps its two rows and stays
    under the cube. (A card over the cube's foot elsewhere, on beta too, is
    #2608.) */
-@media (pointer: coarse) and (max-width: 520px) and (min-height: 621px) {
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) {
   .workspace.column-layout
     .viewer-area:has(> .panels-hidden-pill.is-on-stage):not(
       :has(.in-place-command)
@@ -301,6 +307,17 @@
   }
 }
 
+/* A shorter phone's guide stands over the notice row an in-place command's
+   bar lifts, too (#1957). */
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 620px) {
+  .workspace.column-layout .workspace-tour {
+    --tour-phone-notice-room: max(
+      40px,
+      calc(var(--activity-pill-live-h, -58px) + 58px)
+    );
+  }
+}
+
 /* The first-run tour on a phone held upright (I12, design review 13 Nov).
    Its 296px card, started from the lane's corner at 116px, ran 22px off a
    390px screen, cutting its text, Next and Skip, and stood over the lower
@@ -322,7 +339,10 @@
       var(--tour-phone-notice-room),
       var(--tour-cube-room, 0px)
     );
-    --tour-bottom: max(190px, calc(var(--lane-base) + var(--tour-notice-room)));
+    --tour-bottom: max(
+      calc(var(--stage-corner-h) + var(--island-gap)),
+      calc(var(--lane-base) + var(--tour-notice-room))
+    );
     bottom: var(--tour-bottom);
     padding: var(--sp-2) var(--sp-3);
   }

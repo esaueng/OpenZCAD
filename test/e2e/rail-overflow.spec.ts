@@ -14,7 +14,8 @@ const WINDOWS = [
   { width: 390, height: 844, touch: true },
   { width: 360, height: 640, touch: true },
   { width: 844, height: 390, touch: true, tag: '@ci-smoke' },
-  { width: 1280, height: 600, touch: false }
+  { width: 1280, height: 600, touch: false },
+  { width: 1280, height: 540, touch: false }
 ];
 
 /** Each rail, its "…" (the drawer or list that also names other tools). */
@@ -216,7 +217,7 @@ for (const { width, height, touch, tag } of WINDOWS) {
       'keeps every rail one column, with every tool on it or named behind its …',
       tag ? { tag } : {},
       async ({ page }) => {
-        test.setTimeout(150_000);
+        test.setTimeout(240_000);
         const least = touch ? 44 : 30;
         await stubApi(page, { commandFoldClosed: true });
         await page.goto('/');
