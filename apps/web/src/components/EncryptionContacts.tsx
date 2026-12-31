@@ -86,6 +86,8 @@ export function EncryptionContacts({
     return last?.head === accountKey ? last.book : null;
   });
   const [error, setError] = useState<string | null>(null);
+  /** Why people drawn from the last opening could not be read again. */
+  const [refusal, setRefusal] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<ContactView | null>(null);
   const [own, setOwn] = useState<{ hash: Bytes; code: string } | null>(null);
@@ -93,10 +95,11 @@ export function EncryptionContacts({
   const held = useMemo(() => unlockedAccount(account.userId), [account]);
   /** The people are still those of the last opening, not an answer. */
   const unread = useRef(book !== null);
-  /** Work begun here, how much of it is still going, and reads behind it. */
-  const work = useRef({ begun: 0, going: 0, reads: 0 });
+  /** Signatures begun here and still being made, and reads behind the page. */
+  const work = useRef({ signed: 0, signing: 0, reads: 0 });
   const show = (next: ContactsBook) => {
     unread.current = false;
+    setRefusal(null);
     setBook(next);
     const people: ShownPeople = { head: accountKey, book: next };
     keepShown(held, 'people', people);
@@ -104,9 +107,11 @@ export function EncryptionContacts({
   useHoldReveal(book === null && error === null);
 
   const run = useCallback(
-    async (task: () => Promise<void>) => {
-      work.current.begun++;
-      work.current.going++;
+    async (task: () => Promise<void>, signs = false) => {
+      if (signs) {
+        work.current.signed++;
+        work.current.signing++;
+      }
       setBusy(true);
       setError(null);
       try {
@@ -117,33 +122,36 @@ export function EncryptionContacts({
         setError(messageFor(caught));
         return false;
       } finally {
-        work.current.going--;
         setBusy(false);
-        if (unread.current) void readBehind.current();
+        if (signs) {
+          work.current.signing--;
+          if (unread.current) void readBehind.current();
+        }
       }
     },
     [keys]
   );
 
   // People drawn from the last opening are read again behind that, with
-  // their buttons live. Any work begun meanwhile drops this read, whose
-  // answer the work's own signature can make an old one, and the last of it
-  // to finish makes the read again if it brought no newer people: what this
-  // read refuses is always said.
+  // their buttons live. What the read refuses is said until verified people
+  // replace the ones it was made behind. Only a signature begun meanwhile
+  // drops it: the list it signs can make this answer an old one, which reads
+  // as a refusal. A signature that brought no newer people reads again.
   const readBehind = useRef(async () => {});
   readBehind.current = async () => {
-    if (work.current.going > 0) return;
-    const { begun } = work.current;
+    if (work.current.signing > 0) return;
+    const { signed } = work.current;
     const read = ++work.current.reads;
     const isCurrent = () =>
-      work.current.begun === begun &&
+      unread.current &&
+      work.current.signed === signed &&
       work.current.reads === read &&
       keys.isCurrent?.() !== false;
     try {
       const next = await loadContacts(ctx, account);
       if (isCurrent()) show(next);
     } catch (caught) {
-      if (isCurrent()) setError(messageFor(caught));
+      if (isCurrent()) setRefusal(messageFor(caught));
     }
   };
 
@@ -210,24 +218,27 @@ export function EncryptionContacts({
         title="People"
         note={people > 0 ? `${people} · ${verified} verified` : undefined}
       >
-        {error ? (
-          <Notice
-            tone="warning"
-            role="alert"
-            action={
-              <button
-                className="secondary"
-                type="button"
-                onClick={() => void reload()}
-              >
-                <RefreshCcw size={13} aria-hidden="true" />
-                Retry
-              </button>
-            }
-          >
-            {error}
-          </Notice>
-        ) : null}
+        {[...new Set([refusal, error])].map((problem) =>
+          problem ? (
+            <Notice
+              key={problem}
+              tone="warning"
+              role="alert"
+              action={
+                <button
+                  className="secondary"
+                  type="button"
+                  onClick={() => void reload()}
+                >
+                  <RefreshCcw size={13} aria-hidden="true" />
+                  Retry
+                </button>
+              }
+            >
+              {problem}
+            </Notice>
+          ) : null
+        )}
         {unconfirmed ? (
           <Notice
             tone="info"
@@ -287,7 +298,7 @@ export function EncryptionContacts({
               const sealed = await run(async () => {
                 show(await sealContactsList(ctx, account, book, authorization));
                 notifyContactsChanged();
-              });
+              }, true);
               if (sealed) setSealing(false);
             }}
           />
@@ -360,7 +371,7 @@ export function EncryptionContacts({
               show(next);
               setView(await inspectContact(ctx, next, view.userId));
               notifyContactsChanged();
-            })
+            }, true)
           }
         />
       ) : null}

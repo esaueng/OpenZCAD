@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode
@@ -24,7 +26,10 @@ import {
   subscribePendingDeviceApproval
 } from '../../lib/e2ee/deviceApprovalLink';
 import { keepShown, lastShown } from '../../lib/e2ee/shownEncryption';
-import { unlockedAccount } from '../../lib/e2ee/unlockedKeys';
+import {
+  unlockedAccount,
+  type UnlockedAccount
+} from '../../lib/e2ee/unlockedKeys';
 import { useHoldReveal } from '../RevealTogether';
 import { Group, Notice, SettingRow, Status } from '../settingsControls';
 import type { AuthorizeRequest } from './AuthorizeDialog';
@@ -33,6 +38,19 @@ import { QrScanner } from './qr';
 
 /** How long a scanned link waits for its request to be listed. */
 const LINK_SEARCH_MS = 90_000;
+
+/**
+ * The requests approved or denied from one opening of the page, which more
+ * than one of these lists can show. A list read before the answer still has
+ * them, and must not bring them back.
+ */
+const answeredRequests = new WeakMap<object, Set<string>>();
+
+function answeredFrom(page: object): Set<string> {
+  const ids = answeredRequests.get(page) ?? new Set<string>();
+  answeredRequests.set(page, ids);
+  return ids;
+}
 
 function usePendingLink(): string | null {
   return useSyncExternalStore(
@@ -73,6 +91,17 @@ export function ApprovalRequests({
         ({ expiresAt }) => !(Date.parse(expiresAt) <= Date.now())
       ) ?? null
   );
+  const listed = useRef(approvals);
+  /** Shows `next`, and keeps it under the keys `held` when it was asked for. */
+  const list = useCallback(
+    (next: E2eeApprovalRecord[], held: UnlockedAccount | undefined) => {
+      const answered = answeredFrom(ctx);
+      listed.current = next.filter(({ id }) => !answered.has(id));
+      setApprovals(listed.current);
+      keepShown(held, 'requests', listed.current);
+    },
+    [ctx]
+  );
   const [open, setOpen] = useState<{
     id: string;
     mode: 'scan' | 'compare';
@@ -97,8 +126,7 @@ export function ApprovalRequests({
         .listApprovals()
         .then(({ approvals: next }) => {
           if (stopped) return;
-          setApprovals(next);
-          keepShown(account, 'requests', next);
+          list(next, account);
         })
         .catch(() => undefined)
         .finally(() => {
@@ -112,7 +140,7 @@ export function ApprovalRequests({
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [ctx, link]);
+  }, [ctx, link, list]);
 
   // Which listed request, if any, the scanned link names.
   useEffect(() => {
@@ -142,15 +170,17 @@ export function ApprovalRequests({
     return () => window.clearTimeout(timer);
   }, [link]);
 
-  /** An answered request is not drawn at the next opening. */
-  const forget = (id: string) =>
-    keepShown(
-      unlockedAccount(ctx.userId),
-      'requests',
-      (approvals ?? []).filter((item) => item.id !== id)
-    );
+  /** Call before any await: takes a request off the list once answered. */
+  const settling = (id: string) => {
+    const held = unlockedAccount(ctx.userId);
+    return () => {
+      answeredFrom(ctx).add(id);
+      list(listed.current ?? [], held);
+    };
+  };
 
-  const approve = (record: E2eeApprovalRecord, proof: ApprovalProof) =>
+  const approve = (record: E2eeApprovalRecord, proof: ApprovalProof) => {
+    const settle = settling(record.id);
     void run(
       async () => {
         setError(null);
@@ -166,7 +196,7 @@ export function ApprovalRequests({
         }
         const finish = () => {
           setOpen(null);
-          forget(record.id);
+          settle();
           if (proof.kind === 'scan' && proof.code === link)
             clearPendingDeviceApproval();
         };
@@ -179,6 +209,7 @@ export function ApprovalRequests({
       },
       { onError: setError }
     );
+  };
 
   const authorize = (
     record: E2eeApprovalRecord,
@@ -203,19 +234,18 @@ export function ApprovalRequests({
       }
     });
 
-  const deny = (record: E2eeApprovalRecord) =>
+  const deny = (record: E2eeApprovalRecord) => {
+    const settle = settling(record.id);
     void run(
       async () => {
         setError(null);
         await denyApproval(ctx, record.id);
-        setApprovals(
-          (list) => list?.filter((item) => item.id !== record.id) ?? list
-        );
-        forget(record.id);
+        settle();
         if (record.id === linked) clearPendingDeviceApproval();
       },
       { onError: setError }
     );
+  };
 
   const linkedRecord = approvals?.find((item) => item.id === linked) ?? null;
   const others = (approvals ?? []).filter((item) => item.id !== linked);

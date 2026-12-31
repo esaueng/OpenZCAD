@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor
+} from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { E2eeApprovalRecord } from '@openzcad/shared';
 import type * as KeysModule from '../../lib/e2ee/accountKeys';
@@ -22,6 +28,7 @@ vi.mock('../../lib/e2ee/accountKeys', async (original) => ({
 }));
 const { ApprovalRequests } = await import('./ApprovalRequests');
 const { RevealTogether } = await import('../RevealTogether');
+const { lastShown } = await import('../../lib/e2ee/shownEncryption');
 const { lockAccount, rememberUnlockedAccount } =
   await import('../../lib/e2ee/unlockedKeys');
 
@@ -48,7 +55,7 @@ function show(listed: Promise<unknown> = Promise.resolve([approval])) {
     userId: 'user_alice',
     api: {
       listApprovals: vi.fn(async () => ({ approvals: await listed })),
-      denyApproval: vi.fn(async () => undefined)
+      cancelApproval: vi.fn(async () => ({ ok: true as const }))
     }
   } as unknown as E2eeContext;
   const { unmount } = render(
@@ -105,10 +112,74 @@ describe('requests to join, opened again', () => {
       target: { value: CODE }
     });
     fireEvent.click(screen.getByRole('button', { name: 'Approve device' }));
-    await screen.findByRole('button', { name: 'Scan code' });
+    await waitFor(() =>
+      expect(screen.queryByText('Safari on iPhone')).toBeNull()
+    );
     first.unmount();
     show(never);
     expect(screen.queryByText('Safari on iPhone')).toBeNull();
+  });
+});
+
+describe('a request answered here', () => {
+  const second = { ...approval, id: 'apr_laptop', label: 'Edge on Windows' };
+  const unlock = () =>
+    rememberUnlockedAccount('user_alice', {
+      generation: 1,
+      commitment: '00',
+      accountKey: new Uint8Array(32).fill(7),
+      encryptionPrivateKey: {} as CryptoKey
+    });
+  const labels = () =>
+    lastShown<E2eeApprovalRecord[]>('user_alice', 'requests')?.map(
+      ({ label }) => label
+    );
+  const denyFirst = () =>
+    fireEvent.click(screen.getAllByRole('button', { name: 'Deny' })[0]!);
+  afterEach(() => {
+    vi.useRealTimers();
+    lockAccount('user_alice');
+  });
+
+  it('is not kept under keys unlocked while it was being answered', async () => {
+    unlock();
+    let denied!: () => void;
+    const { ctx } = show(Promise.resolve([approval, second]));
+    vi.mocked(ctx.api.cancelApproval).mockReturnValueOnce(
+      new Promise((resolve) => {
+        denied = () => resolve({ ok: true });
+      })
+    );
+    await screen.findByText('Edge on Windows');
+    denyFirst();
+    await waitFor(() => expect(ctx.api.cancelApproval).toHaveBeenCalledOnce());
+    lockAccount('user_alice');
+    unlock();
+    await act(async () => denied());
+    expect(screen.queryByText('Safari on iPhone')).toBeNull();
+    expect(labels()).toBeUndefined();
+  });
+
+  it('is not brought back by a list read before the answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    unlock();
+    const { ctx } = show(Promise.resolve([approval, second]));
+    await screen.findByText('Edge on Windows');
+    let arrive!: () => void;
+    vi.mocked(ctx.api.listApprovals).mockReturnValueOnce(
+      new Promise((resolve) => {
+        arrive = () => resolve({ approvals: [approval, second] });
+      })
+    );
+    await act(() => vi.advanceTimersByTimeAsync(4000));
+    expect(ctx.api.listApprovals).toHaveBeenCalledTimes(2);
+    denyFirst();
+    await waitFor(() =>
+      expect(screen.queryByText('Safari on iPhone')).toBeNull()
+    );
+    await act(async () => arrive());
+    expect(screen.queryByText('Safari on iPhone')).toBeNull();
+    expect(labels()).toEqual(['Edge on Windows']);
   });
 });
 
