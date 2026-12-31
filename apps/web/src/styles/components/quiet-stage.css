@@ -2575,51 +2575,11 @@ button.command-rail svg {
   height: 16px;
 }
 
-/* Short windows and larger touch targets use the rail's width to keep its
-   complete inventory, including Tools, on screen. The catalog still anchors
-   to the outer float, outside the scrolling surface. */
-@media (max-height: 540px), (pointer: coarse) and (max-height: 900px) {
-  .workspace.column-layout:has(.command-rail) {
-    --column-w: calc(var(--rail-w) * var(--tool-rail-columns, 2));
-  }
-
-  .viewer-area .workspace-column-float div.command-rail {
-    display: grid;
-    grid-template-columns: repeat(var(--tool-rail-columns, 2), minmax(0, 1fr));
-    justify-items: center;
-  }
-
-  div.command-rail .command-rail-group {
-    display: contents;
-  }
-
-  div.command-rail .command-rail-pins {
-    display: grid;
-    grid-column: 1 / -1;
-    grid-template-columns: subgrid;
-    justify-items: center;
-    width: 100%;
-  }
-
-  div.command-rail .command-rail-divider,
-  div.command-rail .command-more {
-    grid-column: 1 / -1;
-  }
-
-  /* An odd suggestion stands over Tools, on the rail's middle: at the row's
-     start the place beside it read as a missing icon. */
-  .command-rail-suggested > button.command-rail:last-child:nth-child(odd) {
-    grid-column: var(--tool-rail-last, 1 / -1);
-  }
-}
-
-@media (pointer: coarse) and (max-height: 540px) {
-  .workspace.column-layout:has(.command-rail) {
-    --tool-rail-columns: 3;
-    /* Three fill a row of three. */
-    --tool-rail-last: auto;
-  }
-}
+/* One column in every window. Two and three of them made the rail a block of
+   unlabelled icons, with the pins' order running across it and an odd one
+   left over. What a short window has no room for leaves the rail for Tools
+   at its foot, which lists it and counts it (useRailOverflow in
+   CommandCard). */
 
 button.command-rail:hover:not(:disabled, [aria-disabled='true']):not(.active) {
   color: var(--color-text);
@@ -3226,9 +3186,10 @@ button.command-rail.is-suggested {
 }
 
 /* A row is the tool's button and its pin. The pin shows on hover and
-   focus, at the row's own end, and stays, filled, while the tool is pinned.
-   A hint has the whole width until then, and ends before the pin while it
-   shows. */
+   focus, at the end of the name's line, and stays, filled, while the tool is
+   pinned. The hint under it has the whole width throughout: a row that gave
+   the pin a column cut "Translate or rotate a body" to "Translate or rotate
+   a b…", and one that made room on hover wrapped under the pointer. */
 .command-tile-row {
   position: relative;
   display: flex;
@@ -3240,14 +3201,15 @@ button.command-rail.is-suggested {
   opacity: 0;
 }
 
-.command-tile-row:not(.is-pinned) .command-tile-pin {
+.command-tile-row .command-tile-pin {
   position: absolute;
+  top: 2px;
   right: 2px;
 }
 
 @media (hover: hover) {
-  .command-tile-row:not(.is-pinned):is(:hover, :focus-within) .command-tile {
-    padding-right: 30px;
+  .command-tile-row:is(.is-pinned, :hover, :focus-within) .command-tile-name {
+    padding-right: 22px;
   }
 }
 
@@ -3307,8 +3269,23 @@ button.command-rail.is-suggested {
   line-height: 1.3;
 }
 
-.command-tile > kbd {
+/* The name's line: the tool's key at its end, and the pin after that. */
+.command-tile-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.command-tile-name > span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.command-tile-name > kbd {
   flex: 0 0 auto;
+  /* The keycap is taller than the line: a row with one stood 5px taller than
+     its neighbours, its hint further from its name. */
+  margin-block: -4px;
   color: var(--color-text-subtle);
   font-family: var(--font-mono);
   font-size: var(--fs-mini);
