@@ -9,7 +9,6 @@ import {
 } from '@openzcad/shared';
 import type { AssemblyExecute } from '../../lib/assembly/assembleWorkspace';
 import { assemblyName } from '../../lib/assembly/assemblyUi';
-import { MoreText } from '../MoreText';
 
 export interface AssemblyFirstRunCardProps {
   document: ProjectDocument;
@@ -105,36 +104,32 @@ export function AssemblyFirstRunCard({
       <h2 id="assembly-first-run-title" className="assembly-first-run-title">
         Start an assembly
       </h2>
-      {bodies.length === 0 ? (
-        <p className="assembly-muted">
-          No bodies yet. Model one in Build first.
-        </p>
-      ) : (
+      <p className="assembly-muted">
+        {bodies.length === 0
+          ? 'No bodies yet. Model one in Build first.'
+          : bodies.length === 1
+            ? 'Add this body as the first part. A joint needs a second one to move.'
+            : 'Tick the bodies that are parts. Fixed parts stay put; joints move the rest.'}
+      </p>
+      {bodies.length === 0 ? null : (
         <>
-          <p className="assembly-muted">
-            Tick the bodies that are parts. Joints move all but the fixed one.
-          </p>
-          <MoreText>
-            A fixed part stays where you modelled it. You can add more parts
-            later.
-          </MoreText>
           <ul className="assembly-first-run-list" aria-label="Bodies">
             {bodies.map((body) => {
               const included = !excluded.has(body.bodyId);
               const isGrounded = fixedIds.has(body.bodyId);
               return (
                 <li key={body.bodyId} className="assembly-first-run-row">
-                  <label className="assembly-check">
+                  <label className="assembly-check" title={body.name}>
                     <input
                       type="checkbox"
                       checked={included}
                       onChange={() => toggleIncluded(body.bodyId)}
                     />
-                    <span className="assembly-row-name">{body.name}</span>
+                    <span className="assembly-first-run-name">{body.name}</span>
                   </label>
                   <button
                     type="button"
-                    className={`assembly-pin${isGrounded ? ' is-on' : ''}`}
+                    className={`assembly-fix${isGrounded ? ' is-fixed' : ''}`}
                     aria-pressed={isGrounded}
                     aria-label={`Fix ${body.name} in place`}
                     title={isGrounded ? 'Fixed in place' : 'Fix in place'}
@@ -143,25 +138,32 @@ export function AssemblyFirstRunCard({
                       setGrounded(toggle(groundedIds, body.bodyId))
                     }
                   >
-                    <Pin size={13} aria-hidden="true" />
                     <span>{isGrounded ? 'Fixed' : 'Fix'}</span>
+                    <Pin size={13} aria-hidden="true" />
                   </button>
                 </li>
               );
             })}
           </ul>
+          <div className="assembly-first-run-foot">
+            {count < bodies.length ? (
+              <p className="assembly-muted">
+                {count === 0
+                  ? 'Tick a body to add it.'
+                  : 'You can add the rest later.'}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              className="primary"
+              disabled={count === 0}
+              onClick={create}
+            >
+              Add {count} {count === 1 ? 'part' : 'parts'}
+            </button>
+          </div>
         </>
       )}
-      <div className="assembly-actions">
-        <button
-          type="button"
-          className="primary"
-          disabled={count === 0}
-          onClick={create}
-        >
-          Add {count} {count === 1 ? 'part' : 'parts'}
-        </button>
-      </div>
     </section>
   );
 }
