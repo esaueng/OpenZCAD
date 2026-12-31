@@ -263,6 +263,9 @@ for (const { width, height, touch, tag } of WINDOWS) {
           .locator('.sketch-plane-prompt .sketch-plane-tile')
           .first()
           .click();
+        // The relations load after the sketch opens, and take the place of
+        // Build's tools on a small phone: read the rails once they are in.
+        await expect(page.locator('.sketch-relations')).toBeVisible();
         await expectRails(page, 'a sketch', least, [
           '.sketch-rail',
           '.instrument-rail',
