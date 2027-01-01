@@ -577,9 +577,31 @@ describe('MotionStudyTimeline', () => {
     ]);
   });
 
+  it('with touch, the click of a tap on a key is the key’s, wherever it falls', () => {
+    const { executed } = mountTouch(pivotProject());
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    const key = screen.getByRole('button', { name: 'Key at 2.00 s, 90°' });
+    expect(row.contains(key)).toBe(true);
+    const finger = { pointerId: 1, pointerType: 'touch', button: 0 };
+    const remove = screen.getByRole('button', { name: /^Remove track/ });
+    const count = executed.length;
+    fireEvent.pointerDown(key, { ...finger, clientX: 200, clientY: 4 });
+    expect(key).toHaveAttribute('aria-pressed', 'true');
+    // The key's fields came up, and Remove came under the finger.
+    fireEvent.pointerUp(key, finger);
+    fireEvent.click(remove, { detail: 1 });
+    expect(executed).toHaveLength(count);
+    expect(key).toHaveAttribute('aria-pressed', 'true');
+    // Its own tap, or a key pressed on the keyboard, still removes it.
+    fireEvent.pointerDown(remove, finger);
+    fireEvent.pointerUp(remove, finger);
+    fireEvent.click(remove, { detail: 1 });
+    expect(lastStudy(executed).tracks).toHaveLength(0);
+  });
+
   it('a finger beside a key’s diamond picks the key, or drags the playhead', () => {
-    // The floating timeline: over a short phone's sheet a key's target is
-    // wider than its diamond, and one stands where the playhead starts.
+    // The floating timeline: on a touch screen a key's target is wider than
+    // its diamond, and one stands where the playhead starts.
     const manager = pivotProject();
     const { executed } = mount(manager);
     const row = lane(screen.getByTestId('motion-lane-0'));
@@ -604,25 +626,73 @@ describe('MotionStudyTimeline', () => {
 
     // What a finger meant is not what a mouse means next.
     const [, last] = within(row).getAllByRole('button', { name: /^Key at / });
-    fireEvent.pointerDown(last!, { ...finger, pointerType: 'mouse' });
-    fireEvent.pointerUp(last!, { ...finger, pointerType: 'mouse' });
+    const onLast = { clientX: 200, clientY: 4, pointerType: 'mouse' };
+    fireEvent.pointerDown(last!, { ...finger, ...onLast });
+    fireEvent.pointerUp(last!, { ...finger, ...onLast });
     fireEvent.click(last!, { detail: 1 });
     expect(last).toHaveAttribute('aria-pressed', 'true');
 
-    // On the diamond itself, and with a mouse anywhere on the key, it is
-    // the key that is dragged.
-    for (const [pointerType, clientX] of [
+    // On the diamond itself it is the key that is dragged, on from where the
+    // one before left it.
+    for (const [pointerType, from] of [
       ['touch', 4],
-      ['mouse', 16]
+      ['pen', 34],
+      ['mouse', 64]
     ] as const) {
       const count = executed.length;
-      const press = { ...finger, ...beside, pointerType, clientX };
+      const press = { ...finger, ...beside, pointerType, clientX: from };
       const key = within(row).getAllByRole('button', { name: /^Key at / })[0]!;
       fireEvent.pointerDown(key, press);
-      fireEvent.pointerMove(key, { ...press, clientX: clientX + 30 });
-      fireEvent.pointerUp(key, { ...press, clientX: clientX + 30 });
+      fireEvent.pointerMove(key, { ...press, clientX: from + 30 });
+      fireEvent.pointerUp(key, { ...press, clientX: from + 30 });
       expect(executed).toHaveLength(count + 1);
     }
+  });
+
+  it.each(['pen', 'mouse'])(
+    'a tablet’s %s beside a key’s diamond does as a finger does',
+    (pointerType) => {
+      // Its targets are a finger's: dragged from beside the diamond, the key
+      // would jump to the pointer.
+      const { executed } = mount(pivotProject());
+      const row = lane(screen.getByTestId('motion-lane-0'));
+      const [first] = within(row).getAllByRole('button', { name: /^Key at 0/ });
+      const press = {
+        pointerId: 1,
+        pointerType,
+        button: 0,
+        clientX: 16,
+        clientY: 32
+      };
+      fireEvent.pointerDown(first!, press);
+      fireEvent.pointerMove(row, { ...press, clientX: 100 });
+      fireEvent.pointerUp(row, { ...press, clientX: 100 });
+      expect(getAssemblyRuntime().studyTimeS).toBeCloseTo(1, 6);
+      expect(executed).toHaveLength(0);
+
+      fireEvent.pointerDown(first!, press);
+      fireEvent.pointerUp(row, press);
+      expect(first).toHaveAttribute('aria-pressed', 'true');
+    }
+  );
+
+  it('with a mouse, of two diamonds that overlap it is the one on top', () => {
+    const { executed } = mount(pivotProject());
+    const row = lane(screen.getByTestId('motion-lane-0'));
+    const keys = within(row).getAllByRole('button', { name: /^Key at / });
+    // On the first key's diamond, by where the pointer is; the browser says
+    // the last one took the press.
+    const press = {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 4,
+      clientY: 32
+    };
+    fireEvent.pointerDown(keys.at(-1)!, press);
+    fireEvent.pointerUp(keys.at(-1)!, press);
+    expect(keys.at(-1)).toHaveAttribute('aria-pressed', 'true');
+    expect(executed).toHaveLength(0);
   });
 
   it('brings a picked key’s fields to the start of a swiped row', () => {

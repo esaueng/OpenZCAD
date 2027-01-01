@@ -5,7 +5,9 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject
@@ -184,6 +186,24 @@ const SET_THE_END = 'Move a part to set where it ends';
 
 function percent(t: number, durationS: number): string {
   return `${(100 * Math.min(1, Math.max(0, t / durationS))).toFixed(3)}%`;
+}
+
+/**
+ * Where a key stands in its lane. `--key-y` is its height again, as a number:
+ * a finger's target is the whole row, however high the key is in it
+ * (motion-study.css).
+ */
+function keyPlace(
+  track: AssemblyTrack,
+  key: AssemblyTrack['keys'][number],
+  durationS: number
+): CSSProperties {
+  const y = keyValueY(track, key.value);
+  return {
+    left: percent(key.t, durationS),
+    top: `${y}%`,
+    '--key-y': y
+  } as CSSProperties;
 }
 
 function capture(element: HTMLElement, pointerId: number) {
@@ -829,22 +849,26 @@ export function MotionStudyTimeline({
     if (event.button !== 0) return;
     const lane = event.currentTarget.parentElement;
     const track = base.tracks[trackIndex];
-    pressedKeyRef.current = null;
-    if (lane && track && (touch || event.pointerType === 'touch')) {
-      const nearest = nearestKey(
-        lane,
-        track,
-        base.durationS,
-        event.clientX,
-        event.clientY,
-        keyIndex
-      );
+    const nearest =
+      lane && track
+        ? nearestKey(
+            lane,
+            track,
+            base.durationS,
+            event.clientX,
+            event.clientY,
+            keyIndex
+          )
+        : null;
+    // On a touch screen a key's target is wider than its diamond
+    // (motion-study.css), for a pencil or a trackpad there as well.
+    const beside = nearest !== null && nearest.distance > KEY_DIAMOND_PX;
+    if (lane && nearest && (touch || beside || event.pointerType !== 'mouse')) {
       keyIndex = nearest.keyIndex;
       pressedKeyRef.current = { trackIndex, keyIndex };
-      // A target wider than its diamond (a short phone's, motion-study.css)
-      // would take the playhead's drag from where a key stands. Beside the
-      // diamond a tap picks the key, and a drag still scrubs.
-      if (!touch && nearest.distance > KEY_DIAMOND_PX) {
+      // It would take the playhead's drag from where a key stands. Beside
+      // the diamond a press picks the key, and a drag still scrubs.
+      if (!touch && beside) {
         pendingScrubRef.current = {
           pointerId: event.pointerId,
           x: event.clientX,
@@ -869,6 +893,19 @@ export function MotionStudyTimeline({
       moved: false,
       draft: null
     };
+  }
+
+  /**
+   * A picked key's fields come up in the transport, and in the sheet they push
+   * the tracks down: the click of the tap that picked it fell on what had come
+   * under the finger, a track's Remove for one. That click is the key's.
+   */
+  function onClickAfterKey(event: ReactMouseEvent<HTMLElement>) {
+    if (pressedKeyRef.current === null || event.detail === 0) return;
+    if ((event.target as Element).closest('.motion-key')) return;
+    pressedKeyRef.current = null;
+    event.preventDefault();
+    event.stopPropagation();
   }
 
   function onKeyPointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
@@ -929,11 +966,15 @@ export function MotionStudyTimeline({
       ref={timelineRef}
       aria-label={`Animation ${saved.name}`}
       tabIndex={0}
+      onPointerDownCapture={() => {
+        pressedKeyRef.current = null;
+      }}
+      onClickCapture={onClickAfterKey}
       onKeyDown={onKeyDown}
     >
       <div className="motion-timeline-transport">
-        {/* One row that a finger swipes along over a short phone's sheet;
-            elsewhere its controls stand in the transport itself. */}
+        {/* One row that a finger swipes along beside a phone's Assembly
+            panel; elsewhere its controls stand in the transport itself. */}
         <div className="motion-transport-strip" ref={stripRef}>
           <button
             type="button"
@@ -1414,10 +1455,7 @@ export function MotionStudyTimeline({
                           ? 'motion-key motion-key-selected'
                           : 'motion-key'
                       }
-                      style={{
-                        left: percent(key.t, duration),
-                        top: `${keyValueY(track, key.value)}%`
-                      }}
+                      style={keyPlace(track, key, duration)}
                       aria-pressed={selected}
                       aria-label={`Key at ${formatKeyTime(key.t)} s, ${formatDofValue(key.value, unit, lengthUnit)}`}
                       onPointerDown={(event) =>
@@ -1589,7 +1627,7 @@ function NumberField({
   // Escape (or as it is replaced) must not commit again.
   const settledRef = useRef<string[]>([initial]);
   const refusal = useTypedRefusal();
-  // In a short phone's swiped row the reason can come up past its end.
+  // In a phone's swiped row the reason can come up past its end.
   const fieldRef = useRef<HTMLSpanElement | null>(null);
   useLayoutEffect(() => {
     if (refusal.reason !== null)

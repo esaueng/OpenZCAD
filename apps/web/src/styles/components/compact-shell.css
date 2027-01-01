@@ -5886,6 +5886,39 @@
   box-shadow: 0 0 0 2px var(--color-accent-border);
 }
 
+/* Under a finger that target keeps to its own row, wherever in the row the
+   key's value puts it: centred on the diamond it lay over the Remove of the
+   track below, or above. */
+@media (pointer: coarse) {
+  .compact-assemble-page .motion-lane {
+    --lane-h: 32px;
+    height: var(--lane-h);
+    min-height: 0;
+    margin-block: 6px;
+    border-bottom: 0;
+  }
+
+  .compact-assemble-page .motion-lane::before {
+    content: '';
+    position: absolute;
+    right: 0;
+    bottom: -6px;
+    left: 0;
+    border-bottom: var(--border-thin);
+    pointer-events: none;
+  }
+
+  .compact-assemble-page .motion-key {
+    --to-row: calc((50 - var(--key-y)) / 100 * var(--lane-h));
+    border-radius: var(--radius-md);
+    transform: translate(-50%, calc(-50% + var(--to-row)));
+  }
+
+  .compact-assemble-page .motion-key::before {
+    top: calc(50% - var(--to-row));
+  }
+}
+
 /* The player on two rows: what plays and where it is, then Play, the
    slider and Loop. On one wrapping row Loop fell onto a line of its own. */
 .compact-assemble-page .assembly-player {

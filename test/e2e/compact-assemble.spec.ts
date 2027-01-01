@@ -612,6 +612,71 @@ test.describe('Assemble in the compact sheet', () => {
     );
   }
 
+  test('a track’s Remove takes its own taps, not a key’s', async ({ page }) => {
+    // The last key stands at the top of its lane, under Remove.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openCompactDocument(page, joinedPair('Compact track'));
+    await tapAssemble(page);
+    await openPage(page, 'Motion', 'Motion');
+    await tapInSheet(sheet(page).getByRole('button', { name: /^Swing/ }));
+    const timeline = sheet(page).getByRole('region', {
+      name: 'Animation Swing'
+    });
+    // Neither reaches into the other's 44px, a pixel or two off its edge.
+    const reach = (control: Locator) =>
+      control.evaluate((element) => {
+        element.scrollIntoView({ block: 'center' });
+        const { left, top, width, height } = element.getBoundingClientRect();
+        return [-20, -10, 0, 10, 20].every((dy) => {
+          const hit = document.elementFromPoint(
+            left + width / 2,
+            top + height / 2 + dy
+          );
+          return hit !== null && element.contains(hit);
+        });
+      });
+    for (const name of [/^Remove track/, /^Key at 0/, /^Key at 2/]) {
+      const control = timeline.getByRole('button', { name });
+      await expect(control).toBeVisible();
+      await expect.poll(() => reach(control)).toBe(true);
+    }
+  });
+
+  test(
+    'a tap picks a key, and nothing that moves under the finger',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      // A picked key's fields come up above the tracks and push them down: the
+      // tap's click fell on the track's name, or its Remove.
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openCompactDocument(page, joinedPair('Compact keys'));
+      await tapAssemble(page);
+      await openPage(page, 'Motion', 'Motion');
+      await tapInSheet(sheet(page).getByRole('button', { name: /^Swing/ }));
+      const timeline = sheet(page).getByRole('region', {
+        name: 'Animation Swing'
+      });
+      for (const name of [/^Key at 0/, /^Key at 2/]) {
+        const key = timeline.getByRole('button', { name });
+        await key.scrollIntoViewIfNeeded();
+        const { width, height } = (await key.boundingBox())!;
+        for (const y of [height / 2, 4, height - 4]) {
+          await test.step(`${name}, ${y}px down`, async () => {
+            await key.tap({ position: { x: width / 2, y } });
+            await expect(key).toHaveAttribute('aria-pressed', 'true');
+            await expect(
+              timeline.getByRole('button', { name: 'Delete key' })
+            ).toBeVisible();
+            await tapInSheet(
+              timeline.getByRole('button', { name: 'Hinge', exact: true })
+            );
+            await expect(key).toHaveAttribute('aria-pressed', 'false');
+          });
+        }
+      }
+    }
+  );
+
   test(
     'downloads GIF and WebM from a short two-body animation',
     { tag: '@ci-smoke' },

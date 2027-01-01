@@ -215,7 +215,7 @@ async function openAssemble(page: Page, document: ProjectDocument) {
   await createProject(page, document.name);
   await expectBodyCount(page, document.bodyOrder.length);
   await waitForStillViewport(page);
-  await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
+  await page.getByRole('button', { name: 'Assemble', exact: true }).click();
   await expect(sheet(page).getByRole('heading').first()).toBeVisible();
   // The model glides clear of the sheet.
   await waitForStillViewport(page);
@@ -465,7 +465,7 @@ test.describe('a phone held upright', () => {
     await sheet(page)
       .getByRole('button', { name: /^Animation 1/ })
       .tap();
-    const timeline = page.locator('.motion-timeline-floating');
+    const timeline = timelineOf(page);
     const play = timeline.getByRole('button', { name: 'Play', exact: true });
     await play.tap();
     const pause = timeline.getByRole('button', { name: 'Pause', exact: true });
@@ -622,7 +622,7 @@ test.describe('a phone held upright', () => {
     await jointRow(page).tap();
     const animation = sheet(page).getByRole('button', { name: /^Animation 1/ });
     await animation.tap();
-    const timeline = page.locator('.motion-timeline-floating');
+    const timeline = timelineOf(page);
     await expect(timeline).toBeVisible();
     // The row that opened it is still in the shorter sheet, clear of the
     // fade at its foot.
@@ -729,30 +729,83 @@ test.describe('a phone held upright', () => {
 
 /**
  * How far a finger can land from the middle of `control` and still be on it,
- * across and down: scrolled into its row first, as a finger would.
+ * across and down, and whether the thumb's square in the middle of that is all
+ * its own: scrolled into its row first, as a finger would.
  */
 const target = (control: Locator) =>
   control.evaluate((element) => {
     element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    const { left, top, width, height } = element.getBoundingClientRect();
-    const [x, y] = [left + width / 2, top + height / 2];
-    const on = (dx: number, dy: number) => {
-      const hit = document.elementFromPoint(x + dx, y + dy);
+    const box = element.getBoundingClientRect();
+    const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
+    const on = (px: number, py: number) => {
+      const hit = document.elementFromPoint(px, py);
       return hit !== null && element.contains(hit);
     };
     const run = (dx: number, dy: number) => {
       let length = 0;
-      while (length < 200 && on(dx * (length + 1), dy * (length + 1)))
+      while (length < 200 && on(x + dx * (length + 1), y + dy * (length + 1)))
         length += 1;
       return length;
     };
-    return on(0, 0)
-      ? {
-          width: run(1, 0) + run(-1, 0) + 1,
-          height: run(0, 1) + run(0, -1) + 1
-        }
-      : { width: 0, height: 0 };
+    if (!on(x, y)) return { width: 0, height: 0, whole: false };
+    const [left, right, up, down] = [
+      run(-1, 0),
+      run(1, 0),
+      run(0, -1),
+      run(0, 1)
+    ];
+    // To 17px of the middle: a control's own rounded corner is past that.
+    const reach = [-17, -8, 0, 8, 17];
+    const [midX, midY] = [x + (right - left) / 2, y + (down - up) / 2];
+    return {
+      width: left + right + 1,
+      height: up + down + 1,
+      whole: reach.every((dx) => reach.every((dy) => on(midX + dx, midY + dy)))
+    };
   });
+
+/** Every one of `controls` is a thumb's size, and none lies over another. */
+async function expectThumbs(controls: Locator) {
+  const count = await controls.count();
+  for (let i = 0; i < count; i += 1) {
+    const control = controls.nth(i);
+    const name = await control.evaluate(
+      (element) => element.getAttribute('aria-label') ?? element.textContent
+    );
+    const size = await target(control);
+    expect(size.width, `${name}, across`).toBeGreaterThanOrEqual(43);
+    expect(size.height, `${name}, down`).toBeGreaterThanOrEqual(43);
+    expect(size.whole, `${name}, all of it`).toBe(true);
+  }
+  return count;
+}
+
+const timelineOf = (page: Page) => page.locator('.motion-timeline-floating');
+
+/** What the sheet shows under its header, which ends over the timeline. */
+async function sheetRows(page: Page) {
+  const [panel, head, below] = await Promise.all(
+    [
+      sheet(page),
+      sheet(page).locator('.assembly-panel-header'),
+      timelineOf(page)
+    ].map(async (item) => (await item.boundingBox())!)
+  );
+  expect(panel!.y + panel!.height).toBeLessThanOrEqual(below!.y);
+  return panel!.y + panel!.height - (head!.y + head!.height);
+}
+
+/** The tracks that show whole. */
+const wholeTracks = (page: Page) =>
+  timelineOf(page)
+    .locator('.motion-timeline-grid')
+    .evaluate((grid) => {
+      const { top, bottom } = grid.getBoundingClientRect();
+      return [...grid.querySelectorAll('.motion-lane')].filter((lane) => {
+        const box = lane.getBoundingClientRect();
+        return box.top >= top - 1 && box.bottom <= bottom + 1;
+      }).length;
+    });
 
 test.describe('the smallest phones', () => {
   test.use({
@@ -770,19 +823,9 @@ test.describe('the smallest phones', () => {
         name: /^Animation 1/
       });
       await animation.tap();
-      const timeline = page.locator('.motion-timeline-floating');
+      const timeline = timelineOf(page);
       await expect(timeline).toBeVisible();
-      const rows = async () => {
-        const [panel, head, below] = await Promise.all(
-          [
-            sheet(page),
-            sheet(page).locator('.assembly-panel-header'),
-            timeline
-          ].map(async (item) => (await item.boundingBox())!)
-        );
-        expect(panel!.y + panel!.height).toBeLessThanOrEqual(below!.y);
-        return panel!.y + panel!.height - (head!.y + head!.height);
-      };
+      const rows = () => sheetRows(page);
       await expect.poll(rows).toBeGreaterThanOrEqual(3 * 44);
       await expect(animation).toBeInViewport({ ratio: 1 });
 
@@ -797,20 +840,6 @@ test.describe('the smallest phones', () => {
       for (const end of ends)
         await expect.poll(() => reachable(end)).toBe(true);
 
-      const expectThumbs = async (controls: Locator) => {
-        const count = await controls.count();
-        for (let i = 0; i < count; i += 1) {
-          const control = controls.nth(i);
-          const name = await control.evaluate(
-            (element) =>
-              element.getAttribute('aria-label') ?? element.textContent
-          );
-          const size = await target(control);
-          expect(size.width, `${name}, across`).toBeGreaterThanOrEqual(43);
-          expect(size.height, `${name}, down`).toBeGreaterThanOrEqual(43);
-        }
-        return count;
-      };
       const controls = timeline.locator('button, input, select');
       // Six and Playback and Duration, Add track, and for each of two tracks
       // its name, Remove and its keys.
@@ -941,4 +970,211 @@ test.describe('the smallest phones', () => {
     };
     await expect.poll(allRound).toBe(true);
   });
+});
+
+/** Assemble with the busy rig's animation open. */
+async function openAnimation(page: Page) {
+  await openAssemble(page, busyRig());
+  await sheet(page)
+    .getByRole('button', { name: /^Animation 1/ })
+    .tap();
+  await expect(timelineOf(page)).toBeVisible();
+}
+
+/** Six and Playback and Duration, Add track, and for each of two tracks its
+    name, Remove and its keys; and with a key picked, its four fields. */
+const CONTROLS = 17;
+const PICKED = 4;
+
+/** All of the timeline to a thumb, with no key picked and with one. */
+async function expectTimelineThumbs(page: Page) {
+  const timeline = timelineOf(page);
+  const controls = timeline.locator('button, input, select');
+  const key = timeline
+    .getByRole('group', { name: 'Track Lift' })
+    .getByRole('button', { name: /^Key at 0/ });
+  expect(await expectThumbs(controls)).toBe(CONTROLS);
+  await key.tap();
+  await expect(key).toHaveAttribute('aria-pressed', 'true');
+  expect(await expectThumbs(controls)).toBe(CONTROLS + PICKED);
+  expect(await wholeTracks(page)).toBeGreaterThanOrEqual(2);
+  // Its track's name lets go of it.
+  await timeline.getByRole('button', { name: 'Lift', exact: true }).tap();
+  await expect(controls).toHaveCount(CONTROLS);
+}
+
+test.describe('the timeline under a finger', () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true
+  });
+
+  test(
+    'a taller phone’s sheet keeps three rows over two tracks a thumb high',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await openAnimation(page);
+      for (const [width, height] of [
+        [390, 844],
+        [360, 740],
+        [412, 915],
+        [430, 932]
+      ] as const) {
+        await test.step(`${width} × ${height}`, async () => {
+          await page.setViewportSize({ width, height });
+          await expect
+            .poll(() => sheetRows(page))
+            .toBeGreaterThanOrEqual(3 * 44);
+          await expectTimelineThumbs(page);
+        });
+      }
+      // With the sheet put away every control is out at once.
+      await page.getByRole('button', { name: 'Close Assembly panel' }).tap();
+      for (const [width, height] of [
+        [430, 932],
+        [360, 640]
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await expect
+          .poll(async () => (await timelineOf(page).boundingBox())!.width)
+          .toBe(width - 82);
+        await expectTimelineThumbs(page);
+      }
+    }
+  );
+
+  test('a phone on its side has two tracks a thumb high', async ({ page }) => {
+    await openAnimation(page);
+    for (const [width, height] of [
+      [844, 390],
+      [667, 375]
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await expect.poll(() => wholeTracks(page)).toBe(2);
+      await expectTimelineThumbs(page);
+    }
+  });
+
+  test('a tablet’s timeline is a thumb’s size, clear of all round it', async ({
+    page
+  }) => {
+    await openAnimation(page);
+    const timeline = timelineOf(page);
+    for (const [width, height] of [
+      [820, 1180],
+      [744, 1133],
+      [768, 1024],
+      [1024, 768],
+      [1180, 820]
+    ] as const) {
+      await test.step(`${width} × ${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        await expect
+          .poll(async () => {
+            const [panel, bar, cube] = await Promise.all(
+              [
+                timeline,
+                page.locator('.command-bar-row'),
+                page.locator('.orientation-widget')
+              ].map(async (item) => (await item.boundingBox())!)
+            );
+            const beside = cube!.x >= panel!.x + panel!.width;
+            return (
+              panel!.y + panel!.height <= bar!.y &&
+              (beside || cube!.y + cube!.height <= panel!.y)
+            );
+          })
+          .toBe(true);
+        await expectTimelineThumbs(page);
+        // No more lines than its controls took at a mouse's size: the clock
+        // and Close on one, how it plays on it or the next.
+        const lines = await timeline.evaluate(
+          (element) =>
+            new Set(
+              [...element.querySelectorAll('.motion-timeline-transport button')]
+                .map((button) => button.getBoundingClientRect())
+                .map(({ top, height: tall }) => Math.round(top + tall / 2))
+            ).size
+        );
+        expect(lines).toBeLessThanOrEqual(width > 1100 ? 1 : 2);
+      });
+    }
+
+    // Why a number is refused stands under it, and leaves it a thumb's size.
+    const duration = timeline.getByRole('textbox', {
+      name: 'Duration in seconds'
+    });
+    await duration.fill('abc');
+    await duration.press('Enter');
+    await expect(timeline.getByText('“abc” is not a number.')).toBeVisible();
+    expect(await expectThumbs(duration)).toBe(1);
+  });
+
+  test(
+    'View’s player keeps all its controls beside the tool rail',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      const document = busyRig();
+      const [study] = document.assembly!.studies;
+      await openAssemble(
+        page,
+        setAssemblyStudy(document, {
+          study: { ...study!, id: 'second', name: 'Animation 2' }
+        })
+      );
+      await page.getByRole('button', { name: 'View', exact: true }).tap();
+      const player = page.getByRole('group', { name: 'Motion player' });
+      const play = player.getByRole('button', { name: 'Play', exact: true });
+      await expect(play).toBeVisible();
+      const place = (await play.boundingBox())!;
+      await play.tap();
+      // Stop comes up beside Loop, and leaves Play under the finger.
+      await expect(player.getByRole('button', { name: 'Stop' })).toBeVisible();
+      const pause = player.getByRole('button', { name: 'Pause' });
+      expect(await pause.boundingBox()).toEqual(place);
+      await pause.tap();
+      for (const [width, height] of [
+        [390, 844],
+        [360, 640],
+        [667, 375],
+        [768, 1024]
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await expect
+          .poll(() => reachable(player.getByRole('button', { name: 'Stop' })))
+          .toBe(true);
+        // The animations, Play, where it is, Loop and Stop.
+        expect(
+          await expectThumbs(player.locator('button, input, select'))
+        ).toBe(5);
+      }
+    }
+  );
+});
+
+test('a mouse keeps the timeline its own size', async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await openAssemble(page, busyRig());
+  await sheet(page)
+    .getByRole('button', { name: /^Animation 1/ })
+    .click();
+  const timeline = timelineOf(page);
+  await expect(timeline).toBeVisible();
+  const size = async (name: string) => {
+    const box = (await timeline
+      .getByRole('button', { name, exact: true })
+      .boundingBox())!;
+    return [box.width, box.height];
+  };
+  expect(await size('Play')).toEqual([28, 28]);
+  expect(await size('Close animation')).toEqual([28, 28]);
+  expect(await size('Add track')).toEqual([22, 22]);
+  expect(await size('Remove track Lift')).toEqual([20, 20]);
+  const height = async (selector: string) =>
+    (await timeline.locator(selector).first().boundingBox())!.height;
+  expect(await height('.motion-number')).toBe(24);
+  expect(await height('.motion-track-label:not(.motion-ruler-label)')).toBe(36);
+  // An 11px diamond, corner to corner.
+  expect(await height('.motion-key')).toBeCloseTo(11 * Math.SQRT2, 0);
 });
