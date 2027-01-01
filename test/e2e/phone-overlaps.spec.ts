@@ -318,51 +318,68 @@ for (const { width, height } of SIDEWAYS) {
   });
 }
 
-test.describe('a phone on its side, in a project with datum planes', () => {
-  test.use({
-    viewport: { width: 740, height: 360 },
-    hasTouch: true,
-    isMobile: true
-  });
+// The least of them, and those with a browser's own bars up, have no height
+// for both: the chooser ends beside the cube.
+for (const { width, height } of [
+  { width: 740, height: 360 },
+  { width: 568, height: 320 },
+  { width: 667, height: 331 },
+  { width: 844, height: 342 }
+]) {
+  test.describe(`datum planes on a phone on its side at ${width} × ${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
 
-  test('the datums keep to one line, clear of the view cube', async ({
-    page
-  }) => {
-    test.setTimeout(120_000);
-    let document = createProjectDocument('Datums', toUserId('user_e2e'));
-    for (const [index, name] of [
-      'Parting plane',
-      'Upper bearing seat',
-      'Lower bearing seat',
-      'Mounting face',
-      'Lid underside'
-    ].entries())
-      document = addDatumPlane(document, {
-        name,
-        definition: {
-          kind: 'offset',
-          source: { type: 'canonical', plane: 'XY', offset: 0 },
-          offset: (index + 1) * 10
-        }
-      }).document;
-    await stubApi(page, { commandFoldClosed: true, panelLayout: MODEL_ONLY });
-    await seedDismissedWorkspaceTour(page);
-    await createsProject(page, document);
-    await createProject(page, document.name);
-    const chooser = await choosePlane(page);
-    await expectApart(chooser, cube(page));
-    expect(await facetsTaken(page)).toEqual([]);
-    // The last of them is a swipe away.
-    const last = chooser.getByRole('button', {
-      name: 'Sketch on Lid underside'
+    test('the datums keep to one line, clear of the view cube', async ({
+      page
+    }) => {
+      test.setTimeout(120_000);
+      let document = createProjectDocument('Datums', toUserId('user_e2e'));
+      for (const [index, name] of [
+        'Parting plane',
+        'Upper bearing seat',
+        'Lower bearing seat',
+        'Mounting face',
+        'Lid underside'
+      ].entries())
+        document = addDatumPlane(document, {
+          name,
+          definition: {
+            kind: 'offset',
+            source: { type: 'canonical', plane: 'XY', offset: 0 },
+            offset: (index + 1) * 10
+          }
+        }).document;
+      await stubApi(page, { commandFoldClosed: true, panelLayout: MODEL_ONLY });
+      await seedDismissedWorkspaceTour(page);
+      await createsProject(page, document);
+      // The least of them has no Box on its rail to wait for.
+      await page.setViewportSize({ width: 844, height: 600 });
+      await createProject(page, document.name);
+      await page.setViewportSize({ width, height });
+      await waitForStillViewport(page);
+      const chooser = await choosePlane(page);
+      await expectApart(chooser, cube(page));
+      expect(await facetsTaken(page)).toEqual([]);
+      // That line and one more, with nothing over the rest of it.
+      expect((await boxOf(chooser)).height).toBeLessThan(120);
+      expect(
+        await taken(page, '.sketch-plane-tile, .sketch-plane-dismiss')
+      ).toEqual([]);
+      await chooser
+        .getByLabel('Sketch plane offset')
+        .tap({ trial: true, timeout: 5_000 });
+      // The last of them is a swipe away.
+      const last = chooser.getByRole('button', {
+        name: 'Sketch on Lid underside'
+      });
+      await expect(last).toBeEnabled();
+      expect((await boxOf(last)).height).toBeGreaterThanOrEqual(44);
+      await last.scrollIntoViewIfNeeded();
+      await last.tap();
+      await expect(page.locator('.sketch-rail')).toBeVisible();
     });
-    await expect(last).toBeEnabled();
-    expect((await boxOf(last)).height).toBeGreaterThanOrEqual(44);
-    await last.scrollIntoViewIfNeeded();
-    await last.tap();
-    await expect(page.locator('.sketch-rail')).toBeVisible();
   });
-});
+}
 
 // A tall shape is framed the stage's height, so its Height stood under the
 // mode switch, and its radius over the cube.

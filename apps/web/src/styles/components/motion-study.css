@@ -1281,9 +1281,10 @@
   }
 }
 
-/* An upright tablet has the view cube in the timeline's corner: it stands on
-   it there, over the notices' row, as it does on View's player on a phone. */
-@media (pointer: coarse) and (min-width: 621px) and (max-width: 960px) and (min-height: 621px) {
+/* Up to 960px wide the view cube has the corner the timeline stands in, and
+   the foot of View's player: it stands on them, over the notices' row, and
+   never under the top bar. (A narrow stage's player lifts it above.) */
+@media (max-width: 960px) {
   .app-shell:not([data-shell='compact'])
     .workspace.column-layout
     .viewer-area:has(.motion-timeline-floating)
@@ -1292,6 +1293,54 @@
       calc(var(--lane-base) + var(--status-row-h)),
       calc(100% - var(--stage-top) - var(--cube-size) - 8px)
     );
+  }
+}
+
+@media (min-width: 621px) and (max-width: 960px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.assembly-player)
+    .viewer-rail-stack {
+    bottom: min(
+      calc(var(--lane-base) + var(--status-row-h)),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
+  }
+}
+
+/* On a phone held sideways the notices start past the sidebar, which has no
+   height to end above them, and end beside the cube where that leaves them
+   the width to be read. Narrower, one covers the cube's foot while it is up. */
+@media (min-width: 521px) and (max-width: 960px) and (max-height: 500px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.motion-timeline-floating)
+    :is(.workspace-toast, .activity-lane, .toast) {
+    --notice-start: calc(var(--island-gap) * 2 + var(--assembly-sidebar-w));
+  }
+}
+
+@media (min-width: 740px) and (max-width: 960px) and (max-height: 500px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.motion-timeline-floating)
+    :is(.workspace-toast, .activity-lane, .toast) {
+    --notice-end: calc(var(--lane-end) + var(--cube-size) + 12px);
+  }
+}
+
+/* With a browser's own bars up there is no room over it for the cube: it ends
+   beside it, where that leaves it the width it has on a smaller phone. */
+@media (min-width: 740px) and (max-width: 960px) and (max-height: 356px) {
+  .app-shell:not([data-shell='compact']) .motion-timeline-floating {
+    right: calc(var(--lane-end) + var(--cube-size) + 8px);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.motion-timeline-floating)
+    .viewer-rail-stack {
+    bottom: calc(var(--island-gap) * 2 + var(--command-bar-h));
   }
 }
 
@@ -1641,8 +1690,10 @@
 }
 
 /* A short one has the room for one track: 91px, and the sheet its three rows
-   still. Every arrow is another track's then. */
-@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 700px) {
+   still. So has a narrow one held sideways, under the view cube. Every arrow
+   is another track's then. */
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 700px),
+  (pointer: coarse) and (max-width: 739px) and (max-height: 356px) {
   .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-timeline-grid {
     max-height: 44px;
