@@ -676,8 +676,8 @@ describe('MotionStudyTimeline', () => {
     }
   );
 
-  /** One track with keys at 0 s and `second`, 100px to the second. */
-  function closeKeys(second: number) {
+  /** One track with these keys (time, value), 100px to the second. */
+  function closeKeys(...keys: [number, number][]) {
     const manager = pivotProject();
     const [study] = manager.document.assembly!.studies;
     const [track] = study!.tracks;
@@ -688,9 +688,9 @@ describe('MotionStudyTimeline', () => {
           tracks: [
             {
               ...track!,
-              keys: [0, second].map((t) => ({
+              keys: keys.map(([t, value]) => ({
                 t,
-                value: 0,
+                value,
                 easing: 'linear' as const
               }))
             }
@@ -705,18 +705,31 @@ describe('MotionStudyTimeline', () => {
   }
   const mouse = { pointerId: 1, pointerType: 'mouse', button: 0, clientY: 18 };
 
-  it('with a mouse, of two diamonds that overlap it is the one on top', () => {
-    const { executed, top } = closeKeys(0.06);
-    // Nearer the first key, and on the second one's diamond as well, which
-    // the browser says took the press.
-    fireEvent.pointerDown(top, { ...mouse, clientX: 1 });
-    fireEvent.pointerUp(top, { ...mouse, clientX: 1 });
-    expect(top).toHaveAttribute('aria-pressed', 'true');
-    expect(executed).toHaveLength(0);
+  it.each(['mouse', 'pen'])(
+    'with a %s, of two diamonds that overlap it is the one on top',
+    (pointerType) => {
+      const { executed, top } = closeKeys([0, 0], [0.06, 0]);
+      // Nearer the first key, and on the second one's diamond as well, which
+      // the browser says took the press.
+      const press = { ...mouse, pointerType, clientX: 1 };
+      fireEvent.pointerDown(top, press);
+      fireEvent.pointerUp(top, press);
+      expect(top).toHaveAttribute('aria-pressed', 'true');
+      expect(executed).toHaveLength(0);
+    }
+  );
+
+  it('a tablet’s mouse past a diamond’s slanted side is off it', () => {
+    // The second stands 11px on and 6px up, the third sets the lane's scale.
+    const { top } = closeKeys([0, 0], [0.11, 18.75], [2, 90]);
+    const first = screen.getByRole('button', { name: /^Key at 0\.00 s/ });
+    fireEvent.pointerDown(top, { ...mouse, clientX: 6, clientY: 32.4 });
+    expect(first).toHaveAttribute('aria-pressed', 'true');
+    expect(top).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('a tablet’s mouse on one key’s diamond drags it, not the key whose target lies over it', () => {
-    const { executed, top } = closeKeys(0.18);
+    const { executed, top } = closeKeys([0, 0], [0.18, 0]);
     fireEvent.pointerDown(top, { ...mouse, clientX: 0 });
     fireEvent.pointerMove(top, { ...mouse, clientX: 100 });
     fireEvent.pointerUp(top, { ...mouse, clientX: 100 });

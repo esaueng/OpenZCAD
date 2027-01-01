@@ -143,7 +143,8 @@ function timeAt(element: HTMLElement, clientX: number, durationS: number) {
  * Touch (U12 slice 8): the key on `track` whose diamond is nearest a touch
  * over its lane, and how far off in px. A key's thumb-sized target covers
  * its close neighbours', so the touch, not the topmost target, says which
- * key it meant. `pressed` is how far off the topmost one's diamond is.
+ * key it meant. `pressed` is how far off the topmost one's diamond is, along
+ * and across the lane together, as its slanted sides run.
  */
 function nearestKey(
   lane: HTMLElement,
@@ -164,7 +165,8 @@ function nearestKey(
       rect.left + rect.width * Math.min(1, Math.max(0, key.t / durationS));
     const y = rect.top + (rect.height * keyValueY(track, key.value)) / 100;
     const distance = Math.hypot(clientX - x, clientY - y);
-    if (index === topmost) pressed = distance;
+    if (index === topmost)
+      pressed = Math.abs(clientX - x) + Math.abs(clientY - y);
     if (distance < bestDistance) {
       best = index;
       bestDistance = distance;
@@ -866,7 +868,7 @@ export function MotionStudyTimeline({
     // (motion-study.css), for a pencil or a trackpad there as well: off its
     // diamond, the press can be on the diamond of the key before it.
     const off = nearest !== null && nearest.pressed > KEY_DIAMOND_PX;
-    if (lane && nearest && (touch || off || event.pointerType !== 'mouse')) {
+    if (lane && nearest && (touch || off || event.pointerType === 'touch')) {
       const beside = nearest.distance > KEY_DIAMOND_PX;
       keyIndex = nearest.keyIndex;
       pressedKeyRef.current = { trackIndex, keyIndex };
