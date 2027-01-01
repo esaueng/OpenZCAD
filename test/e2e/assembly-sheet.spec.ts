@@ -981,6 +981,48 @@ async function openAnimation(page: Page) {
   await expect(timelineOf(page)).toBeVisible();
 }
 
+/** The view cube is whole beside or over `other`, every facet a tap's, and
+    painted where it is tapped. */
+const expectCubeClearOf = (page: Page, other: Locator) =>
+  expect
+    .poll(async () => {
+      const box = await other.boundingBox();
+      if (!box) return 'nothing for the cube to stand clear of';
+      return page.locator('.orientation-cube').evaluate((cube, over) => {
+        const at = cube.getBoundingClientRect();
+        if (at.width === 0) return 'no cube';
+        if (
+          at.left < over.x + over.width &&
+          over.x < at.right &&
+          at.top < over.y + over.height &&
+          over.y < at.bottom
+        )
+          return 'the cube is under it';
+        const taken = [
+          ...cube.querySelectorAll<SVGElement>('.cube-face, .cube-corner-hit')
+        ].filter((facet) => {
+          if (facet.style.display === 'none') return false;
+          const { x, y, width, height } = facet.getBoundingClientRect();
+          const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+          return !hit || !cube.contains(hit);
+        });
+        if (taken.length) return `${taken.length} facets covered`;
+        // It is painted in the viewer's canvas, apart from what is tapped.
+        const canvas = document.querySelector<HTMLElement>(
+          '.viewer-host canvas'
+        )!;
+        const stage = canvas.getBoundingClientRect();
+        const [left, top] = (canvas.dataset.e2eCubeAt ?? '')
+          .split(',')
+          .map(Number) as [number, number];
+        return Math.abs(stage.left + left - at.left) < 1 &&
+          Math.abs(stage.top + top - at.top) < 1
+          ? 'clear'
+          : 'painted somewhere else';
+      }, box);
+    })
+    .toBe('clear');
+
 /** Six and Playback and Duration, Add track, and for each of two tracks its
     name, Remove and its keys; and with a key picked, its four fields. */
 const CONTROLS = 17;
@@ -1054,6 +1096,134 @@ test.describe('the timeline under a finger', () => {
       await expect.poll(() => wholeTracks(page)).toBe(2);
       await expectTimelineThumbs(page);
     }
+  });
+
+  test(
+    'the view cube stands clear of the timeline on a phone either way up',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await openAnimation(page);
+      await page.getByRole('button', { name: 'Close Assembly panel' }).tap();
+      for (const [width, height, tracks] of [
+        [430, 932],
+        [390, 844],
+        [360, 640],
+        [320, 568],
+        [844, 390, 2],
+        [740, 360, 2],
+        [667, 375, 2],
+        // With a browser's own bars up, and the least of them.
+        [844, 342, 2],
+        [780, 290, 1],
+        [667, 331, 1],
+        [568, 320, 1]
+      ] as const)
+        await test.step(`${width} × ${height}`, async () => {
+          await page.setViewportSize({ width, height });
+          await expectCubeClearOf(page, timelineOf(page));
+          // Beside the sidebar it swipes from track to track.
+          if (tracks) expect(await wholeTracks(page)).toBe(tracks);
+          // And none of it is cut off at its foot.
+          expect(
+            await timelineOf(page).evaluate(
+              (element) => element.scrollHeight - element.clientHeight
+            )
+          ).toBeLessThanOrEqual(0);
+        });
+
+      // It steps down as the timeline closes, and up again over a new one.
+      await page.setViewportSize({ width: 740, height: 360 });
+      await expectCubeClearOf(page, timelineOf(page));
+      const raised = (await page.locator('.orientation-cube').boundingBox())!;
+      await timelineOf(page).getByRole('button', { name: 'Close' }).tap();
+      await expect(timelineOf(page)).toHaveCount(0);
+      await expectCubeClearOf(page, page.locator('.command-bar'));
+      expect(
+        (await page.locator('.orientation-cube').boundingBox())!.y
+      ).toBeGreaterThan(raised.y);
+      await sheet(page)
+        .getByRole('button', { name: /^Animation 1/ })
+        .tap();
+      await expectCubeClearOf(page, timelineOf(page));
+
+      // What a phone says stands past the sidebar, and beside the cube.
+      await page.keyboard.press('ControlOrMeta+s');
+      const message = page.locator(
+        '.workspace-toast:not(.hidden) .workspace-toast-pill'
+      );
+      await expect(message).toContainText('Cannot save a revision');
+      await expectCubeClearOf(page, message);
+      const [said, panel] = [
+        (await message.boundingBox())!,
+        (await sheet(page).boundingBox())!
+      ];
+      expect(said.x).toBeGreaterThanOrEqual(panel.x + panel.width);
+      await message.getByRole('button', { name: 'Dismiss' }).tap();
+
+      // View's player has the same corner.
+      await page.getByRole('button', { name: 'View', exact: true }).tap();
+      for (const [width, height] of [
+        [667, 375],
+        [740, 360],
+        [844, 342],
+        [768, 1024]
+      ] as const)
+        await test.step(`View at ${width} × ${height}`, async () => {
+          await page.setViewportSize({ width, height });
+          await expectCubeClearOf(page, page.locator('.assembly-player'));
+        });
+    }
+  );
+
+  test('an import’s card is read whole beside the sidebar', async ({
+    page
+  }) => {
+    await openAssemble(page, busyRig());
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.getByRole('button', { name: 'Build', exact: true }).tap();
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: 'a-rather-long-supplier-bracket-name-rev-12-final.step',
+      mimeType: 'model/step',
+      buffer: Buffer.from('not a step file')
+    });
+    const card = page.locator('.activity-pill.needs-attention');
+    await expect(card).toBeVisible();
+    await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: /^Animation 1/ })
+      .tap();
+    await expect(timelineOf(page)).toBeVisible();
+    for (const [width, height] of [
+      [521, 320],
+      [568, 320],
+      [667, 375],
+      [740, 360]
+    ] as const)
+      await test.step(`${width} × ${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        // As wide as it reads, on the screen, with nothing over its words.
+        await expect
+          .poll(() =>
+            card.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              if (box.width < 240) return `${box.width}px wide`;
+              if (box.top < 0) return `${-box.top}px off the screen`;
+              const covered = [
+                '.activity-pill-verb',
+                '.activity-pill-name'
+              ].filter((part) => {
+                const at = element.querySelector(part)!.getBoundingClientRect();
+                const hit = document.elementFromPoint(
+                  at.left + 2,
+                  at.top + at.height / 2
+                );
+                return !hit || !element.contains(hit);
+              });
+              return covered.length ? `covered: ${covered.join()}` : 'whole';
+            })
+          )
+          .toBe('whole');
+      });
   });
 
   test('a tablet’s timeline is a thumb’s size, clear of all round it', async ({
