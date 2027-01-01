@@ -171,6 +171,9 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expectMenusFit(editor);
 
     await page.setViewportSize({ width: 390, height: 844 });
+    // The panel leaves its dock for the lane over the stage, which builds the
+    // editor again: until then these are the docked one's menus.
+    await expect(page.locator('.panel-lane-float .pmi-editor')).toBeVisible();
     await expect(primary).toBeVisible();
     await primary.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('pmi-editor.png') });

@@ -119,8 +119,13 @@ async function choosePlane(page: Page) {
   return chooser;
 }
 
-/** Arms `tool` from the search bar, and waits for its first preview's view. */
-async function arm(page: Page, tool: string) {
+/**
+ * Arms `tool` from the search bar, and waits for its first preview's view:
+ * `bodies` drawn with it, and the camera at rest on them. On a busy machine
+ * the values stand on the empty stage for longer than a still view takes to
+ * prove, and move as the shape is framed.
+ */
+async function arm(page: Page, tool: string, bodies = 1) {
   const bar = page.getByRole('group', { name: `${tool} command` });
   await expect(async () => {
     await page.keyboard.press('ControlOrMeta+k');
@@ -137,6 +142,11 @@ async function arm(page: Page, tool: string) {
     '.in-place-command',
     '.viewer-rail-stack'
   ]);
+  await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
+    'data-e2e-rendered-bodies',
+    String(bodies),
+    { timeout: 30_000 }
+  );
   await waitForStillViewport(page);
 }
 
@@ -405,7 +415,7 @@ for (const { width, height } of [
             if (!guide) await seedDismissedWorkspaceTour(page);
             await createProject(page, 'Tall shape');
             if (guide) await createPrimitiveInPlace(page, 'box');
-            await arm(page, tool);
+            await arm(page, tool, guide ? 2 : 1);
             await expect(values(page)).toHaveCount(tool === 'Cone' ? 3 : 2);
             expect(await taken(page, CHIPS)).toEqual([]);
             for (const value of await values(page).all())
