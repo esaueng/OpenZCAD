@@ -1259,6 +1259,8 @@ test.describe('Build in the compact workspace', () => {
     await expect(
       sheet(page).getByRole('group', { name: 'Move command' })
     ).toContainText('Pick a body');
+    // All tools is still sliding down over the disc, and would take the tap.
+    await waitForSheetToSettle(page);
     const [top] = await projected(page, [[40, 0, 8]]);
     await page.touchscreen.tap(top!.x, top!.y);
     const move = sheet(page).getByRole('form', { name: 'Move controls' });
