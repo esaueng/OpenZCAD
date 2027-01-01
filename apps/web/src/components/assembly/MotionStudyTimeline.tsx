@@ -143,8 +143,7 @@ function timeAt(element: HTMLElement, clientX: number, durationS: number) {
  * Touch (U12 slice 8): the key on `track` whose diamond is nearest a touch
  * over its lane, and how far off in px. A key's thumb-sized target covers
  * its close neighbours', so the touch, not the topmost target, says which
- * key it meant. `pressed` is how far off the topmost one's diamond is, along
- * and across the lane together, as its slanted sides run.
+ * key it meant.
  */
 function nearestKey(
   lane: HTMLElement,
@@ -152,27 +151,24 @@ function nearestKey(
   durationS: number,
   clientX: number,
   clientY: number,
-  topmost: number
-): { keyIndex: number; distance: number; pressed: number } {
+  fallback: number
+): { keyIndex: number; distance: number } {
   const rect = lane.getBoundingClientRect();
   if (!(rect.width > 0) || !(durationS > 0))
-    return { keyIndex: topmost, distance: 0, pressed: 0 };
-  let best = topmost;
+    return { keyIndex: fallback, distance: 0 };
+  let best = fallback;
   let bestDistance = Infinity;
-  let pressed = 0;
   track.keys.forEach((key, index) => {
     const x =
       rect.left + rect.width * Math.min(1, Math.max(0, key.t / durationS));
     const y = rect.top + (rect.height * keyValueY(track, key.value)) / 100;
     const distance = Math.hypot(clientX - x, clientY - y);
-    if (index === topmost)
-      pressed = Math.abs(clientX - x) + Math.abs(clientY - y);
     if (distance < bestDistance) {
       best = index;
       bestDistance = distance;
     }
   });
-  return { keyIndex: best, distance: bestDistance, pressed };
+  return { keyIndex: best, distance: bestDistance };
 }
 
 /**
@@ -853,28 +849,24 @@ export function MotionStudyTimeline({
     if (event.button !== 0) return;
     const lane = event.currentTarget.parentElement;
     const track = base.tracks[trackIndex];
-    const nearest =
-      lane && track
-        ? nearestKey(
-            lane,
-            track,
-            base.durationS,
-            event.clientX,
-            event.clientY,
-            keyIndex
-          )
-        : null;
     // On a touch screen a key's target is wider than its diamond
-    // (motion-study.css), for a pencil or a trackpad there as well: off its
-    // diamond, the press can be on the diamond of the key before it.
-    const off = nearest !== null && nearest.pressed > KEY_DIAMOND_PX;
-    if (lane && nearest && (touch || off || event.pointerType === 'touch')) {
-      const beside = nearest.distance > KEY_DIAMOND_PX;
+    // (motion-study.css), for a pencil or a trackpad there as well, and lies
+    // over the diamonds beside it. A mouse's target is the diamond itself.
+    const wide = event.currentTarget.offsetWidth > 2 * KEY_DIAMOND_PX;
+    if (lane && track && (touch || wide || event.pointerType === 'touch')) {
+      const nearest = nearestKey(
+        lane,
+        track,
+        base.durationS,
+        event.clientX,
+        event.clientY,
+        keyIndex
+      );
       keyIndex = nearest.keyIndex;
       pressedKeyRef.current = { trackIndex, keyIndex };
       // It would take the playhead's drag from where a key stands. Beside
       // the diamond a press picks the key, and a drag still scrubs.
-      if (!touch && beside) {
+      if (!touch && nearest.distance > KEY_DIAMOND_PX) {
         pendingScrubRef.current = {
           pointerId: event.pointerId,
           x: event.clientX,

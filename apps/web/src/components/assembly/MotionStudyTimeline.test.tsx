@@ -654,6 +654,7 @@ describe('MotionStudyTimeline', () => {
     (pointerType) => {
       // Its targets are a finger's: dragged from beside the diamond, the key
       // would jump to the pointer.
+      thumbTargets();
       const { executed } = mount(pivotProject());
       const row = lane(screen.getByTestId('motion-lane-0'));
       const [first] = within(row).getAllByRole('button', { name: /^Key at 0/ });
@@ -675,6 +676,10 @@ describe('MotionStudyTimeline', () => {
       expect(first).toHaveAttribute('aria-pressed', 'true');
     }
   );
+
+  /** Every key's target a thumb wide, as on a touch screen. */
+  const thumbTargets = () =>
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(44);
 
   /** One track with these keys (time, value), 100px to the second. */
   function closeKeys(...keys: [number, number][]) {
@@ -698,10 +703,10 @@ describe('MotionStudyTimeline', () => {
         }
       })
     );
-    const { executed } = mount(manager);
+    const { executed, unmount } = mount(manager);
     const row = lane(screen.getByTestId('motion-lane-0'));
     const [, top] = within(row).getAllByRole('button', { name: /^Key at / });
-    return { executed, top: top! };
+    return { executed, top: top!, unmount };
   }
   const mouse = { pointerId: 1, pointerType: 'mouse', button: 0, clientY: 18 };
 
@@ -719,26 +724,35 @@ describe('MotionStudyTimeline', () => {
     }
   );
 
-  it('a tablet’s mouse past a diamond’s slanted side is off it', () => {
-    // The second stands 11px on and 6px up, the third sets the lane's scale.
-    const { top } = closeKeys([0, 0], [0.11, 18.75], [2, 90]);
-    const first = screen.getByRole('button', { name: /^Key at 0\.00 s/ });
-    fireEvent.pointerDown(top, { ...mouse, clientX: 6, clientY: 32.4 });
-    expect(first).toHaveAttribute('aria-pressed', 'true');
-    expect(top).toHaveAttribute('aria-pressed', 'false');
-  });
-
-  it('a tablet’s mouse on one key’s diamond drags it, not the key whose target lies over it', () => {
-    const { executed, top } = closeKeys([0, 0], [0.18, 0]);
-    fireEvent.pointerDown(top, { ...mouse, clientX: 0 });
-    fireEvent.pointerMove(top, { ...mouse, clientX: 100 });
-    fireEvent.pointerUp(top, { ...mouse, clientX: 100 });
-    // The first went as far as the second, which is where it was.
-    expect(lastStudy(executed).tracks[0]!.keys.map(({ t }) => t)).toEqual([
-      expect.closeTo(0.179, 6),
-      0.18
-    ]);
-  });
+  it.each(['mouse', 'pen'])(
+    'a tablet’s %s takes the nearest diamond, not the key whose target lies over it',
+    (pointerType) => {
+      thumbTargets();
+      // Each press is the browser's second key's, by its target.
+      for (const [second, x, y] of [
+        // 18px on, 8.5px on, and 11px on and 6px up, past its slanted side.
+        [[0.18, 0], 0, 18],
+        [[0.085, 0], 0, 18],
+        [[0.11, 18.75], 6, 32.4]
+      ] as [[number, number], number, number][]) {
+        const level = second[1] === 0;
+        const { executed, top, unmount } = closeKeys(
+          [0, 0],
+          second,
+          ...(level ? [] : [[2, 90] as [number, number]])
+        );
+        const press = { ...mouse, pointerType, clientX: x, clientY: y };
+        fireEvent.pointerDown(top, press);
+        fireEvent.pointerMove(top, { ...press, clientX: x + 100 });
+        fireEvent.pointerUp(top, { ...press, clientX: x + 100 });
+        // The first went as far as the second, which is where it was.
+        const [first, next] = lastStudy(executed).tracks[0]!.keys;
+        expect(first!.t).toBeCloseTo(second[0] - 0.001, 6);
+        expect(next!.t).toBe(second[0]);
+        unmount();
+      }
+    }
+  );
 
   it('brings a picked key’s fields to the start of a swiped row', () => {
     mount();
