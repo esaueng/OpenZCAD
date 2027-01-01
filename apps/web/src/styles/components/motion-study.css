@@ -180,8 +180,8 @@
 }
 
 /* The transport's controls but its note, Key and Close: one row a finger
-   swipes along over a short phone's sheet (the end of this file), and no box
-   of its own elsewhere. */
+   swipes along beside a phone's Assembly panel (the end of this file), and no
+   box of its own elsewhere. */
 .motion-transport-strip {
   display: contents;
 }
@@ -835,6 +835,19 @@
   }
 }
 
+/* Centred on the stage, it reached under the tool rail of a phone on its side,
+   and Stop with it: it keeps as clear of both edges as the rail needs. */
+@media (pointer: coarse) and (min-width: 621px) {
+  .app-shell:not([data-shell='compact']) .assembly-player {
+    max-width: calc(100% - (var(--rail-w) + var(--island-gap) * 2) * 2);
+  }
+
+  .app-shell:not([data-shell='compact']) .assembly-player-study {
+    flex: 0 1 auto;
+    min-width: 64px;
+  }
+}
+
 @media (max-width: 620px) {
   .motion-timeline-grid {
     grid-template-columns: 110px minmax(0, 1fr);
@@ -914,6 +927,49 @@
   }
 }
 
+/* At a finger's size they were wider than that room once Stop joined them,
+   and it stood under the rail. The name gives, and the slider what Stop
+   takes: Play stays where it was pressed. */
+@media (pointer: coarse) and (max-width: 520px) {
+  .app-shell:not([data-shell='compact']) .assembly-player {
+    gap: 0;
+    padding-inline: var(--sp-1);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > :is(.assembly-player-study, .assembly-player-name) {
+    flex: none;
+    width: clamp(64px, calc(100vw - 312px), 96px);
+    margin-right: var(--sp-1);
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > .assembly-player-slider {
+    flex: 1 1 56px;
+    min-width: 56px;
+    margin-inline: var(--sp-1);
+  }
+}
+
+/* Narrower than 360px, five thumbs are all there is room for. */
+@media (pointer: coarse) and (max-width: 359px) {
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > :is(.assembly-player-study, .assembly-player-name) {
+    width: 44px;
+    margin-right: 0;
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > .assembly-player-slider {
+    flex-basis: 44px;
+    min-width: 44px;
+  }
+}
+
 .motion-export-dialog {
   margin: auto;
   max-block-size: 90dvh;
@@ -947,27 +1003,321 @@
   display: none;
 }
 
-/* ── Over a short phone's Assembly sheet ─────────────────────
-   The timeline took all but one row of the sheet on a 360 × 640 phone, and
-   its own first row stood under what was left. There it is two rows a thumb
-   high, 91px in all, and the sheet keeps three of its own: the transport,
-   swiped along between Play and Key and Close, and one track at a time under
-   the ruler, the others and Add track a swipe up the names. With the sheet
-   put away it has the room to stand as it does elsewhere. ── */
-@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 700px) {
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-timeline-transport {
+/* ── Under a finger ──────────────────────────────────────────
+   Whatever a control of the floating timeline is drawn at, a finger has 44px
+   for it, in room of its own: none of them reaches over the next. The glyphs,
+   Play's ground and the fields' frames keep the size a mouse has. ── */
+@media (pointer: coarse) {
+  .motion-timeline-floating .motion-timeline-transport {
     gap: 0;
     padding: 0;
   }
 
+  .motion-timeline-floating
+    :is(.motion-icon-button, .motion-speed, .motion-track-remove) {
+    width: 44px;
+    height: 44px;
+  }
+
+  /* Drawn on a ground of their own, so that keeps its size and what is
+     round it takes the press. */
+  .motion-timeline-floating .motion-play {
+    position: relative;
+    margin: 8px;
+  }
+
+  .motion-timeline-floating .motion-toggle {
+    position: relative;
+    min-width: 36px;
+    margin: 10px 4px;
+  }
+
+  .motion-timeline-floating :is(.motion-play, .motion-toggle)::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - 44px) / 2));
+  }
+
+  .motion-timeline-floating .motion-time {
+    margin-left: var(--sp-1);
+  }
+
+  .motion-timeline-floating .motion-time-of {
+    margin-inline: var(--sp-1);
+  }
+
+  /* A field's frame is the wrapper's, and the field in it reaches past it. */
+  .motion-timeline-floating .motion-number {
+    margin-block: 10px;
+  }
+
+  .motion-timeline-floating .motion-number-input {
+    height: 44px;
+    margin-block: -11px;
+  }
+
+  /* Why a number was refused makes its line taller: it lay over the controls
+     of the next. */
+  .motion-timeline-floating .motion-number:has(> .typed-refusal) {
+    height: auto;
+  }
+
+  /* The reason stands on the foot of the field's reach, and a tap there is
+     the field's. */
+  .motion-timeline-floating
+    .motion-number:has(> .typed-refusal)
+    > .motion-number-input {
+    position: relative;
+  }
+
+  /* A menu has no inside to reach out of: its wrapper draws the frame. */
+  .motion-timeline-floating .motion-playback {
+    position: relative;
+    margin-left: var(--sp-2);
+  }
+
+  .motion-timeline-floating .motion-playback::before {
+    content: '';
+    position: absolute;
+    inset: 8px 0;
+    background: var(--field-bg);
+    border: var(--field-border);
+    border-radius: var(--radius-md);
+  }
+
+  .motion-timeline-floating .motion-playback .assembly-select {
+    position: relative;
+    height: 44px;
+    background-color: transparent;
+    border-color: transparent;
+  }
+
+  /* A picked key's fields come after Key and Close, which stay where they
+     are as it is picked. */
+  .motion-timeline-floating .motion-key-editor {
+    order: 2;
+    margin-left: var(--sp-2);
+    padding: 0;
+    border: 0;
+  }
+
+  .motion-timeline-floating
+    :is(
+      .motion-timeline-recording,
+      .motion-timeline-hint,
+      .motion-timeline-note
+    ) {
+    margin: 0 var(--sp-3) var(--sp-1);
+  }
+
+  @container motion-transport (max-width: 520px) {
+    /* What it records, or what to add, stands beside how it plays, where
+       there is room. */
+    .app-shell:not([data-shell='compact'])
+      .motion-timeline-floating
+      :is(.motion-timeline-recording, .motion-timeline-hint) {
+      flex: 1 1 auto;
+      max-width: calc(100% - var(--sp-3) * 2);
+    }
+
+    .app-shell:not([data-shell='compact'])
+      .motion-timeline-floating
+      .motion-timeline-transport::after {
+      margin-top: 0;
+    }
+  }
+
+  /* A 360px phone has no room for all of the first line: Back to start
+     begins the second, and the menu in it gives. */
+  @container motion-transport (max-width: 300px) {
+    .motion-timeline-floating
+      .motion-transport-strip
+      > .motion-icon-button:first-child {
+      order: 2;
+    }
+
+    .motion-timeline-floating .motion-playback {
+      flex: 1 1 100px;
+      min-width: 0;
+      max-width: max-content;
+      margin-left: 0;
+    }
+
+    .motion-timeline-floating .motion-playback .assembly-select {
+      width: 100%;
+      min-width: 0;
+      padding-left: 6px;
+    }
+  }
+
+  /* And a 320px one none to spare in either. */
+  @container motion-transport (max-width: 240px) {
+    .motion-timeline-floating .motion-time {
+      min-width: 0;
+      margin-left: 0;
+    }
+
+    .motion-timeline-floating .motion-time-of {
+      margin-inline: 2px;
+    }
+  }
+
+  /* The name over its value, and both of them its button. */
+  .motion-timeline-floating .motion-track-label {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    gap: 0;
+    box-sizing: border-box;
+    min-height: 44px;
+    padding: 0 0 0 10px;
+  }
+
+  .motion-timeline-floating .motion-ruler-label {
+    display: block;
+    min-height: 24px;
+    padding: 0;
+  }
+
+  .motion-timeline-floating .motion-track-name::after {
+    content: '';
+    position: absolute;
+    inset: 0 44px 0 0;
+  }
+
+  .motion-timeline-floating .motion-track-heading {
+    grid-column: 1;
+    align-self: end;
+    line-height: 1.2;
+  }
+
+  .motion-timeline-floating .motion-track-value {
+    grid-column: 1;
+    align-self: start;
+    overflow: hidden;
+    line-height: 1.2;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .motion-timeline-floating .motion-track-remove {
+    grid-area: 1 / 2 / span 2;
+  }
+
+  /* Room at both ends of a lane for half a key's target, and over and under
+     its curve for a diamond: what is on a track stays in its own row. */
+  .motion-timeline-floating {
+    --lane-h: 32px;
+    /* From the lane's middle to its row's. */
+    --lane-mid: 0px;
+  }
+
+  .motion-timeline-floating .motion-ruler {
+    margin-inline: 22px;
+  }
+
+  .motion-timeline-floating .motion-lane {
+    height: var(--lane-h);
+    min-height: 0;
+    margin: 6px 22px;
+    border: 0;
+  }
+
+  .motion-timeline-floating .motion-lane::before {
+    content: '';
+    position: absolute;
+    right: -22px;
+    bottom: -6px;
+    left: -22px;
+    border-bottom: var(--border-thin);
+    pointer-events: none;
+  }
+
+  /* The playhead runs on from row to row, and under the ruler's times: there
+     is room past the last tick to center its own on it. */
+  .motion-timeline-floating .motion-lane > .motion-playhead {
+    top: -6px;
+    bottom: -6px;
+  }
+
+  .motion-timeline-floating .motion-ruler > .motion-playhead {
+    top: auto;
+    height: 9px;
+  }
+
+  .motion-timeline-floating .motion-tick-end > .motion-tick-label {
+    transform: translateX(-50%);
+  }
+
+  /* A key is a target a thumb wide and its own row tall, wherever in the row
+     its value puts the diamond drawn in it. */
+  .motion-timeline-floating .motion-key {
+    --to-row: calc((50 - var(--key-y)) / 100 * var(--lane-h) + var(--lane-mid));
+    width: 44px;
+    height: 44px;
+    border: 0;
+    border-radius: var(--radius-md);
+    background: transparent;
+    box-shadow: none;
+    transform: translate(-50%, calc(-50% + var(--to-row)));
+  }
+
+  .motion-timeline-floating .motion-key::before {
+    content: '';
+    position: absolute;
+    top: calc(50% - var(--to-row));
+    left: 50%;
+    width: 11px;
+    height: 11px;
+    border: 1px solid var(--color-surface);
+    border-radius: 1px;
+    background: var(--color-text-muted);
+    transform: translate(-50%, -50%) rotate(45deg);
+  }
+
+  .motion-timeline-floating .motion-key-selected::before {
+    background: var(--color-accent-hi);
+    box-shadow: 0 0 0 2px var(--color-accent-border);
+  }
+}
+
+/* An upright tablet has the view cube in the timeline's corner: it stands on
+   it there, over the notices' row, as it does on View's player on a phone. */
+@media (pointer: coarse) and (min-width: 621px) and (max-width: 960px) and (min-height: 621px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.motion-timeline-floating)
+    .viewer-rail-stack {
+    bottom: min(
+      calc(var(--lane-base) + var(--status-row-h)),
+      calc(100% - var(--stage-top) - var(--cube-size) - 8px)
+    );
+  }
+}
+
+/* ── Beside the Assembly panel on a phone ────────────────────
+   Three lines of those controls and two tracks take most of what the sheet
+   has on an upright phone, and all but a track of what there is on one held
+   sideways. There the controls are one row, swiped along between Play and
+   Key and Close, and the tracks two at a time under the ruler, the others and
+   Add track a swipe up the names: 135px in all, and the sheet keeps three
+   rows of its own. With the sheet put away the timeline has the room to stand
+   as it does elsewhere. ── */
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px),
+  (pointer: coarse) and (max-height: 500px) {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-timeline-floating {
+    --lane-h: 26px;
+    --lane-mid: -5px;
+  }
+
   /* The strip is the row: nothing breaks it in two. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-timeline-transport::after {
     display: none;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-transport-strip {
     display: flex;
     flex: 1 1 0;
@@ -982,7 +1332,7 @@
 
   /* All that stands in it, by name: a bare `*` under a `:has()` restyles the
      whole viewer on every edit (test/has-invalidation-scope.test.ts). */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-transport-strip
     > :where(
       .motion-icon-button,
@@ -1000,17 +1350,17 @@
     order: 0;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    :is(.motion-icon-button, .motion-play, .motion-speed, .motion-toggle) {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    :is(.motion-play, .motion-toggle) {
     width: 44px;
     min-width: 44px;
     height: 44px;
+    margin: 0;
   }
 
   /* Play stays as the rest swipes by, on a ring of the row's own ground. Not
      ready, it is as faint as elsewhere without letting that show through. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-play {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-play {
     position: sticky;
     z-index: 1;
     left: 0;
@@ -1020,7 +1370,7 @@
     background-clip: padding-box;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-play[aria-disabled='true'] {
     color: var(--color-surface);
     background-color: color-mix(
@@ -1031,36 +1381,34 @@
     opacity: 1;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-transport-strip
     > .motion-icon-button:first-child {
     order: -1;
   }
 
   /* A picked key's own fields stand beside Play. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-key-editor {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-key-editor {
     order: -2;
     gap: 2px;
-    padding: 0;
-    border: 0;
+    margin: 0;
   }
 
   /* The recording light stands on the clock's edge, which it never moves,
      and its words end the row. Until Play has something to show they say how
      to give it that, and come first. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-timeline-recording {
     display: contents;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-recording-dot {
     order: -1;
     margin: 0 -10px 0 2px;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-recording-text {
     flex: none;
     order: 1;
@@ -1068,7 +1416,7 @@
     white-space: nowrap;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-play[aria-disabled='true']
     ~ .motion-timeline-recording
     > .motion-recording-dot {
@@ -1076,7 +1424,7 @@
     margin: 0 6px 0 4px;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-play[aria-disabled='true']
     ~ .motion-timeline-recording
     > .motion-recording-text {
@@ -1087,32 +1435,29 @@
     white-space: normal;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-timeline-hint {
     order: -2;
     margin: 0 var(--sp-2) 0 var(--sp-1);
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-time {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-time {
     margin-left: 12px;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-time-of {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-time-of {
     margin: 0 4px;
   }
 
   /* The fields are drawn 36px, inside the row's edges, and take a finger's
      44. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-number {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-number {
     height: auto;
     min-height: 36px;
     margin-block: 4px;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-number-input {
     width: 44px;
     height: 44px;
@@ -1121,12 +1466,12 @@
 
   /* Why a number was refused stands beside it: under it, it made the row
      twice as tall. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-number:has(> .typed-refusal) {
     flex-wrap: nowrap;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-number
     > .typed-refusal {
     flex: none;
@@ -1137,51 +1482,29 @@
     text-align: left;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-timeline-note {
-    padding: 0 10px var(--sp-1);
-  }
-
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-playback {
-    position: relative;
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-playback {
     margin-left: 4px;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-playback::before {
-    content: '';
-    position: absolute;
     inset: 4px 0;
-    background: var(--field-bg);
-    border: var(--field-border);
-    border-radius: var(--radius-md);
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-playback
-    .assembly-select {
-    position: relative;
-    height: 44px;
-    background-color: transparent;
-    border-color: transparent;
-  }
-
-  /* One track, and the ruler over the head of its lane, whichever track that
-     is. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  /* Two tracks, and the ruler over the head of the first one's lane,
+     whichever track that is. */
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-timeline-grid {
     display: flex;
     flex: none;
     flex-direction: column;
-    height: 44px;
+    max-height: 88px;
     overscroll-behavior-y: contain;
     scroll-snap-type: y mandatory;
     scrollbar-width: none;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-track {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-track {
     display: grid;
     flex: none;
     grid-template-columns: 126px minmax(0, 1fr);
@@ -1191,14 +1514,13 @@
 
   /* What is focused in another track brings that track: a name alone came up
      half a track, and the snap went back to the one before. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-track
     button {
     scroll-margin-block: 16px;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-ruler {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-ruler {
     position: sticky;
     top: 0;
     flex: none;
@@ -1209,85 +1531,52 @@
     border: 0;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-tick {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-tick {
     height: 3px;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-tick-label {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-tick-label {
     bottom: 3px;
   }
 
-  /* There is room past the last tick to center its time on it too. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-tick-end
-    > .motion-tick-label {
-    transform: translateX(-50%);
-  }
-
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-ruler
     > .motion-playhead {
-    top: 11px;
+    height: 3px;
   }
 
-  /* Its keys' targets reach past it, and stop at its track. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-lane {
-    min-height: 0;
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed)) .motion-lane {
     margin: 14px 22px 4px;
-    border: 0;
-    clip-path: inset(-14px -22px -4px);
   }
 
-  /* The name over its value, and both of them its button. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-lane
+    > .motion-playhead {
+    top: 0;
+    bottom: -4px;
+  }
+
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-lane::before {
+    bottom: -4px;
+  }
+
+  /* Between the name and Remove, which way there are more. */
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-track-label {
-    position: relative;
-    display: grid;
     grid-template-columns: minmax(0, 1fr) 12px 44px;
-    box-sizing: border-box;
-    min-height: 0;
-    padding: 0 0 0 10px;
-    border-bottom: 0;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-track-name::after {
-    content: '';
-    position: absolute;
-    inset: 0 44px 0 0;
-  }
-
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-track-heading {
-    grid-column: 1;
-    align-self: end;
-    line-height: 1.2;
-  }
-
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-track-value {
-    grid-column: 1;
-    align-self: start;
-    overflow: hidden;
-    line-height: 1.2;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-track-remove {
     grid-area: 1 / 3 / span 2;
-    width: 44px;
-    height: 44px;
   }
 
-  /* There is a track over this one, or something under it. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  /* A track that is neither the first nor the last can have others past it
+     both ways. */
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-track-label::before,
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-track-label::after {
     position: absolute;
     right: 48px;
@@ -1298,31 +1587,43 @@
     pointer-events: none;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-track
-    ~ .motion-track
-    > .motion-track-label::before {
-    content: '';
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-track-label::before {
     top: 15px;
     border-width: 1px 0 0 1px;
     transform: rotate(45deg);
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-track:has(~ .motion-track)
-    > .motion-track-label::after,
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-ruler-label:not(:empty)
-    ~ .motion-track
-    > .motion-track-label::after {
-    content: '';
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-track-label::after {
     bottom: 15px;
     border-width: 0 1px 1px 0;
     transform: rotate(45deg);
   }
 
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-track
+    ~ .motion-track:has(~ .motion-track)
+    > .motion-track-label::before,
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-track
+    ~ .motion-track:has(~ .motion-track)
+    > .motion-track-label::after,
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-ruler-label:not(:empty)
+    ~ .motion-track
+    ~ .motion-track
+    > .motion-track-label::before,
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-ruler-label:not(:empty)
+    ~ .motion-track
+    ~ .motion-track
+    > .motion-track-label::after {
+    content: '';
+  }
+
   /* Add track ends the tracks. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-ruler-label {
     display: block;
     flex: none;
@@ -1333,21 +1634,31 @@
     scroll-snap-align: start;
   }
 
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-ruler-label:empty {
     display: none;
   }
+}
 
-  /* A key's target is as wide as a thumb and as tall as its track. */
-  .viewer-area:has(> .assembly-panel-float.is-sheet:not(.is-closed))
-    .motion-key::after {
+/* A short one has the room for one track: 91px, and the sheet its three rows
+   still. Every arrow is another track's then. */
+@media (pointer: coarse) and (max-width: 520px) and (min-height: 541px) and (max-height: 700px) {
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-timeline-grid {
+    max-height: 44px;
+  }
+
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-track
+    ~ .motion-track
+    > .motion-track-label::before,
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-track:has(~ .motion-track)
+    > .motion-track-label::after,
+  .viewer-area:has(> .assembly-panel-float:not(.is-closed))
+    .motion-ruler-label:not(:empty)
+    ~ .motion-track
+    > .motion-track-label::after {
     content: '';
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 44px;
-    height: 88px;
-    margin: -44px 0 0 -22px;
-    transform: rotate(-45deg);
   }
 }
