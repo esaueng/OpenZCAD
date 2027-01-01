@@ -1114,7 +1114,7 @@ test.describe('the timeline under a finger', () => {
         [667, 375, 2],
         // With a browser's own bars up, and the least of them.
         [844, 342, 2],
-        [780, 290, 2],
+        [780, 290, 1],
         [667, 331, 1],
         [568, 320, 1]
       ] as const)
@@ -1123,6 +1123,12 @@ test.describe('the timeline under a finger', () => {
           await expectCubeClearOf(page, timelineOf(page));
           // Beside the sidebar it swipes from track to track.
           if (tracks) expect(await wholeTracks(page)).toBe(tracks);
+          // And none of it is cut off at its foot.
+          expect(
+            await timelineOf(page).evaluate(
+              (element) => element.scrollHeight - element.clientHeight
+            )
+          ).toBeLessThanOrEqual(0);
         });
 
       // It steps down as the timeline closes, and up again over a new one.
@@ -1168,6 +1174,57 @@ test.describe('the timeline under a finger', () => {
         });
     }
   );
+
+  test('an import’s card is read whole beside the sidebar', async ({
+    page
+  }) => {
+    await openAssemble(page, busyRig());
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await page.getByRole('button', { name: 'Build', exact: true }).tap();
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: 'a-rather-long-supplier-bracket-name-rev-12-final.step',
+      mimeType: 'model/step',
+      buffer: Buffer.from('not a step file')
+    });
+    const card = page.locator('.activity-pill.needs-attention');
+    await expect(card).toBeVisible();
+    await page.getByRole('button', { name: 'Assemble', exact: true }).tap();
+    await sheet(page)
+      .getByRole('button', { name: /^Animation 1/ })
+      .tap();
+    await expect(timelineOf(page)).toBeVisible();
+    for (const [width, height] of [
+      [521, 320],
+      [568, 320],
+      [667, 375],
+      [740, 360]
+    ] as const)
+      await test.step(`${width} × ${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        // As wide as it reads, on the screen, with nothing over its words.
+        await expect
+          .poll(() =>
+            card.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              if (box.width < 240) return `${box.width}px wide`;
+              if (box.top < 0) return `${-box.top}px off the screen`;
+              const covered = [
+                '.activity-pill-verb',
+                '.activity-pill-name'
+              ].filter((part) => {
+                const at = element.querySelector(part)!.getBoundingClientRect();
+                const hit = document.elementFromPoint(
+                  at.left + 2,
+                  at.top + at.height / 2
+                );
+                return !hit || !element.contains(hit);
+              });
+              return covered.length ? `covered: ${covered.join()}` : 'whole';
+            })
+          )
+          .toBe('whole');
+      });
+  });
 
   test('a tablet’s timeline is a thumb’s size, clear of all round it', async ({
     page
