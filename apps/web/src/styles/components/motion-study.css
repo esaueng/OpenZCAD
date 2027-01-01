@@ -953,6 +953,23 @@
   }
 }
 
+/* Narrower than 360px, five thumbs are all there is room for. */
+@media (pointer: coarse) and (max-width: 359px) {
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > :is(.assembly-player-study, .assembly-player-name) {
+    width: 44px;
+    margin-right: 0;
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .assembly-player
+    > .assembly-player-slider {
+    flex-basis: 44px;
+    min-width: 44px;
+  }
+}
+
 .motion-export-dialog {
   margin: auto;
   max-block-size: 90dvh;

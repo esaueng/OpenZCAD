@@ -1137,6 +1137,7 @@ test.describe('the timeline under a finger', () => {
       for (const [width, height] of [
         [390, 844],
         [360, 640],
+        [320, 568],
         [667, 375],
         [768, 1024]
       ] as const) {
