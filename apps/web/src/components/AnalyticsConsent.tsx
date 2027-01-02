@@ -189,12 +189,36 @@ export function AnalyticsConsent() {
         <SettingRow
           title="Count visits"
           hint={
-            <span role="status">
-              {visitError
-                ? 'Could not save this choice. Visit counting is off on this page. Clear site storage to remove any previous choice.'
-                : 'Count one pageview each time you open the app. Glimpse uses your IP address and browser information to distinguish visitors for one day and counts country, browser, operating system and device type. Totals are kept for 25 months. No project path, referrer or cookies. Off by default. Do Not Track and Global Privacy Control pause it. Turning off Cloud features also pauses it.'}
-            </span>
+            visitError ? (
+              <span role="status">
+                Visits paused. Clear site storage to remove an earlier choice.
+              </span>
+            ) : (
+              'Off by default. Glimpse uses your IP address and browser to count daily visitors.'
+            )
           }
+          details={{
+            summary: 'How visits are counted',
+            body: (
+              <div className="analytics-disclosure">
+                <p>
+                  This browser sends one pageview for / each time you open the
+                  app, including when you first opt in. No project path,
+                  referrer or cookies are sent.
+                </p>
+                <p>
+                  Glimpse makes a daily code from your IP address and browser
+                  information. It counts visitors, visits, country, browser,
+                  operating system and device type. The code expires after
+                  midnight UTC. Totals are kept for 25 months.
+                </p>
+                <p>
+                  Turn this off here to stop sending. Do Not Track, Global
+                  Privacy Control and turning off Cloud features pause it.
+                </p>
+              </div>
+            )
+          }}
         >
           <Toggle
             label="Count visits"

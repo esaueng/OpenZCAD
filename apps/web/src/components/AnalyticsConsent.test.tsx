@@ -19,6 +19,11 @@ it('keeps visit permission separate from optional usage analytics', () => {
   setAnalyticsEnabled(true);
   render(<AnalyticsConsent />);
   const visits = screen.getByRole('checkbox', { name: 'Count visits' });
+  const details = screen
+    .getByText('How visits are counted')
+    .closest('details')!;
+  expect(details).toHaveTextContent('25 months');
+  expect(details).toHaveTextContent('IP address');
   expect(visits).not.toBeChecked();
   fireEvent.click(visits);
   expect(visits).toBeChecked();

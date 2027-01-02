@@ -516,6 +516,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     group: 'Cloud and data',
     settings: [
       'Usage analytics',
+      'Count visits',
       'Diagnostic report',
       'Cloud account statistics',
       'Privacy policy',
@@ -528,6 +529,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     // Signed in, the account's statistics consent shows (in a browser: the
     // native apps draw none); signed out, a Cloud data row says to sign in.
     shownWhen: {
+      'Count visits': ({ nativeApp }) => !nativeApp,
       'Cloud account statistics': ({ signedIn, nativeApp }) =>
         signedIn && !nativeApp,
       'Cloud data': ({ signedIn }) => !signedIn
