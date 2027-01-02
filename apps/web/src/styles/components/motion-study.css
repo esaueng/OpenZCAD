@@ -598,8 +598,9 @@
   white-space: nowrap;
 }
 
-/* The end's own label stands before it: centred, the playhead parked there
-   while recording struck it through at the panel's edge. */
+/* A label at the ruler's end, or too near it to be centred on its tick, stands
+   before it: centred at the end, the playhead parked there while recording
+   struck it through at the panel's edge. */
 .motion-tick-end > .motion-tick-label {
   transform: translateX(calc(-100% - var(--sp-1)));
 }

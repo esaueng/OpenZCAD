@@ -455,6 +455,76 @@ describe('MotionStudyTimeline', () => {
     expect(getAssemblyRuntime().studyTimeS).toBe(0);
   });
 
+  it('keeps a field’s width from a press beside it until that press is a click', () => {
+    vi.useFakeTimers();
+    try {
+      const { executed } = mount();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Key at 2.00 s, 90°' })
+      );
+      const chars = () =>
+        screen
+          .getByLabelText('Key value')
+          .parentElement?.style.getPropertyValue('--motion-number-chars');
+      const ease = () => screen.getByRole('button', { name: 'Ease' });
+      const value = screen.getByLabelText('Key value');
+      act(() => value.focus());
+      fireEvent.change(value, { target: { value: '00000000001' } });
+      expect(chars()).toBe('11');
+      fireEvent.pointerDown(ease());
+      act(() => value.blur());
+      // Kept as 1, in a field that has not moved Ease from under the pointer.
+      expect(lastStudy(executed).tracks[0]?.keys[1]?.value).toBe(1);
+      expect(screen.getByLabelText('Key value')).toHaveValue('1');
+      expect(chars()).toBe('11');
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(chars()).toBe('11');
+      fireEvent.pointerUp(ease());
+      fireEvent.click(ease());
+      expect(lastStudy(executed).tracks[0]?.keys[1]?.easing).toBe('ease');
+      expect(chars()).toBe('11');
+      // A second press soon after is not moved from under, either.
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      fireEvent.pointerDown(ease());
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(chars()).toBe('11');
+      fireEvent.pointerCancel(ease());
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(chars()).toBe('1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('has a picked key’s fields after Close in the sheet, where they are seen', () => {
+    const after = (first: HTMLElement, second: HTMLElement) =>
+      Boolean(
+        first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING
+      );
+    const order = () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Key at 2.00 s, 90°' })
+      );
+      return after(
+        screen.getByRole('button', { name: 'Close animation' }),
+        screen.getByRole('group', { name: 'Selected key' })
+      );
+    };
+    const { unmount } = mount();
+    expect(order()).toBe(false);
+    unmount();
+    mountTouch();
+    expect(order()).toBe(true);
+  });
+
   it('steps between keys and deletes one by buttons alone with touch (U12)', () => {
     const manager = pivotProject();
     const executed: AnyCommand[] = [];

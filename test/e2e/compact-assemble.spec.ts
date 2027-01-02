@@ -721,11 +721,45 @@ test.describe('Assemble in the compact sheet', () => {
             (element) => element.scrollWidth - element.clientWidth
           )
         ).toBeLessThanOrEqual(0);
-        const [key, close] = await ends();
-        // One row still; and on a phone upright, the one they were in.
-        expect(close![1]).toBe(key![1]);
-        if (width >= 375 && height > width)
-          expect([key, close]).toEqual(before);
+        expect(await ends()).toEqual(before);
+        // Past its limit, the row's unseen note of what was asked for hangs
+        // out of no scroller: the sheet, slid up to it, dropped back as the
+        // value changed, and a tap just begun missed its button.
+        expect(
+          await sheet(page).evaluate(
+            (element) => element.scrollHeight - element.clientHeight
+          )
+        ).toBe(0);
+        // Read and tabbed in the order they are seen in.
+        const last = [
+          timeline.getByRole('button', { name: 'Key at playhead' }),
+          timeline.getByRole('button', { name: 'Close animation' }),
+          timeline.getByLabel('Key time in seconds'),
+          value,
+          timeline.getByRole('button', { name: 'Ease' })
+        ];
+        await last[0]!.focus();
+        let from = (await last[0]!.boundingBox())!;
+        for (const control of last.slice(1)) {
+          await page.keyboard.press('Tab');
+          await expect(control).toBeFocused();
+          const box = (await control.boundingBox())!;
+          expect(
+            box.y >= from.y + from.height - 1 ||
+              box.x >= from.x + from.width - 1
+          ).toBe(true);
+          from = box;
+        }
+        // A value that shortens as it is kept leaves the tap on Ease there.
+        const ease = timeline.getByRole('button', { name: 'Ease' });
+        const eased = await ease.getAttribute('aria-pressed');
+        await value.fill('00000000001');
+        await tapInSheet(ease);
+        await expect(value).toHaveValue('1');
+        await expect(ease).toHaveAttribute(
+          'aria-pressed',
+          eased === 'true' ? 'false' : 'true'
+        );
         await tapInSheet(
           timeline.getByRole('button', { name: 'Hinge', exact: true })
         );

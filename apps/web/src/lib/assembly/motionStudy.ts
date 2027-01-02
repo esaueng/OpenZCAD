@@ -729,6 +729,8 @@ export interface RulerTick {
   t: number;
   /** Set on labelled ticks (whole and half seconds at the finest step). */
   label?: string;
+  /** Its label, centred, would stand out past the ruler's end. */
+  end?: true;
 }
 
 /**
@@ -756,7 +758,7 @@ const RULER_STEPS: readonly (readonly [number, readonly number[]])[] = [
 const LABEL_CHAR_PX = 7.5;
 /** The least room between two labels, and between two ticks. */
 const LABEL_GAP_PX = 6;
-/** How far before its tick a mouse's ruler ends the last label. */
+/** How far before its tick a mouse's ruler ends such a label. */
 const END_LABEL_PX = 4;
 const TICK_GAP_PX = 5;
 /** A ruler not laid out yet is taken to be this wide. */
@@ -784,28 +786,40 @@ export function rulerTicks(
     const t = roundTime(index * step);
     const ratio = t / labelEvery;
     const labelled = Math.abs(ratio - Math.round(ratio)) < 1e-9;
-    ticks.push(labelled ? { t, label: formatTickLabel(t) } : { t });
+    ticks.push({
+      t,
+      ...(labelled && { label: formatTickLabel(t) }),
+      ...(labelled && labelPassesEnd(t, durationS, pxPerS) && { end: true })
+    });
   }
   return ticks;
 }
 
 /**
  * Whether labels every `every` seconds stand clear of each other. Each is
- * centred on its tick, but the one at the very end, which a mouse's ruler
- * stands before it (motion-study.css).
+ * centred on its tick, but one that would pass the ruler's end, which a
+ * mouse's ruler stands before it (motion-study.css).
  */
 function labelsFit(every: number, durationS: number, pxPerS: number): boolean {
-  const width = (t: number) => formatTickLabel(t).length * LABEL_CHAR_PX;
   const count = Math.floor(durationS / every + 1e-9);
   for (let index = 1; index <= count; index += 1) {
     const t = roundTime(index * every);
-    const atEnd = Math.abs(t - durationS) < 1e-9;
     const reach =
-      width(roundTime(t - every)) / 2 +
-      (atEnd ? width(t) + END_LABEL_PX : width(t) / 2);
+      tickLabelPx(roundTime(t - every)) / 2 +
+      (labelPassesEnd(t, durationS, pxPerS)
+        ? tickLabelPx(t) + END_LABEL_PX
+        : tickLabelPx(t) / 2);
     if (every * pxPerS < reach + LABEL_GAP_PX) return false;
   }
   return true;
+}
+
+function labelPassesEnd(t: number, durationS: number, pxPerS: number) {
+  return (durationS - t) * pxPerS < tickLabelPx(t) / 2;
+}
+
+function tickLabelPx(t: number): number {
+  return formatTickLabel(t).length * LABEL_CHAR_PX;
 }
 
 function formatTickLabel(t: number): string {
