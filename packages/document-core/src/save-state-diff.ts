@@ -258,6 +258,22 @@ function materialChange(
 }
 
 /**
+ * The same for a configuration row, where no material is not unit density:
+ * without a material column each body keeps its own.
+ */
+function rowMaterialChange(
+  before: MassDensitySelection | undefined,
+  after: MassDensitySelection | undefined
+): string | null {
+  if (before && after) return materialChange(before, after);
+  if (after)
+    return `material changed from each body’s own to ${describeMassDensitySelection(after)}`;
+  return before
+    ? `material changed from ${describeMassDensitySelection(before)} to each body’s own`
+    : null;
+}
+
+/**
  * The configuration rows, by id. The active row's parameters and suppressions
  * are the model's own while it is active, and are compared there.
  */
@@ -289,7 +305,7 @@ function configurationChanges(
           suppressed: live ? Object.keys(suppressed).sort() : suppressed,
           bodies
         });
-      const material = materialChange(previous.material, row.material);
+      const material = rowMaterialChange(previous.material, row.material);
       const changes = [
         ...(previous.name !== row.name
           ? [`renamed from “${previous.name}”`]

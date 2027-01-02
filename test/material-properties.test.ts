@@ -364,31 +364,41 @@ describe('values on the document', () => {
         value: PLAIN
       })
     );
-    const unknown = {
-      ...PLAIN,
-      properties: { hardness: { value: 1 } }
-    } as never;
     const { editHistory: _history, ...document } = manager.document;
-    for (const [kind, key] of [
-      ['configuration.column.add', 'material'],
-      ['configuration.cell.set', 'value']
-    ]) {
-      const commandLog = structuredClone(document.commandLog);
-      const command = commandLog.find((entry) => entry.kind === kind)!;
-      (command.payload as Record<string, unknown>)[key!] = unknown;
-      expect(() => normalizeDocument({ ...document, commandLog })).toThrow(
-        /has a material this version does not know/
-      );
+    for (const unknown of [
+      { ...PLAIN, properties: { hardness: { value: 1 } } },
+      // Values belong to a custom material only; replay would drop these.
+      { ...STEEL, properties: PROPERTIES },
+      { kind: 'unit', properties: PROPERTIES }
+    ] as never[]) {
+      for (const [kind, key] of [
+        ['configuration.column.add', 'material'],
+        ['configuration.cell.set', 'value']
+      ]) {
+        const commandLog = structuredClone(document.commandLog);
+        const command = commandLog.find((entry) => entry.kind === kind)!;
+        (command.payload as Record<string, unknown>)[key!] = unknown;
+        expect(() => normalizeDocument({ ...document, commandLog })).toThrow(
+          /has a material this version does not know/
+        );
+        expect(() =>
+          normalizeDocument({
+            ...document,
+            commandLog,
+            schemaVersion: 176 as never
+          })
+        ).toThrow(/require project schema v177/);
+      }
+      expect(() =>
+        manager.execute(
+          commandFactories.setConfigurationCell({
+            rowId: 'a',
+            column,
+            value: unknown
+          })
+        )
+      ).toThrow(/does not know/);
     }
-    expect(() =>
-      manager.execute(
-        commandFactories.setConfigurationCell({
-          rowId: 'a',
-          column,
-          value: unknown
-        })
-      )
-    ).toThrow(/does not know/);
     expect(manager.document.configurations!.rows[0]!.material).toEqual(PLAIN);
   });
 
@@ -465,6 +475,35 @@ describe('values on the document', () => {
     expect(
       diffSaveStates(before, manager.document).configurations.changed[1]
     ).toMatchObject({ changes: ['made active', expect.any(String)] });
+  });
+
+  it('show in a save-state comparison when a material column replaces each body’s own', () => {
+    const { manager, box } = withBox();
+    const column = { kind: 'material' } as const;
+    manager.execute(
+      commandFactories.setBodyMaterial({ bodyIds: [box], material: STEEL })
+    );
+    manager.execute(
+      commandFactories.createConfigurations({ rowId: 'a', name: 'A' })
+    );
+    const before = manager.document;
+    manager.execute(commandFactories.addConfigurationColumn({ column }));
+    expect(bodyMaterialReader(before)(box)).toEqual(STEEL);
+    expect(bodyMaterialReader(manager.document)(box)).toEqual({ kind: 'unit' });
+    const added = diffSaveStates(before, manager.document);
+    expect(added.identical).toBe(false);
+    expect(added.configurations.changed).toEqual([
+      {
+        id: 'a',
+        name: 'A',
+        changes: ['material changed from each body’s own to unit density']
+      }
+    ]);
+    const removed = diffSaveStates(manager.document, before);
+    expect(removed.identical).toBe(false);
+    expect(removed.configurations.changed[0]!.changes).toEqual([
+      'material changed from unit density to each body’s own'
+    ]);
   });
 
   it('are named in a save-state comparison, where the density stays', () => {

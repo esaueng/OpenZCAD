@@ -531,8 +531,8 @@ export function assertBodyMaterialSchema(version: unknown): void {
 /**
  * L16 material data (schema v177): the stiffness, strength and thermal values
  * of a custom material. An older reader takes the material for an unknown one.
- * Malformed ones are refused wherever they are held: replay would read the
- * material as unit density.
+ * Malformed or misplaced ones are refused wherever they are held: replay
+ * would read the material without them.
  */
 export const MATERIAL_PROPERTIES_SCHEMA_VERSION = 177;
 
@@ -540,11 +540,8 @@ export function assertMaterialPropertiesSchema(
   version: unknown,
   material: unknown
 ): void {
-  if (
-    record(material) &&
-    material.kind === 'custom' &&
-    material.properties !== undefined
-  ) {
+  // Of any kind: a preset holding values would lose them in the same way.
+  if (record(material) && material.properties !== undefined) {
     assertMinimumProjectSchema(
       version,
       MATERIAL_PROPERTIES_SCHEMA_VERSION,
