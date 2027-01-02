@@ -2,6 +2,7 @@ import {
   assertSimulationStudySet,
   deepClone,
   type BodyId,
+  type FeatureId,
   type ProjectDocument,
   type SimulationStudy,
   type SimulationStudyId
@@ -128,8 +129,9 @@ export type SimulationStudyBody =
   | {
       ok: false;
       /**
-       * `missing`: nothing live is made from the part. `split`: several live
-       * bodies are, and choosing one would be a guess.
+       * `missing`: nothing live is made from the part. `split`: it was cut
+       * into pieces, or several live bodies are made from it, and choosing
+       * one would be a guess.
        */
       reason: 'missing' | 'split';
     };
@@ -179,32 +181,64 @@ export function simulationStudyPartBodies(
 /**
  * The body a study's part is now. It keeps its body while that one is live;
  * a later step that took it in (a fillet, a cut, a union) leaves the body it
- * made. A copy or a mirror is another part and is never followed. `isLive`
- * says whether a body is in the model now: built and not consumed.
+ * made. A part cut into pieces is no longer one part, even when a single
+ * piece is left: it is found again only where a union put every piece back.
+ * A copy or a mirror is another part and is never followed. `isLive` says
+ * whether a body is in the model now: built and not consumed.
  */
 export function simulationStudyBody(
-  document: ProjectDocument,
+  document: Pick<ProjectDocument, 'nodes'>,
   study: Pick<SimulationStudy, 'bodyId'>,
   isLive: (bodyId: BodyId) => boolean
 ): SimulationStudyBody {
   const made = bodiesMadeFrom(document);
-  const live = new Set<BodyId>();
-  const seen = new Set<BodyId>([study.bodyId]);
-  const pending = [study.bodyId];
-  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+  const madeBy = new Map(
+    Object.values(document.nodes).flatMap((node) =>
+      node.kind === 'body' ? [[node.bodyId, node.featureId] as const] : []
+    )
+  );
+  const missing: SimulationStudyBody = { ok: false, reason: 'missing' };
+  const split: SimulationStudyBody = { ok: false, reason: 'split' };
+  const found = new Map<BodyId, SimulationStudyBody>();
+  const follow = (at: BodyId): SimulationStudyBody => {
+    const known = found.get(at);
+    if (known) return known;
     if (isLive(at)) {
-      live.add(at);
-      continue;
+      const live: SimulationStudyBody = { ok: true, bodyId: at };
+      found.set(at, live);
+      return live;
     }
-    for (const next of made.get(at) ?? [])
-      if (!seen.has(next)) {
-        seen.add(next);
-        pending.push(next);
-      }
-  }
-  const [only] = live;
-  if (only === undefined) return { ok: false, reason: 'missing' };
-  return live.size === 1
-    ? { ok: true, bodyId: only }
-    : { ok: false, reason: 'split' };
+    // Ends a loop that only a damaged document can hold.
+    found.set(at, missing);
+    const steps = new Map<FeatureId | undefined, SimulationStudyBody[]>();
+    for (const next of made.get(at) ?? []) {
+      const step = madeBy.get(next);
+      steps.set(step, [...(steps.get(step) ?? []), follow(next)]);
+    }
+    // Steps are alternatives: one that is suppressed made nothing. The
+    // pieces of one step belong together.
+    const ends = [...steps.values()]
+      .map((pieces) => oneEnd(pieces, split))
+      .filter((end) => end.ok || end.reason === 'split');
+    const end = ends.length > 0 ? oneEnd(ends, split) : missing;
+    found.set(at, end);
+    return end;
+  };
+  return follow(study.bodyId);
+}
+
+/** What all `ends` agree on, else `otherwise`. */
+function oneEnd(
+  ends: readonly SimulationStudyBody[],
+  otherwise: SimulationStudyBody
+): SimulationStudyBody {
+  const [first, ...rest] = ends;
+  if (!first) return otherwise;
+  return rest.every((end) =>
+    first.ok
+      ? end.ok && end.bodyId === first.bodyId
+      : !end.ok && end.reason === first.reason
+  )
+    ? first
+    : otherwise;
 }

@@ -100,6 +100,27 @@ const STUDY_KEYS = [
   'loads',
   'elementSizeMm'
 ];
+/** A stored face name whole: what else it carried would not be a name. */
+const REFERENCE_KEYS = [
+  'kind',
+  'producingFeatureId',
+  'lineageName',
+  'currentHash',
+  'witnessVersion',
+  'witness'
+];
+const WITNESS_KEYS = [
+  'surfaceType',
+  'perimeter',
+  'centroid',
+  'analytic',
+  'closure'
+];
+const ANALYTIC_KEYS: Readonly<Record<string, readonly string[]>> = {
+  none: ['kind'],
+  plane: ['kind', 'normal', 'offset'],
+  cylinder: ['kind', 'axis', 'axisFoot', 'radius']
+};
 const ITEM_KEYS: Readonly<
   Record<'supports' | 'loads', Readonly<Record<string, readonly string[]>>>
 > = {
@@ -168,6 +189,32 @@ export function studyFaceKey(face: StudyFaceRef): string {
     : String(face.hash);
 }
 
+function hasOnly(value: object, keys: readonly string[]): boolean {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+
+/**
+ * Why `face` cannot be stored in a study, or null. Stricter than a drawing's
+ * reference: a field nobody knows is refused at every depth, so nothing
+ * derived can ride into the document on a face.
+ */
+export function studyFaceRefError(face: unknown): string | null {
+  if (!isRecord(face)) return 'names no face';
+  if (!hasOnly(face, ['hash', 'reference']))
+    return 'has a face with unknown fields';
+  const ref = face as unknown as StudyFaceRef;
+  // The study names the body, so the face is judged as one on it.
+  const error = drawingFaceRefError({ ...ref, bodyId: 'body' as BodyId });
+  if (error || !ref.reference) return error;
+  const { witness } = ref.reference;
+  return hasOnly(ref.reference, REFERENCE_KEYS) &&
+    hasOnly(witness, WITNESS_KEYS) &&
+    hasOnly(witness.closure, ['u', 'v']) &&
+    hasOnly(witness.analytic, ANALYTIC_KEYS[witness.analytic.kind] ?? [])
+    ? null
+    : 'has a face with unknown fields';
+}
+
 function facesError(value: unknown, where: string): string | null {
   if (!Array.isArray(value) || value.length === 0)
     return `${where} names no face.`;
@@ -175,16 +222,9 @@ function facesError(value: unknown, where: string): string | null {
     return `${where} acts on at most ${MAX_STUDY_FACES} faces.`;
   const keys = new Set<string>();
   for (const face of value as unknown[]) {
-    if (!isRecord(face)) return `${where} names no face.`;
-    if (Object.keys(face).some((key) => key !== 'hash' && key !== 'reference'))
-      return `${where} has a face with unknown fields.`;
-    // The study names the body, so the face is judged as one on it.
-    const error = drawingFaceRefError({
-      ...(face as unknown as StudyFaceRef),
-      bodyId: 'body' as BodyId
-    });
+    const error = studyFaceRefError(face);
     if (error) return `${where} ${error}.`;
-    const key = studyFaceKey(face as unknown as StudyFaceRef);
+    const key = studyFaceKey(face as StudyFaceRef);
     if (keys.has(key)) return `${where} names a face twice.`;
     keys.add(key);
   }

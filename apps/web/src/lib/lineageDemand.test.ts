@@ -14,6 +14,7 @@ import { IDLE } from './interaction/machine';
 
 const bodyA = toBodyId('body_a');
 const bodyB = toBodyId('body_b');
+const NO_PICKS: readonly TopologySelection[] = [];
 
 function edgeOn(bodyId: typeof bodyA, hash = 11): TopologySelection {
   return { bodyId, kind: 'edge', hash };
@@ -108,8 +109,53 @@ describe('useLineageDemand', () => {
     expect(result.current.demand).toBe(demand);
     act(() => result.current.addBodies([bodyA]));
     expect(result.current.demand).toEqual([bodyA, bodyB].sort());
-    rerender({ documentBodies: [] });
-    expect(result.current.demand).toEqual([bodyA]);
+    // The last study deleted or undone, and put back: nothing to build.
+    const held = result.current.demand;
+    for (const documentBodies of [[], studied, []] as const) {
+      rerender({ documentBodies });
+      expect(result.current.demand).toBe(held);
+    }
+  });
+
+  it('holds a study added and deleted without any pick in between', () => {
+    const studied: readonly BodyId[] = [bodyB];
+    const none: readonly BodyId[] = [];
+    const { result, rerender } = renderHook(
+      (input: { projectId: string; documentBodies: readonly BodyId[] }) =>
+        useLineageDemand({ ...input, selections: NO_PICKS, interaction: IDLE }),
+      { initialProps: { projectId: 'project-1', documentBodies: none } }
+    );
+    expect(result.current.demand).toEqual([]);
+    rerender({ projectId: 'project-1', documentBodies: studied });
+    const { demand } = result.current;
+    expect(demand).toEqual([bodyB]);
+    rerender({ projectId: 'project-1', documentBodies: none });
+    expect(result.current.demand).toBe(demand);
+    // Another project does not inherit it.
+    rerender({ projectId: 'project-2', documentBodies: none });
+    expect(result.current.demand).toEqual([]);
+  });
+
+  it('keeps a pick made in the render that adds a study', () => {
+    const { result, rerender } = renderHook(
+      (input: {
+        selections: readonly TopologySelection[];
+        documentBodies: readonly BodyId[];
+      }) =>
+        useLineageDemand({
+          ...input,
+          projectId: 'project-1',
+          interaction: IDLE
+        }),
+      {
+        initialProps: {
+          selections: NO_PICKS,
+          documentBodies: [] as readonly BodyId[]
+        }
+      }
+    );
+    rerender({ selections: [faceOn(bodyA)], documentBodies: [bodyB] });
+    expect(result.current.demand).toEqual([bodyA, bodyB]);
   });
 
   it('stays sticky and clears on document change', () => {

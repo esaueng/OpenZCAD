@@ -1,6 +1,6 @@
 import {
-  drawingFaceRefError,
   solverMaterial,
+  studyFaceRefError,
   type BodyId,
   type FaceTopology,
   type GeometryBodyRepresentation,
@@ -73,11 +73,7 @@ export function studyFaceRef(
   };
   if (face.reference) {
     const named = { hash, reference: face.reference };
-    if (
-      drawingFaceRefError({ ...named, bodyId: body.bodyId }) === null &&
-      finds(named)
-    )
-      return named;
+    if (studyFaceRefError(named) === null && finds(named)) return named;
   }
   return finds({ hash }) ? { hash } : null;
 }

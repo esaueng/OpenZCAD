@@ -27,6 +27,9 @@ import {
   toUserId,
   type BodyId,
   type FaceTopology,
+  type FaceTopologyReferenceV5,
+  type FaceWitnessV1,
+  type FeatureId,
   type GeometryBodyRepresentation,
   type MassDensitySelection,
   type SimulationStudy,
@@ -180,6 +183,21 @@ async function held(model: Model, bodyId = model.plate) {
 }
 
 const face: StudyFaceRef = { hash: 42 };
+const NAMED: FaceWitnessV1 = {
+  surfaceType: 'plane',
+  perimeter: 4,
+  centroid: [0, 0, 0],
+  analytic: { kind: 'plane', normal: [0, 0, 1], offset: 0 },
+  closure: { u: 'open', v: 'open' }
+};
+const named: FaceTopologyReferenceV5 = {
+  kind: 'face',
+  producingFeatureId: 'feature_1' as FeatureId,
+  lineageName: 'top',
+  currentHash: 42,
+  witnessVersion: 1,
+  witness: NAMED
+};
 const PLAIN: SimulationStudy = {
   studyId: studyId('plain'),
   name: 'Plain',
@@ -203,7 +221,7 @@ describe('a stored study', () => {
           {
             itemId: item('xy'),
             kind: 'fixed',
-            faces: [face],
+            faces: [{ hash: 42, reference: named }],
             directions: ['x', 'y']
           },
           { itemId: item('slide'), kind: 'sliding', faces: [face] },
@@ -235,6 +253,26 @@ describe('a stored study', () => {
     expect(
       simulationStudyError({ ...PLAIN, supports: [], loads: [] })
     ).toBeNull();
+  });
+
+  it.each([
+    ['its name', { mesh: [1] }, {}],
+    ['its witness', {}, { result: 1 }],
+    ['its closure', {}, { closure: { ...NAMED.closure, at: 1 } }],
+    ['its surface', {}, { analytic: { kind: 'none', stress: 9 } }]
+  ])('takes nothing unknown on a face in %s', (_where, onName, onWitness) => {
+    const reference = {
+      ...named,
+      ...onName,
+      witness: { ...NAMED, ...onWitness }
+    };
+    const faces = [{ hash: 42, reference }];
+    expect(
+      simulationStudyError({
+        ...PLAIN,
+        supports: [{ ...PLAIN.supports[0], faces }]
+      })
+    ).toBe('Support 1 has a face with unknown fields.');
   });
 
   it.each([
@@ -671,9 +709,24 @@ describe('a study’s part and faces', () => {
       ok: false,
       reason: 'split'
     });
+    // Half a part is not the part, whatever became of the other half.
     expect(at(model.plate, copy, pieces[1]!)).toEqual({
+      ok: false,
+      reason: 'split'
+    });
+    expect(at(model.plate, copy)).toEqual({ ok: false, reason: 'missing' });
+    // Put back together it is whole again; one piece used up is not.
+    const block = model.box('Block', { width: 9, height: 9, depth: 9 });
+    const notched = model.combine([block, pieces[0]!], 'subtract');
+    expect(at(model.plate, copy, notched, pieces[1]!)).toEqual({
+      ok: false,
+      reason: 'split'
+    });
+    model.manager.undo();
+    const whole = model.combine(pieces, 'union');
+    expect(at(model.plate, copy, block, whole)).toEqual({
       ok: true,
-      bodyId: pieces[1]
+      bodyId: whole
     });
   });
 
