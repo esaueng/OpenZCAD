@@ -15,6 +15,9 @@ updates:
       # re-resolves it to main and trips the kernel-pin guard in ci.yml.
       # Kernel moves land through update-remus.yml instead.
       - dependency-name: remus-wasm
+      # Pinned to a commit of OpenFEA, and moved by hand
+      # (docs/simulation-engine.md).
+      - dependency-name: '@openfea/engine'
     groups:
       production-dependencies:
         dependency-type: production

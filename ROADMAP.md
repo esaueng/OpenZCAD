@@ -199,7 +199,7 @@ are disjoint.
 | 1 | Complete the modeling foundation | S01–S04, S08, R01 and F06 are Complete. Finish the S05–S07 sketch, F01–F05 modeling and U05–U07 workspace contracts through the active and alongside lanes. |
 | 2 | Deepen part modeling and inspection | M06, M09, M12, M15, M17, I02, I04 and I06 are Complete. Close the remaining part, inspection and exchange contracts with their kernel prerequisites proved across creation, revision and export. |
 | 3 | Drawings MVP | D02–D04, D06 and D07 deliver a dimensioned, toleranced shop hand-off with PDF and DXF. D01 continues alongside for exact silhouettes and custom-view follow-ons. D05 is Deferred. |
-| Later | Reach and new body types | Select L04–L07, L12, L17, L18, D05, K09, S09, M18, AS05, AS10, I09 or I15–I20 from a measured use case. M18 still depends on K09 sheet and wire bodies. [L16](#l16) waits for every condition of its [start gate](docs/plans/l16-in-app-simulation-plan.md#start-gate). |
+| Later | Reach and new body types | Select L04–L07, L12, L17, L18, D05, K09, S09, M18, AS05, AS10, I09 or I15–I20 from a measured use case. M18 still depends on K09 sheet and wire bodies. [L16](#l16) has met its [start gate](docs/plans/l16-in-app-simulation-plan.md#start-gate); its next slice is material data. |
 
 Assemblies were milestone 4; they moved to the active lanes when AS01, AS02,
 AS06 and AS07 merged (#1182). L02 moved from Later when it was selected on
@@ -545,7 +545,7 @@ cancel a documented invariant or authorize a previously excluded operation.
 | [Original PLAN](PLAN.md), [BrepKit roadmap](docs/kernel-roadmap.md), [kernel execution](docs/kernel-execution-plan.md), [fillet investigation plan](docs/qa/2026-08-01/kernel-fillet-plan.md) | Historical architecture/migration/investigation records. Current consumer residuals → K01/K05/K07/K08; completed migration is not reopened. |
 | [Capability snapshot](docs/capability-matrix.md), [July UI audit](docs/qa/2026-07-29/cad-ui-audit.md), [desktop audit](docs/macos/existing-app-audit.md) | Evidence snapshots, not queues. Current scope → delivered baseline/U03/L06. |
 | [TODO](TODO.md) | Compatibility pointer to this file; no separate backlog. |
-| [In-app simulation](docs/plans/l16-in-app-simulation-plan.md) | 2026-12-25 decision, corrected 2026-12-30: start gate, mesher requirements, evidence and slice contracts → L16. Not started; no slice begins before every gate condition is met. |
+| [In-app simulation](docs/plans/l16-in-app-simulation-plan.md) | 2026-12-25 decision, corrected 2026-12-30: start gate, mesher requirements, evidence and slice contracts → L16. The gate is met and slice A is delivered. |
 | [File-format interoperability](docs/plans/file-format-interoperability.md) | Format directions, translator qualification and acceptance → I06–I20; existing STEP/PDF/DXF/export-control scope remains I02/D01/D04/I04. This specification has no independent status queue. |
 
 ## Completion and maintenance rules
