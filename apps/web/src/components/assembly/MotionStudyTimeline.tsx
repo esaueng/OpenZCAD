@@ -486,6 +486,20 @@ export function MotionStudyTimeline({
       viewer.style.removeProperty('--motion-timeline-h');
     };
   }, [floating, timelineShown]);
+  // The ruler's times are as far apart as its width lets them be read.
+  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const [rulerWidth, setRulerWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = rulerRef.current;
+    if (!timelineShown || !element) return;
+    const measure = () => setRulerWidth(element.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [timelineShown]);
+  const heldWidths = useWidthsHeldByPress(timelineRef);
   // On a narrow stage Assemble's sidebar stands above the timeline, not
   // beside it, and ends above it rather than over Play (UX-003).
   useStageFootClaim(
@@ -503,7 +517,7 @@ export function MotionStudyTimeline({
   const study = draft ?? saved;
   const duration = study.durationS;
   const t = Math.min(studyTimeS, duration);
-  const ticks = rulerTicks(duration);
+  const ticks = rulerTicks(duration, rulerWidth);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
   const untracked = untrackedMotions(set, saved, drivenLoops);
   // #2155: what each joint is solved to at the playhead, from the pose the
@@ -954,6 +968,86 @@ export function MotionStudyTimeline({
       )
     : '';
 
+  const keyEditor = selection && selectedKey && selectedKeyTrack && (
+    <div
+      className="motion-key-editor"
+      role="group"
+      aria-label="Selected key"
+      title={selectedKeyJoint?.name ?? 'Missing joint'}
+    >
+      <NumberField
+        key={`t-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.t}`}
+        value={selectedKey.t}
+        unit="s"
+        disabled={readOnly}
+        ariaLabel="Key time in seconds"
+        held={heldWidths}
+        onCommit={(value) => {
+          const moved = moveKey(
+            saved,
+            selection.trackIndex,
+            selection.keyIndex,
+            value
+          );
+          return commit(
+            moved?.study ?? null,
+            'Move key',
+            'Use a time in the animation.'
+          );
+        }}
+      />
+      <NumberField
+        key={`v-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.value}`}
+        value={selectedKey.value}
+        unit={keyUnit}
+        disabled={readOnly}
+        ariaLabel="Key value"
+        held={heldWidths}
+        onCommit={(value) =>
+          commit(
+            updateKey(saved, selection.trackIndex, selection.keyIndex, {
+              value
+            }),
+            'Change key value',
+            'Use a finite value.'
+          )
+        }
+      />
+      <button
+        type="button"
+        className="motion-toggle"
+        aria-pressed={selectedKey.easing === 'ease'}
+        title="Ease into this key"
+        disabled={readOnly}
+        onClick={() =>
+          commit(
+            updateKey(saved, selection.trackIndex, selection.keyIndex, {
+              easing: selectedKey.easing === 'ease' ? 'linear' : 'ease'
+            }),
+            'Change key easing',
+            ''
+          )
+        }
+      >
+        Ease
+      </button>
+      <button
+        type="button"
+        className="motion-icon-button"
+        aria-label="Delete key"
+        title={
+          selectedKeyTrack.keys.length <= 1
+            ? 'A track keeps at least one key'
+            : 'Delete key (Delete)'
+        }
+        disabled={readOnly || selectedKeyTrack.keys.length <= 1}
+        onClick={removeSelectedKey}
+      >
+        <Trash2 size={13} aria-hidden="true" />
+      </button>
+    </div>
+  );
+
   return (
     <section
       className={
@@ -1035,6 +1129,7 @@ export function MotionStudyTimeline({
             unit="s"
             disabled={readOnly}
             ariaLabel="Duration in seconds"
+            held={heldWidths}
             onCommit={(value) => {
               const next = setStudyDuration(saved, value);
               const done = commit(
@@ -1081,83 +1176,7 @@ export function MotionStudyTimeline({
             />
           )}
 
-          {selection && selectedKey && selectedKeyTrack && (
-            <div
-              className="motion-key-editor"
-              role="group"
-              aria-label="Selected key"
-              title={selectedKeyJoint?.name ?? 'Missing joint'}
-            >
-              <NumberField
-                key={`t-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.t}`}
-                value={selectedKey.t}
-                unit="s"
-                disabled={readOnly}
-                ariaLabel="Key time in seconds"
-                onCommit={(value) => {
-                  const moved = moveKey(
-                    saved,
-                    selection.trackIndex,
-                    selection.keyIndex,
-                    value
-                  );
-                  return commit(
-                    moved?.study ?? null,
-                    'Move key',
-                    'Use a time in the animation.'
-                  );
-                }}
-              />
-              <NumberField
-                key={`v-${selection.trackIndex}-${selection.keyIndex}-${selectedKey.value}`}
-                value={selectedKey.value}
-                unit={keyUnit}
-                disabled={readOnly}
-                ariaLabel="Key value"
-                onCommit={(value) =>
-                  commit(
-                    updateKey(saved, selection.trackIndex, selection.keyIndex, {
-                      value
-                    }),
-                    'Change key value',
-                    'Use a finite value.'
-                  )
-                }
-              />
-              <button
-                type="button"
-                className="motion-toggle"
-                aria-pressed={selectedKey.easing === 'ease'}
-                title="Ease into this key"
-                disabled={readOnly}
-                onClick={() =>
-                  commit(
-                    updateKey(saved, selection.trackIndex, selection.keyIndex, {
-                      easing: selectedKey.easing === 'ease' ? 'linear' : 'ease'
-                    }),
-                    'Change key easing',
-                    ''
-                  )
-                }
-              >
-                Ease
-              </button>
-              <button
-                type="button"
-                className="motion-icon-button"
-                aria-label="Delete key"
-                title={
-                  selectedKeyTrack.keys.length <= 1
-                    ? 'A track keeps at least one key'
-                    : 'Delete key (Delete)'
-                }
-                disabled={readOnly || selectedKeyTrack.keys.length <= 1}
-                onClick={removeSelectedKey}
-              >
-                <Trash2 size={13} aria-hidden="true" />
-              </button>
-            </div>
-          )}
+          {!touch && keyEditor}
 
           {!shownNote && !selection && study.tracks.length === 0 && (
             <span className="motion-timeline-hint">Add a joint to animate</span>
@@ -1214,6 +1233,9 @@ export function MotionStudyTimeline({
         >
           <X size={14} aria-hidden="true" />
         </button>
+        {/* The sheet has a line for a picked key's fields, under Key and Close:
+            read and tabbed in that order too. */}
+        {touch && keyEditor}
       </div>
 
       <div className="motion-timeline-grid">
@@ -1283,6 +1305,7 @@ export function MotionStudyTimeline({
         <div
           className="motion-ruler"
           data-testid="motion-ruler"
+          ref={rulerRef}
           onPointerDown={onScrubDown}
           onPointerMove={onScrubMove}
           onPointerUp={onScrubUp}
@@ -1291,7 +1314,7 @@ export function MotionStudyTimeline({
           {ticks.map((tick) => (
             <span
               key={tick.t}
-              className={`motion-tick${tick.label ? ' motion-tick-major' : ''}${tick.t === duration ? ' motion-tick-end' : ''}`}
+              className={`motion-tick${tick.label ? ' motion-tick-major' : ''}${tick.end ? ' motion-tick-end' : ''}`}
               style={{ left: percent(tick.t, duration) }}
             >
               {tick.label && (
@@ -1602,11 +1625,66 @@ function TrackMenu({
   return floating ? createPortal(menu, document.body) : menu;
 }
 
+/** Well past the blur and the click that a finger's lift brings. */
+const PRESS_SETTLE_MS = 350;
+
+/**
+ * The widths of `region`'s number fields, in characters by label, from the
+ * press that takes the focus out of one until that press has been a click.
+ * What was typed is kept in between, and may be rewritten ("0001" is 1): a
+ * field that followed it there would move the control from under the pointer.
+ */
+function useWidthsHeldByPress(
+  region: RefObject<HTMLElement | null>
+): ReadonlyMap<string, number> | null {
+  const [held, setHeld] = useState<ReadonlyMap<string, number> | null>(null);
+  useEffect(() => {
+    let settle = 0;
+    const press = (event: PointerEvent) => {
+      // A second press keeps what the first held, too.
+      window.clearTimeout(settle);
+      const typed = document.activeElement;
+      if (
+        typed === event.target ||
+        !typed?.matches('.motion-number-input') ||
+        !region.current?.contains(typed)
+      )
+        return;
+      const shown = new Map(
+        Array.from(
+          region.current.querySelectorAll<HTMLInputElement>(
+            '.motion-number-input'
+          ),
+          (input) => [input.getAttribute('aria-label')!, input.value.length]
+        )
+      );
+      // Widths still held are the ones drawn, not what the fields now say.
+      setHeld((current) => current ?? shown);
+    };
+    const lift = () => {
+      window.clearTimeout(settle);
+      settle = window.setTimeout(() => setHeld(null), PRESS_SETTLE_MS);
+    };
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('pointerup', lift, true);
+    window.addEventListener('pointercancel', lift, true);
+    return () => {
+      window.clearTimeout(settle);
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('pointerup', lift, true);
+      window.removeEventListener('pointercancel', lift, true);
+    };
+  }, [region]);
+  return held;
+}
+
 interface NumberFieldProps {
   value: number;
   unit: string;
   disabled?: boolean;
   ariaLabel: string;
+  /** Widths to keep, by label, whatever the fields now say. */
+  held: ReadonlyMap<string, number> | null;
   /** False when the value was refused: the field shows `value` again. */
   onCommit(value: number): boolean | void;
 }
@@ -1617,6 +1695,7 @@ function NumberField({
   unit,
   disabled,
   ariaLabel,
+  held,
   onCommit
 }: NumberFieldProps) {
   const initial = String(Math.round(value * 1000) / 1000);
@@ -1656,7 +1735,16 @@ function NumberField({
     }
   }
   return (
-    <span className="motion-number" ref={fieldRef}>
+    // As wide as what is in it, sign and every decimal, as it is typed.
+    <span
+      className="motion-number"
+      ref={fieldRef}
+      style={
+        {
+          '--motion-number-chars': held?.get(ariaLabel) ?? text.length
+        } as CSSProperties
+      }
+    >
       <input
         type="text"
         inputMode={numberKeyboard({})}

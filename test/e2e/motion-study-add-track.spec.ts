@@ -174,3 +174,33 @@ for (const viewport of VIEWPORTS) {
     ).toBeVisible();
   });
 }
+
+test('a value that shortens as it is kept leaves a click on Ease there', async ({
+  page
+}) => {
+  const timeline = await openTimeline(page, untrackedHinge());
+  await timeline.getByRole('button', { name: 'Add track' }).click();
+  await page
+    .getByRole('menu', { name: 'Joint motions' })
+    .getByRole('menuitem', { name: /Hinge/ })
+    .click();
+  await timeline
+    .getByRole('button', { name: /^Key at 0/ })
+    .first()
+    .click();
+  const value = timeline.getByLabel('Key value');
+  const ease = timeline.getByRole('button', { name: 'Ease' });
+  const width = async () => (await value.boundingBox())!.width;
+  for (const [typed, kept, eased] of [
+    ['00000000001', '1', 'true'],
+    ['30.00000000', '30', 'false']
+  ] as const) {
+    await value.fill(typed);
+    const wide = await width();
+    await ease.click();
+    await expect(value).toHaveValue(kept);
+    await expect(ease).toHaveAttribute('aria-pressed', eased);
+    // Then it is as wide as what it says again.
+    await expect.poll(width).toBeLessThan(wide - 20);
+  }
+});

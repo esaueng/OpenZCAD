@@ -329,6 +329,53 @@ describe('motion study helpers', () => {
     expect(rulerTicks(0)).toEqual([]);
   });
 
+  it('labels no more of the ruler than its width has room for', () => {
+    const labels = (durationS: number, widthPx: number) =>
+      rulerTicks(durationS, widthPx).filter((tick) => tick.label);
+    // Every half second ran together from 5 s on a phone, 10 s on a desktop.
+    expect(labels(10, 198).map((tick) => tick.label)).toEqual([
+      '0s',
+      '5s',
+      '10s'
+    ]);
+    expect(labels(10, 616).map((tick) => tick.label)).toEqual(
+      Array.from({ length: 11 }, (_, t) => `${t}s`)
+    );
+    for (const widthPx of [128, 168, 198, 276, 616, 1400])
+      for (const durationS of [
+        0.4, 2, 5, 7.5, 10, 10.05, 45, 100, 100.5, 600, 1200.01, 3600
+      ]) {
+        const ticks = rulerTicks(durationS, widthPx);
+        const pxPerS = widthPx / durationS;
+        ticks.slice(1).forEach((tick, index) => {
+          expect((tick.t - ticks[index]!.t) * pxPerS).toBeGreaterThanOrEqual(5);
+        });
+        // Each is centred on its tick at 7.2px a character; a mouse's ruler
+        // ends one that would pass its own end 4px before its tick.
+        const edges = labels(durationS, widthPx).map(({ t, label, end }) => {
+          const width = label!.length * 7.2;
+          const right = t * pxPerS + (end ? -4 : width / 2);
+          expect(right, `${label} of ${durationS} s`).toBeLessThanOrEqual(
+            widthPx
+          );
+          return [right - width, right] as const;
+        });
+        expect(edges.length).toBeGreaterThan(durationS < 0.5 ? 0 : 1);
+        edges.slice(1).forEach(([start], index) => {
+          expect(start - edges[index]![1]).toBeGreaterThanOrEqual(6);
+        });
+      }
+    // At the end or 0.01 s short of it, 1200 s has no room to be centred.
+    for (const durationS of [1200, 1200.01])
+      expect(labels(durationS, 616).at(-1)).toEqual({
+        t: 1200,
+        label: '1200s',
+        end: true
+      });
+    // Not laid out yet, it has a desktop's times.
+    expect(rulerTicks(2, 0)).toEqual(rulerTicks(2));
+  });
+
   it('formats times, values and motion names', () => {
     expect(formatStudyTime(0.8449)).toBe('0.84');
     expect(formatStudyTime(2)).toBe('2.00');

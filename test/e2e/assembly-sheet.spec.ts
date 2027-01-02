@@ -483,11 +483,13 @@ test.describe('a phone held upright', () => {
       })
       .toBe(true);
     await expect(pause).toBeVisible();
-    // Both can be in view before the glide has ended.
+    // Both can be in view before the glide has ended, and two looks between
+    // the same two frames agree however fast it goes.
     let framed = await view(page);
     await expect
       .poll(async () => {
         const before = framed;
+        await page.waitForTimeout(400);
         framed = await view(page);
         return JSON.stringify(framed) === JSON.stringify(before);
       })
@@ -1172,6 +1174,78 @@ test.describe('the timeline under a finger', () => {
           await page.setViewportSize({ width, height });
           await expectCubeClearOf(page, page.locator('.assembly-player'));
         });
+    }
+  );
+
+  test(
+    'an animation’s times, a key’s value and each row’s × have their room',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await openAssemble(page, busyRig());
+      await sheet(page).getByRole('button', { name: 'Save position' }).tap();
+      await sheet(page).getByRole('textbox').press('Enter');
+      const ends = sheet(page).locator(
+        '.assembly-study-action, .assembly-position-delete'
+      );
+      await expect(ends).toHaveCount(2);
+      for (const [width, height] of [
+        [844, 390],
+        [390, 844]
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        for (const end of await ends.all())
+          expect((await target(end)).width).toBeGreaterThanOrEqual(43);
+      }
+      expect(await expectThumbs(ends)).toBe(2);
+
+      await sheet(page)
+        .getByRole('button', { name: /^Animation 1/ })
+        .tap();
+      const timeline = timelineOf(page);
+      const length = timeline.getByLabel('Duration in seconds');
+      /** The least room between two of the ruler's times. */
+      const room = () =>
+        timeline.locator('.motion-tick-label').evaluateAll((labels) => {
+          const boxes = labels.map((label) => label.getBoundingClientRect());
+          return Math.min(
+            ...boxes.slice(1).map((box, i) => box.left - boxes[i]!.right)
+          );
+        });
+      for (const [width, height] of [
+        [390, 844],
+        [844, 390],
+        [1024, 768]
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        for (const seconds of ['2', '10', '45', '600']) {
+          await length.fill(seconds);
+          await length.press('Enter');
+          await expect(length).toHaveValue(seconds);
+          // Infinity, were there one label or none.
+          await expect.poll(room).toBeGreaterThanOrEqual(6);
+          expect(await room()).toBeLessThan(width);
+        }
+      }
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await length.fill('2');
+      await length.press('Enter');
+      await timeline
+        .getByRole('group', { name: 'Track Turn Arm' })
+        .getByRole('button', { name: /^Key at 0/ })
+        .tap();
+      const value = timeline.getByLabel('Key value');
+      for (const angle of ['-120', '-359.5', '-1234.567']) {
+        await value.fill(angle);
+        await value.press('Enter');
+        await expect(value).toHaveValue(angle);
+        expect(
+          await value.evaluate(
+            (element) => element.scrollWidth - element.clientWidth
+          ),
+          `${angle}, cut short`
+        ).toBeLessThanOrEqual(0);
+      }
     }
   );
 

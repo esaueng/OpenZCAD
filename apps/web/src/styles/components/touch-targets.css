@@ -881,6 +881,14 @@
   }
 }
 
+/* The × at the end of an animation's row and of a saved position: a finger
+   wide on a phone held sideways too, whose rows are a mouse's height. */
+@media (pointer: coarse) {
+  .assembly-panel :is(.assembly-study-action, .assembly-position-delete) {
+    width: 44px;
+  }
+}
+
 /* The sketch relations, and the point relations' menu beside them. */
 @media (pointer: coarse) {
   .sketch-relation {

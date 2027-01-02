@@ -212,6 +212,25 @@ describe('touch targets', () => {
     ])
       expect(panel?.[1]).toContain(control);
   });
+
+  it('gives the × of an Assemble row a finger’s width at any height', () => {
+    // 22 and 24 px wide beside 44 px targets, and on a phone held sideways.
+    const css = read(join(componentsDir, 'touch-targets.css'));
+    const wide = leafRules(
+      css
+        .split('@media (pointer: coarse) {')
+        .slice(1)
+        .map((rest) =>
+          mediaBlock(`@media (pointer: coarse) {${rest}`, '(pointer: coarse)')
+        )
+        .join('\n')
+    ).filter(([, declarations]) => /(^|[\s;])width:\s*44px/.test(declarations));
+    for (const control of [
+      '.assembly-study-action',
+      '.assembly-position-delete'
+    ])
+      expect(wide.some(([selector]) => selector.includes(control))).toBe(true);
+  });
 });
 
 describe('touch browser behaviour', () => {

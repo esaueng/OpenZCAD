@@ -396,8 +396,16 @@
 }
 
 .motion-number-input {
+  box-sizing: border-box;
+  flex: none;
   font-variant-numeric: tabular-nums;
-  width: 44px;
+  /* Its padding, and 2px for the caret and sub-pixel rounding. An expression
+     past eleven characters scrolls. */
+  width: clamp(
+    44px,
+    calc(var(--motion-number-chars, 4) * 1ch + 12px),
+    calc(11ch + 12px)
+  );
   height: 22px;
   padding: 0 4px 0 6px;
   border: 0;
@@ -590,8 +598,9 @@
   white-space: nowrap;
 }
 
-/* The end's own label stands before it: centred, the playhead parked there
-   while recording struck it through at the panel's edge. */
+/* A label at the ruler's end, or too near it to be centred on its tick, stands
+   before it: centred at the end, the playhead parked there while recording
+   struck it through at the panel's edge. */
 .motion-tick-end > .motion-tick-label {
   transform: translateX(calc(-100% - var(--sp-1)));
 }
@@ -1529,7 +1538,6 @@
 
   .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-number-input {
-    width: 44px;
     height: 44px;
     margin-block: -5px;
   }
