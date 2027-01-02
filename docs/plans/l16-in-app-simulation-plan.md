@@ -224,10 +224,23 @@ out of what slices C, D1 and D2 turn out to need. It is not part of L16. It need
 its own roadmap row, an ADR for the sandbox, and a review of App Store rule 4.7
 for the iPad and iPhone app.
 
-## To settle before slice C
+## Settled for slice C
 
-- Whether share links show a study's setup, or leave studies out as this plan
-  assumes for results.
-- How a study follows configurations (F06): one result per row, or the active
-  row only.
-- How much storage results may use, and what is dropped first.
+Decided 2027-01-02, as defaults that can still change:
+
+- **Share links leave studies out**, as they leave results out. A visitor cannot
+  solve one, and its loads say what the part is for. A copy of the project keeps
+  them.
+- **A study has one result, for the active configuration row (F06).** It reads
+  that row's shape and material. Another row makes the result stale.
+- **Results stay in memory in D1** and go when the project is closed. D2 keeps
+  them on the device, at most 200 MB for all projects, and drops the result that
+  was not looked at for the longest time first.
+
+Two limits follow from how faces are stored:
+
+- A project with studies does not convert its stored units (I03), as with
+  drawings and PMI.
+- A face that a cut divides in two has no name of its own in the kernel. A study
+  finds it again only while its shape stays the same; after an edit to it, it has
+  to be picked again.

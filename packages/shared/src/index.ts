@@ -80,6 +80,7 @@ export * from './drawing-annotations';
 export * from './topology-reference';
 export * from './reference-images';
 export * from './model-pmi';
+export * from './simulation-study';
 export * from './e2ee-project-groups';
 export * from './e2ee-project-authority';
 export * from './e2ee-project-documents';
@@ -94,6 +95,7 @@ export * from './share-link-token';
 export * from './e2ee-project-migrations';
 import type { ReferenceImageSet } from './reference-images';
 import type { ModelPmiSet } from './model-pmi';
+import type { SimulationStudySet } from './simulation-study';
 export type Brand<T, Name extends string> = T & { readonly __brand: Name };
 
 export type ProjectId = Brand<string, 'ProjectId'>;
@@ -709,7 +711,12 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // from it would lose the values, so it must refuse the document. Additive:
 // absent is a density alone, and earlier documents open unchanged. Builds on
 // v176.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 177 as const;
+// v178 adds L16 simulation studies (`simulation` and its `study.*` commands):
+// how one part is held and loaded, on faces named as D07 names them. An older
+// client would drop the section on save and cannot replay the commands, so it
+// must refuse the document. Additive: absent is no studies, and earlier
+// documents open unchanged. Builds on v177.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 178 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -6275,6 +6282,12 @@ export interface ProjectDocument {
    * means the model carries none.
    */
   pmi?: ModelPmiSet;
+  /**
+   * L16 simulation studies (schema v178): how a part is held and loaded.
+   * Never read by a rebuild, and never a mesh or a result. Absent means the
+   * project has none. See `simulation-study.ts`.
+   */
+  simulation?: SimulationStudySet;
   /**
    * AS01/AS02 assembly (schema v54): components, grounding, joints, saved
    * positions and motion studies. Never read by a rebuild. Absent means the

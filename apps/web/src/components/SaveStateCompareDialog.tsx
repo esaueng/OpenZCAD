@@ -64,7 +64,8 @@ export function describeSaveStateDiff(
     { heading: 'Sketches', lines: groupLines(diff.sketches) },
     { heading: 'Bodies', lines: groupLines(diff.bodies) },
     { heading: 'Drawing sheets', lines: groupLines(diff.drawingSheets) },
-    { heading: 'Configurations', lines: groupLines(diff.configurations) }
+    { heading: 'Configurations', lines: groupLines(diff.configurations) },
+    { heading: 'Simulation studies', lines: groupLines(diff.studies) }
   ];
   return sections.filter((section) => section.lines.length > 0);
 }

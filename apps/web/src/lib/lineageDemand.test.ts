@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
 import { toBodyId } from '@openzcad/shared';
-import type { TopologySelection } from '@openzcad/shared';
+import type { BodyId, TopologySelection } from '@openzcad/shared';
 import {
   demandedBodiesForInteraction,
   demandedBodiesForSelections,
@@ -83,6 +83,33 @@ describe('useLineageDemand', () => {
     expect(result.current.demand).toEqual([bodyB]);
     rerender({ projectId: 'second' });
     expect(result.current.demand).toEqual([]);
+  });
+
+  it('has the bodies the document asks about on the first render', () => {
+    const studied: readonly BodyId[] = [bodyB];
+    const demands: (readonly BodyId[])[] = [];
+    const { result, rerender } = renderHook(
+      ({ documentBodies }) => {
+        const held = useLineageDemand({
+          projectId: 'project-1',
+          selections: [],
+          interaction: IDLE,
+          documentBodies
+        });
+        demands.push(held.demand);
+        return held;
+      },
+      { initialProps: { documentBodies: studied } }
+    );
+    expect(demands[0]).toEqual([bodyB]);
+    const { demand } = result.current;
+    rerender({ documentBodies: studied });
+    // The same array: a new one would rebuild the model.
+    expect(result.current.demand).toBe(demand);
+    act(() => result.current.addBodies([bodyA]));
+    expect(result.current.demand).toEqual([bodyA, bodyB].sort());
+    rerender({ documentBodies: [] });
+    expect(result.current.demand).toEqual([bodyA]);
   });
 
   it('stays sticky and clears on document change', () => {

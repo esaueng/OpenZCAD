@@ -151,6 +151,10 @@ export function createProjectDiagnosticBundle(
         !command.kind.startsWith('reference-image.') &&
         // D07 PMI is annotation, which no rebuild reads.
         !command.kind.startsWith('pmi.') &&
+        // Study names are the user's words, and no rebuild reads a study.
+        !command.kind.startsWith('study.') &&
+        // Nor a material, whose values name their source in free text.
+        command.kind !== 'bodyMaterial.set' &&
         // Assembly component, joint and study names are the user's words,
         // and no rebuild reads the assembly.
         !command.kind.startsWith('assembly.') &&
@@ -181,6 +185,8 @@ export function createProjectDiagnosticBundle(
   delete diagnosticDocument.objectFolders;
   delete diagnosticDocument.referenceImages;
   delete diagnosticDocument.pmi;
+  delete diagnosticDocument.simulation;
+  delete diagnosticDocument.bodyMaterials;
   // Component and joint names are the user's own words; no rebuild reads them.
   delete diagnosticDocument.assembly;
   // F06: row names are the user's words; the table itself stays, since the
@@ -188,10 +194,15 @@ export function createProjectDiagnosticBundle(
   if (document.configurations)
     diagnosticDocument.configurations = {
       ...document.configurations,
-      rows: document.configurations.rows.map((row, index) => ({
-        ...row,
-        name: `Configuration ${index + 1}`
-      }))
+      rows: document.configurations.rows.map(
+        ({ material: _material, ...row }, index) => ({
+          ...row,
+          name: `Configuration ${index + 1}`
+        })
+      ),
+      columns: document.configurations.columns.filter(
+        (column) => column.kind !== 'material'
+      )
     };
 
   const bodies = document.bodyOrder.flatMap((bodyId) => {

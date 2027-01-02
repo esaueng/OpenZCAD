@@ -218,6 +218,8 @@ export function booleanRepickBreaks(
   }
   if (document.drawings) scanHolder('drawings', 'Drawings', document.drawings);
   if (document.pmi) scanHolder('pmi', 'Model annotations', document.pmi);
+  for (const study of document.simulation?.studies ?? [])
+    scanHolder(study.studyId, study.name, study);
   if (document.assembly) scanHolder('assembly', 'Assembly', document.assembly);
   return [...breaks.values()].map((entry) => ({
     holderName: entry.name,

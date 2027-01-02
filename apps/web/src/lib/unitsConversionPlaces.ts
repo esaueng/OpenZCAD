@@ -32,6 +32,7 @@ const NAMED_ID = /^(.*) \(([^()\s]+)\)$/;
 const AREA_LABELS: Readonly<Record<string, string>> = {
   drawings: 'Drawing sheets',
   pmi: 'Model annotations (PMI)',
+  simulation: 'Simulation studies',
   assembly: 'Assembly',
   referenceImages: 'Reference images'
 };

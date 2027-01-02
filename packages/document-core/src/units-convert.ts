@@ -69,8 +69,9 @@ import {
  * - a source or target of `m` (owner decision Q1), or no change of unit;
  * - a custom feature (its script's literals cannot be rewritten, Q5);
  * - stored data in an area the registry does not classify yet: drawings,
- *   PMI, assemblies and reference images, and node metadata that stores
- *   lengths (a growing holder's recipe) or that is not recognised (see
+ *   PMI, simulation studies (their face references), assemblies and
+ *   reference images, and node metadata that stores lengths (a growing
+ *   holder's recipe) or that is not recognised (see
  *   {@link UNITS_CONVERSION_REFUSED_METADATA});
  * - an imported mesh that keeps embedded triangles beside a payload
  *   reference (only a referenced payload alone can carry `payloadUnits`),
@@ -525,6 +526,7 @@ function preconditionRefusals(
   const areas: [string, unknown, string][] = [
     ['drawings', document.drawings, 'drawing sheets'],
     ['pmi', document.pmi, 'model annotations (PMI)'],
+    ['simulation', document.simulation, 'simulation studies'],
     ['assembly', document.assembly, 'an assembly'],
     ['referenceImages', document.referenceImages, 'reference images']
   ];

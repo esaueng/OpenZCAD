@@ -7,6 +7,7 @@ import { assemblySetError } from './assembly';
 import { configurationSetError } from './configurations';
 import { bodyMaterialsError } from './body-materials';
 import { modelPmiSetError } from './model-pmi';
+import { simulationStudySetError } from './simulation-study';
 import {
   documentFeatureKinds,
   historyChangeIdentifierError,
@@ -46,7 +47,8 @@ export const HISTORY_FIELDS = [
   'configurations',
   'pmi',
   'displayUnits',
-  'bodyMaterials'
+  'bodyMaterials',
+  'simulation'
 ] as const;
 export type HistoryField = (typeof HISTORY_FIELDS)[number];
 
@@ -255,6 +257,16 @@ export function isDocumentHistory(
           (change.key !== undefined ||
             [change.before, change.after].some(
               (side) => side !== undefined && modelPmiSetError(side) !== null
+            ))
+        )
+          return false;
+        // The same holds for the L16 simulation studies.
+        if (
+          change.field === 'simulation' &&
+          (change.key !== undefined ||
+            [change.before, change.after].some(
+              (side) =>
+                side !== undefined && simulationStudySetError(side) !== null
             ))
         )
           return false;

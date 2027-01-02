@@ -345,6 +345,12 @@ import {
   addModelPmi,
   updateModelPmi,
   deleteModelPmi,
+  addSimulationStudy,
+  updateSimulationStudy,
+  deleteSimulationStudy,
+  type SimulationStudyAddInput,
+  type SimulationStudyUpdateInput,
+  type SimulationStudyDeleteInput,
   type ModelPmiAddInput,
   type ModelPmiUpdateInput,
   type ModelPmiDeleteInput,
@@ -536,7 +542,10 @@ export type CommandKind =
   | 'reference-image.delete'
   | 'pmi.add'
   | 'pmi.update'
-  | 'pmi.delete';
+  | 'pmi.delete'
+  | 'study.add'
+  | 'study.update'
+  | 'study.delete';
 
 /**
  * The feature kind each feature-creating command creates: every
@@ -698,7 +707,10 @@ export type AnyCommand =
   | CommandDefinition<ReferenceImageDeleteInput>
   | CommandDefinition<ModelPmiAddInput>
   | CommandDefinition<ModelPmiUpdateInput>
-  | CommandDefinition<ModelPmiDeleteInput>;
+  | CommandDefinition<ModelPmiDeleteInput>
+  | CommandDefinition<SimulationStudyAddInput>
+  | CommandDefinition<SimulationStudyUpdateInput>
+  | CommandDefinition<SimulationStudyDeleteInput>;
 
 /**
  * The Undo label of a transform, named for what it authors (#2395): a pure
@@ -4344,6 +4356,30 @@ export const commandFactories = {
     return makeCommand('pmi.delete', 'Delete PMI', payload, (document) =>
       deleteModelPmi(document, payload)
     );
+  },
+  /** L16 (v178): how a part is held and loaded. */
+  addSimulationStudy(
+    payload: SimulationStudyAddInput
+  ): CommandDefinition<SimulationStudyAddInput> {
+    return makeCommand('study.add', 'Add study', payload, (document) =>
+      addSimulationStudy(document, payload)
+    );
+  },
+  /** The label names the part of the study that changed. */
+  updateSimulationStudy(
+    payload: SimulationStudyUpdateInput,
+    label = 'Edit study'
+  ): CommandDefinition<SimulationStudyUpdateInput> {
+    return makeCommand('study.update', label, payload, (document) =>
+      updateSimulationStudy(document, payload)
+    );
+  },
+  deleteSimulationStudy(
+    payload: SimulationStudyDeleteInput
+  ): CommandDefinition<SimulationStudyDeleteInput> {
+    return makeCommand('study.delete', 'Delete study', payload, (document) =>
+      deleteSimulationStudy(document, payload)
+    );
   }
 };
 
@@ -6745,6 +6781,15 @@ function modelPmiOnly(entry: DocumentHistoryEntry | undefined): boolean {
   return sectionOnly(entry, isModelPmiCommandKind, 'pmi');
 }
 
+/** L16: a command that edits simulation studies and never the model. */
+export function isSimulationStudyCommandKind(kind: string): boolean {
+  return kind.startsWith('study.');
+}
+
+function simulationStudyOnly(entry: DocumentHistoryEntry | undefined): boolean {
+  return sectionOnly(entry, isSimulationStudyCommandKind, 'simulation');
+}
+
 /** I03: a command that changes how lengths are shown, never a length. */
 export function isDisplayUnitsCommandKind(kind: string): boolean {
   return kind === 'displayUnits.set';
@@ -6765,15 +6810,16 @@ function bodyMaterialOnly(entry: DocumentHistoryEntry | undefined): boolean {
 
 /**
  * A command that edits reference images (I05), the model's PMI (D07), the
- * display units (I03) or body materials (F02), never the geometry: the
- * workspace keeps its ready geometry for it.
+ * display units (I03), body materials (F02) or simulation studies (L16),
+ * never the geometry: the workspace keeps its ready geometry for it.
  */
 export function isGeometryFreeCommandKind(kind: string): boolean {
   return (
     isReferenceImageCommandKind(kind) ||
     isModelPmiCommandKind(kind) ||
     isDisplayUnitsCommandKind(kind) ||
-    isBodyMaterialCommandKind(kind)
+    isBodyMaterialCommandKind(kind) ||
+    isSimulationStudyCommandKind(kind)
   );
 }
 
@@ -6792,6 +6838,7 @@ function sectionOnly(
     | 'pmi'
     | 'displayUnits'
     | 'bodyMaterials'
+    | 'simulation'
 ): boolean {
   if (!entry?.commandKinds?.length) return false;
   if (!entry.commandKinds.every(isSectionKind)) return false;
@@ -7009,13 +7056,15 @@ export class CommandManager {
     return referenceImageOnly(this.history?.entries[this.history.cursor]);
   }
   /**
-   * Whether undo would revert reference-image, PMI, display-unit or body
-   * material edits only, which leave the model's geometry alone.
+   * Whether undo would revert reference-image, PMI, display-unit, body
+   * material or simulation study edits only, which leave the model's
+   * geometry alone.
    */
   get undoIsGeometryFree(): boolean {
     return (
       this.undoIsReferenceImageOnly ||
       this.undoIsModelPmiOnly ||
+      this.undoIsSimulationStudyOnly ||
       displayUnitsOnly(
         this.history?.entries[(this.history?.cursor ?? 0) - 1]
       ) ||
@@ -7026,6 +7075,7 @@ export class CommandManager {
     return (
       this.redoIsReferenceImageOnly ||
       this.redoIsModelPmiOnly ||
+      this.redoIsSimulationStudyOnly ||
       displayUnitsOnly(this.history?.entries[this.history.cursor]) ||
       bodyMaterialOnly(this.history?.entries[this.history.cursor])
     );
@@ -7045,6 +7095,15 @@ export class CommandManager {
   }
   get redoIsModelPmiOnly(): boolean {
     return modelPmiOnly(this.history?.entries[this.history.cursor]);
+  }
+  /** L16: whether undo would revert study edits only, leaving the model. */
+  get undoIsSimulationStudyOnly(): boolean {
+    return simulationStudyOnly(
+      this.history?.entries[(this.history?.cursor ?? 0) - 1]
+    );
+  }
+  get redoIsSimulationStudyOnly(): boolean {
+    return simulationStudyOnly(this.history?.entries[this.history.cursor]);
   }
   /**
    * Whether undo would revert assembly edits only (placements, joints,
@@ -7838,6 +7897,24 @@ export function replayCommands(
         break;
       case 'pmi.delete':
         next = deleteModelPmi(next, command.payload as ModelPmiDeleteInput);
+        break;
+      case 'study.add':
+        next = addSimulationStudy(
+          next,
+          command.payload as SimulationStudyAddInput
+        );
+        break;
+      case 'study.update':
+        next = updateSimulationStudy(
+          next,
+          command.payload as SimulationStudyUpdateInput
+        );
+        break;
+      case 'study.delete':
+        next = deleteSimulationStudy(
+          next,
+          command.payload as SimulationStudyDeleteInput
+        );
         break;
       default:
         // Unknown kinds are skipped (not fatal) so documents written by newer

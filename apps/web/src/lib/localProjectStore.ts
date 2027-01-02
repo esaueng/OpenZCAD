@@ -2352,7 +2352,8 @@ export function projectRebuildInputs(document: ProjectDocument): unknown {
 
 /**
  * The rebuild inputs that decide geometry exclude drawing sheets, reference
- * images, Objects folders, the assembly, body materials and undo history. These are saved document content,
+ * images, Objects folders, the assembly, body materials, simulation studies
+ * and undo history. These are saved document content,
  * but no mesh depends on them; every such edit also records an undo entry.
  */
 function projectGeometryInputs(document: ProjectDocument): unknown {
@@ -2363,6 +2364,7 @@ function projectGeometryInputs(document: ProjectDocument): unknown {
     assembly: _assembly,
     pmi: _pmi,
     bodyMaterials: _bodyMaterials,
+    simulation: _simulation,
     editHistory: _editHistory,
     ...inputs
   } = projectRebuildInputs(document) as Partial<ProjectDocument>;
@@ -2454,6 +2456,7 @@ export type ProjectWorkDifference =
   | 'assembly'
   | 'pmi'
   | 'bodyMaterials'
+  | 'simulation'
   | 'undoHistory'
   | 'fileFormat'
   | 'edits'
@@ -2468,6 +2471,7 @@ const WORK_DIFFERENCE_BY_KEY: Partial<Record<string, ProjectWorkDifference>> = {
   assembly: 'assembly',
   pmi: 'pmi',
   bodyMaterials: 'bodyMaterials',
+  simulation: 'simulation',
   editHistory: 'undoHistory',
   schemaVersion: 'fileFormat'
 };
@@ -2522,6 +2526,7 @@ function listWorkDifferences(
     'assembly',
     'pmi',
     'bodyMaterials',
+    'simulation',
     'edits',
     'savePoints',
     'undoHistory',
