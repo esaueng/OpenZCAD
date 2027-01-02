@@ -27,6 +27,9 @@ importers:
       '@eslint/js':
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.16.0(jiti@2.7.0))
+      '@openfea/engine':
+        specifier: github:esaueng/OpenFEA#0bb9a44fe2ddc221ee1859432eff6362e4183938&path:/packages/engine
+        version: https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938#path:/packages/engine
       '@openzcad/io-dxf':
         specifier: workspace:*
         version: link:packages/io-dxf
@@ -1081,6 +1084,10 @@ packages:
   '@noble/post-quantum@0.7.1':
     resolution: {integrity: sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==}
     engines: {node: '>= 20.19.0'}
+
+  '@openfea/engine@https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938#path:/packages/engine':
+    resolution: {path: /packages/engine, tarball: https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938}
+    version: 0.1.0
 
   '@oxc-project/types@0.161.0':
     resolution: {integrity: sha512-9vJdwWhmlmA/bqykS4fdREI7aDvCjoYucXAB8ARsIZWFLx/1NeNXhTPgQab6ZuDp99exJXBlY1mY/oJf7rXYqg==}
@@ -3082,6 +3089,8 @@ snapshots:
       '@noble/ciphers': 2.4.0
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
+
+  '@openfea/engine@https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938#path:/packages/engine': {}
 
   '@oxc-project/types@0.161.0': {}
 

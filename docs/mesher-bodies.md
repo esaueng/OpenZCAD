@@ -1,9 +1,8 @@
 # Bodies for OpenFEA's mesher
 
-OpenFEA's mesher has to mesh every part on its qualification list before
-OpenZCAD can use it ([start gate](plans/l16-in-app-simulation-plan.md#start-gate)
-of L16). Part of that list are exact bodies that OpenZCAD built. This command
-builds them:
+OpenFEA's mesher has to mesh every part on its qualification list
+([start gate](plans/l16-in-app-simulation-plan.md#start-gate) of L16). Part of
+that list are exact bodies that OpenZCAD built. This command builds them:
 
 ```bash
 pnpm build:mesher-bodies <folder> [--only name,name]
@@ -51,7 +50,8 @@ The recipes are in
 what it stands for and its volume formula. Add a new name for a new case. Do not
 change the shape behind an existing name, because OpenFEA qualifies on it.
 `test/mesher-bodies.test.ts` builds a few quick bodies twice in the ordinary
-suite; only the command builds the whole set.
+suite, and the check of the [simulation engine](simulation-engine.md) builds all
+but three slow ones. Only the command builds the whole set.
 
 ## Not in the set
 

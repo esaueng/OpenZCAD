@@ -65,6 +65,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@openfea/engine": "github:esaueng/OpenFEA#0bb9a44fe2ddc221ee1859432eff6362e4183938&path:/packages/engine",
     "@openzcad/io-dxf": "workspace:*",
     "@playwright/test": "^1.65.2",
     "@types/node": "^26.6.11",

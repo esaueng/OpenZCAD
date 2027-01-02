@@ -1,12 +1,11 @@
 # In-app simulation (L16)
 
 Status: design for [ROADMAP L16](../../ROADMAP.md#l16). Written 2026-12-25,
-corrected 2026-12-30.
+corrected 2026-12-30, gate met 2027-01-02.
 Delivery status lives in the roadmap row and its evidence fragments, not here.
 
-**Nothing here has started, and no slice starts before the
-[start gate](#start-gate) is met.** Meeting the gate makes L16 selectable; it
-does not move it ahead of the lanes in the
+**The [start gate](#start-gate) is met, and slice A is delivered.** That makes
+L16 selectable; it does not move it ahead of the lanes in the
 [delivery order](../../ROADMAP.md#delivery-order).
 
 ## Decision
@@ -40,8 +39,8 @@ Three choices follow from it:
 
 ## Start gate
 
-Work can start when all of these are true on OpenFEA `main`. Meeting only some
-of them is not enough:
+Work could start when all of these were true on OpenFEA `main`. Meeting only
+some of them was not enough:
 
 - OpenFEA makes its volume meshes with its own mesher for every part on a
   **qualification list**, and its solver validation cases pass on those meshes.
@@ -57,10 +56,11 @@ of them is not enough:
 A throwaway test, as under [Evidence so far](#evidence-so-far), is not a slice
 and does not wait for the gate.
 
-On 2026-12-30 none of the three is met. OpenFEA `main` (`25d6bb43`) meshes with
-Gmsh. The mesher is in the open pull request
-[#264](https://github.com/esaueng/OpenFEA/pull/264), which the app does not use
-yet, and nothing is published.
+All three are met since 2027-01-02. OpenFEA's app meshes with its own mesher,
+which meshes the whole list. [#300](https://github.com/esaueng/OpenFEA/pull/300)
+took Gmsh out of the bundle, and
+[#303](https://github.com/esaueng/OpenFEA/pull/303) published the package. How
+OpenZCAD pins it is in [Simulation engine](../simulation-engine.md).
 
 ## What OpenZCAD needs from the mesher
 
@@ -78,6 +78,14 @@ yet, and nothing is published.
 | Its own lazily loaded module with its own size budget                                                                                                  | It must not use the [kernel size budget](../kernel-wasm-size-policy.md)                                                                                   |
 
 ## Evidence so far
+
+### 2027-01-02: the engine package
+
+OpenFEA measured its package in a page without threads and without `eval`, on
+Linux. A compact block with 243,603 unknowns took 5.4 s to solve in Chromium 156,
+5.0 s in Firefox 162 and 4.7 s in WebKit 27.2. The 71 to 73 s below are not what
+the package needs. Why that trial was so slow was not looked into. The memory in
+a browser was not measured.
 
 ### 2026-12-30: OpenFEA's mesher in the browser
 
@@ -162,15 +170,16 @@ app.
   iPhones:** Safari does not report memory, so OpenFEA assumes 8 GB and allows
   500,000 unknowns. OpenZCAD sets a fixed limit there, taken from solves on real
   devices. Until it has one, solving is offered on desktop only.
-- With one thread a large model takes a minute or more, so the app states the
-  expected time before a solve and keeps the default mesh well below the limit.
+- A solve blocks its worker for seconds on a desktop, and longer on a slower
+  device. So the app states the expected time before a solve and keeps the
+  default mesh well below the limit.
 
 ### Engine package
 
 OpenFEA's solver, study and material packages are about 33,000 lines without
 tests and use neither React nor the DOM, so they can be shared as they are.
-They are not published today. OpenFEA publishes them as one versioned package,
-and OpenZCAD pins it the way it pins Remus. The interface is written new, in
+OpenFEA publishes them as one versioned package, and OpenZCAD
+[pins it](../simulation-engine.md) the way it pins Remus. The interface is written new, in
 OpenZCAD's design and on its existing viewport.
 
 The mesher in that package is built with its own Remus commit, and OpenZCAD's

@@ -927,6 +927,7 @@
   "test/shell-filleted-opening.test.ts": 0.6,
   "test/shell-open-face-wall-limit.test.ts": 0.3,
   "test/shell-refusal-causes.test.ts": 1.5,
+  "test/simulation-engine.test.ts": 25,
   "test/sketch-anchored-solve.test.ts": 0,
   "test/sketch-arc-tangency.test.ts": 0.1,
   "test/sketch-boundary-provenance.test.ts": 0,
