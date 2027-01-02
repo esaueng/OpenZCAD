@@ -111,6 +111,8 @@ importers:
 
   apps/ipad: {}
 
+  apps/watch: {}
+
   apps/web:
     dependencies:
       '@fontsource/geist-mono':
