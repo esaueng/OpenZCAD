@@ -131,7 +131,7 @@ describe('renderThumbnailFrame', () => {
       await expect(
         sendInspection(doc, { postMessage }, () => true)
       ).resolves.toBe('Queued');
-      const sent = JSON.parse(postMessage.mock.calls[0]![0]);
+      const sent: unknown = JSON.parse(postMessage.mock.calls[0]![0]);
       expect(sent).toEqual({
         v: 1,
         name: 'Card',
