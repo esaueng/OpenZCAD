@@ -223,8 +223,12 @@ const APPROVED_LAZY_ASSETS = [
     // direction. Remus 05e5bd2 (v2026.3.62) is 6,138,260 bytes. Reading more
     // real STEP files and reporting what an import leaves out (remus#3027)
     // is 572,028 bytes of the 862,154 since v2026.3.51.
+    // 2027-01-01: raised from 6 MiB to 6.5 MiB at the maintainer's
+    // direction. Remus cea32ee (v2026.3.67) is 6,326,984 bytes, 35,528 over
+    // the old limit. It reads a STEP solid that has a placed sketch, wire or
+    // point beside it and reports what it leaves out (remus#3047).
     pattern: TRANSLATOR_WASM_ASSET_PATTERN,
-    maxBytes: 6 * 1024 * 1024,
+    maxBytes: 6.5 * 1024 * 1024,
     reason:
       'Remus file-format translators, loaded only around an import or export'
   },
