@@ -5710,9 +5710,16 @@
   min-height: var(--compact-target);
 }
 
-.compact-assemble-page :is(.assembly-number input, .motion-number-input) {
+.compact-assemble-page .assembly-number input {
   box-sizing: border-box;
   min-width: 64px;
+  font-size: 16px;
+}
+
+/* As wide as its own number (motion-study.css): what a short one leaves is
+   there for a long one beside it. */
+.compact-assemble-page .motion-number-input {
+  min-width: var(--compact-target);
   font-size: 16px;
 }
 
@@ -5803,6 +5810,17 @@
 .compact-assemble-page .motion-key-editor {
   flex-wrap: wrap;
   gap: var(--sp-1);
+  padding-left: 0;
+  border-left: 0;
+}
+
+/* A picked key's fields come after Key and Close, which stay where they are:
+   before them, a long value left Close a row to itself. */
+@media (min-width: 375px) and (orientation: portrait),
+  (min-width: 375px) and (min-height: 501px) {
+  .compact-assemble-page .motion-key-editor {
+    order: 1;
+  }
 }
 
 .compact-assemble-page :is(.assembly-animate, .assembly-dof-block) {

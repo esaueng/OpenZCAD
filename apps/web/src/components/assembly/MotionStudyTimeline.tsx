@@ -486,6 +486,19 @@ export function MotionStudyTimeline({
       viewer.style.removeProperty('--motion-timeline-h');
     };
   }, [floating, timelineShown]);
+  // The ruler's times are as far apart as its width lets them be read.
+  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const [rulerWidth, setRulerWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = rulerRef.current;
+    if (!timelineShown || !element) return;
+    const measure = () => setRulerWidth(element.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [timelineShown]);
   // On a narrow stage Assemble's sidebar stands above the timeline, not
   // beside it, and ends above it rather than over Play (UX-003).
   useStageFootClaim(
@@ -503,7 +516,7 @@ export function MotionStudyTimeline({
   const study = draft ?? saved;
   const duration = study.durationS;
   const t = Math.min(studyTimeS, duration);
-  const ticks = rulerTicks(duration);
+  const ticks = rulerTicks(duration, rulerWidth);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
   const untracked = untrackedMotions(set, saved, drivenLoops);
   // #2155: what each joint is solved to at the playhead, from the pose the
@@ -1283,6 +1296,7 @@ export function MotionStudyTimeline({
         <div
           className="motion-ruler"
           data-testid="motion-ruler"
+          ref={rulerRef}
           onPointerDown={onScrubDown}
           onPointerMove={onScrubMove}
           onPointerUp={onScrubUp}
@@ -1656,7 +1670,13 @@ function NumberField({
     }
   }
   return (
-    <span className="motion-number" ref={fieldRef}>
+    // As wide as what is in it, sign and every decimal, as it is typed: a
+    // press on the control beside it must not find it moved by the commit.
+    <span
+      className="motion-number"
+      ref={fieldRef}
+      style={{ '--motion-number-chars': text.length } as CSSProperties}
+    >
       <input
         type="text"
         inputMode={numberKeyboard({})}

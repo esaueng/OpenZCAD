@@ -731,19 +731,53 @@ export interface RulerTick {
   label?: string;
 }
 
-const TICK_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
-const COARSEST_STEP = 600;
+/**
+ * Label steps in seconds, and the ticks that divide each evenly, the finest
+ * first.
+ */
+const RULER_STEPS: readonly (readonly [number, readonly number[]])[] = [
+  [0.5, [0.25]],
+  [1, [0.25, 0.5]],
+  [2, [0.5, 1]],
+  [5, [1]],
+  [10, [2, 5]],
+  [15, [5]],
+  [30, [5, 10]],
+  [60, [10, 30]],
+  [120, [30, 60]],
+  [300, [60]],
+  [600, [120, 300]],
+  [900, [300]],
+  [1800, [300, 600]],
+  [3600, [600, 1800]]
+];
+
+/** A character of a tick's label (`.motion-tick-label`), rounded up. */
+const LABEL_CHAR_PX = 7.5;
+/** The least room between two labels, and between two ticks. */
+const LABEL_GAP_PX = 6;
+/** How far before its tick a mouse's ruler ends the last label. */
+const END_LABEL_PX = 4;
+const TICK_GAP_PX = 5;
+/** A ruler not laid out yet is taken to be this wide. */
+const NOMINAL_RULER_PX = 600;
 
 /**
- * Ruler ticks every 0.25 s, labelled on whole and half seconds. A long
- * study coarsens the step (keeping at most `maxTicks`), labelling every
- * other tick.
+ * Ruler ticks every 0.25 s, labelled on whole and half seconds, where
+ * `widthPx` has the room for them. A longer study, or a narrower ruler,
+ * coarsens both until no label reaches the next.
  */
-export function rulerTicks(durationS: number, maxTicks = 80): RulerTick[] {
+export function rulerTicks(
+  durationS: number,
+  widthPx = NOMINAL_RULER_PX
+): RulerTick[] {
   if (!(durationS > 0)) return [];
+  const pxPerS = (widthPx > 0 ? widthPx : NOMINAL_RULER_PX) / durationS;
+  const [labelEvery, divisions] =
+    RULER_STEPS.find(([every]) => labelsFit(every, durationS, pxPerS)) ??
+    RULER_STEPS[RULER_STEPS.length - 1]!;
   const step =
-    TICK_STEPS.find((s) => durationS / s + 1 <= maxTicks) ?? COARSEST_STEP;
-  const labelEvery = step * 2;
+    divisions.find((every) => every * pxPerS >= TICK_GAP_PX) ?? labelEvery;
   const ticks: RulerTick[] = [];
   const count = Math.floor(durationS / step + 1e-9);
   for (let index = 0; index <= count; index += 1) {
@@ -753,6 +787,25 @@ export function rulerTicks(durationS: number, maxTicks = 80): RulerTick[] {
     ticks.push(labelled ? { t, label: formatTickLabel(t) } : { t });
   }
   return ticks;
+}
+
+/**
+ * Whether labels every `every` seconds stand clear of each other. Each is
+ * centred on its tick, but the one at the very end, which a mouse's ruler
+ * stands before it (motion-study.css).
+ */
+function labelsFit(every: number, durationS: number, pxPerS: number): boolean {
+  const width = (t: number) => formatTickLabel(t).length * LABEL_CHAR_PX;
+  const count = Math.floor(durationS / every + 1e-9);
+  for (let index = 1; index <= count; index += 1) {
+    const t = roundTime(index * every);
+    const atEnd = Math.abs(t - durationS) < 1e-9;
+    const reach =
+      width(roundTime(t - every)) / 2 +
+      (atEnd ? width(t) + END_LABEL_PX : width(t) / 2);
+    if (every * pxPerS < reach + LABEL_GAP_PX) return false;
+  }
+  return true;
 }
 
 function formatTickLabel(t: number): string {

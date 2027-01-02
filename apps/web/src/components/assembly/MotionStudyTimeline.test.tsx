@@ -442,9 +442,13 @@ describe('MotionStudyTimeline', () => {
       screen.getByRole('button', { name: 'Ease' }).getAttribute('aria-pressed')
     ).toBe('true');
     const value = screen.getByLabelText('Key value');
-    fireEvent.change(value, { target: { value: '120' } });
+    fireEvent.change(value, { target: { value: '-120.25' } });
+    // Its field is as wide as what is typed, before it is kept.
+    expect(
+      value.parentElement?.style.getPropertyValue('--motion-number-chars')
+    ).toBe('7');
     fireEvent.keyDown(value, { key: 'Enter' });
-    expect(lastStudy(executed).tracks[0]?.keys[1]?.value).toBe(120);
+    expect(lastStudy(executed).tracks[0]?.keys[1]?.value).toBe(-120.25);
     fireEvent.keyDown(screen.getByRole('region'), { key: ']' });
     expect(getAssemblyRuntime().studyTimeS).toBe(2);
     fireEvent.keyDown(screen.getByRole('region'), { key: '[' });

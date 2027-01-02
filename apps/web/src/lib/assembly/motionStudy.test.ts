@@ -329,6 +329,41 @@ describe('motion study helpers', () => {
     expect(rulerTicks(0)).toEqual([]);
   });
 
+  it('labels no more of the ruler than its width has room for', () => {
+    const labels = (durationS: number, widthPx: number) =>
+      rulerTicks(durationS, widthPx).filter((tick) => tick.label);
+    // Every half second ran together from 5 s on a phone, 10 s on a desktop.
+    expect(labels(10, 198).map((tick) => tick.label)).toEqual([
+      '0s',
+      '5s',
+      '10s'
+    ]);
+    expect(labels(10, 616).map((tick) => tick.label)).toEqual(
+      Array.from({ length: 11 }, (_, t) => `${t}s`)
+    );
+    for (const widthPx of [128, 168, 198, 276, 616, 1400])
+      for (const durationS of [0.4, 2, 5, 7.5, 10, 45, 100, 600, 3600]) {
+        const ticks = rulerTicks(durationS, widthPx);
+        const pxPerS = widthPx / durationS;
+        ticks.slice(1).forEach((tick, index) => {
+          expect((tick.t - ticks[index]!.t) * pxPerS).toBeGreaterThanOrEqual(5);
+        });
+        // Each is centred on its tick at 7.2px a character; a mouse's ruler
+        // ends the last one 4px before its own.
+        const edges = labels(durationS, widthPx).map(({ t, label }) => {
+          const width = label!.length * 7.2;
+          const end = t * pxPerS + (t === durationS ? -4 : width / 2);
+          return [end - width, end] as const;
+        });
+        expect(edges.length).toBeGreaterThan(durationS < 0.5 ? 0 : 1);
+        edges.slice(1).forEach(([start], index) => {
+          expect(start - edges[index]![1]).toBeGreaterThanOrEqual(6);
+        });
+      }
+    // Not laid out yet, it has a desktop's times.
+    expect(rulerTicks(2, 0)).toEqual(rulerTicks(2));
+  });
+
   it('formats times, values and motion names', () => {
     expect(formatStudyTime(0.8449)).toBe('0.84');
     expect(formatStudyTime(2)).toBe('2.00');

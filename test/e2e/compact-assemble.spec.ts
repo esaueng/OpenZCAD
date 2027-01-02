@@ -677,6 +677,61 @@ test.describe('Assemble in the compact sheet', () => {
     }
   );
 
+  test('a picked key’s long value leaves Key and Close their place', async ({
+    page
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openCompactDocument(page, joinedPair('Compact value'));
+    await tapAssemble(page);
+    await openPage(page, 'Motion', 'Motion');
+    await tapInSheet(sheet(page).getByRole('button', { name: /^Swing/ }));
+    const timeline = sheet(page).getByRole('region', {
+      name: 'Animation Swing'
+    });
+    /** Key and Close, from the transport's own corner. */
+    const ends = () =>
+      timeline.evaluate((region) => {
+        const bar = region
+          .querySelector('.motion-timeline-transport')!
+          .getBoundingClientRect();
+        return ['Key at playhead', 'Close animation'].map((name) => {
+          const box = region
+            .querySelector(`button[aria-label="${name}"]`)!
+            .getBoundingClientRect();
+          return [box.x - bar.x, box.y - bar.y].map(Math.round);
+        });
+      });
+    const value = timeline.getByLabel('Key value');
+    for (const [width, height] of [
+      [390, 844],
+      [375, 667],
+      [320, 568],
+      [667, 375]
+    ] as const)
+      await test.step(`${width} × ${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        await expect(value).toHaveCount(0);
+        const before = await ends();
+        await tapInSheet(timeline.getByRole('button', { name: /^Key at 0/ }));
+        await value.fill('-1234.567');
+        await value.press('Enter');
+        await expect(value).toHaveValue('-1234.567');
+        expect(
+          await value.evaluate(
+            (element) => element.scrollWidth - element.clientWidth
+          )
+        ).toBeLessThanOrEqual(0);
+        const [key, close] = await ends();
+        // One row still; and on a phone upright, the one they were in.
+        expect(close![1]).toBe(key![1]);
+        if (width >= 375 && height > width)
+          expect([key, close]).toEqual(before);
+        await tapInSheet(
+          timeline.getByRole('button', { name: 'Hinge', exact: true })
+        );
+      });
+  });
+
   test(
     'downloads GIF and WebM from a short two-body animation',
     { tag: '@ci-smoke' },

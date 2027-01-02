@@ -396,8 +396,16 @@
 }
 
 .motion-number-input {
+  box-sizing: border-box;
+  flex: none;
   font-variant-numeric: tabular-nums;
-  width: 44px;
+  /* Its padding, and 2px for the caret and sub-pixel rounding. An expression
+     past eleven characters scrolls. */
+  width: clamp(
+    44px,
+    calc(var(--motion-number-chars, 4) * 1ch + 12px),
+    calc(11ch + 12px)
+  );
   height: 22px;
   padding: 0 4px 0 6px;
   border: 0;
@@ -1529,7 +1537,6 @@
 
   .viewer-area:has(> .assembly-panel-float:not(.is-closed))
     .motion-number-input {
-    width: 44px;
     height: 44px;
     margin-block: -5px;
   }
