@@ -120,6 +120,41 @@ describe('renderThumbnailFrame', () => {
     });
   });
 
+  it('sends four views of one unchanged part and no project internals', async () => {
+    const { sendInspection } = await import('./watchInspection');
+    const doc = createProjectDocument('Card', toUserId('local'));
+    const body = triangle();
+    doc.derived.bodyRepresentations[body.bodyId] = body;
+    const postMessage = vi.fn(async (_json: string) => 'Queued');
+    const draw = vi.spyOn(fake.FakeRenderer.prototype, 'render');
+    try {
+      await expect(
+        sendInspection(doc, { postMessage }, () => true)
+      ).resolves.toBe('Queued');
+      const sent = JSON.parse(postMessage.mock.calls[0]![0]);
+      expect(sent).toEqual({
+        v: 1,
+        name: 'Card',
+        revision: doc.version,
+        readings: [],
+        images: Array(4).fill('card')
+      });
+      expect(
+        new Set(
+          draw.mock.calls.map(([, camera]) =>
+            camera.position.toArray().join(',')
+          )
+        ).size
+      ).toBe(4);
+      await expect(
+        sendInspection(doc, { postMessage }, () => false)
+      ).rejects.toThrow('part changed');
+      expect(postMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      draw.mockRestore();
+    }
+  });
+
   it('draws every card with one kept renderer', () => {
     // A renderer per card cost a context and a full set of shader links on
     // every idle capture, blocking the main thread mid-gesture on software GL.

@@ -1,3 +1,4 @@
+import WatchConnectivity
 import SafariServices
 import UIKit
 import WebKit
@@ -300,7 +301,7 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
 
     /// The native session's admission: the workspace's own web view, past
     /// its bootstrap, showing the workspace origin.
-    private func admitsNative(_ candidate: WKWebView) -> Bool {
+    func admitsNative(_ candidate: WKWebView) -> Bool {
         candidate === webView && bootstrap == .workspace && bridgeInstalled
             && candidate.url.map(Self.isWorkspaceURL) == true
     }
@@ -311,6 +312,10 @@ final class WorkspaceViewController: UIViewController, WKNavigationDelegate, WKU
         guard !bridgeInstalled, bootstrap == .workspace, let bridge else { return }
         webView.configuration.userContentController.addScriptMessageHandler(
             bridge, contentWorld: .page, name: NativeBridge.name)
+        if idiom == .phone, !testing, WCSession.isSupported() {
+            webView.configuration.userContentController.addScriptMessageHandler(
+                WatchExport.shared, contentWorld: .page, name: WatchExport.name)
+        }
         bridgeInstalled = true
     }
 

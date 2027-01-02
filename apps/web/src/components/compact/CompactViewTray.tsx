@@ -1,5 +1,14 @@
-import { Layers3, Ruler, SquareSplitVertical } from 'lucide-react';
-import { useEffect, useRef, type ComponentProps, type ReactNode } from 'react';
+import type { ProjectDocument } from '@openzcad/shared';
+import type { WatchHandler } from '../../lib/watchInspection';
+import { MenuList } from './CompactMenuList';
+import { Layers3, Ruler, SquareSplitVertical, Watch } from 'lucide-react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode
+} from 'react';
 import { createPortal } from 'react-dom';
 import { AxisTriadIcon, DisplayModeIcon } from '../ViewerRailIcons';
 import { PartsList } from '../ViewModeRail';
@@ -22,6 +31,11 @@ import {
 } from './inspectPages';
 
 export interface CompactViewTrayProps {
+  inspection?: {
+    document: ProjectDocument;
+    ready: boolean;
+    current(): boolean;
+  } | null;
   measure: CompactMeasure;
   section: CompactSectionControls;
   display: CompactDisplayControls;
@@ -164,8 +178,71 @@ export function CompactViewTray(props: CompactViewTrayProps) {
         <ViewsPage views={views} onChosen={() => tray?.closePage()} />
       </TrayPage>
       <TrayPage page="parts">
+        {props.inspection && <WatchExport {...props.inspection} />}
         <PartsList {...parts} />
       </TrayPage>
+    </>
+  );
+}
+
+function WatchExport({
+  document,
+  ready,
+  current
+}: NonNullable<CompactViewTrayProps['inspection']>) {
+  const handler = (
+    globalThis as {
+      webkit?: { messageHandlers?: { openzcadWatch?: WatchHandler } };
+    }
+  ).webkit?.messageHandlers?.openzcadWatch;
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState('');
+  const valid = useRef(false);
+  useEffect(() => {
+    valid.current = ready;
+    setStatus('');
+    return () => {
+      valid.current = false;
+    };
+  }, [document, ready]);
+  if (!handler) return null;
+  async function send(bridge: WatchHandler) {
+    setBusy(true);
+    setStatus('Preparing views…');
+    try {
+      const { sendInspection } = await import('../../lib/watchInspection');
+      const result = await sendInspection(
+        document,
+        bridge,
+        () => valid.current && current()
+      );
+      setStatus(result);
+    } catch (error) {
+      setStatus(
+        error instanceof Error ? error.message : 'Could not send this part.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  const reason = ready
+    ? null
+    : 'Requires one saved, rebuilt part in its active configuration.';
+  return (
+    <>
+      <MenuList
+        label="Apple Watch"
+        rows={[
+          {
+            id: 'send-watch',
+            label: 'Send to Watch',
+            icon: <Watch size={20} />,
+            disabledReason: busy ? 'Preparing views…' : reason,
+            run: () => void send(handler)
+          }
+        ]}
+      />
+      {(reason || status) && <p role="status">{reason || status}</p>}
     </>
   );
 }

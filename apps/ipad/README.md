@@ -219,3 +219,9 @@ App Attest capability.
   TestFlight builds exercise it against `zcad.app`.
 - **Real-iPhone memory and GPU budgets.** Device evidence under W01; the
   simulator cannot show them.
+
+## Apple Watch
+
+The companion [ZCADWatch target](../watch/README.md) adds **View → Parts →
+Send to Watch** on iPhone in the compact layout. Install the watchOS
+platform in Xcode alongside iOS to build the embedded app.

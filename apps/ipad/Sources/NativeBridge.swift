@@ -2,7 +2,7 @@ import AuthenticationServices
 import UIKit
 import WebKit
 
-/// The one message handler the workspace may call (ADR-026, "Bridge flow"),
+/// The account message handler (ADR-026, "Bridge flow"),
 /// version 1, session operations only. Passkey operations arrive with the
 /// passkey step; until then `capabilities` says passkeys are unsupported and
 /// every `passkey.*` request is refused.
