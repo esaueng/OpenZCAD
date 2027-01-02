@@ -155,7 +155,7 @@
     <main>
       <p><a href="/">← Back to OpenZCAD</a></p>
       <h1>Privacy policy</h1>
-      <p class="muted">Effective December 30, 2026</p>
+      <p class="muted">Effective January 2, 2027</p>
 
       <section class="summary" aria-labelledby="summary">
         <h2 id="summary" style="border-top: 0; margin-top: 12px">In short</h2>
@@ -596,11 +596,10 @@
 
       <h2 id="analytics">10. Analytics</h2>
       <p>
-        Analytics go to Glimpse, our own analytics service on Cloudflare, which
-        keeps only aggregate counters, with no record per person. None of the
-        levels below sends model contents, geometry, file or project names,
-        email addresses, IP addresses, URLs, error text, or account or device
-        identifiers.
+        Analytics go to Glimpse, our own analytics service on Cloudflare.
+        The counts contain no model contents, geometry, file or project names,
+        email addresses, project URLs, error text, or account or device
+        identifiers. Counting visits uses a temporary code as explained below.
       </p>
       <ul>
         <li>
@@ -621,6 +620,19 @@
           ranges. The choice applies to that browser only. Do Not Track and
           Global Privacy Control turn them off, the desktop, iPhone and iPad
           apps never send them, and turning them off stops sending immediately.
+        </li>
+        <li>
+          <strong>Count visits</strong> is a separate choice in Settings →
+          Privacy &amp; data, off by default for each browser and site. With it
+          on, the hosted web app sends one pageview for <code>/</code> per
+          visible load, including when you first opt in. It sends no project
+          path, query, referrer or cookies. Glimpse uses the IP address and
+          browser information from the request to make a code for this site
+          and UTC day. It counts visitors, visits, country, browser, operating
+          system and device type. It does not save the address or browser
+          string. The code is deleted in the first hour of the next UTC day.
+          Turn this choice off to stop sending. Do Not Track, Global Privacy
+          Control and turning off Cloud features also pause it.
         </li>
         <li>
           <strong>Optional model library counts</strong> have a separate switch
@@ -672,7 +684,7 @@
       </p>
       <p>
         Everything else the app keeps — local projects and files, settings, your
-        analytics choice, the cloud features switch, a random device ID used to
+        analytics choices, the cloud features switch, a random device ID used to
         sync your workspace, assistant conversations and, if you set up
         encryption, your device keys — stays in your browser’s storage unless a
         feature described here sends part of it.
@@ -837,7 +849,11 @@
             </td>
           </tr>
           <tr>
-            <td>Basic and optional analytics totals</td>
+            <td>Visit counting totals</td>
+            <td>Glimpse keeps aggregate totals for 25 months</td>
+          </tr>
+          <tr>
+            <td>Basic and other optional analytics totals</td>
             <td>Glimpse retains daily aggregates for up to 90 UTC days</td>
           </tr>
           <tr>

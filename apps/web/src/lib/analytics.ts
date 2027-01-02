@@ -81,6 +81,7 @@ export function trackWorkspaceSession(): void {
   const sendWhenVisible = () => {
     if (document.visibilityState !== 'visible') return;
     document.removeEventListener('visibilitychange', sendWhenVisible);
+    void countVisit();
     if (!canSendBrowserAnalytics()) return;
     void fetch('/api/glimpse/workspace-session', {
       method: 'POST',
@@ -345,5 +346,92 @@ if (typeof window !== 'undefined') {
       if (!hasLibraryConsent() || !canSendBrowserAnalytics()) stopLibrary();
       window.dispatchEvent(new Event('glimpse-consent-changed'));
     }
+  });
+}
+
+// Visit counting is a separate, default-off choice. No existing usage grant
+// covers it. Public Glimpse keys are scoped to exact production origins.
+const VISIT_KEY = 'openzcad.glimpse.visits.v1';
+const VISIT_CHANGED = 'glimpse-visits-changed';
+const visitSites = new Map([
+  ['https://beta.zcad.app', 'gl_806c4bc5d09d3218'],
+  ['https://zcad.app', 'gl_570900c2a5c3765e'],
+  ['https://stable.zcad.app', 'gl_570900c2a5c3765e']
+]);
+let visitAttempted = false;
+let visitBlocked = false;
+let visitRequest: AbortController | undefined;
+
+export function hasVisitConsent(): boolean {
+  try {
+    return !visitBlocked && window.localStorage.getItem(VISIT_KEY) === 'yes';
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeVisitConsent(listener: () => void) {
+  window.addEventListener(VISIT_CHANGED, listener);
+  return () => window.removeEventListener(VISIT_CHANGED, listener);
+}
+
+export function setVisitConsent(enabled: boolean): boolean {
+  if (typeof window === 'undefined') return false;
+  if (!enabled) visitRequest?.abort();
+  try {
+    if (enabled) window.localStorage.setItem(VISIT_KEY, 'yes');
+    else window.localStorage.removeItem(VISIT_KEY);
+    visitBlocked = false;
+  } catch {
+    visitBlocked = true;
+    window.dispatchEvent(new Event(VISIT_CHANGED));
+    return false;
+  }
+  window.dispatchEvent(new Event(VISIT_CHANGED));
+  if (enabled) void countVisit();
+  return true;
+}
+
+async function countVisit() {
+  if (
+    visitAttempted ||
+    typeof document === 'undefined' ||
+    document.visibilityState !== 'visible'
+  )
+    return;
+  const site = visitSites.get(window.location?.origin);
+  if (!site || !hasVisitConsent() || !canSendBrowserAnalytics()) return;
+  visitAttempted = true;
+  visitRequest = new AbortController();
+  let request: CloudRequestLifetime | undefined;
+  try {
+    request = openCloudRequest(visitRequest.signal);
+    await fetch('https://glimpse.esau.app/t/event', {
+      method: 'POST',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: request.signal,
+      body: JSON.stringify({ v: 2, site, kind: 'view', page: '/' })
+    });
+  } catch {
+    // Best effort. Never retry or let a blocked request affect the app.
+  } finally {
+    request?.release();
+    visitRequest = undefined;
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (
+      (event.key === CLOUD_FUNCTIONS_STORAGE_KEY || event.key === null) &&
+      !canSendBrowserAnalytics()
+    )
+      visitRequest?.abort();
+    if (event.key !== VISIT_KEY && event.key !== null) return;
+    if (!hasVisitConsent()) visitRequest?.abort();
+    window.dispatchEvent(new Event(VISIT_CHANGED));
   });
 }

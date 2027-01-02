@@ -217,3 +217,17 @@ included in STL or STEP. Editor opens count successful handoffs. Esau Labs
 clicks indicate interest only. Fixed groups distinguish the two generators,
 six Esau Labs designs, the catalog and all other models combined. The relay
 never receives dimensions, URLs, referrer text, visit days or identifiers.
+
+## Optional web visits
+
+**Count visits** is a separate, default-off choice on each hosted origin. A prior usage grant never enables it.
+With permission, the visible app sends one fixed pageview (`/`) per page load to
+`https://glimpse.esau.app/t/event`. The public site key selects the site. The request omits
+cookies, credentials and referrer. The real path, query, fragment and project data stay local.
+Glimpse uses a daily per-site hash of the network address and user agent to count visitors
+and visits, and aggregates country and browser/device totals. No visitor identifier is stored
+on the device. The server deletes the code in the first hour of the next UTC day and keeps
+aggregate web totals for 25 months. Do Not Track and Global Privacy Control suppress sends. Revoking the choice
+cancels pending requests, including from other tabs. Existing totals cannot be withdrawn.
+Previews and self-hosted copies send nothing. The Visits policy and pause switch in Glimpse
+control acceptance separately from the app's service binding.

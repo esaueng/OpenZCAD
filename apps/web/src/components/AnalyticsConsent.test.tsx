@@ -15,6 +15,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('keeps visit permission separate from optional usage analytics', () => {
+  setAnalyticsEnabled(true);
+  render(<AnalyticsConsent />);
+  const visits = screen.getByRole('checkbox', { name: 'Count visits' });
+  expect(visits).not.toBeChecked();
+  fireEvent.click(visits);
+  expect(visits).toBeChecked();
+  fireEvent.click(visits);
+  expect(visits).not.toBeChecked();
+  expect(hasAnalyticsConsent()).toBe(true);
+});
+
 it.each([{ doNotTrack: '1' }, { globalPrivacyControl: true }])(
   'allows revoking a stored grant under %j',
   (privacySignal) => {

@@ -238,6 +238,7 @@ describe('beta deployment safety', () => {
     ]);
     expect(directive('connect-src')).toEqual([
       "'self'",
+      'https://glimpse.esau.app/t/event',
       'https://challenges.cloudflare.com'
     ]);
     expect(csp).not.toContain('cloudflareinsights');

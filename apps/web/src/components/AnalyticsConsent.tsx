@@ -5,9 +5,18 @@ import {
 } from '../lib/cloudMode';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell } from '../lib/nativeShell';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject
+} from 'react';
 import { SettingRow, Status, Toggle } from './settingsControls';
 import {
+  hasVisitConsent,
+  setVisitConsent,
+  subscribeVisitConsent,
   hasAnalyticsConsent,
   setAnalyticsEnabled,
   downloadDiagnosticReport
@@ -118,6 +127,12 @@ function AnalyticsDisclosure() {
 export function AnalyticsConsent() {
   const desktop = isDesktopApp() || isIosShell();
   const [enabled, setEnabled] = useState(hasAnalyticsConsent);
+  const visits = useSyncExternalStore(
+    subscribeVisitConsent,
+    hasVisitConsent,
+    () => false
+  );
+  const [visitError, setVisitError] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     const update = () => setEnabled(hasAnalyticsConsent());
@@ -170,6 +185,24 @@ export function AnalyticsConsent() {
           />
         )}
       </SettingRow>
+      {!desktop && (
+        <SettingRow
+          title="Count visits"
+          hint={
+            <span role="status">
+              {visitError
+                ? 'Could not save this choice. Visit counting is off on this page. Clear site storage to remove any previous choice.'
+                : 'Count one pageview each time you open the app. Glimpse uses your IP address and browser information to distinguish visitors for one day and counts country, browser, operating system and device type. Totals are kept for 25 months. No project path, referrer or cookies. Off by default. Do Not Track and Global Privacy Control pause it. Turning off Cloud features also pauses it.'}
+            </span>
+          }
+        >
+          <Toggle
+            label="Count visits"
+            checked={visits}
+            onChange={(value) => setVisitError(!setVisitConsent(value))}
+          />
+        </SettingRow>
+      )}
       {desktop ? null : (
         <SettingRow
           title="Diagnostic report"

@@ -92,7 +92,7 @@ describe('privacy policy page', () => {
     expect(document.querySelector('h1')?.textContent?.trim()).toBe(
       'Privacy policy'
     );
-    expect(pageText()).toContain('Effective December 30, 2026');
+    expect(pageText()).toContain('Effective January 2, 2027');
     // The security policy refuses analytics the edge could inject, and the
     // page says so instead of saying it allows them.
     expect(pageText()).toContain('blocks every other third-party script');
@@ -380,6 +380,11 @@ describe('privacy policy page', () => {
     );
     expect(draft).not.toContain('[OWNER: confirm the OpenRouter account');
     expect(official.vars.GLIMPSE_BASIC_ENABLED).toBe('true');
+    expect(sectionText('analytics')).toContain('Count visits');
+    expect(sectionText('analytics').replace(/\s+/g, ' ')).toContain(
+      'The code is deleted in the first hour of the next UTC day'
+    );
+    expect(pageText()).toContain('25 months');
     expect(sectionText('analytics')).toContain(
       'always on for the hosted service'
     );
