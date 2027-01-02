@@ -14,7 +14,11 @@ import {
 import type { UnitSystem } from '@openzcad/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { writeMesherBodies, type BodyEntry } from './support/mesher-bodies';
+import {
+  writeMesherBodies,
+  type BodyEntry,
+  type BodyFaceEntry
+} from './support/mesher-bodies';
 import { MESHER_BODY_RECIPES } from './support/mesher-body-recipes';
 
 /**
@@ -186,15 +190,25 @@ describe('the engine reads what the pinned kernel writes', () => {
           mesh.straightEdges.flatMap(({ faces }) => faces)
         );
         measureFaces(mesh).forEach(({ area, center }, index) => {
-          const face = body.faces[index]!;
-          const size = Math.sqrt(face.area) * perUnit;
-          const share = coarse.has(index) ? 0.15 : 0.02;
-          const distance = Math.hypot(
-            ...center.map((value, axis) => value - face.center[axis]! * perUnit)
+          /** How far off the kernel's face is, as a share of its own size. */
+          const deviation = (face: BodyFaceEntry) => {
+            const size = Math.sqrt(face.area) * perUnit;
+            const distance = Math.hypot(
+              ...center.map(
+                (value, axis) => value - face.center[axis]! * perUnit
+              )
+            );
+            return Math.max(Math.abs(area / size ** 2 - 1), distance / size);
+          };
+          const own = deviation(body.faces[index]!);
+          // The two sides of a thin wall lie within the tolerance of each
+          // other, so no other face may fit as well. NaN fails both.
+          const isNearest = body.faces.every(
+            (face, other) => other === index || deviation(face) > own
           );
-          if (Math.abs(area / size ** 2 - 1) > share || distance > share * size)
+          if (!(own <= (coarse.has(index) ? 0.15 : 0.02)) || !isNearest)
             wrong.push(
-              `${body.name}: face ${index} (${face.name ?? face.type}) has ${area} mm² at ${center.join(', ')} mm, the kernel has ${size ** 2} mm² at ${face.center.map((value) => value * perUnit).join(', ')} mm`
+              `${body.name}: face ${index} (${body.faces[index]!.name ?? body.faces[index]!.type}) is ${own} off${isNearest ? '' : ', and another face fits as well'}`
             );
         });
       }

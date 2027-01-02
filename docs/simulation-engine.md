@@ -20,7 +20,8 @@ pin and every merge-queue candidate run all of it.
   pinned kernel, all but three slow ones with threads and coils, and meshes each
   in its document's unit. Every face of the mesh has to have the area and the
   centre of the kernel's face with the same number: within 2%, or 15% on a face
-  where the mesher says that it left an edge straight.
+  where the mesher says that it left an edge straight. No other face may fit as
+  well, which tells the two sides of a thin wall apart.
 - It bends a beam in every document unit and pulls a plate with a hole in three
   of them. Both have to be within 3% of theory. The plate is compared with
   Heywood's published fit.
