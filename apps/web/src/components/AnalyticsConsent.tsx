@@ -5,9 +5,18 @@ import {
 } from '../lib/cloudMode';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell } from '../lib/nativeShell';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject
+} from 'react';
 import { SettingRow, Status, Toggle } from './settingsControls';
 import {
+  hasVisitConsent,
+  setVisitConsent,
+  subscribeVisitConsent,
   hasAnalyticsConsent,
   setAnalyticsEnabled,
   downloadDiagnosticReport
@@ -118,6 +127,12 @@ function AnalyticsDisclosure() {
 export function AnalyticsConsent() {
   const desktop = isDesktopApp() || isIosShell();
   const [enabled, setEnabled] = useState(hasAnalyticsConsent);
+  const visits = useSyncExternalStore(
+    subscribeVisitConsent,
+    hasVisitConsent,
+    () => false
+  );
+  const [visitError, setVisitError] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     const update = () => setEnabled(hasAnalyticsConsent());
@@ -170,6 +185,48 @@ export function AnalyticsConsent() {
           />
         )}
       </SettingRow>
+      {!desktop && (
+        <SettingRow
+          title="Count visits"
+          hint={
+            visitError ? (
+              <span role="status">
+                Visits paused. Clear site storage to remove an earlier choice.
+              </span>
+            ) : (
+              'Off by default. Glimpse uses your IP address and browser to count daily visitors.'
+            )
+          }
+          details={{
+            summary: 'How visits are counted',
+            body: (
+              <div className="analytics-disclosure">
+                <p>
+                  This browser sends one pageview for / each time you open the
+                  app, including when you first opt in. No project path,
+                  referrer or cookies are sent.
+                </p>
+                <p>
+                  Glimpse makes a daily code from your IP address and browser
+                  information. It counts visitors, visits, country, browser,
+                  operating system and device type. The code expires after
+                  midnight UTC. Totals are kept for 25 months.
+                </p>
+                <p>
+                  Turn this off here to stop sending. Do Not Track, Global
+                  Privacy Control and turning off Cloud features pause it.
+                </p>
+              </div>
+            )
+          }}
+        >
+          <Toggle
+            label="Count visits"
+            checked={visits}
+            onChange={(value) => setVisitError(!setVisitConsent(value))}
+          />
+        </SettingRow>
+      )}
       {desktop ? null : (
         <SettingRow
           title="Diagnostic report"

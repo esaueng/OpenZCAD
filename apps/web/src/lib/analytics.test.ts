@@ -386,3 +386,103 @@ describe('library counts', () => {
     }
   );
 });
+
+describe('optional web visits', () => {
+  const endpoint = 'https://glimpse.esau.app/t/event';
+  const page = (hostname = 'beta.zcad.app') => {
+    Object.assign(window, {
+      location: {
+        hostname,
+        origin: 'https://' + hostname,
+        pathname: '/private',
+        search: '?name=secret'
+      }
+    });
+    vi.stubGlobal(
+      'document',
+      Object.assign(new EventTarget(), { visibilityState: 'visible' })
+    );
+  };
+  it.each([
+    ['beta.zcad.app', 'gl_806c4bc5d09d3218'],
+    ['zcad.app', 'gl_570900c2a5c3765e'],
+    ['stable.zcad.app', 'gl_570900c2a5c3765e']
+  ])(
+    'sends one fixed root view on %s only after separate permission',
+    (hostname, site) => {
+      page(hostname);
+      analytics.setAnalyticsEnabled(true);
+      expect(analytics.hasVisitConsent()).toBe(false);
+      analytics.trackWorkspaceSession();
+      expect(send).not.toHaveBeenCalledWith(endpoint, expect.anything());
+      send.mockClear();
+      expect(analytics.setVisitConsent(true)).toBe(true);
+      analytics.setVisitConsent(true);
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        endpoint,
+        expect.objectContaining({
+          method: 'POST',
+          credentials: 'omit',
+          referrerPolicy: 'no-referrer',
+          redirect: 'error',
+          body: JSON.stringify({ v: 2, site, kind: 'view', page: '/' })
+        })
+      );
+      analytics.setVisitConsent(false);
+      expect(send.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+      expect(analytics.hasAnalyticsConsent()).toBe(true);
+    }
+  );
+  it('honors a saved grant only after visibility and follows cross-tab withdrawal', () => {
+    page();
+    Object.assign(document, { visibilityState: 'hidden' });
+    store.set('openzcad.glimpse.visits.v1', 'yes');
+    analytics.trackWorkspaceSession();
+    expect(send).not.toHaveBeenCalled();
+    Object.assign(document, { visibilityState: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    const visit = send.mock.calls.find(([url]) => url === endpoint);
+    expect(visit).toBeDefined();
+    store.clear();
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: null }));
+    expect(visit![1]!.signal!.aborted).toBe(true);
+  });
+  it.each([{ doNotTrack: '1' }, { globalPrivacyControl: true }])(
+    'respects %j',
+    (signal) => {
+      page();
+      vi.stubGlobal('navigator', signal);
+      analytics.setVisitConsent(true);
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+  it('does not count preview origins or trust blocked storage', () => {
+    page('preview.workers.dev');
+    analytics.setVisitConsent(true);
+    page();
+    vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    expect(analytics.setVisitConsent(true)).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it('stops visits with cloud features and excludes packaged apps', async () => {
+    page();
+    const cloud = await import('./cloudMode');
+    cloud.setCloudFunctionsEnabled(false);
+    analytics.setVisitConsent(true);
+    expect(send).not.toHaveBeenCalled();
+    cloud.setCloudFunctionsEnabled(true);
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true
+    });
+    analytics.setVisitConsent(true);
+    expect(send).not.toHaveBeenCalled();
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+    analytics.setVisitConsent(true);
+    expect(send).toHaveBeenCalledOnce();
+    cloud.setCloudFunctionsEnabled(false);
+    expect(send.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+  });
+});

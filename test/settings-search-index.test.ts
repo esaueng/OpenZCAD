@@ -146,6 +146,7 @@ describe('settings search index', () => {
     // them would leave Privacy short without failing the comparison.
     expect(SPLICED.get('AnalyticsConsent')).toEqual([
       'Usage analytics',
+      'Count visits',
       'Diagnostic report'
     ]);
     expect(SPLICED.get('CloudStatisticsConsent')).toEqual([

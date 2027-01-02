@@ -18,7 +18,7 @@ Michigan, United States (one sentence in section 1, the only place to edit).
 
 ## Placeholders
 
-None left. The effective date (December 30, 2026, for buying printed parts)
+None left. The effective date (January 2, 2027, for optional visit counts)
 is at the top of the page; update it whenever the policy changes.
 `apps/web/src/lib/privacyPolicyPlaceholders.test.ts` ("FILL IN BEFORE MERGE")
 fails in `pnpm test:web` while any placeholder in square brackets and capitals
@@ -51,7 +51,7 @@ without a new commitment. Review these before merge:
 - Emails about terms and prices (section 12): the app sends neither. They
   match the promises in the website's Terms. Send them through Cloudflare's
   email service, to the accounts of both channels, or change that section.
-- Glimpse retains Basic and Optional daily aggregates for up to 90 UTC days.
+- Glimpse keeps web visit totals for 25 months and other Basic and Optional daily aggregates for up to 90 UTC days.
 - Server logs: "for as long as Cloudflare's Workers Logs keep them for our
   account". The plan's window is not in the code.
 - Backups: "up to 30 days", matching ADR-024 and the in-app copy for
