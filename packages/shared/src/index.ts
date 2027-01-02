@@ -14,6 +14,7 @@ export * from './sketch-boundary-provenance';
 export * from './sketch-promotions';
 export * from './sketch-default-profile';
 export * from './mass-density';
+export * from './material-properties';
 export * from './keymap-settings';
 export * from './drawings';
 export * from './object-folders';
@@ -702,7 +703,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // are read with. An older client would drop the section on save and cannot
 // replay the command, so it must refuse the document. Additive: absent is
 // unit density, and earlier documents open unchanged. Builds on v175.
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 176 as const;
+// v177 lets a custom material hold stiffness, strength and thermal values,
+// each with its source (`properties`), on a body or a configuration row (L16).
+// An older client takes such a material for one it does not know, and a save
+// from it would lose the values, so it must refuse the document. Additive:
+// absent is a density alone, and earlier documents open unchanged. Builds on
+// v176.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 177 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {

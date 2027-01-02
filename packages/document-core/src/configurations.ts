@@ -16,7 +16,10 @@ import {
   type ParameterId,
   type ProjectDocument
 } from '@openzcad/shared';
-import { assertConfigurationSchema } from './document-content-schema';
+import {
+  assertConfigurationSchema,
+  assertMaterialPropertiesSchema
+} from './document-content-schema';
 import {
   cloneDocument,
   findBodyNode,
@@ -406,6 +409,7 @@ export function addConfigurationColumn(
   if (!configurationColumnTargetExists(document, column))
     throw new Error(`${columnLabel(column)} is not in the model.`);
   const live = liveCell(document, column);
+  assertMaterialPropertiesSchema(document.schemaVersion, input.material);
   const material =
     input.material === undefined
       ? ({ kind: 'unit' } as const)
@@ -497,6 +501,7 @@ export function setConfigurationCell(
     case 'material': {
       if (typeof value !== 'object')
         throw new Error('A material value must be a material.');
+      assertMaterialPropertiesSchema(document.schemaVersion, value);
       row.material = normalizeMassDensitySelection(value);
       break;
     }

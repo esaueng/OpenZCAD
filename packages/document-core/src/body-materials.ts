@@ -2,7 +2,7 @@ import {
   bodyMaterialPayloadProblem,
   bodyMaterialsError,
   configurationMaterial,
-  massDensityKey,
+  sameMassDensitySelection,
   UNIT_MASS_DENSITY_SELECTION,
   type BodyId,
   type BodyMaterials,
@@ -12,7 +12,10 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { featureReplacedInputBody } from './body-consumption';
-import { assertBodyMaterialSchema } from './document-content-schema';
+import {
+  assertBodyMaterialSchema,
+  assertMaterialPropertiesSchema
+} from './document-content-schema';
 
 /**
  * F02 body materials (schema v176). A material belongs to a part, not to a
@@ -154,7 +157,7 @@ function sameMaterial(
   a: MassDensitySelection | null,
   b: MassDensitySelection | null
 ): boolean {
-  return (a && massDensityKey(a)) === (b && massDensityKey(b));
+  return a && b ? sameMassDensitySelection(a, b) : a === b;
 }
 
 /** `materials` with one part's material set; see the contract above. */
@@ -193,14 +196,14 @@ function withPartMaterial(
     // Cleared, but its source would hand it a material again.
     (recordedMaterial(sources, next, first) ?? material).kind !== 'unit'
   )
-    next[first] = { ...material };
+    next[first] = structuredClone(material);
   // Another live body that had its material from this part keeps what it had.
   for (const [id, source] of sources) {
     if (!source || part.has(id) || later.has(id)) continue;
     if (!part.has(source.bodyId) && !later.has(source.bodyId)) continue;
     const had = recordedMaterial(sources, materials, id);
     if (sameMaterial(had, recordedMaterial(sources, next, id))) continue;
-    next[id] = { ...(had ?? UNIT_MASS_DENSITY_SELECTION) };
+    next[id] = structuredClone(had ?? UNIT_MASS_DENSITY_SELECTION);
   }
   return next;
 }
@@ -213,6 +216,7 @@ export function setBodyMaterial(
   assertBodyMaterialSchema(document.schemaVersion);
   const problem = bodyMaterialPayloadProblem(input);
   if (problem) throw new Error(problem);
+  assertMaterialPropertiesSchema(document.schemaVersion, input.material);
   const sources = bodySources(document);
   const missing = input.bodyIds.find((bodyId) => !sources.has(bodyId));
   if (missing) throw new Error(`Body ${missing} is not in this project.`);

@@ -141,8 +141,8 @@ const TOP_LEVEL: { [K in keyof Required<ProjectDocument>]: Decision } = {
   shareLinkSheetIds: { kind: 'unit-free', why: 'ids', numbers: [] },
   bodyMaterials: {
     kind: 'unit-free',
-    why: 'densities are SI, whatever unit the document stores',
-    numbers: ['*.densityKgPerM3']
+    why: 'densities and strength values keep the unit their names say, whatever unit the document stores',
+    numbers: ['*.densityKgPerM3', '*.properties.*.value']
   },
   displayUnits: { kind: 'converted', how: 'kept or cleared (plan §5.4)' }
 };
@@ -151,7 +151,10 @@ const TOP_LEVEL: { [K in keyof Required<ProjectDocument>]: Decision } = {
 const CONVERTED_UNIT_FREE_NUMBERS: Partial<
   Record<keyof ProjectDocument, readonly string[]>
 > = {
-  configurations: ['rows.*.material.densityKgPerM3']
+  configurations: [
+    'rows.*.material.densityKgPerM3',
+    'rows.*.material.properties.*.value'
+  ]
 };
 
 /** Node keys outside the registry maps that every node kind shares. */

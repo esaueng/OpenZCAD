@@ -97,7 +97,8 @@ export function canonicalProjectContentKey(document: ProjectDocument): string {
 /**
  * The content a geometry rebuild reads: {@link canonicalProjectContentKey}
  * without D01 drawings, I05 reference images, U06 Objects folders, AS01
- * assemblies, D07 PMI, I03 display units or F02 body materials.
+ * assemblies, D07 PMI, I03 display units or F02 materials, a body's or a
+ * configuration row's.
  * Moving a view, retitling a sheet, sliding an image or filing a body keeps
  * ready geometry and cached builds. Saved-content comparisons still use
  * the full key, where each presentation edit is a real difference.
@@ -111,9 +112,25 @@ export function geometryContentKey(document: ProjectDocument): string {
     pmi: _pmi,
     displayUnits: _displayUnits,
     bodyMaterials: _bodyMaterials,
+    configurations,
     ...model
   } = document;
-  return canonicalProjectContentKey(model);
+  return canonicalProjectContentKey({
+    ...model,
+    ...(configurations
+      ? {
+          configurations: {
+            ...configurations,
+            columns: configurations.columns.filter(
+              (column) => column.kind !== 'material'
+            ),
+            rows: configurations.rows.map(
+              ({ material: _material, ...row }) => row
+            )
+          }
+        }
+      : {})
+  });
 }
 
 /** Requalify a cached result only under its actual canonical geometry key. */

@@ -28,7 +28,11 @@ import {
   commandFactories,
   type AnyCommand
 } from '@openzcad/command-system';
-import { edgeTopologyWitnessHash, toUserId } from '@openzcad/shared';
+import {
+  MATERIAL_PRESET_PROPERTIES,
+  edgeTopologyWitnessHash,
+  toUserId
+} from '@openzcad/shared';
 import type { MassPropertiesRead } from '@openzcad/kernel-adapter/exact';
 import {
   forgetMassDensitySelection,
@@ -1538,6 +1542,169 @@ describe('mass properties tensor, axes and density', () => {
     expect(screen.getByText('0.324 g')).toBeVisible();
     expect(input).toHaveValue('2700');
     expect(manager.document.commandLog).toHaveLength(steps + 1);
+  });
+
+  it('shows a preset’s strength values with their sources, and takes them into a custom material', () => {
+    const manager = project();
+    const boxId = manager.document.bodyOrder[0]!;
+    render(<EditedInspector manager={manager} />);
+    // No material, nothing to say about its strength.
+    expect(screen.queryByText('Strength and stiffness')).toBeNull();
+    choose('preset:steel');
+    fireEvent.click(screen.getByText('Strength and stiffness'));
+    expect(screen.getByText('Structural steel, ASTM A36')).toBeVisible();
+    expect(screen.getByText('200 GPa')).toBeVisible();
+    expect(screen.getByText('250 MPa')).toBeVisible();
+    fireEvent.click(screen.getByText('Sources'));
+    expect(
+      screen.getByText('yield strength: ASTM A36 minimum, up to 200 mm thick')
+    ).toBeVisible();
+    expect(screen.queryByLabelText('yield strength in MPa')).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Change as custom material' })
+    );
+    expect(manager.document.bodyMaterials).toEqual({
+      [boxId]: {
+        kind: 'custom',
+        densityKgPerM3: 7850,
+        properties: MATERIAL_PRESET_PROPERTIES.steel!.properties
+      }
+    });
+    expect(screen.getByLabelText('Source of yield strength')).toHaveValue(
+      'ASTM A36 minimum, up to 200 mm thick'
+    );
+  });
+
+  it('edits a custom material’s values one step at a time and keeps them over a new density', () => {
+    const manager = project();
+    const boxId = manager.document.bodyOrder[0]!;
+    const stored = () => manager.document.bodyMaterials?.[boxId];
+    manager.execute(
+      commandFactories.setBodyMaterial({
+        bodyIds: [boxId],
+        material: {
+          kind: 'custom',
+          densityKgPerM3: 7850,
+          properties: {
+            yieldStrengthMPa: { value: 250, source: 'ASTM A36 minimum' }
+          }
+        }
+      })
+    );
+    render(<EditedInspector manager={manager} />);
+    fireEvent.click(screen.getByText('Strength and stiffness'));
+    const steps = () => manager.document.commandLog.length;
+    const before = steps();
+    const yieldField = screen.getByLabelText('yield strength in MPa');
+    // Left as it was, or typed again another way: nothing is stored, and the
+    // source stays.
+    fireEvent.blur(yieldField);
+    for (const same of ['250.0', '2.5e2', ' 250 ']) {
+      fireEvent.change(yieldField, { target: { value: same } });
+      fireEvent.blur(yieldField);
+      expect(yieldField).toHaveValue('250');
+    }
+    expect(steps()).toBe(before);
+    // A new value is not what the old source said.
+    fireEvent.change(yieldField, { target: { value: '355' } });
+    fireEvent.keyDown(yieldField, { key: 'Enter' });
+    fireEvent.blur(yieldField);
+    expect(steps()).toBe(before + 1);
+    expect(stored()).toMatchObject({
+      properties: { yieldStrengthMPa: { value: 355 } }
+    });
+    const source = screen.getByLabelText('Source of yield strength');
+    expect(source).toHaveValue('');
+    fireEvent.change(source, { target: { value: ' EN 10025-2 S355 ' } });
+    fireEvent.blur(source);
+    // Stiffness is typed in gigapascals and stored in megapascals.
+    const stiffness = screen.getByLabelText('stiffness in GPa');
+    expect(stiffness).toHaveValue('');
+    fireEvent.change(stiffness, { target: { value: '210' } });
+    fireEvent.blur(stiffness);
+    const properties = {
+      youngsModulusMPa: { value: 210_000 },
+      yieldStrengthMPa: { value: 355, source: 'EN 10025-2 S355' }
+    };
+    expect(stored()).toEqual({
+      kind: 'custom',
+      densityKgPerM3: 7850,
+      properties
+    });
+    const density = screen.getByLabelText(
+      'Custom density in kilograms per cubic meter'
+    );
+    fireEvent.change(density, { target: { value: '7800' } });
+    fireEvent.blur(density);
+    expect(stored()).toEqual({
+      kind: 'custom',
+      densityKgPerM3: 7800,
+      properties
+    });
+    // Cleared, the value is gone with its source.
+    for (const field of [yieldField, stiffness]) {
+      fireEvent.change(field, { target: { value: '' } });
+      fireEvent.blur(field);
+    }
+    expect(stored()).toEqual({ kind: 'custom', densityKgPerM3: 7800 });
+  });
+
+  it('refuses a value no material has, and says what it takes', () => {
+    const manager = project();
+    manager.execute(
+      commandFactories.setBodyMaterial({
+        bodyIds: [manager.document.bodyOrder[0]!],
+        material: {
+          kind: 'custom',
+          densityKgPerM3: 1000,
+          properties: { poissonsRatio: { value: 0.3 } }
+        }
+      })
+    );
+    render(<EditedInspector manager={manager} />);
+    fireEvent.click(screen.getByText('Strength and stiffness'));
+    const held = manager.document;
+    const field = screen.getByLabelText("Poisson's ratio");
+    for (const typed of ['0.5', '-0.1', 'soft']) {
+      fireEvent.change(field, { target: { value: typed } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+      expect(field).toHaveValue(typed);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        "Poisson's ratio takes a value from 0 to below 0.5."
+      );
+    }
+    fireEvent.blur(field);
+    expect(field).toHaveValue('0.3');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(manager.document).toBe(held);
+  });
+
+  it('shows strength in ksi in an inch project, and only shows it to a viewer', () => {
+    const manager = project('inch');
+    manager.execute(
+      commandFactories.setBodyMaterial({
+        bodyIds: [manager.document.bodyOrder[0]!],
+        material: {
+          kind: 'custom',
+          densityKgPerM3: 7850,
+          properties: { yieldStrengthMPa: { value: 250 } }
+        }
+      })
+    );
+    render(
+      <EditedInspector
+        manager={manager}
+        materialDisabledReason="This project is view only"
+      />
+    );
+    fireEvent.click(screen.getByText('Strength and stiffness'));
+    expect(screen.getByText('36.2594 ksi')).toBeVisible();
+    expect(screen.getAllByText('Not set')).toHaveLength(4);
+    expect(screen.queryByLabelText('yield strength in ksi')).toBeNull();
+    expect(
+      screen.getByText('yield strength: no source given')
+    ).toBeInTheDocument();
   });
 
   it('weighs an inch document in pounds and lb·in²', () => {
