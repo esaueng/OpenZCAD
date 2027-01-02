@@ -43,8 +43,8 @@ import {
  *   coordinates, so a conversion can swap them; re-capture then remaps the
  *   value from the ends it actually matched (or refuses).
  *
- * Drawings and PMI hold references too; phase 2 refuses documents that have
- * them, so they have no sites here.
+ * Drawings, PMI and simulation studies hold references too; phase 2 refuses
+ * documents that have them, so they have no sites here.
  */
 
 /**

@@ -126,6 +126,7 @@ const TOP_LEVEL: { [K in keyof Required<ProjectDocument>]: Decision } = {
     how: 'unsupported-area while it has images'
   },
   pmi: { kind: 'refused', how: 'unsupported-area while it has annotations' },
+  simulation: { kind: 'refused', how: 'unsupported-area while it has studies' },
   assembly: {
     kind: 'refused',
     how: 'unsupported-area while it has instances'

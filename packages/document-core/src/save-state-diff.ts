@@ -71,6 +71,8 @@ export interface SaveStateDiff {
   drawingSheets: SaveStateDiffGroup;
   /** F06: the configuration table's rows. */
   configurations: SaveStateDiffGroup;
+  /** L16: the simulation studies. */
+  studies: SaveStateDiffGroup;
   /**
    * Project-level fields: its name and units. A recorded stored-unit
    * conversion is reported as {@link unitConversion} instead of a units row.
@@ -321,6 +323,31 @@ function configurationChanges(
   };
 }
 
+/** A section's named entries, by id: drawing sheets, studies. */
+function namedListChanges(
+  before: readonly (SaveStateDiffItem & { content: string })[],
+  after: readonly (SaveStateDiffItem & { content: string })[]
+): SaveStateDiffGroup {
+  const earlier = new Map(before.map((entry) => [entry.id, entry]));
+  const later = new Set(after.map((entry) => entry.id));
+  const named = ({ id, name }: SaveStateDiffItem) => ({ id, name });
+  return {
+    added: after.filter((entry) => !earlier.has(entry.id)).map(named),
+    removed: before.filter((entry) => !later.has(entry.id)).map(named),
+    changed: after.flatMap((entry) => {
+      const previous = earlier.get(entry.id);
+      if (!previous) return [];
+      const changes = [
+        ...(previous.name !== entry.name
+          ? [`renamed from “${previous.name}”`]
+          : []),
+        ...(previous.content !== entry.content ? ['edited'] : [])
+      ];
+      return changes.length ? [{ ...named(entry), changes }] : [];
+    })
+  };
+}
+
 /** What changed from `before` to `after`. */
 export function diffSaveStates(
   original: ProjectDocument,
@@ -421,31 +448,14 @@ export function diffSaveStates(
       name: sheet.name,
       content: stable({ ...sheet, name: undefined })
     }));
-  const earlierSheets = sheets(before);
-  const laterSheets = sheets(after);
-  const earlierById = new Map(earlierSheets.map((sheet) => [sheet.id, sheet]));
-  const laterIds = new Set(laterSheets.map((sheet) => sheet.id));
-  const drawingSheets: SaveStateDiffGroup = {
-    added: laterSheets
-      .filter((sheet) => !earlierById.has(sheet.id))
-      .map(({ id, name }) => ({ id, name })),
-    removed: earlierSheets
-      .filter((sheet) => !laterIds.has(sheet.id))
-      .map(({ id, name }) => ({ id, name })),
-    changed: laterSheets.flatMap((sheet) => {
-      const previous = earlierById.get(sheet.id);
-      if (!previous) return [];
-      const changes = [
-        ...(previous.name !== sheet.name
-          ? [`renamed from “${previous.name}”`]
-          : []),
-        ...(previous.content !== sheet.content ? ['edited'] : [])
-      ];
-      return changes.length
-        ? [{ id: sheet.id, name: sheet.name, changes }]
-        : [];
-    })
-  };
+  const drawingSheets = namedListChanges(sheets(before), sheets(after));
+  const studyList = (document: ProjectDocument) =>
+    (document.simulation?.studies ?? []).map((study) => ({
+      id: study.studyId,
+      name: study.name,
+      content: stable({ ...study, name: undefined })
+    }));
+  const studies = namedListChanges(studyList(before), studyList(after));
 
   const configurations = configurationChanges(before, after);
   const properties: SaveStateDiff['properties'] = [];
@@ -472,6 +482,7 @@ export function diffSaveStates(
     parameters,
     drawingSheets,
     configurations,
+    studies,
     properties,
     ...(unitConversion ? { unitConversion } : {}),
     identical:
@@ -483,6 +494,7 @@ export function diffSaveStates(
       parameters.length === 0 &&
       empty(drawingSheets) &&
       empty(configurations) &&
+      empty(studies) &&
       properties.length === 0
   };
 }

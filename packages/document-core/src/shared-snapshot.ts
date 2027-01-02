@@ -33,11 +33,14 @@ export function sharedProjectSnapshotDocument(
   // the visitor already sees, and carry no author, date or history.
   // Reference images stay with the owner too: a share link serves import
   // sources only, never their tracing pictures.
+  // Simulation studies (L16) stay with the owner as well: a visitor cannot
+  // solve one, and its loads say what the part is for.
   const {
     editHistory: _editHistory,
     branchedFrom: _branchedFrom,
     drawings: _drawings,
     referenceImages: _referenceImages,
+    simulation: _simulation,
     shareLinkSheetIds: _shareLinkSheetIds,
     ...current
   } = withoutDerivedProjection(document);

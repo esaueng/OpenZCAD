@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BodyId, TopologySelection } from '@openzcad/shared';
 import type { InteractionState } from './interaction/machine';
 
@@ -88,7 +88,11 @@ export function mergeLineageDemand(
  * Sticky lineage demand for the open document.
  *
  * - Adds bodies from topology selections and command (interaction) state.
- * - Never shrinks while `projectId` is stable.
+ * - Adds the bodies the document itself asks about (`documentBodies`: a
+ *   simulation study's), from the first render on, so opening a project
+ *   builds once.
+ * - Never shrinks while `projectId` is stable: deleting a study, or undoing
+ *   one, leaves its bodies named rather than building the model again.
  * - Clears when `projectId` changes (document switch).
  *
  * Returns the sorted demand array for sync requests plus an `addBodies`
@@ -102,8 +106,15 @@ export function useLineageDemand(input: {
   projectId: string | undefined;
   selections: readonly TopologySelection[];
   interaction: InteractionState | null | undefined;
+  /** Keep the array while its bodies are the same. */
+  documentBodies?: readonly BodyId[];
 }): { demand: readonly BodyId[]; addBodies(bodies: readonly BodyId[]): void } {
-  const { projectId, selections, interaction } = input;
+  const {
+    projectId,
+    selections,
+    interaction,
+    documentBodies = NO_DEMAND
+  } = input;
   const [held, setHeld] = useState<{
     projectId: string | undefined;
     demand: readonly BodyId[];
@@ -138,8 +149,29 @@ export function useLineageDemand(input: {
   }, [projectId, selections, interaction]);
   // A project switch clears the demand on this very render, before the
   // effect above records the new project.
-  return {
-    demand: held.projectId === projectId ? held.demand : NO_DEMAND,
-    addBodies
-  };
+  const current = held.projectId === projectId ? held.demand : NO_DEMAND;
+  const demand = useMemo(
+    () =>
+      documentBodies.every((bodyId) => current.includes(bodyId))
+        ? current
+        : normalizeLineageDemand([...current, ...documentBodies]),
+    [current, documentBodies]
+  );
+  // Held as the same array, so holding it is not a change of demand.
+  useEffect(() => {
+    if (demand === current) return;
+    setHeld((previous) => {
+      const base = previous.projectId === projectId ? previous.demand : [];
+      // A pick made in the same render is already in there.
+      const picked = base.filter((bodyId) => !demand.includes(bodyId));
+      return {
+        projectId,
+        demand:
+          picked.length === 0
+            ? demand
+            : normalizeLineageDemand([...demand, ...picked])
+      };
+    });
+  }, [projectId, current, demand]);
+  return { demand, addBodies };
 }

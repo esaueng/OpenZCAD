@@ -19,6 +19,7 @@ import {
   configurationSetError,
   bodyMaterialsError,
   modelPmiSetError,
+  simulationStudySetError,
   assemblySetError,
   referenceImageSetError,
   reservedIdentifierError,
@@ -312,7 +313,13 @@ export function assertStorableDocument(value: unknown): ProjectDocument {
         ? null
         : bodyMaterialsError(record.bodyMaterials)
     ],
-    ['pmi', record.pmi === undefined ? null : modelPmiSetError(record.pmi)]
+    ['pmi', record.pmi === undefined ? null : modelPmiSetError(record.pmi)],
+    [
+      'simulation',
+      record.simulation === undefined
+        ? null
+        : simulationStudySetError(record.simulation)
+    ]
   ] as const) {
     if (error)
       throw new UnstorableDocumentError(`"document.${section}": ${error}`);

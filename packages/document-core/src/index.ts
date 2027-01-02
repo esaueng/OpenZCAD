@@ -128,6 +128,7 @@ export * from './affected-feature-targets';
 export * from './sketch-read-provenance';
 export * from './reference-images';
 export * from './model-pmi';
+export * from './simulation-studies';
 export * from './body-consumption';
 export * from './boolean-repick-references';
 export {
@@ -195,6 +196,7 @@ import {
   assertObjectFolderSet,
   assertAssemblySet,
   assertModelPmiSet,
+  assertSimulationStudySet,
   assertReferenceImageSet,
   featureColor,
   isProjectCheckpoint,
@@ -1408,6 +1410,8 @@ export function normalizeDocument(input: ProjectDocument): ProjectDocument {
   assertAssemblySet(document.assembly);
   // Schema v106 model PMI: the same.
   assertModelPmiSet(document.pmi);
+  // Schema v178 simulation studies: the same.
+  assertSimulationStudySet(document.simulation);
   assertDocumentContentSchema(document);
   for (const node of documentNodesWithHistory(document)) {
     if (node.kind === 'sketch') {

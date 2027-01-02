@@ -17,6 +17,7 @@ function diff(overrides: Partial<SaveStateDiff> = {}): SaveStateDiff {
     parameters: [],
     drawingSheets: none,
     configurations: none,
+    studies: none,
     properties: [],
     identical: true,
     ...overrides

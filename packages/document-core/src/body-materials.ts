@@ -36,7 +36,7 @@ import {
  * It follows the stored history alone, never geometry or suppression, so the
  * same document reads the same everywhere. No rebuild reads any of it.
  */
-interface BodySource {
+export interface BodySource {
   bodyId: BodyId;
   /** The result is the same part as its source, under a new id. */
   samePart: boolean;
@@ -74,8 +74,8 @@ function sourceOf(feature: FeatureNode): BodySource | null {
 }
 
 /** Every body's source; null for one made from nothing. */
-function bodySources(
-  document: ProjectDocument
+export function bodySources(
+  document: Pick<ProjectDocument, 'nodes'>
 ): Map<BodyId, BodySource | null> {
   const nodes = Object.values(document.nodes);
   const features = new Map(
@@ -129,7 +129,7 @@ export function bodyMaterialReader(
   if (configured) return () => configured;
   const materials = document.bodyMaterials;
   if (!materials) return () => null;
-  const sources = bodySources(document as ProjectDocument);
+  const sources = bodySources(document);
   return (bodyId) => recordedMaterial(sources, materials, bodyId);
 }
 

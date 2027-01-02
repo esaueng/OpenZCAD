@@ -593,6 +593,21 @@ export function assertModelPmiSchema(version: unknown): void {
 }
 
 /**
+ * L16 simulation studies (schema v178): `simulation` and its `study.*`
+ * commands. An older reader would drop the section on save and cannot replay
+ * the commands.
+ */
+export const SIMULATION_STUDY_SCHEMA_VERSION = 178;
+
+export function assertSimulationStudySchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    SIMULATION_STUDY_SCHEMA_VERSION,
+    'Simulation studies'
+  );
+}
+
+/**
  * #2375 (schema v157): a `pmi.update` that carries a datum's renamed letter
  * to the frames naming it. An older reader would replay only the datum and
  * leave those frames naming a datum the model no longer declares.
@@ -2018,6 +2033,8 @@ export function assertDocumentContentCommandSchema(
     }
     if (typeof command.kind === 'string' && command.kind.startsWith('pmi.'))
       assertModelPmiSchema(document.schemaVersion);
+    if (typeof command.kind === 'string' && command.kind.startsWith('study.'))
+      assertSimulationStudySchema(document.schemaVersion);
     if (
       command.kind === 'pmi.update' &&
       record(command.payload) &&
@@ -2581,6 +2598,13 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
         (change.before !== undefined || change.after !== undefined)
       )
         assertModelPmiSchema(document.schemaVersion);
+  if (
+    document.simulation !== undefined ||
+    document.editHistory?.entries.some((entry) =>
+      entry.changes.some((change) => change.field === 'simulation')
+    )
+  )
+    assertSimulationStudySchema(document.schemaVersion);
   if (document.printClearance !== undefined)
     assertPrintClearanceSchema(document.schemaVersion);
   for (const entry of document.editHistory?.entries ?? [])

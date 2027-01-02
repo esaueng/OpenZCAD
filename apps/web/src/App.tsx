@@ -36,7 +36,8 @@ import {
   effectiveConfigurationRow,
   documentForConfigurationExport,
   repairLegacyBracketModel,
-  repairLegacyBracketRecipe
+  repairLegacyBracketRecipe,
+  simulationStudyPartBodies
 } from '@openzcad/document-core';
 import type { PrintClearanceState } from './components/PrintClearanceRow';
 import type { ImportStorage } from './components/ImportStorageDialog';
@@ -11951,11 +11952,18 @@ export function App() {
     () => [...(selectedTopology ? [selectedTopology] : []), ...selectedEdges],
     [selectedTopology, selectedEdges]
   );
+  // L16: a study's faces are found by name after an edit.
+  const studyBodyKey = doc ? simulationStudyPartBodies(doc).join(' ') : '';
+  const studyBodies = useMemo(
+    () => (studyBodyKey ? (studyBodyKey.split(' ') as BodyId[]) : []),
+    [studyBodyKey]
+  );
   const { demand: lineageDemand, addBodies: addLineageDemand } =
     useLineageDemand({
       projectId: doc?.projectId,
       selections: lineageDemandSelections,
-      interaction
+      interaction,
+      documentBodies: studyBodies
     });
   // Only the user's own local project persists its kernel session: never a
   // shared link's model (ephemeral until "Make a copy", ADR-024) and never a
