@@ -18,7 +18,7 @@ import {
 } from '@openzcad/shared';
 import {
   assertConfigurationSchema,
-  assertSectionMaterialSchema
+  assertMaterialPropertiesSchema
 } from './document-content-schema';
 import {
   cloneDocument,
@@ -242,7 +242,6 @@ function commit(
   next: ProjectDocument = cloneDocument(document)
 ): ProjectDocument {
   assertConfigurationSchema(next.schemaVersion);
-  assertSectionMaterialSchema(next.schemaVersion, 'configurations', set);
   if (set) {
     const error = configurationSetError(set);
     if (error) throw new Error(error);
@@ -410,6 +409,7 @@ export function addConfigurationColumn(
   if (!configurationColumnTargetExists(document, column))
     throw new Error(`${columnLabel(column)} is not in the model.`);
   const live = liveCell(document, column);
+  assertMaterialPropertiesSchema(document.schemaVersion, input.material);
   const material =
     input.material === undefined
       ? ({ kind: 'unit' } as const)
@@ -501,6 +501,7 @@ export function setConfigurationCell(
     case 'material': {
       if (typeof value !== 'object')
         throw new Error('A material value must be a material.');
+      assertMaterialPropertiesSchema(document.schemaVersion, value);
       row.material = normalizeMassDensitySelection(value);
       break;
     }

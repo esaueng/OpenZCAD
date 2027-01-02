@@ -1556,7 +1556,9 @@ describe('mass properties tensor, axes and density', () => {
     expect(screen.getByText('200 GPa')).toBeVisible();
     expect(screen.getByText('250 MPa')).toBeVisible();
     fireEvent.click(screen.getByText('Sources'));
-    expect(screen.getByText('yield strength: ASTM A36 minimum')).toBeVisible();
+    expect(
+      screen.getByText('yield strength: ASTM A36 minimum, up to 200 mm thick')
+    ).toBeVisible();
     expect(screen.queryByLabelText('yield strength in MPa')).toBeNull();
 
     fireEvent.click(
@@ -1570,7 +1572,7 @@ describe('mass properties tensor, axes and density', () => {
       }
     });
     expect(screen.getByLabelText('Source of yield strength')).toHaveValue(
-      'ASTM A36 minimum'
+      'ASTM A36 minimum, up to 200 mm thick'
     );
   });
 
@@ -1595,8 +1597,14 @@ describe('mass properties tensor, axes and density', () => {
     const steps = () => manager.document.commandLog.length;
     const before = steps();
     const yieldField = screen.getByLabelText('yield strength in MPa');
-    // Left as it was: nothing is stored.
+    // Left as it was, or typed again another way: nothing is stored, and the
+    // source stays.
     fireEvent.blur(yieldField);
+    for (const same of ['250.0', '2.5e2', ' 250 ']) {
+      fireEvent.change(yieldField, { target: { value: same } });
+      fireEvent.blur(yieldField);
+      expect(yieldField).toHaveValue('250');
+    }
     expect(steps()).toBe(before);
     // A new value is not what the old source said.
     fireEvent.change(yieldField, { target: { value: '355' } });

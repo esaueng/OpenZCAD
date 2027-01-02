@@ -3,7 +3,9 @@ import {
   sameMassDensitySelection,
   FEATURE_SUPPRESSED_METADATA_KEY,
   UNIT_MASS_DENSITY_SELECTION,
+  type ConfigurationRow,
   type DocumentNode,
+  type MassDensitySelection,
   type ProjectDocument,
   type SerializedCommand,
   type UnitSystem
@@ -67,6 +69,8 @@ export interface SaveStateDiff {
   /** Added, removed or re-expressed parameters, by name. */
   parameters: SaveStateParameterChange[];
   drawingSheets: SaveStateDiffGroup;
+  /** F06: the configuration table's rows. */
+  configurations: SaveStateDiffGroup;
   /**
    * Project-level fields: its name and units. A recorded stored-unit
    * conversion is reported as {@link unitConversion} instead of a units row.
@@ -238,6 +242,69 @@ function convertedBaseline(
   return undefined;
 }
 
+/** "changed from Steel · 7850 kg/m³ to …", or null for the same material. */
+function materialChange(
+  before: MassDensitySelection | null | undefined,
+  after: MassDensitySelection | null | undefined
+): string | null {
+  const held = before ?? UNIT_MASS_DENSITY_SELECTION;
+  const holds = after ?? UNIT_MASS_DENSITY_SELECTION;
+  const was = describeMassDensitySelection(held);
+  const now = describeMassDensitySelection(holds);
+  if (was !== now) return `material changed from ${was} to ${now}`;
+  return sameMassDensitySelection(held, holds)
+    ? null
+    : 'material strength values changed';
+}
+
+/**
+ * The configuration rows, by id. The active row's parameters and suppressions
+ * are the model's own while it is active, and are compared there.
+ */
+function configurationChanges(
+  before: ProjectDocument,
+  after: ProjectDocument
+): SaveStateDiffGroup {
+  const rows = (document: ProjectDocument) =>
+    document.configurations?.rows ?? [];
+  const active = (document: ProjectDocument, rowId: string) =>
+    document.configurations?.activeRowId === rowId;
+  const named = ({ id, name }: ConfigurationRow) => ({ id, name });
+  const earlier = new Map(rows(before).map((row) => [row.id, row]));
+  const later = new Set(rows(after).map((row) => row.id));
+  return {
+    added: rows(after)
+      .filter((row) => !earlier.has(row.id))
+      .map(named),
+    removed: rows(before)
+      .filter((row) => !later.has(row.id))
+      .map(named),
+    changed: rows(after).flatMap((row) => {
+      const previous = earlier.get(row.id);
+      if (!previous) return [];
+      const live = active(before, row.id) || active(after, row.id);
+      const cells = ({ parameters, suppressed, bodies }: ConfigurationRow) =>
+        stable({
+          parameters: live ? Object.keys(parameters).sort() : parameters,
+          suppressed: live ? Object.keys(suppressed).sort() : suppressed,
+          bodies
+        });
+      const material = materialChange(previous.material, row.material);
+      const changes = [
+        ...(previous.name !== row.name
+          ? [`renamed from “${previous.name}”`]
+          : []),
+        ...(active(after, row.id) && !active(before, row.id)
+          ? ['made active']
+          : []),
+        ...(cells(previous) !== cells(row) ? ['edited'] : []),
+        ...(material ? [material] : [])
+      ];
+      return changes.length ? [{ ...named(row), changes }] : [];
+    })
+  };
+}
+
 /** What changed from `before` to `after`. */
 export function diffSaveStates(
   original: ProjectDocument,
@@ -286,14 +353,11 @@ export function diffSaveStates(
       const recorded = (document: ProjectDocument) =>
         stable(document.bodyMaterials?.[bodyId]);
       if (recorded(before) === recorded(after)) return [];
-      const held = materialBefore(bodyId) ?? UNIT_MASS_DENSITY_SELECTION;
-      const holds = materialAfter(bodyId) ?? UNIT_MASS_DENSITY_SELECTION;
-      const was = describeMassDensitySelection(held);
-      const now = describeMassDensitySelection(holds);
-      if (was !== now) return [`material changed from ${was} to ${now}`];
-      return sameMassDensitySelection(held, holds)
-        ? []
-        : ['material strength values changed'];
+      const change = materialChange(
+        materialBefore(bodyId),
+        materialAfter(bodyId)
+      );
+      return change ? [change] : [];
     }
   );
 
@@ -367,6 +431,7 @@ export function diffSaveStates(
     })
   };
 
+  const configurations = configurationChanges(before, after);
   const properties: SaveStateDiff['properties'] = [];
   if (before.name !== after.name)
     properties.push({ field: 'name', before: before.name, after: after.name });
@@ -390,6 +455,7 @@ export function diffSaveStates(
     bodies,
     parameters,
     drawingSheets,
+    configurations,
     properties,
     ...(unitConversion ? { unitConversion } : {}),
     identical:
@@ -400,6 +466,7 @@ export function diffSaveStates(
       empty(bodies) &&
       parameters.length === 0 &&
       empty(drawingSheets) &&
+      empty(configurations) &&
       properties.length === 0
   };
 }

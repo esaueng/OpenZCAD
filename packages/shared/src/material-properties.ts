@@ -152,13 +152,17 @@ export const MATERIAL_PRESET_PROPERTIES: Readonly<
 > = {
   steel: {
     grade: 'Structural steel, ASTM A36',
+    note: 'Plate thicker than 200 mm can yield from 220 MPa.',
     properties: {
       youngsModulusMPa: {
         value: 200_000,
         source: 'Typical of ASTM A36 (AZoM data sheet)'
       },
       poissonsRatio: { value: 0.29, source: LOW_CARBON_STEEL },
-      yieldStrengthMPa: { value: 250, source: 'ASTM A36 minimum' },
+      yieldStrengthMPa: {
+        value: 250,
+        source: 'ASTM A36 minimum, up to 200 mm thick'
+      },
       thermalExpansionPerK: {
         value: 11.7e-6,
         source: `${LOW_CARBON_STEEL}, 0 to 100 °C`

@@ -209,8 +209,16 @@ function ValueField({
   }
   function commit(): void {
     const value = parsed(draft);
-    // Shown to six figures: what nobody changed is not stored again.
-    if (value !== undefined && draft.trim() !== text) onStore(value);
+    if (value === undefined) return;
+    // The number shown, which is rounded to six figures, typed again in any
+    // way is no change: it would drop the source and the other figures.
+    if (
+      value === null
+        ? text === ''
+        : Number(typedExpressionText(draft)) === Number(text || Number.NaN)
+    )
+      setDraft(text);
+    else onStore(value);
   }
   /** Left with something that is no value: back to the stored one. */
   function leave(): void {

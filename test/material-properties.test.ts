@@ -39,6 +39,7 @@ import {
   type MaterialProperties,
   type ProjectDocument
 } from '@openzcad/shared';
+import { geometryContentKey } from '../apps/web/src/worker/exactRebuildCache';
 
 /**
  * L16 material data (schema v177): stiffness, strength and thermal values on
@@ -345,6 +346,125 @@ describe('values on the document', () => {
     expect(
       v176({ ...rest, commandLog: commandLog.slice(0, -1) })
     ).not.toThrow();
+  });
+
+  it('are refused malformed in a configuration command, which would replay as no material', () => {
+    const { manager } = withBox();
+    const column = { kind: 'material' } as const;
+    manager.execute(
+      commandFactories.createConfigurations({ rowId: 'a', name: 'A' })
+    );
+    manager.execute(
+      commandFactories.addConfigurationColumn({ column, material: PLAIN })
+    );
+    manager.execute(
+      commandFactories.setConfigurationCell({
+        rowId: 'a',
+        column,
+        value: PLAIN
+      })
+    );
+    const unknown = {
+      ...PLAIN,
+      properties: { hardness: { value: 1 } }
+    } as never;
+    const { editHistory: _history, ...document } = manager.document;
+    for (const [kind, key] of [
+      ['configuration.column.add', 'material'],
+      ['configuration.cell.set', 'value']
+    ]) {
+      const commandLog = structuredClone(document.commandLog);
+      const command = commandLog.find((entry) => entry.kind === kind)!;
+      (command.payload as Record<string, unknown>)[key!] = unknown;
+      expect(() => normalizeDocument({ ...document, commandLog })).toThrow(
+        /has a material this version does not know/
+      );
+    }
+    expect(() =>
+      manager.execute(
+        commandFactories.setConfigurationCell({
+          rowId: 'a',
+          column,
+          value: unknown
+        })
+      )
+    ).toThrow(/does not know/);
+    expect(manager.document.configurations!.rows[0]!.material).toEqual(PLAIN);
+  });
+
+  it('leave the geometry key as it was, on a body and in a configuration row', () => {
+    const { manager, box } = withBox();
+    const column = { kind: 'material' } as const;
+    manager.execute(
+      commandFactories.createConfigurations({ rowId: 'a', name: 'A' })
+    );
+    const key = geometryContentKey(manager.document);
+    manager.execute(
+      commandFactories.setBodyMaterial({ bodyIds: [box], material: ALLOY })
+    );
+    manager.execute(
+      commandFactories.addConfigurationColumn({ column, material: PLAIN })
+    );
+    manager.execute(
+      commandFactories.setConfigurationCell({
+        rowId: 'a',
+        column,
+        value: ALLOY
+      })
+    );
+    expect(geometryContentKey(manager.document)).toBe(key);
+    manager.execute(
+      commandFactories.addConfigurationColumn({
+        column: { kind: 'body', bodyId: box }
+      })
+    );
+    expect(geometryContentKey(manager.document)).not.toBe(key);
+  });
+
+  it('are named in a save-state comparison of a configuration row', () => {
+    const { manager } = withBox();
+    const column = { kind: 'material' } as const;
+    const set = (rowId: string, value: MassDensitySelection) =>
+      manager.execute(
+        commandFactories.setConfigurationCell({ rowId, column, value })
+      );
+    const bare = manager.document;
+    manager.execute(
+      commandFactories.createConfigurations({ rowId: 'a', name: 'A' })
+    );
+    manager.execute(
+      commandFactories.addConfigurationColumn({ column, material: ALLOY })
+    );
+    manager.execute(
+      commandFactories.addConfigurationRow({ rowId: 'b', name: 'B' })
+    );
+    const before = manager.document;
+    expect(diffSaveStates(before, before).identical).toBe(true);
+    set('a', {
+      ...ALLOY,
+      properties: { ...PROPERTIES, yieldStrengthMPa: { value: 355 } }
+    });
+    set('b', STEEL);
+    const diff = diffSaveStates(before, manager.document);
+    expect(diff.identical).toBe(false);
+    expect(diff.configurations.changed).toEqual([
+      { id: 'a', name: 'A', changes: ['material strength values changed'] },
+      {
+        id: 'b',
+        name: 'B',
+        changes: [
+          'material changed from Custom · 2810 kg/m³ to Steel · 7850 kg/m³'
+        ]
+      }
+    ]);
+    expect(diffSaveStates(bare, before).configurations.added).toEqual([
+      { id: 'a', name: 'A' },
+      { id: 'b', name: 'B' }
+    ]);
+    manager.execute(commandFactories.activateConfiguration({ rowId: 'b' }));
+    expect(
+      diffSaveStates(before, manager.document).configurations.changed[1]
+    ).toMatchObject({ changes: ['made active', expect.any(String)] });
   });
 
   it('are named in a save-state comparison, where the density stays', () => {
