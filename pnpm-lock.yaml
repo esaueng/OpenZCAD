@@ -28,8 +28,8 @@ importers:
         specifier: ^10.0.1
         version: 10.0.1(eslint@10.16.0(jiti@2.7.0))
       '@openfea/engine':
-        specifier: github:esaueng/OpenFEA#0bb9a44fe2ddc221ee1859432eff6362e4183938&path:/packages/engine
-        version: https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938#path:/packages/engine
+        specifier: github:esaueng/OpenFEA#c8a17aca9268e0d80b3afe48a7183222920b0d19&path:/packages/engine
+        version: https://codeload.github.com/esaueng/OpenFEA/tar.gz/c8a17aca9268e0d80b3afe48a7183222920b0d19#path:/packages/engine
       '@openzcad/io-dxf':
         specifier: workspace:*
         version: link:packages/io-dxf
@@ -1085,8 +1085,8 @@ packages:
     resolution: {integrity: sha512-+P9981IiAnVh+rmcubozzVwrEy3XsN/tMhTnvsjV9VDaYpOnNCqWqKo2FLWxbu92YHfjGIlE5XnW175UK+ln+Q==}
     engines: {node: '>= 20.19.0'}
 
-  '@openfea/engine@https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938#path:/packages/engine':
-    resolution: {path: /packages/engine, tarball: https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938}
+  '@openfea/engine@https://codeload.github.com/esaueng/OpenFEA/tar.gz/c8a17aca9268e0d80b3afe48a7183222920b0d19#path:/packages/engine':
+    resolution: {path: /packages/engine, tarball: https://codeload.github.com/esaueng/OpenFEA/tar.gz/c8a17aca9268e0d80b3afe48a7183222920b0d19}
     version: 0.1.0
 
   '@oxc-project/types@0.161.0':
@@ -3090,7 +3090,7 @@ snapshots:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
 
-  '@openfea/engine@https://codeload.github.com/esaueng/OpenFEA/tar.gz/0bb9a44fe2ddc221ee1859432eff6362e4183938#path:/packages/engine': {}
+  '@openfea/engine@https://codeload.github.com/esaueng/OpenFEA/tar.gz/c8a17aca9268e0d80b3afe48a7183222920b0d19#path:/packages/engine': {}
 
   '@oxc-project/types@0.161.0': {}
 
