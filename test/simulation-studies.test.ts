@@ -32,6 +32,7 @@ import {
   type FeatureId,
   type GeometryBodyRepresentation,
   type MassDensitySelection,
+  type ProjectDocument,
   type SimulationStudy,
   type SimulationStudyId,
   type StudyFaceRef,
@@ -728,6 +729,48 @@ describe('a study’s part and faces', () => {
       ok: true,
       bodyId: whole
     });
+  });
+
+  it('follow thousands of steps, and end in a loop', () => {
+    const nodes: ProjectDocument['nodes'] = {};
+    const bodyOf = (index: number) => `body_${index}` as BodyId;
+    const step = (index: number, from: number) => {
+      const featureId = `feature_${index}` as FeatureId;
+      nodes[`node_f${index}`] = {
+        kind: 'feature',
+        featureId,
+        bodyId: bodyOf(index),
+        data: { featureKind: 'fillet', targetBodyId: bodyOf(from) }
+      } as unknown as ProjectDocument['nodes'][string];
+      nodes[`node_b${index}`] = {
+        kind: 'body',
+        featureId,
+        bodyId: bodyOf(index)
+      } as unknown as ProjectDocument['nodes'][string];
+    };
+    const steps = 20_000;
+    for (let index = 1; index <= steps; index += 1) step(index, index - 1);
+    const at = (live: BodyId | null) =>
+      simulationStudyBody(
+        { nodes },
+        { bodyId: bodyOf(0) },
+        (id) => id === live
+      );
+    expect(at(bodyOf(steps))).toEqual({ ok: true, bodyId: bodyOf(steps) });
+    expect(at(null)).toEqual({ ok: false, reason: 'missing' });
+    // Body 1 made from the last one: no document should hold it.
+    step(1, steps);
+    nodes.node_extra = {
+      kind: 'feature',
+      featureId: 'feature_extra',
+      bodyId: bodyOf(1),
+      data: {
+        featureKind: 'boolean',
+        operation: 'union',
+        targetBodyIds: [bodyOf(0), bodyOf(steps)]
+      }
+    } as unknown as ProjectDocument['nodes'][string];
+    expect(at(null)).toEqual({ ok: false, reason: 'missing' });
   });
 
   it('name everything a solve still needs', async () => {

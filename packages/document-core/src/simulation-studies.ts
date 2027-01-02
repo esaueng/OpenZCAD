@@ -200,31 +200,37 @@ export function simulationStudyBody(
   const missing: SimulationStudyBody = { ok: false, reason: 'missing' };
   const split: SimulationStudyBody = { ok: false, reason: 'split' };
   const found = new Map<BodyId, SimulationStudyBody>();
-  const follow = (at: BodyId): SimulationStudyBody => {
-    const known = found.get(at);
-    if (known) return known;
-    if (isLive(at)) {
-      const live: SimulationStudyBody = { ok: true, bodyId: at };
-      found.set(at, live);
-      return live;
+  // By hand, not by recursion: a part may have thousands of steps behind it.
+  const opened = new Set<BodyId>();
+  const pending = [study.bodyId];
+  for (let at = pending.at(-1); at !== undefined; at = pending.at(-1)) {
+    if (!found.has(at) && isLive(at)) found.set(at, { ok: true, bodyId: at });
+    if (found.has(at)) {
+      pending.pop();
+      continue;
     }
-    // Ends a loop that only a damaged document can hold.
-    found.set(at, missing);
+    const nexts = made.get(at) ?? [];
+    if (!opened.has(at)) {
+      opened.add(at);
+      pending.push(...nexts.filter((next) => !opened.has(next)));
+      continue;
+    }
     const steps = new Map<FeatureId | undefined, SimulationStudyBody[]>();
-    for (const next of made.get(at) ?? []) {
+    for (const next of nexts) {
       const step = madeBy.get(next);
-      steps.set(step, [...(steps.get(step) ?? []), follow(next)]);
+      // Not found yet only in a loop, which a damaged document can hold.
+      const end = found.get(next) ?? missing;
+      steps.set(step, [...(steps.get(step) ?? []), end]);
     }
     // Steps are alternatives: one that is suppressed made nothing. The
     // pieces of one step belong together.
     const ends = [...steps.values()]
       .map((pieces) => oneEnd(pieces, split))
       .filter((end) => end.ok || end.reason === 'split');
-    const end = ends.length > 0 ? oneEnd(ends, split) : missing;
-    found.set(at, end);
-    return end;
-  };
-  return follow(study.bodyId);
+    found.set(at, ends.length > 0 ? oneEnd(ends, split) : missing);
+    pending.pop();
+  }
+  return found.get(study.bodyId) ?? missing;
 }
 
 /** What all `ends` agree on, else `otherwise`. */
