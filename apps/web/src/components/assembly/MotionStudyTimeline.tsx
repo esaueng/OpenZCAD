@@ -1650,16 +1650,16 @@ function useWidthsHeldByPress(
         !region.current?.contains(typed)
       )
         return;
-      setHeld(
-        new Map(
-          Array.from(
-            region.current.querySelectorAll<HTMLInputElement>(
-              '.motion-number-input'
-            ),
-            (input) => [input.getAttribute('aria-label')!, input.value.length]
-          )
+      const shown = new Map(
+        Array.from(
+          region.current.querySelectorAll<HTMLInputElement>(
+            '.motion-number-input'
+          ),
+          (input) => [input.getAttribute('aria-label')!, input.value.length]
         )
       );
+      // Widths still held are the ones drawn, not what the fields now say.
+      setHeld((current) => current ?? shown);
     };
     const lift = () => {
       window.clearTimeout(settle);

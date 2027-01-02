@@ -504,6 +504,45 @@ describe('MotionStudyTimeline', () => {
     }
   });
 
+  it('keeps a held width through a second press from another field', () => {
+    vi.useFakeTimers();
+    try {
+      mount();
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Key at 2.00 s, 90°' })
+      );
+      const chars = () =>
+        screen
+          .getByLabelText('Key value')
+          .parentElement?.style.getPropertyValue('--motion-number-chars');
+      const value = screen.getByLabelText('Key value');
+      const time = screen.getByLabelText('Key time in seconds');
+      act(() => value.focus());
+      fireEvent.change(value, { target: { value: '00000000001' } });
+      fireEvent.pointerDown(time);
+      act(() => time.focus());
+      expect(screen.getByLabelText('Key value')).toHaveValue('1');
+      fireEvent.pointerUp(time);
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      // Ease still stands after eleven characters, and stays there.
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Ease' }));
+      expect(chars()).toBe('11');
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(chars()).toBe('11');
+      fireEvent.pointerUp(screen.getByRole('button', { name: 'Ease' }));
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      expect(chars()).toBe('1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('has a picked key’s fields after Close in the sheet, where they are seen', () => {
     const after = (first: HTMLElement, second: HTMLElement) =>
       Boolean(
