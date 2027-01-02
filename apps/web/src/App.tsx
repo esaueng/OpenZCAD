@@ -46681,6 +46681,34 @@ export function App() {
         ) : viewMode ? (
           <LazyCompactModeTray
             mode="view"
+            inspection={
+              isIosShell() &&
+              !shareSession &&
+              !activeProjectIsCloud &&
+              !encryptedProjectOpen &&
+              !projectOpenElsewhere &&
+              !doc.assembly?.components.length
+                ? {
+                    document: doc,
+                    ready:
+                      saveState === 'local' &&
+                      exactGeometryReady &&
+                      !hasDraftDisplay(doc.derived.bodyRepresentations) &&
+                      !savePreviewActive &&
+                      !shownExportRowId &&
+                      !parameterModelError &&
+                      !failedHistoryFeatureIds.size &&
+                      !staleProjectionBodies.length &&
+                      !currentGeometrySnapshot &&
+                      !currentFaceGeometryPreview &&
+                      viewerBodies.length === 1,
+                    current: () =>
+                      managerRef.current?.document === doc &&
+                      saveStateRef.current === 'local' &&
+                      exactGeometryReadyRef.current
+                  }
+                : null
+            }
             player={{ projectId: doc.projectId, assembly: doc.assembly }}
             measure={{
               on: measuring,

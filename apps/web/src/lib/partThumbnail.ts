@@ -82,7 +82,8 @@ export function queuePartThumbnail<T>(work: () => Promise<T> | T): Promise<T> {
  */
 export function createThumbnailCamera(
   bounds: THREE.Box3,
-  sketchPlane?: PlaneBasis
+  sketchPlane?: PlaneBasis,
+  view: keyof typeof VIEW_DIRECTIONS = 'iso'
 ): THREE.PerspectiveCamera {
   const camera = new THREE.PerspectiveCamera(
     THUMBNAIL_FOV,
@@ -113,7 +114,7 @@ export function createThumbnailCamera(
 
   camera.position
     .copy(sphere.center)
-    .addScaledVector(sketchPlane?.normal ?? VIEW_DIRECTIONS.iso, distance);
+    .addScaledVector(sketchPlane?.normal ?? VIEW_DIRECTIONS[view], distance);
   // Both planes scale with the part rather than sitting at fixed millimetre
   // distances: a part measured in microns would otherwise fall entirely behind
   // a hard-coded near plane, and the tight ratio this gives buys depth
@@ -247,7 +248,8 @@ export function thumbnailEdgeSegments(
 export function renderThumbnailFrame(
   bodies: DerivedBodyRepresentation[],
   sketchDocument?: ProjectDocument,
-  matrices?: ReadonlyMap<BodyId, number[]>
+  matrices?: ReadonlyMap<BodyId, number[]>,
+  inspectionViews?: string[]
 ): string | null {
   const visibleBodies = bodies.filter(hasThumbnailMesh);
   const sketches =
@@ -359,7 +361,18 @@ export function renderThumbnailFrame(
     aimCameraKey(cameraKey, camera.quaternion);
 
     renderer.render(scene, camera);
-    return renderer.domElement.toDataURL('image/webp', 0.86);
+    const iso = renderer.domElement.toDataURL('image/webp', 0.86);
+    // Reuse the prepared geometry, scene and WebGL context for the three
+    // additional angles only when the phone requests an inspection.
+    if (inspectionViews) {
+      for (const view of ['front', 'top', 'right'] as const) {
+        const side = createThumbnailCamera(bounds, undefined, view);
+        aimCameraKey(cameraKey, side.quaternion);
+        renderer.render(scene, side);
+        inspectionViews.push(renderer.domElement.toDataURL('image/webp', 0.86));
+      }
+    }
+    return iso;
   } finally {
     // The card's materials are identical from one capture to the next, so
     // their programs stay with the kept renderer instead of relinking.
