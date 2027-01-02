@@ -10,6 +10,6 @@
   },
   "dependencies": {
     "@openzcad/shared": "workspace:*",
-    "opentype.js": "^2.0.0"
+    "opentype.js": "^2.0.2"
   }
 }
