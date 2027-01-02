@@ -31,6 +31,7 @@ import {
 } from './lib/localHistoryAppend';
 import {
   bodyColorMetadata,
+  bodyMaterialReader,
   documentPrintClearance,
   effectiveConfigurationRow,
   documentForConfigurationExport,
@@ -77,6 +78,7 @@ import { useRefusalHarvest } from './hooks/useRefusalHarvest';
 import { useClearStageRequests } from './hooks/useClearStageRequests';
 import {
   checkpointLabel,
+  describeMassDensitySelection,
   ownEntry,
   projectionSourceReference,
   PROJECT_MIGRATING_CODE,
@@ -19118,9 +19120,18 @@ export function App() {
    */
   function commitBodyMaterial(bodyId: BodyId, material: MassDensitySelection) {
     if (!doc || !ensureCanEdit('change the material')) return;
+    const held = bodyMaterialReader(doc)(bodyId);
     if (
       requestCommand(
-        commandFactories.setBodyMaterial({ bodyIds: [bodyId], material })
+        commandFactories.setBodyMaterial(
+          { bodyIds: [bodyId], material },
+          // The density names a material; where it stays, its values changed.
+          held &&
+            describeMassDensitySelection(held) ===
+              describeMassDensitySelection(material)
+            ? 'Change material strength values'
+            : undefined
+        )
       )
     )
       forgetMassDensitySelection(doc.projectId);

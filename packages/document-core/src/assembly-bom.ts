@@ -1,4 +1,8 @@
 import {
+  MATERIAL_PROPERTY_LABELS,
+  MATERIAL_PROPERTY_NAMES,
+  materialPropertyDisplay,
+  materialPropertyText,
   massDensityKey,
   massKg,
   materialPresetById,
@@ -334,14 +338,17 @@ export function deriveAssemblyBom(
   for (const row of list)
     if (row.status === 'ready')
       byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
-  for (const alike of byName.values())
-    if (
-      new Set(alike.map((row) => row.material && massDensityKey(row.material)))
-        .size > 1
-    )
-      for (const row of alike)
-        if (row.material)
-          row.name = `${row.name} (${materialName(row.material)})`;
+  for (const alike of byName.values()) {
+    const texts = (text: (material: MassDensitySelection) => string) =>
+      new Set(alike.map((row) => row.material && text(row.material))).size;
+    const materials = texts(massDensityKey);
+    if (materials <= 1) continue;
+    // Typed materials of one density tell apart by their other values.
+    const short = texts(materialName) === materials;
+    for (const row of alike)
+      if (row.material)
+        row.name = `${row.name} (${(short ? materialName : materialDetail)(row.material)})`;
+  }
   return {
     rows: list,
     totalQuantity: list.reduce((sum, row) => sum + row.quantity, 0)
@@ -353,6 +360,21 @@ function materialName(material: MassDensitySelection): string {
   if (material.kind === 'preset')
     return materialPresetById(material.presetId)?.label ?? '';
   return material.kind === 'custom' ? `${material.densityKgPerM3} kg/m³` : '';
+}
+
+/** The same with every value typed for it, as in "yield strength 45 MPa". */
+function materialDetail(material: MassDensitySelection): string {
+  const typed = material.kind === 'custom' ? material.properties : undefined;
+  return [
+    materialName(material),
+    ...MATERIAL_PROPERTY_NAMES.flatMap((name) => {
+      const entry = typed?.[name];
+      if (!entry) return [];
+      const { unit } = materialPropertyDisplay(name, 'mm');
+      const value = materialPropertyText(name, entry.value, 'mm');
+      return `${MATERIAL_PROPERTY_LABELS[name]} ${value} ${unit}`.trim();
+    })
+  ].join(', ');
 }
 
 interface BuildReading {

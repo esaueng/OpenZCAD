@@ -16,7 +16,10 @@ import {
   type ParameterId,
   type ProjectDocument
 } from '@openzcad/shared';
-import { assertConfigurationSchema } from './document-content-schema';
+import {
+  assertConfigurationSchema,
+  assertSectionMaterialSchema
+} from './document-content-schema';
 import {
   cloneDocument,
   findBodyNode,
@@ -239,6 +242,7 @@ function commit(
   next: ProjectDocument = cloneDocument(document)
 ): ProjectDocument {
   assertConfigurationSchema(next.schemaVersion);
+  assertSectionMaterialSchema(next.schemaVersion, 'configurations', set);
   if (set) {
     const error = configurationSetError(set);
     if (error) throw new Error(error);

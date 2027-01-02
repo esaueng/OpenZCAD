@@ -1,5 +1,6 @@
 import {
   describeMassDensitySelection,
+  sameMassDensitySelection,
   FEATURE_SUPPRESSED_METADATA_KEY,
   UNIT_MASS_DENSITY_SELECTION,
   type DocumentNode,
@@ -285,13 +286,14 @@ export function diffSaveStates(
       const recorded = (document: ProjectDocument) =>
         stable(document.bodyMaterials?.[bodyId]);
       if (recorded(before) === recorded(after)) return [];
-      const was = describeMassDensitySelection(
-        materialBefore(bodyId) ?? UNIT_MASS_DENSITY_SELECTION
-      );
-      const now = describeMassDensitySelection(
-        materialAfter(bodyId) ?? UNIT_MASS_DENSITY_SELECTION
-      );
-      return was === now ? [] : [`material changed from ${was} to ${now}`];
+      const held = materialBefore(bodyId) ?? UNIT_MASS_DENSITY_SELECTION;
+      const holds = materialAfter(bodyId) ?? UNIT_MASS_DENSITY_SELECTION;
+      const was = describeMassDensitySelection(held);
+      const now = describeMassDensitySelection(holds);
+      if (was !== now) return [`material changed from ${was} to ${now}`];
+      return sameMassDensitySelection(held, holds)
+        ? []
+        : ['material strength values changed'];
     }
   );
 

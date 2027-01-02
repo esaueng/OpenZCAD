@@ -11,7 +11,11 @@ import {
   type Mesher,
   type Solver
 } from '@openfea/engine';
-import type { UnitSystem } from '@openzcad/shared';
+import {
+  materialProperties,
+  solverMaterial,
+  type UnitSystem
+} from '@openzcad/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
@@ -41,11 +45,12 @@ const MM_PER_UNIT: Record<UnitSystem, number> = {
   inch: 25.4
 };
 
-const STEEL = {
-  youngsModulusMPa: 200_000,
-  poissonsRatio: 0.29,
-  yieldStrengthMPa: 250
-};
+/** As a solve takes it: what the document's Steel is, for the engine. */
+const STEEL = (() => {
+  const steel = solverMaterial({ kind: 'preset', presetId: 'steel' });
+  if (!steel.ok) throw new Error(steel.message);
+  return steel.material;
+})();
 
 let directory: string;
 let bodies: BodyEntry[];
@@ -247,6 +252,38 @@ describe('the engine solves OpenZCAD bodies', () => {
       expect(summary.reactionForceN[2]).toBeCloseTo(load, 3);
     }
   );
+
+  it('names a missing value as the document does', () => {
+    const body = bodyNamed('beam-mm');
+    const mesh = meshOf(body, { sizeMm: 10 });
+    const study = (material: typeof STEEL) => () =>
+      solver.solve(mesh, {
+        type: 'static',
+        material,
+        supports: [{ type: 'fixed', faces: [faceNamed(body, 'x-min')] }],
+        loads: [
+          {
+            type: 'force',
+            faces: [faceNamed(body, 'x-max')],
+            forceN: [0, 0, -1000]
+          }
+        ]
+      });
+    const known = materialProperties({ kind: 'preset', presetId: 'steel' });
+    for (const name of Object.keys(STEEL) as (keyof typeof STEEL)[]) {
+      const { [name]: _property, ...properties } = known;
+      const { [name]: _value, ...rest } = STEEL;
+      expect(
+        solverMaterial({ kind: 'custom', densityKgPerM3: 7850, properties })
+      ).toMatchObject({ ok: false, missing: [name] });
+      expect(study(rest as typeof STEEL)).toThrow(
+        expect.objectContaining({
+          code: 'missing-material-value',
+          details: expect.objectContaining({ property: name }) as unknown
+        })
+      );
+    }
+  });
 
   it.each(['plate-hole', 'plate-hole-m', 'plate-hole-inch'])(
     '%s has the published stress at its hole',

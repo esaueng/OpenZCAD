@@ -1,5 +1,6 @@
 import {
   bodyMaterialPayloadProblem,
+  type BodyMaterialSetInput,
   COMMAND_FEATURE_KINDS,
   documentCommandUpdateKinds,
   documentFeatureKinds,
@@ -524,6 +525,45 @@ export function assertBodyMaterialSchema(version: unknown): void {
     BODY_MATERIAL_SCHEMA_VERSION,
     'Body materials'
   );
+}
+
+/**
+ * L16 material data (schema v177): the stiffness, strength and thermal values
+ * of a custom material. An older reader takes the material for an unknown one.
+ */
+export const MATERIAL_PROPERTIES_SCHEMA_VERSION = 177;
+
+export function assertMaterialPropertiesSchema(
+  version: unknown,
+  material: unknown
+): void {
+  if (
+    record(material) &&
+    material.kind === 'custom' &&
+    material.properties !== undefined
+  )
+    assertMinimumProjectSchema(
+      version,
+      MATERIAL_PROPERTIES_SCHEMA_VERSION,
+      'Material strength values'
+    );
+}
+
+/** The same for every material a stored section holds. */
+export function assertSectionMaterialSchema(
+  version: unknown,
+  field: string,
+  section: unknown
+): void {
+  if (!record(section)) return;
+  const materials =
+    field === 'bodyMaterials'
+      ? Object.values(section)
+      : field === 'configurations' && Array.isArray(section.rows)
+        ? section.rows.map((row: unknown) => record(row) && row.material)
+        : [];
+  for (const material of materials)
+    assertMaterialPropertiesSchema(version, material);
 }
 
 /**
@@ -1958,6 +1998,10 @@ export function assertDocumentContentCommandSchema(
         throw new Error(
           `The project's stored bodyMaterial.set command is malformed: ${problem}`
         );
+      assertMaterialPropertiesSchema(
+        document.schemaVersion,
+        (command.payload as BodyMaterialSetInput).material
+      );
     }
     if (command.kind === 'units.convert') {
       assertUnitsConvertSchema(document.schemaVersion);
@@ -1980,8 +2024,12 @@ export function assertDocumentContentCommandSchema(
     if (
       typeof command.kind === 'string' &&
       command.kind.startsWith('configuration.')
-    )
+    ) {
       assertConfigurationSchema(document.schemaVersion);
+      if (record(command.payload))
+        for (const held of [command.payload.material, command.payload.value])
+          assertMaterialPropertiesSchema(document.schemaVersion, held);
+    }
     if (
       command.kind === 'drawing.view.update' &&
       record(command.payload) &&
@@ -2559,6 +2607,12 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
         assertBodyMaterialSchema(document.schemaVersion);
   if (document.configurations !== undefined)
     assertConfigurationSchema(document.schemaVersion);
+  for (const field of ['bodyMaterials', 'configurations'] as const)
+    assertSectionMaterialSchema(document.schemaVersion, field, document[field]);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      for (const side of [change.before, change.after])
+        assertSectionMaterialSchema(document.schemaVersion, change.field, side);
   // D03 (v47): a section view, held now or restored by undo or redo.
   if (hasDrawingSection(document.drawings))
     assertDrawingSectionSchema(document.schemaVersion);

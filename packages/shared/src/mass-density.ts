@@ -1,4 +1,9 @@
 import type { UnitSystem } from './index';
+import {
+  MATERIAL_PROPERTY_NAMES,
+  parseMaterialProperties,
+  type MaterialProperties
+} from './material-properties';
 
 /**
  * Explicit density for mass-property display (ROADMAP F02).
@@ -49,11 +54,18 @@ export function materialPresetById(id: string): MaterialDensityPreset | null {
  * geometric moments with no material — so every existing display reads
  * exactly as it did until a preset is picked. A document holds one per body
  * (`BodyMaterials`) and, with a material column, one per configuration row.
+ * A custom material can hold stiffness and strength values too (schema v177);
+ * a preset's are the app's own (`MATERIAL_PRESET_PROPERTIES`).
  */
 export type MassDensitySelection =
   | { kind: 'unit' }
   | { kind: 'preset'; presetId: string }
-  | { kind: 'custom'; densityKgPerM3: number };
+  | {
+      kind: 'custom';
+      densityKgPerM3: number;
+      /** At least one value, or absent. */
+      properties?: MaterialProperties;
+    };
 
 export const UNIT_MASS_DENSITY_SELECTION: MassDensitySelection = {
   kind: 'unit'
@@ -98,9 +110,15 @@ export function normalizeMassDensitySelection(
   }
   if (candidate.kind === 'custom') {
     const density = parseCustomDensityKgPerM3(candidate.densityKgPerM3);
-    return density === null
+    if (density === null) return UNIT_MASS_DENSITY_SELECTION;
+    if (!Object.hasOwn(candidate, 'properties'))
+      return { kind: 'custom', densityKgPerM3: density };
+    const properties = parseMaterialProperties(
+      (candidate as { properties?: unknown }).properties
+    );
+    return properties === null
       ? UNIT_MASS_DENSITY_SELECTION
-      : { kind: 'custom', densityKgPerM3: density };
+      : { kind: 'custom', densityKgPerM3: density, properties };
   }
   return UNIT_MASS_DENSITY_SELECTION;
 }
@@ -120,12 +138,17 @@ export function massDensitySelectionError(value: unknown): string | null {
   >;
   const keys = Object.keys(normalized);
   return Object.keys(record).length === keys.length &&
-    keys.every((key) => record[key] === normalized[key])
+    // `properties` that are not exactly stored values normalize to unit
+    // density, so where the kinds agree they were read whole.
+    keys.every((key) => key === 'properties' || record[key] === normalized[key])
     ? null
     : 'has a material this version does not know.';
 }
 
-/** One text per material, whatever order its fields were stored in. */
+/**
+ * One text per material, whatever order its fields were stored in. Where its
+ * values come from is not part of it: see {@link sameMassDensitySelection}.
+ */
 export function massDensityKey(selection: MassDensitySelection): string {
   switch (selection.kind) {
     case 'unit':
@@ -133,8 +156,26 @@ export function massDensityKey(selection: MassDensitySelection): string {
     case 'preset':
       return `preset:${selection.presetId}`;
     case 'custom':
-      return `custom:${selection.densityKgPerM3}`;
+      return [
+        `custom:${selection.densityKgPerM3}`,
+        ...MATERIAL_PROPERTY_NAMES.flatMap((name) => {
+          const entry = selection.properties?.[name];
+          return entry ? [`${name}=${entry.value}`] : [];
+        })
+      ].join(':');
   }
+}
+
+/** The same material with the same sources: storing one over the other changes nothing. */
+export function sameMassDensitySelection(
+  a: MassDensitySelection,
+  b: MassDensitySelection
+): boolean {
+  if (massDensityKey(a) !== massDensityKey(b)) return false;
+  if (a.kind !== 'custom' || b.kind !== 'custom') return true;
+  return MATERIAL_PROPERTY_NAMES.every(
+    (name) => a.properties?.[name]?.source === b.properties?.[name]?.source
+  );
 }
 
 /**

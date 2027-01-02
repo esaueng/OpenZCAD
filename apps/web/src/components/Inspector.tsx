@@ -113,6 +113,7 @@ import {
   importedFeatureKindLabel,
   importedFeatureParameterLabel
 } from '../lib/importedFeatureLabels';
+import { MaterialStrength } from './MaterialStrength';
 import { MoreText } from './MoreText';
 
 function isValidTextSketchObject(
@@ -650,8 +651,13 @@ export function BodyStats({
   /** Enter or leaving the field stores the density: one step, not one a key. */
   function commitCustomDraft(): void {
     const parsed = customDraft.trim() === '' ? null : parsedDraft(customDraft);
-    if (parsed !== null && parsed !== shownCustomDensity)
-      applyDensitySelection({ kind: 'custom', densityKgPerM3: parsed });
+    if (
+      parsed !== null &&
+      parsed !== shownCustomDensity &&
+      shownSelection.kind === 'custom'
+    )
+      // The material keeps its strength values.
+      applyDensitySelection({ ...shownSelection, densityKgPerM3: parsed });
   }
   /** Left with something that is no density: back to the stored one. */
   function leaveCustomDraft(): void {
@@ -888,6 +894,17 @@ export function BodyStats({
           From face geometry, not the mesh. Curved trim outlines are sampled.
         </MoreText>
       </CollapsibleSection>
+      {shownSelection.kind !== 'unit' && (
+        <CollapsibleSection title="Strength and stiffness">
+          <MaterialStrength
+            bodyId={body.bodyId}
+            selection={shownSelection}
+            units={shown.shown}
+            locked={materialLocked}
+            onChange={applyDensitySelection}
+          />
+        </CollapsibleSection>
+      )}
     </>
   );
 }
